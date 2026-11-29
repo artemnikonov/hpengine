@@ -61,6 +61,10 @@ namespace HP1.UEScript
             var result = new List<ActorEntry>();
             var byExport = new Dictionary<int, ActorEntry>();
             LoadImportedScriptPackages(package, mapPath);
+            // D-79-a: the original's object creation order for this LoadMap (class sort keys). After the imported script
+            // packages are registered (HP2 registers them only here): the walk reads their declarations for tagged
+            // properties.
+            HP1.Core.UEClassRegistry.Shared?.LinkerLoadMap(mapPath);
 
             // ULevel::Actors, not the export table. The shipped BeginPlay sweeps
             // index THIS array (`Actors(0)->IsA(ALevelInfo::StaticClass())`,

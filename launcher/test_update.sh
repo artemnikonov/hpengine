@@ -421,14 +421,24 @@ grep -qx 'error hp2Tab=0 hp1=- hp2=e2 launcher=- -> -' "$T/scopeswift" && grep -
     && grep -qx 'openlog none -> openlog/none/logs' "$T/scopeswift" && grep -qx 'runlog now=run_20261117_090000.log before=run_20261117_090000.log -> -' "$T/scopeswift" \
     && ok banner_dismiss_and_open_log || bad banner_dismiss_and_open_log
 # Architecture lock (source text, CLAUDE.md §5: not proof of activation; macOS activation cannot be checked without a
-# window): every start of the game process hands it the focus (Launcher.handFocus, activate(from:) on macOS 14+).
-# Without it the first launch kept the game inactive: "capture on ... focus False", OS cursor visible.
+# window): every start of the game process gets the cooperative hand-off (Launcher.handFocus): the launcher yields while
+# it is active and never activates the game itself (activating it while its startup load blocked the window thread gave
+# activation to another app, author 2026-11-27); the hand-off is logged to <console log>-focus.log.
 python3 - "$HERE/Launcher.swift" <<'PY' && ok "game_launch_hands_focus" || bad "game_launch_hands_focus"
 import re, sys
 s = open(sys.argv[1], encoding='utf-8').read()
 starts = s.count('runtimeURL.appendingPathComponent("HPEngine")')
 hands = len(re.findall(r'try p\.run\(\); playing = true;[^\n]*\n    Launcher\.handFocus\(to: p\.processIdentifier, log: [^)]+\)', s))
-sys.exit(0 if starts >= 2 and hands == starts and 'app.activate(from: .current)' in s and 'range(of: "core warm")' in s and 'contains("[Focus] gained")' in s and 'timeIntervalSince(activeSince!) >= settle' in s else 1)
+sys.exit(0 if starts >= 2 and hands == starts and 'NSApp.yieldActivation(to: app)' in s and '"-focus.log"' in s and 'app.activate(' not in s else 1)
+PY
+# The game's half (same kind of lock): on macOS it asks for activation itself, once, from the window loop (events pumped),
+# not at the splash close; the old "active without a key window" patch is gone.
+python3 - "$HERE/../hpengine/HPEngineProgram.cs" "$HERE/../hpengine/Input/SdlMouseCapture.cs" <<'PY' && ok "game_asks_activation_from_loop" || bad "game_asks_activation_from_loop"
+import sys
+s = open(sys.argv[1], encoding='utf-8').read(); m = open(sys.argv[2], encoding='utf-8').read()
+loop = s[s.index('            while (running)\n'):]
+sys.exit(0 if s.count('SdlMouseCapture.MacActivate(r.Window)') == 1 and 'SdlMouseCapture.MacActivate(r.Window)' in loop
+         and 'Msg(app, Sel("activate"))' in m and 'MacKeyWindowWhenActive' not in s + m else 1)
 PY
 
 # Mods of HP2 (and the Add both games use): the Mods page's Add (--add-mod: runAddMod -> the bundled HP1Setup --add-mod, i.e.

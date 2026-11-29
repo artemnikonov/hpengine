@@ -999,16 +999,6 @@ namespace HP1.UEScript
         // Resolve a `Class'Pkg.Name'` default literal to the runtime UClass (null
         // if the literal isn't a class ref or the package isn't loaded — stays
         // None, faithful to an unloadable class).
-        // Classes named by cls's own defaultproperties class literals, in tag order.
-        internal static IEnumerable<UClass> DefaultClassRefs(UClass cls)
-        {
-            if (cls?.Properties == null) yield break;
-            foreach (var dp in cls.Properties)
-                if (dp?.Type is UELib.Types.PropertyType.ObjectProperty or UELib.Types.PropertyType.ClassProperty
-                    && ResolveClassRef(dp.Value) is UClass c)
-                    yield return c;
-        }
-
         static object ResolveClassRef(string raw)
         {
             if (string.IsNullOrEmpty(raw) || raw.Length < 8) return null;

@@ -185,7 +185,7 @@ namespace HP1.UEScript
 
         // ── OPENING (chain steps 1-3) ───────────────────────────────────────
         //
-        // The device resizes synchronously (IViewportDevice.Resize), so the chain ends inside this call.
+        // The device reports the outcome on return (IViewportDevice.Resize), so the chain ends inside this call.
         public void Open(UEConfig config, string commandLine, IViewportDevice device)
         {
             if (device is null) throw new ArgumentNullException(nameof(device));

@@ -640,11 +640,16 @@ namespace HP1.UEScript
                 pawn.Props["bFixedRotationDir"] = false; // 0x1f8 &~2 |4 (64092)
                 pawn.Props["bRotateToDesired"] = true;
             }
+            // Both turns call AActor::fixedTurn [HP2 0x103f3075, 0x103f30ad -> 0x10303f4e], which reads the actor's
+            // flags: HP1 forced them above (the shortest arc); HP2 keeps them, so a bFixedRotationDir pawn turning to
+            // its DesiredRotation goes one way (Adv12Chamber WiggentreeBark12: the BounceIntoPlace spin, falling).
+            bool fixedDir = UEInterpreter.ToBool(pawn.GetProp(PK.bFixedRotationDir));
+            bool rtd = UEInterpreter.ToBool(pawn.GetProp(PK.bRotateToDesired));
             int yaw = rot.Yaw, pitch = rot.Pitch, roll = rot.Roll;
             int yawStep = (int)Math.Round(rate.Yaw * dt, MidpointRounding.ToEven);
-            if (desired.Yaw != rot.Yaw) yaw = FixedTurn(rot.Yaw, desired.Yaw, yawStep);
+            if (desired.Yaw != rot.Yaw) yaw = ActorFixedTurn(fixedDir, rtd, rot.Yaw, desired.Yaw, yawStep);
             int pitchStep = (int)Math.Round(rate.Pitch * dt, MidpointRounding.ToEven);
-            if (desired.Pitch != rot.Pitch) pitch = FixedTurn(rot.Pitch, desired.Pitch, pitchStep);
+            if (desired.Pitch != rot.Pitch) pitch = ActorFixedTurn(fixedDir, rtd, rot.Pitch, desired.Pitch, pitchStep);
 
             if (rate.Roll < 1)
             {

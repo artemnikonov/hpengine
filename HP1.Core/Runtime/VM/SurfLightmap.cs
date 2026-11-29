@@ -452,7 +452,7 @@ namespace HP1.UEScript
             Array.Clear(illum, 0, rw * rh);
             if (held is { Filled: true })
             {
-                held.Give(illum, col0, col1, row0, row1, L.Name);
+                held.Give(illum, col0, col1, row0, row1);
                 Merge(acc, W, illum, col0, col1, row0, row1, stepR, stepG, stepB, L.DarkLight, L.Effect, fx);
                 return true;
             }
@@ -583,28 +583,33 @@ namespace HP1.UEScript
         // (FMemCache::Create 0x10b0952c, size (VClamp+1)·UClamp+1; filler call 0x10b09548) — and later builds skip the filler
         // (a hit without bLightChanged, 0x10b09493 -> 0x10b09551); the merge (0x10b0956f, FUN_10b03430) reads the buffer, row
         // stride UClamp, inside the light's rectangle of the CURRENT build. The filler writes only its own rectangle (FUN_10b037c0) and
-        // FMemCache::Create does not clear the item: a texel outside the first build's rectangle is cache memory nobody
-        // wrote — not defined by the source, a loud STOP (Give).
+        // FMemCache::Create does not clear the item: a texel outside the first build's rectangle is whatever the GCache pool
+        // held there. Live original (D-89-5, audit/captures_2026-11-24_c16, hp1drawlog c16watch): every cache-0x16 item of
+        // Light335 on Lev3_Troll was handed over all zero (fresh pool memory) and the moved-face hits read those zeros
+        // (Mover16 [1,2)x[0,2) -> [1,2)x[0,3), [0,2)x[0,3), ...) — so the item is a zeroed UClamp x VClamp buffer. Not
+        // modelled: stale bytes of a pool that has wrapped (cache history, not derivable from the source).
         // Original: Render.dll not exported: FUN_10b077f0 FLightManager::SetupForSurf [HP1 0x10B077F0] — slot 3 of the FLightManager vtable 0x10b386d4 (unwind string "FLightManager::SetupForSurf") (its cache 0x16, 0x10b093cd..0x10b09551)
         public sealed class Held
         {
             public bool Filled { get; private set; }
-            int _col0, _col1, _row0, _row1;
-            byte[] _illum;
+            readonly int _w;
+            readonly byte[] _item;   // the FMemCache item, row stride UClamp, zero where the filler never wrote
+            readonly string _owner;
+            // Observation for the live judge (HeadlessSmoke --moverlmpoints c16watch=): (owner, FILL|HIT, rectangle, item).
+            public static Action<string, string, (int c0, int c1, int r0, int r1), byte[]> Trace;
+            public Held(int width, int height, string owner) { _w = width; _item = new byte[width * height]; _owner = owner; }
             internal void Keep(byte[] illum, int col0, int col1, int row0, int row1)
             {
-                int n = Math.Max(col1 - col0, 0) * Math.Max(row1 - row0, 0);
-                _illum = illum.AsSpan(0, n).ToArray();
-                _col0 = col0; _col1 = col1; _row0 = row0; _row1 = row1; Filled = true;
+                int rw = col1 - col0;
+                for (int j = row0; j < row1 && rw > 0; j++) Array.Copy(illum, (j - row0) * rw, _item, j * _w + col0, rw);
+                Filled = true;
+                Trace?.Invoke(_owner, "FILL", (col0, col1, row0, row1), (byte[])_item.Clone());
             }
-            internal void Give(byte[] illum, int col0, int col1, int row0, int row1, string light)
+            internal void Give(byte[] illum, int col0, int col1, int row0, int row1)
             {
-                if (col0 < _col0 || col1 > _col1 || row0 < _row0 || row1 > _row1)
-                    throw new InvalidOperationException($"{light}: cache 0x16 merged over [{col0},{col1})x[{row0},{row1}), outside its first fill " +
-                        $"[{_col0},{_col1})x[{_row0},{_row1}) — shipped reads cache memory the filler never wrote (FUN_10b037c0, FMemCache::Create): STOP");
-                int rw = col1 - col0, hw = _col1 - _col0;
-                for (int j = row0; j < row1; j++)
-                    Array.Copy(_illum, (j - _row0) * hw + (col0 - _col0), illum, (j - row0) * rw, rw);
+                int rw = col1 - col0;
+                for (int j = row0; j < row1; j++) Array.Copy(_item, j * _w + col0, illum, (j - row0) * rw, rw);
+                Trace?.Invoke(_owner, "HIT", (col0, col1, row0, row1), (byte[])_item.Clone());
             }
         }
 

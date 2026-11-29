@@ -122,8 +122,7 @@ namespace HP1.UEScript
                 if (!Directory.Exists(sysDir)) throw new InvalidDataException($"procedural textures: no directory {sysDir}");
                 foreach (string pkgPath in UEInstallPath.PackageFiles(_root, "System").OrderBy(x => System.IO.Path.GetFileName(x), StringComparer.Ordinal))
                 {
-                    var pkg = HP1.UEScript.UEPackageOpen.Load(pkgPath, FileAccess.Read);
-                    pkg.InitializePackage(UnrealPackage.InitFlags.All);
+                    var pkg = UEPackageCache.Plain(pkgPath);
                     foreach (var exp in pkg.Exports)
                     {
                         if (exp.Object is not UClass c) continue;
@@ -153,12 +152,13 @@ namespace HP1.UEScript
             return result;
         }
 
+        // Shared with the other readers (UEPackageCache), which touch a package's objects under lock(pkg). This census
+        // takes no lock: it runs once at boot (HPEngineProgram, before the Core thread and the window's texture loads
+        // exist), when no other thread reads packages.
         UnrealPackage Open(string pkgPath, HashSet<string> textureClasses)
         {
             if (_open.TryGetValue(pkgPath, out var pkg)) return pkg;
-            pkg = HP1.UEScript.UEPackageOpen.Load(pkgPath, FileAccess.Read);
-            foreach (string tc in textureClasses) pkg.AddClassType(tc, typeof(UELib.Engine.UTexture));
-            pkg.InitializePackage(UnrealPackage.InitFlags.All);
+            pkg = UEPackageCache.Typed(pkgPath, textureClasses);
             _open[pkgPath] = pkg;
             return pkg;
         }

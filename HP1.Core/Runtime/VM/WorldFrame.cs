@@ -2037,7 +2037,8 @@ namespace HP1.UEScript
             IReadOnlyList<CoronaInstance> coronas = null, bool enhancedVisuals = true,
             IReadOnlyList<DrawnWorld> drawn = null, IReadOnlyList<string> drawnTextures = null,
             IReadOnlyList<int> audioCallStops = null, float audioMixDt = 0f, IReadOnlyList<int[]> drawOrder = null,
-            int canvasScale = 1, IReadOnlyDictionary<string, string> textureFrames = null)
+            int canvasScale = 1, IReadOnlyDictionary<string, string> textureFrames = null,
+            IReadOnlyList<UEObject> canvasCorpses = null)
         {
             // Capacity for the whole list up front: otherwise List doubled from 4 to 2048+ every frame,
             // discarding the previous snapshot array on EACH doubling. Pure growth arithmetic, no behaviour
@@ -2053,7 +2054,7 @@ namespace HP1.UEScript
                 scratch.Index = (scratch.Index + 1) % scratch.Buffers.Length;
                 list = scratch.Buffers[scratch.Index];
                 list.Clear();
-                if (list.Capacity < count) list.Capacity = count;
+                list.EnsureCapacity(count);   // geometric: an actor count creeping up by spawns does not re-allocate the ~1 MB buffer each time
             }
             // "Already projected in this walk" is a per-object stamp of this call (a HashSet of ~2k actors per tick
             // before; same membership by reference).
@@ -2077,6 +2078,11 @@ namespace HP1.UEScript
                     a.FrameProjStamp = stamp;
                     ProjectMemoInto(a, list);
                 }
+            // Destroyed actors a Canvas.DrawActor drew this frame (UEWorldFrameProducer.CanvasMeshDraw: a pickup prop's corpse
+            // still in HPHud.propArray): their last state, Destroyed = true; only their posed mesh is drawn.
+            if (canvasCorpses is not null)
+                foreach (UEObject c in canvasCorpses)
+                    if (c.FrameProjStamp != stamp) { c.FrameProjStamp = stamp; ProjectMemoInto(c, list); }
             return new WorldFrame(tick, label, list, camera,
                 audio ?? _noAudio, music, hud ?? _noHud,
                 particles ?? _noParticles,

@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- HPEngine window device (hpengine/SdlViewport.cs): the windowed Resolution list offers only sizes a window can take
-       (usable display area minus decorations, in pixels). Pure functions only: no window, no game files.
+       (usable display area minus decorations, in pixels); a deferred resize (D-36-resize-wait) on an SDL dummy-driver
+       hidden window, no real window, no game files.
        dotnet run -> 0 / 1. Red mutations — redtest.sh. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>

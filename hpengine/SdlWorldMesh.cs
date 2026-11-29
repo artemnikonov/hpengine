@@ -63,7 +63,7 @@ namespace HPEngine
         // UEOcclusion.MirrorWithoutShine gives a PF_Mirrored|PF_Translucent surface; ReflagFlags[n] = those flags, 0 = none.
         public int[] ReflagFlags = System.Array.Empty<int>();
         public int UnknownReflag;   // reflagged nodes without a run for Core's flags (see Select), cumulative
-        public int LumosUnported;   // HP2 Lumos carriers left in their static run (fog pass or unlit batch, see Select), cumulative
+        public int LumosUnported;   // HP2 Lumos carriers left in their static run (unlit batch, see Select), cumulative
         public int SlotCount => NodeCount * 4;
         public readonly List<int> PointOfVertex = new(), NodeOfVertex = new();
         public readonly List<FogSurf> FogSurfaces = new();
@@ -71,6 +71,7 @@ namespace HPEngine
         public readonly Dictionary<int, int> MirrorPlaneOfSurf = new();   // mirrored surface -> its key (Core mirror child frame)
         public readonly List<WarpPortal> WarpPortals = new();
         public int[] SurfGroup = System.Array.Empty<int>();   // frame group of a surface (a decal is drawn in its surface's group)
+        public readonly Dictionary<int, int> FogRecordOfSlot = new();   // a fog run's Core draw record (LevelFogMaps.FogRecord) by slot
         readonly Dictionary<int, FogSurf> _fogByRecord = new();   // fog tile per Core draw record (LevelFogMaps.FogRecord)   // vertex source (for movers)
 
         public delegate bool TextureInfo(string material, out float width, out float height, out int texPolyFlags);
@@ -140,91 +141,107 @@ namespace HPEngine
                     && (node.Zone0 != node.Zone1 || coplanarCut.ContainsKey(n) || backCut.ContainsKey(n));
                 if (backVariant) m.BackSlot[n] = m.NodeCount + n;
                 for (int alt = 0; alt < (reflag ? 2 : 1); alt++)
-                for (int variant = 0; variant < (backVariant ? 2 : 1); variant++)
-                {
-                    int zone = variant == 0 ? node.Zone1 : node.Zone0, slot = (variant == 0 ? n : m.NodeCount + n) + alt * 2 * m.NodeCount;
-                    int pf = alt == 0 ? eff : m.ReflagFlags[n];
-                    int mirrorOf = alt == 0 ? mirror : -1;
-                    int group = alt == 0 ? RenderRules.SurfaceGroup(eff, mirror >= 0) : RenderRules.OpaqueWorld;
-                    Blend blend = (pf & PF_Translucent) != 0 ? Blend.Translucent
-                        : (pf & PF_Modulated) != 0 ? Blend.Modulated
-                        : (pf & PF_Masked) != 0 ? Blend.Masked : Blend.Opaque;
-                    UEVector[][] pieces = variant == 0 ? frontPieces : backPieces;
-                    if (pieces.Length == 0) continue;
-                    bool whole = !(variant == 0 ? coplanarCut : backCut).ContainsKey(n);
-                    bool haveLm = !unlit && s.LightMap >= 0 && s.LightMap < g.LightMaps.Length;
-                    StaticLightMap lm = haveLm ? g.LightMaps[s.LightMap] : default;
-                    int tx = 0, ty = 0;
-                    if (haveLm && (lm.UClamp <= 0 || lm.VClamp <= 0 || !place(s.LightMap, zone, out tx, out ty))) haveLm = false;
-                    int panFlags = s.PolyFlags & (SurfacePan.PF_AutoUPan | SurfacePan.PF_AutoVPan | SurfacePan.PF_SmallWavy);
-                    float psu = 0, psv = 0;
-                    if ((panFlags & (SurfacePan.PF_AutoUPan | SurfacePan.PF_AutoVPan)) != 0 && (zonePan is null || !zonePan(zone, out psu, out psv)))
-                        throw new InvalidOperationException($"surface {node.Surf} pans with the clock, but the speed of zone {zone} is not resolved");
-                    // Two-sidedness is no culling here (Core chose the side); it stays in the key so a batch carries one PolyFlags
-                    // word (the flags the device gets, compared by the draw log).
-                    var key = (mat, blend, !haveLm, (pf & PF_NoSmooth) != 0, (s.PolyFlags & (PF_TwoSided | PF_Portal)) != 0, backdrop, panFlags, psu, psv, mirrorOf, (s.PolyFlags & 0x100000) != 0, RenderRules.AlphaTest(pf), alt);
-                    if (!byKey.TryGetValue(key, out Batch b))
+                    for (int variant = 0; variant < (backVariant ? 2 : 1); variant++)
                     {
-                        b = new Batch { Material = mat, Blend = blend, Unlit = !haveLm, NoSmooth = key.Item4, Backdrop = backdrop,
-                            PanFlags = panFlags, PanSpeedU = psu, PanSpeedV = psv, TexW = uSize, TexH = vSize, MirrorPlane = mirrorOf, SpecialLit = (s.PolyFlags & 0x100000) != 0,
-                            Group = group, AlphaTest = key.Item12, PolyFlags = pf };
-                        byKey[key] = b; m.Batches.Add(b);
-                    }
-                    if (b.Surfs.Count == 0 && pieces.Length > 0 && pieces[0].Length > 0) b.At = pieces[0][0];
-                    b.Surfs.Add(node.Surf);
-                    UEVector uVec = g.Vectors[s.VTextureU], vVec = g.Vectors[s.VTextureV], baseP = g.Points[s.PBase];
-                    // D3DDrv DrawComplexSurface (D3DDrv.dll.c:5862-5867): tu = (dot(P − Base, XAxis) − Info.Pan.X)·UMult, MapCoords =
-                    // (Points[pBase], Vectors[vTextureU], Vectors[vTextureV]) and Info.Pan.X = −(PanU + auto pan) (Render.dll.c:
-                    // 1232, 1254-1262). Lightmap stage (D3DDrv.dll.c:6103-6111): tu = (U − LmPan.X + 0.5·UScale)·UMult (0x1001a68c = 0.5).
-                    float uMult = 1f / uSize, vMult = 1f / vSize;   // size already multiplied by DrawScale
-                    float uPan = Dot(uVec, baseP) - s.PanU, vPan = Dot(vVec, baseP) - s.PanV;
-                    float lmUPan = 0, lmVPan = 0;
-                    if (haveLm)
-                    {
-                        lmUPan = Dot(uVec, baseP) + lm.Pan.x - 0.5f * lm.UScale;
-                        lmVPan = Dot(vVec, baseP) + lm.Pan.y - 0.5f * lm.VScale;
-                    }
-                    // Fog map: Core decides whether this run's draw record gets one and which (LevelFogMaps.FogRecord from the
-                    // node, the drawn side's zone and the run's record flags); here only the atlas slot.
-                    int fogRec = haveLm && fogOf != null ? fogOf(n, zone, pf) : -1;
-                    bool fog = fogRec >= 0;
-                    // The shader folds the fog map into the fragment (classic.hlsl mode 0), equal to D3DDrv's own ONE/INVSRCALPHA pass
-                    // over the frame (D3DDrv.dll.c:6258-6265) when the surface replaces the frame; a Modulated one blends with the
-                    // frame first, so its batch draws the fog pass separately (Batch.FogPass).
-                    if (fog && blend == Blend.Modulated) b.FogPass = true;
-                    int runFirst = b.Indices.Count;
-                    foreach (UEVector[] piece in pieces)
-                    {
-                        uint first = (uint)m.Vertices.Count;
-                        if (fog)
+                        int zone = variant == 0 ? node.Zone1 : node.Zone0, slot = (variant == 0 ? n : m.NodeCount + n) + alt * 2 * m.NodeCount;
+                        int pf = alt == 0 ? eff : m.ReflagFlags[n];
+                        int mirrorOf = alt == 0 ? mirror : -1;
+                        int group = alt == 0 ? RenderRules.SurfaceGroup(eff, mirror >= 0) : RenderRules.OpaqueWorld;
+                        Blend blend = (pf & PF_Translucent) != 0 ? Blend.Translucent
+                            : (pf & PF_Modulated) != 0 ? Blend.Modulated
+                            : (pf & PF_Masked) != 0 ? Blend.Masked : Blend.Opaque;
+                        UEVector[][] pieces = variant == 0 ? frontPieces : backPieces;
+                        if (pieces.Length == 0) continue;
+                        bool whole = !(variant == 0 ? coplanarCut : backCut).ContainsKey(n);
+                        bool haveLm = !unlit && s.LightMap >= 0 && s.LightMap < g.LightMaps.Length;
+                        StaticLightMap lm = haveLm ? g.LightMaps[s.LightMap] : default;
+                        int tx = 0, ty = 0;
+                        if (haveLm && (lm.UClamp <= 0 || lm.VClamp <= 0 || !place(s.LightMap, zone, out tx, out ty))) haveLm = false;
+                        int panFlags = s.PolyFlags & (SurfacePan.PF_AutoUPan | SurfacePan.PF_AutoVPan | SurfacePan.PF_SmallWavy);
+                        float psu = 0, psv = 0;
+                        if ((panFlags & (SurfacePan.PF_AutoUPan | SurfacePan.PF_AutoVPan)) != 0 && (zonePan is null || !zonePan(zone, out psu, out psv)))
+                            throw new InvalidOperationException($"surface {node.Surf} pans with the clock, but the speed of zone {zone} is not resolved");
+                        // Two-sidedness is no culling here (Core chose the side); it stays in the key so a batch carries one PolyFlags
+                        // word (the flags the device gets, compared by the draw log).
+                        var key = (mat, blend, !haveLm, (pf & PF_NoSmooth) != 0, (s.PolyFlags & (PF_TwoSided | PF_Portal)) != 0, backdrop, panFlags, psu, psv, mirrorOf, (s.PolyFlags & 0x100000) != 0, RenderRules.AlphaTest(pf), alt);
+                        if (!byKey.TryGetValue(key, out Batch b))
                         {
-                            if (!m._fogByRecord.TryGetValue(fogRec, out FogSurf fsf))
+                            b = new Batch
                             {
-                                fsf = new FogSurf { Record = fogRec, LightMap = s.LightMap, UClamp = lm.UClamp, VClamp = lm.VClamp };
-                                m._fogByRecord[fogRec] = fsf; m.FogSurfaces.Add(fsf);
-                            }
-                            fsf.Pieces.Add(((int)first, piece.Length));
+                                Material = mat,
+                                Blend = blend,
+                                Unlit = !haveLm,
+                                NoSmooth = key.Item4,
+                                Backdrop = backdrop,
+                                PanFlags = panFlags,
+                                PanSpeedU = psu,
+                                PanSpeedV = psv,
+                                TexW = uSize,
+                                TexH = vSize,
+                                MirrorPlane = mirrorOf,
+                                SpecialLit = (s.PolyFlags & 0x100000) != 0,
+                                Group = group,
+                                AlphaTest = key.Item12,
+                                PolyFlags = pf
+                            };
+                            byKey[key] = b; m.Batches.Add(b);
                         }
-                        for (int pk = 0; pk < piece.Length; pk++)
+                        if (b.Surfs.Count == 0 && pieces.Length > 0 && pieces[0].Length > 0) b.At = pieces[0][0];
+                        b.Surfs.Add(node.Surf);
+                        UEVector uVec = g.Vectors[s.VTextureU], vVec = g.Vectors[s.VTextureV], baseP = g.Points[s.PBase];
+                        // D3DDrv DrawComplexSurface (D3DDrv.dll.c:5862-5867): tu = (dot(P − Base, XAxis) − Info.Pan.X)·UMult, MapCoords =
+                        // (Points[pBase], Vectors[vTextureU], Vectors[vTextureV]) and Info.Pan.X = −(PanU + auto pan) (Render.dll.c:
+                        // 1232, 1254-1262). Lightmap stage (D3DDrv.dll.c:6103-6111): tu = (U − LmPan.X + 0.5·UScale)·UMult (0x1001a68c = 0.5).
+                        float uMult = 1f / uSize, vMult = 1f / vSize;   // size already multiplied by DrawScale
+                        float uPan = Dot(uVec, baseP) - s.PanU, vPan = Dot(vVec, baseP) - s.PanV;
+                        float lmUPan = 0, lmVPan = 0;
+                        if (haveLm)
                         {
-                            UEVector p = piece[pk];
-                            m.PointOfVertex.Add(whole ? g.VertPoolPoints[node.VertPool + pk] : -1);
-                            m.NodeOfVertex.Add(n);
-                            float u = Dot(uVec, p), v = Dot(vVec, p);
-                            var vx = new Vertex { X = p.x, Y = p.y, Z = p.z, U = (u - uPan) * uMult, V = (v - vPan) * vMult, A = 1f };
-                            if (haveLm)
-                            {
-                                float tu = (u - lmUPan) / lm.UScale, tv = (v - lmVPan) / lm.VScale;
-                                vx.U2 = (tx + tu) / atlasW;
-                                vx.V2 = (ty + tv) / atlasH;
-                                if (fog) { vx.U3 = tu; vx.V3 = tv; }   // tile texel; FogScene places it in the fog atlas
-                            }
-                            m.Vertices.Add(vx);
+                            lmUPan = Dot(uVec, baseP) + lm.Pan.x - 0.5f * lm.UScale;
+                            lmVPan = Dot(vVec, baseP) + lm.Pan.y - 0.5f * lm.VScale;
                         }
-                        for (int k = 1; k + 1 < piece.Length; k++) { b.Indices.Add(first); b.Indices.Add(first + (uint)k); b.Indices.Add(first + (uint)k + 1); }
+                        // Fog map: Core decides whether this run's draw record gets one and which (LevelFogMaps.FogRecord from the
+                        // node, the drawn side's zone and the run's record flags); here only the atlas slot.
+                        int fogRec = haveLm && fogOf != null ? fogOf(n, zone, pf) : -1;
+                        bool fog = fogRec >= 0;
+                        // The shader folds the fog map into the fragment (classic.hlsl mode 0), equal to D3DDrv's own ONE/INVSRCALPHA pass
+                        // over the frame (D3DDrv.dll.c:6258-6265) when the surface replaces the frame; a Modulated one blends with the
+                        // frame first, so its batch draws the fog pass separately (Batch.FogPass).
+                        if (fog && blend == Blend.Modulated) b.FogPass = true;
+                        int runFirst = b.Indices.Count;
+                        foreach (UEVector[] piece in pieces)
+                        {
+                            uint first = (uint)m.Vertices.Count;
+                            if (fog)
+                            {
+                                if (!m._fogByRecord.TryGetValue(fogRec, out FogSurf fsf))
+                                {
+                                    fsf = new FogSurf { Record = fogRec, LightMap = s.LightMap, UClamp = lm.UClamp, VClamp = lm.VClamp };
+                                    m._fogByRecord[fogRec] = fsf; m.FogSurfaces.Add(fsf);
+                                }
+                                fsf.Pieces.Add(((int)first, piece.Length));
+                            }
+                            for (int pk = 0; pk < piece.Length; pk++)
+                            {
+                                UEVector p = piece[pk];
+                                m.PointOfVertex.Add(whole ? g.VertPoolPoints[node.VertPool + pk] : -1);
+                                m.NodeOfVertex.Add(n);
+                                float u = Dot(uVec, p), v = Dot(vVec, p);
+                                var vx = new Vertex { X = p.x, Y = p.y, Z = p.z, U = (u - uPan) * uMult, V = (v - vPan) * vMult, A = 1f };
+                                if (haveLm)
+                                {
+                                    float tu = (u - lmUPan) / lm.UScale, tv = (v - lmVPan) / lm.VScale;
+                                    vx.U2 = (tx + tu) / atlasW;
+                                    vx.V2 = (ty + tv) / atlasH;
+                                    if (fog) { vx.U3 = tu; vx.V3 = tv; }   // tile texel; FogScene places it in the fog atlas
+                                }
+                                m.Vertices.Add(vx);
+                            }
+                            for (int k = 1; k + 1 < piece.Length; k++) { b.Indices.Add(first); b.Indices.Add(first + (uint)k); b.Indices.Add(first + (uint)k + 1); }
+                        }
+                        b.Runs.Add((slot, node.Surf, runFirst, b.Indices.Count - runFirst));
+                        if (fog) m.FogRecordOfSlot[slot] = fogRec;
                     }
-                    b.Runs.Add((slot, node.Surf, runFirst, b.Indices.Count - runFirst));
-                }
                 m.Nodes++;
             }
             return m;
@@ -238,14 +255,16 @@ namespace HPEngine
         // drawn nodes the mesh has no slot for (a model mismatch, refused loudly by the caller).
         public static int Select(IReadOnlyList<Batch> batches, uint[] idx, DrawnWorld drawn, bool[] mask, List<uint> dst,
             (uint First, uint Count)[] range, int at, List<int>[] surfs = null, WorldMesh mesh = null,
-            List<(int Batch, uint First, uint Count, int Flags, int Alpha, int Surf)> lumos = null)
+            List<(int Batch, uint First, uint Count, int Flags, int Alpha, int Surf, int FogRec)> lumos = null)
         {
             int unknown = 0;
             // HP2 Lumos carriers (DrawnWorld.Lumos, level nodes): DrawFrame draws each with its own DrawComplexSurface PolyFlags
             // and alpha byte (UELumosSurfaces), or skips it (Drawn false). Their runs leave the batch's range for ranges of their
             // own after it (the renderer draws them with SetBlending's Lumos case, SdlRenderer.DrawLumos). D3DDrv reads the byte
-            // only in its multitexture pass (LightMap set, FogMap NULL [HP2 D3DDrv 0x10003b94..0x10003bbc]): a carrier in a
-            // fog-pass or unlit batch stays in its static run and is counted (LumosUnported, a loud refusal).
+            // only in its multitexture pass (LightMap set, FogMap NULL [HP2 D3DDrv 0x10003b94..0x10003bbc]); a carrier of a
+            // fog-pass batch keeps its fog record (FogRec, -1 none) so DrawLumos can ask whether Core built its fog map this
+            // frame; one in an unlit batch (no lightmap: no shipped carrier) stays in its static run and is counted
+            // (LumosUnported, a loud refusal).
             Dictionary<int, (bool Drawn, int Flags, int Alpha)> lum = null;
             if (mesh is not null && lumos is not null)
                 foreach (var (n, _, d, pf, al) in drawn.Lumos)
@@ -287,18 +306,18 @@ namespace HPEngine
                     if (node >= 0 && lum.TryGetValue(node, out var la))
                     {
                         if (!la.Drawn) continue;   // DrawFrame skips the record, whatever D3DDrv's pass would be
-                        if (!batch.FogPass && !batch.Unlit) { _lumosRuns.Add((run.First, run.Count, la.Flags, la.Alpha, run.Surf)); continue; }
+                        if (!batch.Unlit) { _lumosRuns.Add((run.First, run.Count, la.Flags, la.Alpha, run.Surf, mesh.FogRecordOfSlot.TryGetValue(run.Node, out int fr) ? fr : -1)); continue; }
                         mesh.LumosUnported++;
                     }
                     for (int k = 0; k < run.Count; k++) dst.Add(idx[(int)batch.First + run.First + k]);
                     if (ls != null && (ls.Count == 0 || ls[^1] != run.Surf)) ls.Add(run.Surf);
                 }
                 range[at + b] = ((uint)start, (uint)(dst.Count - start));
-                foreach (var (first, count, pf, al, surf) in _lumosRuns)
+                foreach (var (first, count, pf, al, surf, fogRec) in _lumosRuns)
                 {
                     int s0 = dst.Count;
                     for (int k = 0; k < count; k++) dst.Add(idx[(int)batch.First + first + k]);
-                    lumos.Add((b, (uint)s0, (uint)count, pf, al, surf));
+                    lumos.Add((b, (uint)s0, (uint)count, pf, al, surf, fogRec));
                 }
             }
             foreach (int n in drawn.Nodes) if ((uint)n < (uint)bound) mask[n] = false;
@@ -310,7 +329,7 @@ namespace HPEngine
             return unknown;
         }
 
-        static readonly List<(int First, int Count, int Flags, int Alpha, int Surf)> _lumosRuns = new();   // Select's scratch
+        static readonly List<(int First, int Count, int Flags, int Alpha, int Surf, int FogRec)> _lumosRuns = new();   // Select's scratch
 
         // Portal per surface (CreateChildFrame merges children with the same iSurf/zone/NearClip, FUN_10b20790): one batch
         // per surface, opaque (a portal node is processed from both sides, Render.dll.c:5878),

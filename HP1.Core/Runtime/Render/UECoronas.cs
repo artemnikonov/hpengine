@@ -35,8 +35,9 @@
 // NOT ORIGINAL (corona fade clock; the distance cut-off = leaf permeation + line check stays as shipped): the clock is
 // the Core viewport clock (sum of the engine frame deltas Core receives,
 // UEWorldFrameProducer.ViewportDelta); shipped reads wall time (appSeconds/rdtsc FTime) at each run of the block.
-// The GCache item can be flushed in shipped (FMemCache flush re-zeroes the table); the port keeps the table for the
-// process lifetime, across levels, like an unflushed cache item.
+// The GCache item can be flushed in shipped (FMemCache flush re-zeroes the table); LoadMap does not flush it, but the
+// wall clock empties it on any load longer than 1/3 s. The port clears the table at LoadMap (author 2026-11-27, part of
+// this deviation: UEWorldFrameProducer.ResetForNewLevel) and otherwise keeps it, like an unflushed cache item.
 using System;
 using System.Collections.Generic;
 
@@ -52,7 +53,10 @@ namespace HP1.UEScript
 
         public readonly List<CoronaInstance> Draws = new();
         // Branch counters of the last runs (cumulative; the fixture reads them).
-        public int Runs, Gated, RecursionSkipped, Inserted, Brightened, Dropped, Rejected, Blocked, Cleared, StaleIndex;
+        public int Runs, Gated, RecursionSkipped, Inserted, Brightened, Dropped, Rejected, Blocked, Cleared, StaleIndex, SlackReads;
+
+        // LoadMap (UEWorldFrameProducer.ResetForNewLevel), NOT ORIGINAL: every slot emptied; the clock stays.
+        public void Clear() { Array.Clear(_table); Draws.Clear(); }
 
         public UEObject SlotActor(int i) => _table[i].Actor;
         public float SlotBrightness(int i) => _table[i].Brightness;
@@ -74,10 +78,13 @@ namespace HP1.UEScript
         // One DrawFrame(frame) corona block. viewer — Viewport->Actor; levelActors — Level->Actors (Core compacts it like
         // ULevel::CompactActors); level — the viewer level model (LeafPermeating / LightExports = Model->Leaves / Lights as
         // export indices); byExport — export index -> actor; now — Core viewport clock, seconds; lineClear(start, end) —
-        // SingleLineCheck(TraceFlags 6, Extent 0) found nothing.
+        // SingleLineCheck(TraceFlags 6, Extent 0) found nothing; actorsDataAtNum — the TArray memory at Actors.Data[Num]
+        // (Known false: heap residue).
+        // Original: not exported: corona block of URender::DrawFrame [HP1 Render 0x10b254f0, block 0x10b26742..0x10b26e0f] [HP2 0x10b24f30,
+        // the same Actors.Num / Data[Index] test at 0x10b2689d..0x10b268ad]
         public void Step(UESceneNode frame, UEObject viewer, IList<UEObject> levelActors, bool deviceCoronas,
             StaticGeometry level, IReadOnlyDictionary<int, UEObject> byExport, double now,
-            Func<UEVector, UEVector, bool> lineClear)
+            Func<UEVector, UEVector, bool> lineClear, Func<(bool Known, UEObject Value)> actorsDataAtNum = null)
         {
             if (frame.Recursion != 0) { RecursionSkipped++; return; }
             Draws.Clear();
@@ -116,9 +123,20 @@ namespace HP1.UEScript
                 if (a is null) continue;
                 int idx = _table[i].Index;
                 if (idx > levelActors.Count) { StaleIndex++; continue; }
-                if (idx == levelActors.Count)
-                    throw new NotSupportedException($"DrawFrame coronas: slot index {idx} == Actors.Num — shipped reads the TArray slack Actors.Data[Num], not ported");
-                if (!ReferenceEquals(levelActors[idx], a)) { StaleIndex++; continue; }
+                // idx == Num (`jg` at 0x10b26acd lets it through): shipped compares Actors.Data[Num] (0x10b26ad3..0x10b26ad6), the
+                // first slack element — what the TArray memory last held there (UELevelRuntime.ActorsDataAtNum).
+                UEObject atIdx;
+                if (idx < levelActors.Count) atIdx = levelActors[idx];
+                else
+                {
+                    var (known, value) = actorsDataAtNum?.Invoke() ?? (false, null);
+                    if (!known)
+                        throw new NotSupportedException($"DrawFrame coronas: slot index {idx} == Actors.Num and Actors.Data[Num] is heap "
+                            + "residue (past the allocation or never written since it was made) — not portable (STOP)");
+                    atIdx = value;
+                    SlackReads++;
+                }
+                if (!ReferenceEquals(atIdx, a)) { StaleIndex++; continue; }
                 var (hr, hg, hb) = HueSat(UEValue.ToInt(a.GetProp(PK.LightHue)), UEValue.ToInt(a.GetProp(PK.LightSaturation)));
                 float br = _table[i].Brightness;
                 UEVector loc = UEValue.AsVector3(a.GetProp(PK.Location));

@@ -49,20 +49,29 @@ namespace HPEngine.Input
             Log("[Mouse] macOS: window stuck in a move (SDL isMoving) released");
         }
 
-        // NOT ORIGINAL (platform, author 2026-11-19: HP2 started from the launcher with the system cursor and no input until a
-        // click). macOS: the game window is created under the splash; the splash's close leaves the app with no key window,
-        // and SDL_RaiseWindow at that moment cannot activate a background app (macOS 14+ cooperative activation). The
-        // launcher then activates the app, which becomes active with NO key window: SDL never gets FOCUS_GAINED ("[Mouse]
-        // capture on ... focus False"). The app has this one window, so "active, window on screen, not key" is never
-        // intended: make it key (Windows' SetForegroundWindow gives the original window activation and focus at once).
-        static bool _keyFixLogged;
-        public static void MacKeyWindowWhenActive(SDL_Window* w)
+        // NOT ORIGINAL (platform, macOS 14+ cooperative activation; author 2026-11-27). The game is the launcher's child
+        // process, so nothing activates it; the launcher (active at Play) only yields to it (Launcher.handFocus,
+        // NSApp.yieldActivation(to:)) and the game asks itself, ONCE its window loop runs and pumps events: an activation
+        // delivered while the startup load blocked the window thread went to another app when the thread resumed (HP2:
+        // launcher focus log, GoLand frontmost). NSApp.activate (macOS 14+) is the request; SDL_RaiseWindow then
+        // makeKeyAndOrderFront's the window (and on macOS 13 activates through activateIgnoringOtherApps).
+        public static void MacActivate(SDL_Window* w)
         {
-            if (!OperatingSystem.IsMacOS() || (SDL_GetWindowFlags(w) & (SDL_WindowFlags.SDL_WINDOW_INPUT_FOCUS | SDL_WindowFlags.SDL_WINDOW_MINIMIZED | SDL_WindowFlags.SDL_WINDOW_HIDDEN)) != 0) return;
             IntPtr app = Msg(ObjcClass("NSApplication"), Sel("sharedApplication"));
-            if (app == IntPtr.Zero || MsgBool(app, Sel("isActive")) == 0) return;
+            if (app != IntPtr.Zero && MsgBool(app, Sel("respondsToSelector:"), Sel("activate")) != 0) Msg(app, Sel("activate"));
             SDL_RaiseWindow(w);
-            if (!_keyFixLogged) { _keyFixLogged = true; Log("[Focus] app active without a key window: game window made key"); }
+            Log("[Focus] activation requested: " + MacActivation(w));
+        }
+
+        // Diagnostics only (author 2026-11-27): who holds activation when the game asks for it.
+        public static string MacActivation(SDL_Window* w)
+        {
+            IntPtr app = Msg(ObjcClass("NSApplication"), Sel("sharedApplication"));
+            IntPtr front = Msg(Msg(ObjcClass("NSWorkspace"), Sel("sharedWorkspace")), Sel("frontmostApplication"));
+            string Str(IntPtr ns) => ns == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(Msg(ns, Sel("UTF8String")));
+            string who = front == IntPtr.Zero ? "none" : (Str(Msg(front, Sel("bundleIdentifier"))) ?? Str(Msg(front, Sel("localizedName"))) ?? "?")
+                + $" (pid {(int)Msg(front, Sel("processIdentifier"))})";
+            return $"app active {app != IntPtr.Zero && MsgBool(app, Sel("isActive")) != 0}, window focus {(SDL_GetWindowFlags(w) & SDL_WindowFlags.SDL_WINDOW_INPUT_FOCUS) != 0}, frontmost {who}, own pid {Environment.ProcessId}";
         }
 
         const string ObjC = "/usr/lib/libobjc.A.dylib";

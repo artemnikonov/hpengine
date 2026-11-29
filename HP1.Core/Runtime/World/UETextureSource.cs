@@ -82,16 +82,16 @@ namespace HP1.UEScript
             var parametricTag = new Dictionary<string, bool>(StringComparer.Ordinal);   // a class's own bParametric default tag
             foreach (string pkgPath in UEInstallPath.PackageFiles(_root, "System").OrderBy(x => System.IO.Path.GetFileName(x), StringComparer.Ordinal))
             {
-                UnrealPackage pkg = HP1.UEScript.UEPackageOpen.Load(pkgPath, FileAccess.Read);
-                pkg.InitializePackage(UnrealPackage.InitFlags.All);
-                foreach (var exp in pkg.Exports)
-                {
-                    if (exp.Object is not UClass c) continue;
-                    string sup = c.Super?.Name;
-                    if (!string.IsNullOrEmpty(sup)) super[exp.ObjectName.ToString()] = sup;
-                    if (c.Properties?.Find("bParametric") is { } bp)
-                        parametricTag[exp.ObjectName.ToString()] = string.Equals(bp.Value, "true", StringComparison.OrdinalIgnoreCase);
-                }
+                UnrealPackage pkg = UEPackageCache.Plain(pkgPath);
+                lock (pkg)
+                    foreach (var exp in pkg.Exports)
+                    {
+                        if (exp.Object is not UClass c) continue;
+                        string sup = c.Super?.Name;
+                        if (!string.IsNullOrEmpty(sup)) super[exp.ObjectName.ToString()] = sup;
+                        if (c.Properties?.Find("bParametric") is { } bp)
+                            parametricTag[exp.ObjectName.ToString()] = string.Equals(bp.Value, "true", StringComparison.OrdinalIgnoreCase);
+                    }
             }
             HashSet<string> Derived(string root)
             {
@@ -133,15 +133,13 @@ namespace HP1.UEScript
         // No shipped object takes the adding branch: the 242 packages of the US install (System, Maps, Textures, Sounds,
         // Music: 122135 objects, 50782 with properties, 80145 object-reference tags; 16 objects UELib fails to read)
         // deserialized in one process leave the dictionary empty, so both threads only read an empty dictionary.
-        // A package with such a subobject (a mod) would make it a concurrent write; then BeginDeserializing needs one
-        // lock on both sides.
+        // A package with such a subobject (a mod) would make it a concurrent write.
+        // The instance itself is shared with the other readers (UEPackageCache): every use below holds lock(pkg).
         UnrealPackage Open(string pkgPath)
         {
             if (_open.TryGetValue(pkgPath, out var pkg)) return pkg;
             EnsureClasses();
-            pkg = HP1.UEScript.UEPackageOpen.Load(pkgPath, FileAccess.Read);
-            foreach (string tc in _textureClasses) pkg.AddClassType(tc, typeof(UELib.Engine.UTexture));
-            pkg.InitializePackage(UnrealPackage.InitFlags.All);
+            pkg = UEPackageCache.Typed(pkgPath, _textureClasses);
             _open[pkgPath] = pkg;
             return pkg;
         }
@@ -207,13 +205,14 @@ namespace HP1.UEScript
         {
             UnrealPackage pkg = Open(pkgPath);
             string pkgName = System.IO.Path.GetFileNameWithoutExtension(pkgPath);
-            foreach (var exp in pkg.Exports)
-            {
-                string cls = exp.ClassName?.ToString() ?? "Class";
-                if (!_textureClasses.Contains(cls)) continue;
-                if (!string.Equals(FullPath(pkgName, exp), uePath, StringComparison.OrdinalIgnoreCase)) continue;
-                return Read(pkgPath, pkgName, exp, cls);
-            }
+            lock (pkg)
+                foreach (var exp in pkg.Exports)
+                {
+                    string cls = exp.ClassName?.ToString() ?? "Class";
+                    if (!_textureClasses.Contains(cls)) continue;
+                    if (!string.Equals(FullPath(pkgName, exp), uePath, StringComparison.OrdinalIgnoreCase)) continue;
+                    return Read(pkgPath, pkgName, exp, cls);
+                }
             return null;
         }
 
@@ -229,12 +228,13 @@ namespace HP1.UEScript
             {
                 UnrealPackage pkg = Open(pkgPath);
                 string pkgName = System.IO.Path.GetFileNameWithoutExtension(pkgPath);
-                foreach (var exp in pkg.Exports)
-                    if (_textureClasses.Contains(exp.ClassName?.ToString() ?? "Class"))
-                    {
-                        string path = FullPath(pkgName, exp);
-                        if (seen.Add(path)) list.Add(path);
-                    }
+                lock (pkg)
+                    foreach (var exp in pkg.Exports)
+                        if (_textureClasses.Contains(exp.ClassName?.ToString() ?? "Class"))
+                        {
+                            string path = FullPath(pkgName, exp);
+                            if (seen.Add(path)) list.Add(path);
+                        }
             }
             return _paths = list;
         }
@@ -253,7 +253,9 @@ namespace HP1.UEScript
                     if (!_textureClasses.Contains(cls)) continue;
                     string path = FullPath(pkgName, exp);
                     if (!seen.Add(path)) continue;
-                    yield return Read(pkgPath, pkgName, exp, cls);
+                    TextureData d;
+                    lock (pkg) d = Read(pkgPath, pkgName, exp, cls);
+                    yield return d;
                 }
             }
         }
@@ -420,30 +422,31 @@ namespace HP1.UEScript
                 {
                     UnrealPackage pkg = Open(f);
                     string pkgName = System.IO.Path.GetFileNameWithoutExtension(f);
-                    foreach (var exp in pkg.Exports)
-                    {
-                        if (exp.Object is not UELib.Engine.UFont font) continue;
-                        font.BeginDeserializing();
-                        // A read that threw half-way (UELib keeps the fields read so far) is not an empty font.
-                        if (font.ThrownException != null)
-                            throw new InvalidDataException($"font {FullPath(pkgName, exp)}: UELib read failed: {font.ThrownException.Message}");
-                        // A stub (characters not read) is not a font; zero characters is a genuine empty font of the
-                        // US build (Asian/Jap/Thai/System*): returned empty.
-                        if (font.Characters == null || font.Textures == null) continue;
-                        string name = exp.ObjectName.ToString();
-                        if (_fonts.ContainsKey(name))
-                            throw new InvalidDataException($"font {name}: two parsed fonts under one name ({_fonts[name].Path} and {FullPath(pkgName, exp)})");
-                        var d = new FontData { Name = name, Path = FullPath(pkgName, exp), Kerning = font.Kerning };
-                        d.PagePaths = new string[font.Textures.Count];
-                        for (int p = 0; p < font.Textures.Count; p++) d.PagePaths[p] = font.Textures[p]?.GetPath();
-                        d.Glyphs = new (int, int, int, int, int, int, int)[font.Characters.Count];
-                        for (int i = 0; i < font.Characters.Count; i++)
+                    lock (pkg)
+                        foreach (var exp in pkg.Exports)
                         {
-                            var ch = font.Characters[i];
-                            d.Glyphs[i] = (i, ch.TextureIndex, ch.StartU, ch.StartV, ch.USize, ch.VSize, ch.VerticalOffset);
+                            if (exp.Object is not UELib.Engine.UFont font) continue;
+                            font.BeginDeserializing();
+                            // A read that threw half-way (UELib keeps the fields read so far) is not an empty font.
+                            if (font.ThrownException != null)
+                                throw new InvalidDataException($"font {FullPath(pkgName, exp)}: UELib read failed: {font.ThrownException.Message}");
+                            // A stub (characters not read) is not a font; zero characters is a genuine empty font of the
+                            // US build (Asian/Jap/Thai/System*): returned empty.
+                            if (font.Characters == null || font.Textures == null) continue;
+                            string name = exp.ObjectName.ToString();
+                            if (_fonts.ContainsKey(name))
+                                throw new InvalidDataException($"font {name}: two parsed fonts under one name ({_fonts[name].Path} and {FullPath(pkgName, exp)})");
+                            var d = new FontData { Name = name, Path = FullPath(pkgName, exp), Kerning = font.Kerning };
+                            d.PagePaths = new string[font.Textures.Count];
+                            for (int p = 0; p < font.Textures.Count; p++) d.PagePaths[p] = font.Textures[p]?.GetPath();
+                            d.Glyphs = new (int, int, int, int, int, int, int)[font.Characters.Count];
+                            for (int i = 0; i < font.Characters.Count; i++)
+                            {
+                                var ch = font.Characters[i];
+                                d.Glyphs[i] = (i, ch.TextureIndex, ch.StartU, ch.StartV, ch.USize, ch.VSize, ch.VerticalOffset);
+                            }
+                            _fonts[name] = d;
                         }
-                        _fonts[name] = d;
-                    }
                 }
             }
             return _fonts.TryGetValue(leaf, out var hit) ? hit : null;

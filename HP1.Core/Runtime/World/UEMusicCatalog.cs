@@ -111,6 +111,16 @@ namespace HP1.UEScript
         // file "..\music\<name>.ogg" FFileStream::CreateStream opens with fopen relative to the game's working
         // directory, System. The stream is the shipped vorbisfile's (UEOggVorbis); a looping music lap restarts as
         // ov_time_seek(0.0) does (FFileStream::Read type 2).
+        // Whether that fopen finds the file: FFileStream::CreateStream answers < 0 for a missing one, and RegisterSound's
+        // OGG branch then frees its buffers and answers 0 [HP2 ALAudio 0x10003400 body; Failed-to-register path] — a
+        // shipped NewMusicTrigger names a song the install lacks (Ch1Rictusempra NewMusicTrigger19,
+        // sm_cda_dadaBallSmashEdit_01V2).
+        public bool OggFileExists(string file)
+        {
+            string root = _root ?? throw new InvalidOperationException("music catalog without an install root — the frontend did not set the source");
+            return !string.IsNullOrEmpty(file) && UEInstallPath.File(Path.GetFullPath(Path.Combine(root, "System", file.Replace('\\', '/')))) is not null;
+        }
+
         public UEOggVorbis OpenOggStream(string file)
         {
             if (string.IsNullOrEmpty(file)) throw new ArgumentException("empty music file");

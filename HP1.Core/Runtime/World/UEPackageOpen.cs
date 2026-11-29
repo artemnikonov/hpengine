@@ -15,7 +15,10 @@ namespace HP1.UEScript
                 var b = new byte[6];
                 if (f.Read(b, 0, 6) == 6 && System.BitConverter.ToUInt32(b, 0) == 0x9E2A83C1u) RefuseNewer(path, System.BitConverter.ToUInt16(b, 4));
             }
-            return UnrealLoader.LoadPackage(path, UEGameProfile.Current.PackageBuild, access);
+            QuietUELib.Install();
+            QuietUELib.Suppress = true;
+            try { return UnrealLoader.LoadPackage(path, UEGameProfile.Current.PackageBuild, access); }
+            finally { QuietUELib.Suppress = false; }
         }
 
         // A package newer than the game profile reads (UEGameProfile.MaxPackageVersion): a named refusal before any reader
@@ -25,6 +28,30 @@ namespace HP1.UEScript
             if (UEGameProfile.Current.MaxPackageVersion is int max && version > max)
                 throw new UEPackageTooNewException(path, version, max);
         }
+    }
+
+    // NOT ORIGINAL: UELib prints ~7 header lines per opened package to stdout (~2000 per start). Console.Out is wrapped once;
+    // only lines written by the thread that is inside UEPackageOpen.Load are dropped, other threads' lines pass untouched
+    // (a global Console.SetOut(Null) around the open would swallow them). Re-wrapped if a caller replaced Console.Out.
+    sealed class QuietUELib : TextWriter
+    {
+        [System.ThreadStatic] public static bool Suppress;
+        static TextWriter _installed;
+        readonly TextWriter _inner;
+        QuietUELib(TextWriter inner) { _inner = inner; }
+        public static void Install()
+        {
+            var cur = System.Console.Out;
+            if (ReferenceEquals(cur, _installed)) return;
+            System.Console.SetOut(new QuietUELib(cur));
+            _installed = System.Console.Out;
+        }
+        public override System.Text.Encoding Encoding => _inner.Encoding;
+        public override void Write(char c) { if (!Suppress) _inner.Write(c); }
+        public override void Write(string s) { if (!Suppress) _inner.Write(s); }
+        public override void WriteLine(string s) { if (!Suppress) _inner.WriteLine(s); }
+        public override void WriteLine() { if (!Suppress) _inner.WriteLine(); }
+        public override void Flush() => _inner.Flush();
     }
 
     // THE VERIFY PASS OF A MAP LOAD: which imported package file is missing. UGameEngine::LoadMap first loads "MyLevel"
@@ -69,7 +96,26 @@ namespace HP1.UEScript
         }
 
         // Header, name table and import table only (a texture package can be 150 MB).
-        static (string[] Names, (int Outer, int Name)[] Imports) ReadImports(string path)
+        // SurfMaterialRef.IdentityKey ("Package|Class|outer chain|Name") of every import that lies in a package: the
+        // objects a level load resolves from other packages (UELevelRuntime.PrecacheSurvivors).
+        public static System.Collections.Generic.HashSet<string> ImportIdentityKeys(string path)
+        {
+            var (names, imports) = ReadImports(path);
+            var keys = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < imports.Length; i++)
+            {
+                var chain = new System.Collections.Generic.List<string>();
+                int k = i;
+                while (imports[k].Outer < 0) { k = -imports[k].Outer - 1; chain.Add(names[imports[k].Name]); }
+                if (imports[k].Outer > 0 || chain.Count == 0) continue;   // in an export, or a package itself
+                string package = chain[^1];
+                chain.RemoveAt(chain.Count - 1);
+                keys.Add($"{package}|{names[imports[i].Class]}|{string.Join(".", chain)}|{names[imports[i].Name]}");
+            }
+            return keys;
+        }
+
+        static (string[] Names, (int Outer, int Name, int Class)[] Imports) ReadImports(string path)
         {
             using var r = new BinaryReader(new BufferedStream(File.OpenRead(path)));
             if (r.ReadUInt32() != 0x9E2A83C1u) throw new InvalidDataException("not an Unreal package: " + path);
@@ -94,12 +140,12 @@ namespace HP1.UEScript
                 r.ReadUInt32();
             }
             r.BaseStream.Position = importOffset;
-            var imports = new (int, int)[importCount];
+            var imports = new (int, int, int)[importCount];
             for (int i = 0; i < importCount; i++)
             {
-                Compact(r); Compact(r);
-                int outer = r.ReadInt32();
-                imports[i] = (outer, Compact(r));
+                Compact(r);
+                int cls = Compact(r), outer = r.ReadInt32();
+                imports[i] = (outer, Compact(r), cls);
             }
             return (names, imports);
         }

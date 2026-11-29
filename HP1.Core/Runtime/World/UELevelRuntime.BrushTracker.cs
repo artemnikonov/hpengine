@@ -80,6 +80,9 @@ namespace HP1.UEScript
             }
             public HeadlessBspModel.TrackedBrushModel ModelOf(object a) => _rt.TrackedBrushModelOf((UEObject)a);
             public HeadlessBspModel.BrushPlacement PlacementOf(object a) => BrushPlacementOf((UEObject)a);
+            public bool IsMover(object a) => !((UEObject)a).Destroyed && UEInterpreter.ClassIsA(((UEObject)a).Class, "Mover");   // a destroyed actor is a NULL slot of Level.Actors
+            public int FirstNodeOf(object a)   // a brush model never inserted has no fragments
+                => ((UEObject)a).GetProp(PK.Brush) is UEModelRef b && _rt._trackedBrushModels.TryGetValue(b.ExportIndex, out var bm) ? bm.FirstNode : -1;
         }
 
         // The ABrush fields ABrush::BuildCoords and FPoly::Transform read (the tracker's AddBrush, UEMovingBrushTracker).
@@ -142,13 +145,21 @@ namespace HP1.UEScript
 
         // Update(mover) from URender::SetupDynamics; true — the mover was repositioned (moved). Precision is the
         // caller's window: PC24 inside the frame (appEnableFastMath(1)), PC64 outside it.
+        static readonly bool TrackerLog = Environment.GetEnvironmentVariable("HP2_BOOT_TRACKER") == "1";
         internal bool UpdateBrushTracker(UEObject mover)
         {
             HeadlessBspModel.MovingBrushTracker t = Bsp?.Tracker;
             if (t is null || !TrackedBrush(mover)) return false;
             if (!_trackerHost.Moved(mover)) return false;
-            if (UEWorldFrameProducer.FastMathWindow) t.Update<FpuPc24>(mover, null, _trackerHost);
-            else t.Update<FpuPc64>(mover, null, _trackerHost);
+            int n0 = Bsp.LiveNodeCount;
+            IReadOnlyList<object> actors = UEGameProfile.Current.Game == UEEdition.Game.HP2 ? TrackerActors() : null;   // HP2 FlushAllRelatedMovers
+            if (UEWorldFrameProducer.FastMathWindow) t.Update<FpuPc24>(mover, actors, _trackerHost);
+            else t.Update<FpuPc64>(mover, actors, _trackerHost);
+            if (TrackerLog)   // HP2_BOOT_TRACKER=1 (the host's HP2_LEVEL_TRACKER): each tracker Update, logged, not changed
+            {
+                Vector3 l = UEValue.AsVector3(mover.GetProp(PK.Location)); UERotator r = (UERotator)mover.GetProp(PK.Rotation);
+                Console.WriteLine($"hp2_boot_tracker t={UEValue.AsFloat((mover.GetProp(PK.Level) as UEObject)?.GetProp(PK.TimeSeconds))} {mover.GetProp(PK.Name)} loc {l.x:R} {l.y:R} {l.z:R} rot {r.Pitch} {r.Yaw} {r.Roll} nodes {n0} -> {Bsp.LiveNodeCount}");
+            }
             return true;
         }
 
@@ -169,15 +180,18 @@ namespace HP1.UEScript
             HeadlessBspModel m = Bsp;
             HeadlessBspModel.MovingBrushTracker t = m?.Tracker;
             if (t is null) return new Dictionary<(int, int), List<Vector3[]>>();
-            var movedNow = new List<int>();
+            List<int> movedNow = _cutMovedSpare;
+            movedNow.Clear();
             foreach (UEObject a in Actors)
                 if (TrackedBrush(a) && _trackerHost.Moved(a)) movedNow.Add(a.ObjectId);
             if (_cutCache is not null && ReferenceEquals(_cutTracker, t) && _cutUpdates == t.Updates && System.Linq.Enumerable.SequenceEqual(movedNow, _cutMoved))
                 return _cutCache;
             var result = new Dictionary<(int, int), List<Vector3[]>>();
-            _cutTracker = t; _cutUpdates = t.Updates; _cutMoved = movedNow; _cutCache = result;
+            _cutTracker = t; _cutUpdates = t.Updates; (_cutMoved, _cutMovedSpare) = (movedNow, _cutMoved); _cutCache = result;
             int loaded = m.LoadedNodeCount, live = m.LiveNodeCount;
-            Dictionary<int, int> prev = _cutPrev;                 // reused (allocation only): rebuilt from scratch here
+            // Scratch below is reused (allocation only): every container is rebuilt from scratch here, and a chain node is
+            // read once per call (ChainNodeOf reads the model, which nothing in this call changes).
+            Dictionary<int, int> prev = _cutPrev;
             prev.Clear();
             for (int i = 0; i < live; i++)
             {
@@ -185,10 +199,19 @@ namespace HP1.UEScript
                 m.LiveNode(i, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out int next, out _, out _, out _, out _);
                 if (next >= 0) prev[next] = i;
             }
-            var touched = new Dictionary<(int, int), UEObject>();
-            var fragments = new Dictionary<(int, int), List<(int Node, List<Vector3[]> Pieces)>>();
-            var chain = new List<int>();
-            var links = new List<CoplanarOcclusion.ChainNode>();
+            if (_cutNodeStamp.Length < live) { _cutNodeStamp = new int[live]; _cutNodes = new CoplanarOcclusion.ChainNode[live]; }
+            int stamp = ++_cutStamp;
+            CoplanarOcclusion.ChainNode NodeOf(int k)
+            {
+                if (_cutNodeStamp[k] != stamp) { _cutNodes[k] = ChainNodeOf(m, k); _cutNodeStamp[k] = stamp; }
+                return _cutNodes[k];
+            }
+            // Every fragment in node order; the polygons with a covered fragment (touched), each listed in the order of
+            // its first fragment with all its fragments in node order.
+            var touched = _cutTouched; touched.Clear();
+            var fragments = _cutFragments; fragments.Clear();
+            var chain = _cutChain;
+            var links = _cutLinks;
             for (int j = loaded; j < live; j++)
             {
                 if (t.NodeOwner(j) is not UEObject mover) continue;
@@ -201,36 +224,91 @@ namespace HP1.UEScript
                     chain.Clear();
                     for (int k = j; prev.TryGetValue(k, out int p) && chain.Count <= live; k = p) chain.Add(p);
                     chain.Reverse(); chain.Add(j);
-                    links.Clear();
-                    foreach (int k in chain) links.Add(ChainNodeOf(m, k));
-                    pieces = CoplanarOcclusion.Later(links, chain.Count - 1);
+                    if (j < _cutMemo.Length && _cutMemo[j] is { } memo && SameChain(m, chain, memo.Links))
+                    {
+                        pieces = memo.Pieces;
+                        if (FrameCacheVerify.Enabled)
+                        {
+                            links.Clear();
+                            foreach (int k in chain) links.Add(NodeOf(k));
+                            FrameCacheVerify.Hit("coplanar_cut", FrameCacheVerify.Diff(CoplanarOcclusion.Later(links, chain.Count - 1), pieces, $"node {j}"));
+                        }
+                    }
+                    else
+                    {
+                        if (FrameCacheVerify.Enabled) FrameCacheVerify.Miss("coplanar_cut");
+                        links.Clear();
+                        foreach (int k in chain) links.Add(NodeOf(k));
+                        pieces = CoplanarOcclusion.Later(links, chain.Count - 1);
+                        if (_cutMemo.Length < live) Array.Resize(ref _cutMemo, live);
+                        _cutMemo[j] = new CutMemo(links.ToArray(), pieces);
+                    }
                 }
-                if (!fragments.TryGetValue(key, out var list)) fragments[key] = list = new();
-                list.Add((j, pieces));
+                fragments.Add((key, j, pieces));
                 if (pieces is not null) touched[key] = mover;
             }
-            foreach (var (key, list) in fragments)
+            if (touched.Count == 0) return result;
+            var local = _cutLocal; local.Clear();
+            foreach (var (key, node, pieces) in fragments)
             {
                 if (!touched.TryGetValue(key, out UEObject mover)) continue;
-                BrushCoords local = BrushToLocalCoords(mover);
-                var outPieces = new List<Vector3[]>();
-                foreach (var (node, pieces) in list)
-                    foreach (Vector3[] w in pieces ?? new List<Vector3[]> { ChainNodeOf(m, node).Poly })
-                    {
-                        var l = new Vector3[w.Length];
-                        for (int k = 0; k < w.Length; k++) l[k] = local.TransformPoint(w[k]);
-                        outPieces.Add(l);
-                    }
-                result[key] = outPieces;
+                if (!local.TryGetValue(key, out BrushCoords lc)) { local[key] = lc = BrushToLocalCoords(mover); result[key] = new List<Vector3[]>(); }
+                List<Vector3[]> outPieces = result[key];
+                if (pieces is null) outPieces.Add(ToLocal(NodeOf(node).Poly, lc));
+                else foreach (Vector3[] w in pieces) outPieces.Add(ToLocal(w, lc));
             }
             return result;
+
+            static Vector3[] ToLocal(Vector3[] w, BrushCoords local)
+            {
+                var l = new Vector3[w.Length];
+                for (int k = 0; k < w.Length; k++) l[k] = local.TransformPoint(w[k]);
+                return l;
+            }
         }
 
         Dictionary<(int, int), List<Vector3[]>> _cutCache;
         HeadlessBspModel.MovingBrushTracker _cutTracker;
         int _cutUpdates;
-        List<int> _cutMoved;
+        List<int> _cutMoved = new(), _cutMovedSpare = new();
         readonly Dictionary<int, int> _cutPrev = new();
+        readonly Dictionary<(int, int), UEObject> _cutTouched = new();
+        readonly Dictionary<(int, int), BrushCoords> _cutLocal = new();
+        readonly List<((int, int) Key, int Node, List<Vector3[]> Pieces)> _cutFragments = new();
+        readonly List<int> _cutChain = new();
+        readonly List<CoplanarOcclusion.ChainNode> _cutLinks = new();
+        CoplanarOcclusion.ChainNode[] _cutNodes = Array.Empty<CoplanarOcclusion.ChainNode>();
+        int[] _cutNodeStamp = Array.Empty<int>();
+        int _cutStamp;
+
+        // Later's result per fragment node across calls: Later is a pure function of the chain nodes' values (polygon,
+        // plane normal, zones, effective flags), so a fragment whose chain reads back the same values bit for bit gets
+        // the same pieces. Invalidation = any difference in those values (or chain length); nothing else is read.
+        // The pieces lists and arrays are never written after Later returns (the output is transformed copies).
+        // HP1_FRAME_CACHE_VERIFY=1 recomputes every hit ("coplanar_cut").
+        sealed record CutMemo(CoplanarOcclusion.ChainNode[] Links, List<Vector3[]> Pieces);
+        CutMemo[] _cutMemo = Array.Empty<CutMemo>();
+
+        bool SameChain(HeadlessBspModel m, List<int> chain, CoplanarOcclusion.ChainNode[] links)
+        {
+            if (links.Length != chain.Count) return false;
+            for (int i = 0; i < links.Length; i++)
+            {
+                ref readonly CoplanarOcclusion.ChainNode c = ref links[i];
+                m.LiveNode(chain[i], out float px, out float py, out float pz, out _, out _, out _, out _, out int surf, out int z0, out int z1,
+                    out _, out _, out _, out int pool, out int nv, out _, out _);
+                nv &= 0xff;
+                if (!Bits(c.Normal, new Vector3(px, py, pz)) || c.Zone0 != z0 || c.Zone1 != z1) return false;
+                if (nv < 3 || surf < 0 || surf >= m.SurfCount) { if (c.Poly is not null || c.Flags != 0) return false; continue; }
+                if (c.Poly is null || c.Poly.Length != nv || c.Flags != (m.Surf(surf).PolyFlags | SurfTexturePolyFlags(surf))) return false;
+                for (int k = 0; k < nv; k++) if (!Bits(c.Poly[k], m.LivePoint(m.LiveVertex(pool + k)))) return false;
+            }
+            return true;
+
+            static bool Bits(Vector3 a, Vector3 b) => BitConverter.SingleToInt32Bits(a.x) == BitConverter.SingleToInt32Bits(b.x)
+                && BitConverter.SingleToInt32Bits(a.y) == BitConverter.SingleToInt32Bits(b.y)
+                && BitConverter.SingleToInt32Bits(a.z) == BitConverter.SingleToInt32Bits(b.z);
+        }
 
         CoplanarOcclusion.ChainNode ChainNodeOf(HeadlessBspModel m, int node)
         {

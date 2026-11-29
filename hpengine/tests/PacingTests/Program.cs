@@ -1,4 +1,4 @@
-// FramePacing (author decision): the Core tick runs at 60 Hz; frames between ticks are interpolated (draw rate capped at 120).
+// FramePacing (author decision): the Core tick runs at 60 Hz; frames between ticks are interpolated (at the monitor rate).
 // Code 0 — all green; 1 — FAILs (each named by a line).
 using HP1.UEScript;
 using HPEngine;
@@ -45,16 +45,16 @@ static class Program
         Check("rebuilt pacer continues the clock (no tick before the step after a rate change)",
             !re144.LogicDue(600.0 + 1 / 120.0) && re144.LogicDue(600.0 + 1 / 60.0 + 1e-9));
 
-        // ── draw rate (author decision 2026-10-15): interpolation always on, monitor rate capped at 120 ──
-        Check("draw cap is 120", FramePacer.MaxDrawHz == 120);
-        Check("draw: 144 Hz monitor capped at 120", FramePacer.DrawHz(144, true) == 120, $"{FramePacer.DrawHz(144, true)}");
+        // ── draw rate (author decisions 2026-10-15, 2026-11-28): interpolation always on, at the monitor rate (no cap since
+        // audit/draw_rate_judge.sh showed nothing Core produces depends on it) ──
+        Check("draw: 144 Hz monitor as is", FramePacer.DrawHz(144, true) == 144, $"{FramePacer.DrawHz(144, true)}");
         Check("draw: 100 Hz monitor as is", FramePacer.DrawHz(100, true) == 100, $"{FramePacer.DrawHz(100, true)}");
         var d = new FramePacer(60, FramePacer.DrawHz(240, true));
-        Check("draw: 240 Hz monitor interpolates at 120", d.Interpolates && Math.Abs(d.RenderStep - 1 / 120.0) < 1e-12, $"{1 / d.RenderStep}");
+        Check("draw: 240 Hz monitor interpolates at 240", d.Interpolates && Math.Abs(d.RenderStep - 1 / 240.0) < 1e-12, $"{1 / d.RenderStep}");
         Check("draw: SmoothMotion=False — one frame per tick", FramePacer.DrawHz(144, false) == 0 && !new FramePacer(60, FramePacer.DrawHz(144, false)).Interpolates);
 
         // ── frames per second: a tick alone does not add a frame while interpolating (90 Hz Steam Deck drew 120) ──
-        foreach (double hz in new[] { 90.0, 75.0, 120.0, 144.0 })
+        foreach (double hz in new[] { 90.0, 75.0, 120.0, 144.0, 240.0 })
         {
             double draw = FramePacer.DrawHz(hz, true);
             var s = new FramePacer(60, draw);

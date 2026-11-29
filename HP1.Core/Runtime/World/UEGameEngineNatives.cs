@@ -535,6 +535,12 @@ namespace HP1.UEScript
                 UClass requestedClass = args.Length > 1 ? args[1] as UClass : null;
                 if (requestedClass is null)
                     throw new InvalidDataException($"DynamicLoadObject missing class for '{path}'");
+                // StaticLoadObject: ResolveName, then GetPackageLinker(top-level package) [HP2 call 0x101620f0]: a package
+                // not linked yet gets its linker, and so its names, here (UENameTable; HP2 Entry InitGame opens
+                // HP2_Menu.utx, the root window UWindowFonts.utx — SwARc host HP2_LEVEL_FILES).
+                // Original: Core.dll ?StaticLoadObject@UObject@@SAPAV1@PAVUClass@@PAV1@PBG2KPAVUPackageMap@@@Z [HP2 0x10162040]
+                if (!string.IsNullOrEmpty(path) && UEConfig.Global?.InstallSystemDir is string sysDir)
+                    HP1.UEScript.UENameTable.Linker(UEInstallPath.PackageFile(Path.GetDirectoryName(sysDir), path.Split('.')[0]));
                 // NON-SOUND RESOURCE — the shared Core resolver (one body for all
                 // frontends, see UENativesCore.ResolveDynamicLoad).
                 if (!string.Equals(requestedClass.Name?.ToString(), "Sound", StringComparison.OrdinalIgnoreCase))
@@ -1415,7 +1421,7 @@ namespace HP1.UEScript
             bool blocked = bestObject is not null;
             float bestFraction = blocked ? hit.Time : 1f;
             int node = blocked ? hit.Node : -1;
-            _journal.Add($"trace self={self?.GetProp("Name")} start={start} end={end} extent={extent} actors={traceActors.ToString().ToLowerInvariant()} blocked={blocked.ToString().ToLowerInvariant()} fraction={bestFraction:R} object={bestObject?.GetProp("Name")} node={node}");
+            if (!_journalOff) _journal.Add($"trace self={self?.GetProp("Name")} start={start} end={end} extent={extent} actors={traceActors.ToString().ToLowerInvariant()} blocked={blocked.ToString().ToLowerInvariant()} fraction={bestFraction:R} object={bestObject?.GetProp("Name")} node={node}");
             return bestObject;
         }
 
@@ -1441,7 +1447,7 @@ namespace HP1.UEScript
 
             Runtime.TraceActorsNative(interp, frame, args);
             int hits = interp.PendingIterator is UETraceActorsIterator it ? it.Count : 0;
-            _journal.Add($"trace_actors self={self?.GetProp("Name")} base={baseName} start={start} end={end} extent={extent} hits={hits}");
+            if (!_journalOff) _journal.Add($"trace_actors self={self?.GetProp("Name")} base={baseName} start={start} end={end} extent={extent} hits={hits}");
             return null;
         }
 
@@ -1727,7 +1733,7 @@ namespace HP1.UEScript
             // "AS PLAYER" MODE for comparison with the original (HP1_AS_PLAYER=1); the headless
             // gate skips it so pins do not shift: first run selects the hardware device
             // (D3DDrv, HighDetailActors=True — bHighDetail trees and shadows live) and the
-            // first ticks after load stutter (EmulateLoadStutter).
+            // ticks 2-3 after a load stutter (EmulateLoadStutter).
             if (AsPlayer || SelectHardwareRenderDevice) Runtime.SelectHardwareRenderDeviceIfUnset();
         }
         // The player (UEGameEngine.Boot(selectHardwareRenderDevice: true)) always selects it.

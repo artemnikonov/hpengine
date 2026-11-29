@@ -143,9 +143,27 @@ namespace HP1.UEScript
             int frames = 0;
             float step = deltaSeconds;
             double prev = wallSeconds();
+            // HP2: ALAudio reads appSeconds itself (UEWorldFrameProducer.ALAudio.cs), so the device clock of a Draw in this
+            // loop advances by the real time since the previous Draw, the step — not by the travel tick's deltaSeconds, which
+            // the frame keeps as its ViewportDelta (Console.Tick). The first Draw follows the tick's own advance. With fade
+            // frames presented faster than deltaSeconds (logic 60 Hz, drawing 120 Hz) the device clock ran ahead of real time
+            // and the frontend dropped the excess: the death scream over the fade played chopped (author 2026-11-27).
+            // HP1: the same for Galaxy. Its mixer runs on a multimedia timer (the callbacks 0x10611bd0/0x10615a30 are the only
+            // way into it, UEGalaxyAudio.UpdateBody) and Update takes no delta (?Update@UGalaxyAudioSubsystem@@UAEXUFPointRegion@@AAVFCoords@@@Z
+            // [HP1 0x106081F0]): the port's Update dt stands for the wall time since the previous Update, here the step.
+            // With the tick's delta every fade Draw mixed 16.7 ms however fast it was presented (vsync 120 Hz: audio 2x over
+            // the fade, the excess dropped by the frontend). Console.Tick keeps ViewportDelta.
+            void AdvanceDeviceClockByStep()
+            {
+                if (frames == 0 || FrameProducer is null) return;
+                if (UEGameProfile.Current.Game != UEEdition.Game.HP2) FrameProducer.GalaxyStep = step;
+                else if (FrameProducer.ALAudio is not null) FrameProducer.AdvanceAudioClockForTick(step);
+            }
             while (LoadMapFadeFrame(step))
             {
+                AdvanceDeviceClockByStep();
                 RunEngineFrame(interp, frameNumber(), "fade", deltaSeconds); frames++;
+                if (FrameProducer is not null) FrameProducer.GalaxyStep = float.NaN;
                 if (LatestFrame is { } ff) PresentFadeFrameNow?.Invoke(ff);   // presenting is the frontend's job
                 if (PresentFadeFrameNow is not null)
                 {
@@ -166,6 +184,7 @@ namespace HP1.UEScript
                 UEObject level = interp.GetLevelInfo();
                 level.Props["Pauser"] = "";
                 level.Props["LevelAction"] = (byte)1;
+                AdvanceDeviceClockByStep();
                 RunEngineFrame(interp, frameNumber(), "loading", deltaSeconds); frames++;
                 // Held and presented as the loading screen (no world): the world under it is the fade's end, FlashFog.W = 0,
                 // i.e. the flat FlashFog colour (logged), and the old world must not be drawn over the new level's scene.
@@ -184,10 +203,17 @@ namespace HP1.UEScript
             // UALAudioSubsystem, when there is an Audio: every started source stops before the old level is collected, so
             // the old level's sounds (PlayMusic's transient USound included) are already silent when CollectGarbage(RF_Native)
             // [HP2 0x103a5430 body] runs USound::Destroy [HP2 0x10385710] -> UnregisterSound(this, -1) on them.
-            // The OpenAL calls reach the frontend with the next frame's ALCommands (no present-now path for HP2).
+            // The original's alSourceStop silences them before the load; the port hands these OpenAL calls to the frontend
+            // now (UEWorldFrameProducer.PresentALCallsNow), not with the new level's first frame, whose mix would still play
+            // the old level's sources (the death scream's tail, the old ambience) after the loading screen.
             if (_loadMapClient && UEGameProfile.Current.Game == UEEdition.Game.HP2)
             {
-                if (FrameProducer?.ALAudio is { } al) { al.SetViewport(al.HasViewport); Log("loadmap_audio set_viewport alaudio"); }
+                if (FrameProducer?.ALAudio is { } al)
+                {
+                    al.SetViewport(al.HasViewport);
+                    FrameProducer.PresentALCallsNow(LatestFrame, PresentAudioFrameNow);
+                    Log("loadmap_audio set_viewport alaudio");
+                }
             }
             else if (_loadMapClient && FrameProducer?.Audio is { } audio)
             {

@@ -256,7 +256,7 @@ namespace HP1.UEScript
         {
             int export = _list[k].Value.Export;
             if (export <= 0) throw new InvalidOperationException("a category-1 light without a map export (bStatic/bNoDelete actors are placed)");
-            if (!_held.TryGetValue(export, out SurfLightmap.Held h)) _held[export] = h = new SurfLightmap.Held();
+            if (!_held.TryGetValue(export, out SurfLightmap.Held h)) _held[export] = h = new SurfLightmap.Held(_map.Width, _map.Height, $"{_list[k].Value.L.Name} lm={_rec.UClamp}x{_rec.VClamp}");
             return h;
         }
     }

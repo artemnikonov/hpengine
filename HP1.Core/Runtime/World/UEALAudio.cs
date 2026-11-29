@@ -240,6 +240,7 @@ namespace HP1.UEScript
         public bool Muted;          // +0x5c (gain 0 on play)
         public bool RestartRequest; // +0x58 (Exec RESTARTSOUNDS sets it; Update clears it and unpauses)
         public bool HasViewport;    // +0x2c
+        public Func<string, bool> StreamFileOpens;   // whether an OGG stream's file opens (RegisterSound's OGG branch)
         public IWorld World;
         // Core's clock, FTime (32.32 fixed seconds): the level's time. The original reads rdtsc / appSeconds (decision (a)).
         public long Clock;
@@ -255,8 +256,19 @@ namespace HP1.UEScript
         {
             Sources = new Source[sources];
             for (int i = 0; i < sources; i++) Sources[i] = new Source();
-            Clock = _time = clock;   // UALAudioSubsystem() [HP2 0x10002709..0x10002779]: +0x34 = appSeconds()
+            Clock = clock;
+            _time = WallClock?.Invoke() ?? clock;   // UALAudioSubsystem() [HP2 0x10002709..0x10002779]: +0x34 = appSeconds()
         }
+
+        // Update's own clock (FTime: seconds as 32.32 fixed point; the original's rdtsc x GSecondsPerCycle / appSeconds,
+        // 0x100055f5..0x10005650), set only by the player's window before boot (DECISIONS 2026-11-23 "ALAudio clock",
+        // author's (c)): a load runs no Update, so the first one after it steps by the load's wall time (clamped to 1 s) and
+        // the ambient rescan runs in that frame. Null (headless, judges): Update steps by Clock, the level's frame clock.
+        public static Func<long> WallClock;
+
+        // Judge-only (tools/hp2/progress_judge.py, DECISIONS 2026-11-23 "ambient group order", author's (d)): the rescan's
+        // sort key of a sound by its object path — the host's USound* address — in place of Sound.Order. Null: Sound.Order.
+        public Func<string, long> SoundOrder;
 
         // Original: ALAudio.dll ?Init@UALAudioSubsystem@@UAEHXZ [HP2 0x10002f40]
         // The config properties (StaticConstructor 0x10002800: ReverseStereo +0xb8, Channels +0xb4, MusicVolume +0xa8,
@@ -285,6 +297,7 @@ namespace HP1.UEScript
                 SoundVolume = Float("SoundVolume"),
                 DopplerFactor = Float("DopplerFactor"),
                 Rolloff = rolloff <= 0f ? 1f : rolloff,
+                StreamFileOpens = UEMusicCatalog.Shared.OggFileExists,
             };
             // Init's alDopplerFactor(+0xa4) (ALAudio.dll.c:1919, after alDistanceModel): the device's call, carried to the
             // frontend's OpenAL executor like the listener calls (the distance model is fixed there).
@@ -425,6 +438,11 @@ namespace HP1.UEScript
                 if (slot == -1) return -1;
             }
             StopSoundSource(slot);
+            // RegisterSound fails for an OGG stream whose file does not open (CreateStream < 0): PlaySound answers -1 with the
+            // chosen source already stopped [HP2 0x10004333 StopSoundSource, 0x10004340 RegisterSound (vtable +0x68), 0x10004345 je ->
+            // 0x1000431a or eax,-1]. StreamFileOpens: the install's answer (FromConfig: UEMusicCatalog); null in the unicorn
+            // judges, whose RegisterSound stub registers every sound.
+            if (sound.Ogg && StreamFileOpens is { } opens && !opens(sound.Path)) return -1;
             // RegisterSound (vtable +0x68, its only caller [HP2 0x10004340]): a buffer is registered once per sound; a stream
             // registers anew unless USound::IsRegistered [HP2 Engine 0x10304778] finds a free stream-handle slot
             // (0x1000345d). Slots are added only there (AddStreamHandle 0x10003680 / 0x100039b3), bound right after by this
@@ -805,8 +823,8 @@ namespace HP1.UEScript
                 X87Ext inv = InvSqrt(s2);
                 upx = R(F(upx) * inv).ToFloat(); upy = R(F(upy) * inv).ToFloat(); upz = R(F(upz) * inv).ToFloat();
             }
-            // Frame time: FTime difference, clamped to [0.0001, 1] (0x100055f5..0x100056a6).
-            long now = Clock;
+            // Frame time: FTime difference of its own clock (WallClock; without it Clock), clamped to [0.0001, 1] (0x100055f5..0x100056a6).
+            long now = WallClock?.Invoke() ?? Clock;
             float dt = R(X87Ext.From(now) * F(Pow2m32) - X87Ext.From(_time) * F(Pow2m32)).ToFloat();
             _time = now;
             if (Lt(dt, 0.0001f)) dt = 0.0001f;
@@ -1038,7 +1056,7 @@ namespace HP1.UEScript
         // Original: not exported: FUN_100076c0 [HP2 ALAudio 0x100076c0] (the comparator of FUN_100080d0; mode DAT_1000e0c4).
         // Mode 0: the actors' AmbientSound pointers, larger first (-1 when B's is below A's, else 1).
         int BySound(Entry a, Entry b) => OrderOf(AmbientOf(b.Actor)) < OrderOf(AmbientOf(a.Actor)) ? -1 : 1;
-        static int OrderOf(Sound s) => s is null ? -1 : s.Order;
+        long OrderOf(Sound s) => s is null ? -1 : SoundOrder?.Invoke(s.Path) ?? s.Order;
         // Mode 1: fld B.Priority; fsub A.Priority; fcomp 0.0 — higher priority first (never 0: equal is 1).
         static int ByPriority(Entry a, Entry b) => b.Priority >= a.Priority ? 1 : -1;
 

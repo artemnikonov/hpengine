@@ -165,12 +165,6 @@ namespace HP1.UEScript
             return _pointNum++;
         }
 
-        int AddVector(Vector3 v)
-        {
-            Array.Resize(ref _vectors, _vectors.Length + 1);
-            _vectors[^1] = v;
-            return _vectors.Length - 1;
-        }
 
         // Brush model state that shipped keeps IN the brush model itself: iLink of each
         // FPoly (Brush->Polys, +0x104) and the head of the node chain (Brush +0xf8). One model per brush
@@ -199,6 +193,8 @@ namespace HP1.UEScript
             bool Moved(object actor);                         // SavedPos != Location || SavedRot != Rotation
             TrackedBrushModel ModelOf(object actor);
             BrushPlacement PlacementOf(object actor);
+            bool IsMover(object actor);                       // IsA(AMover) (HP2 FlushAllRelatedMovers)
+            int FirstNodeOf(object actor);                    // Brush's first tracker node (+0xf8), -1 when it has none
         }
 
         // ABrush fields from which BuildCoords and FPoly::Transform build the world polygon.
@@ -263,6 +259,12 @@ namespace HP1.UEScript
                 Array.Copy(o.X, X, 20); Array.Copy(o.Y, Y, 20); Array.Copy(o.Z, Z, 20);
                 N = o.N; PolyFlags = o.PolyFlags;
             }
+            // The state of a new WorkPoly (FilterPoly's pool hands out only such).
+            public void Reset()
+            {
+                CopyFrom(Zero);
+            }
+            static readonly WorkPoly Zero = new();
         }
 
         // UModel::PrecomputeSphereFilter (0x1042c950, recursion 0x1042c890): every visited node
@@ -317,6 +319,7 @@ namespace HP1.UEScript
             bool _ready;
 
             public int Updates { get; private set; }   // port: Update calls so far (readers cache on it; no shipped field)
+            public int BrushesAdded { get; private set; }   // port: AddBrush calls by Update so far (bench: did movers move; no shipped field)
             public object NodeOwner(int node) => node >= Nodes0 && node - Nodes0 < _nodeMapBrush.Length ? _nodeMapBrush[node - Nodes0] : null;
 
             internal MovingBrushTracker(HeadlessBspModel m)
@@ -345,13 +348,15 @@ namespace HP1.UEScript
                 Array.Resize(ref M._surfRec, s0 + n);
                 Array.Resize(ref M._surfFlags, s0 + n);
                 Array.Resize(ref M._surfMaterial, s0 + n);
+                // Vectors.Add(1) x3 per FPoly, zeroed: grown once for the brush (one Resize per Add copied the whole
+                // table each time, ~90 MB per HP2 SaveGame rebuild); the same indices, in the same order.
+                int v0 = M._vectors.Length;
+                Array.Resize(ref M._vectors, v0 + 3 * n);
                 for (int i = 0; i < n; i++)
                 {
                     PolyRecord p = bm.Polys[i];
                     int surf = s0 + i;
-                    int vNormal = M.AddVector(Vector3.zero);
-                    int vU = M.AddVector(Vector3.zero);
-                    int vV = M.AddVector(Vector3.zero);
+                    int vNormal = v0 + 3 * i, vU = vNormal + 1, vV = vNormal + 2;
                     int pBase = M.AddPoint(Vector3.zero);
                     int flags = (p.PolyFlags & 0x3cffffff) | (specialLit ? 0x100000 : 0);
                     M._surfRec[surf] = new BspSurfRecord(0, flags, pBase, vNormal, vU, vV,
@@ -414,15 +419,45 @@ namespace HP1.UEScript
                         if (!host.GetAssimilated(a)) Push(host, a);
                     }
                 }
-                else if (host.Moved(only) && !host.GetAssimilated(only))
-                    Push(host, only);
+                else if (host.Moved(only))
+                {
+                    if (!host.GetAssimilated(only)) Push(host, only);
+                    // HP2 Update calls FlushAllRelatedMovers for every moved actor, assimilated or not [HP2 0x10394b88 jne
+                    // 0x10394c2a -> call 0x10394c2d]; HP1's Update has no such call (otherwise the same body, 0x1038c260).
+                    if (UEGameProfile.Current.Game == UEEdition.Game.HP2) FlushAllRelatedMovers(host, only, levelActors);
+                }
 
                 for (Link l = _list; l is not null; l = l.Next)
                     for (int i = host.ModelOf(l.B).FirstNode; i != -1; i = M._nodes[i].Link)
                         ForceGroupFlush(host, i);
                 for (Link l = _list; l is not null; l = l.Next) FlushActorBrush(host.ModelOf(l.B));
-                for (Link l = _list; l is not null; l = l.Next) AddBrush<F>(host, l.B);
+                for (Link l = _list; l is not null; l = l.Next) { AddBrush<F>(host, l.B); BrushesAdded++; }
                 _list = null;
+            }
+
+            // HP2: every unmoved, not yet listed Mover whose first fragment's two zones are both in the ZoneMask of the moved
+            // actor's first fragment joins the list (Saved = current, unchanged): it is flushed and re-added with the moved one.
+            // Only while the list is not empty. Zones: the other mover's first node iZone[0]/iZone[1] (+0x34/+0x35),
+            // __allshl(1, zone) against the 64-bit ZoneMask (+0x10) (0x10394732..0x10394774); "unmoved": SavedPos == Location
+            // (fcomp, C3) and SavedRot == Rotation (0x1039477d..0x103947fe); not listed: +0x28 bit 0x800 clear (0x10394804).
+            // Original: Engine.dll not exported: FUN_10394660 FMovingBrushTracker::FlushAllRelatedMovers [HP2 0x10394660] — thunk 0x10303d00, called by FMovingBrushTracker::Update [HP2 0x10394c2d]; named by its unwind string
+            void FlushAllRelatedMovers(ITrackerHost host, object moved, IReadOnlyList<object> levelActors)
+            {
+                if (_list is null || moved is null) return;
+                int first = host.FirstNodeOf(moved);
+                if (first == -1) return;
+                ulong mask = M.ZoneMaskOf(first);
+                for (int i = 0; i < levelActors.Count; i++)
+                {
+                    object a = levelActors[i];
+                    if (a is null || !host.IsMover(a)) continue;
+                    int k = host.FirstNodeOf(a);
+                    if (k == -1) continue;
+                    ref Node n = ref M._nodes[k];
+                    if ((mask & Shl64(n.Zone0 & 0xff)) == 0 || (mask & Shl64(n.Zone1 & 0xff)) == 0) continue;
+                    if (host.Moved(a) || host.GetAssimilated(a)) continue;
+                    Push(host, a);
+                }
             }
 
             // FUN_1038e4a0: mark 0x20 over the fragment subtree; a foreign fragment's brush goes to the list.
@@ -473,21 +508,25 @@ namespace HP1.UEScript
                 TrackedBrushModel bm = host.ModelOf(brush);
                 BrushPlacement pl = host.PlacementOf(brush);
                 BuildCoords<F>(pl, out float[] px, out float[] vx, out float orientation);
-                var polys = new WorkPoly[bm.Polys.Length];
+                int count = bm.Polys.Length;
+                while (_brushPolys.Count < count) _brushPolys.Add(new WorkPoly());
+                List<WorkPoly> polys = _brushPolys;
                 int total = 0;
-                for (int i = 0; i < polys.Length; i++) total += bm.Polys[i].Vertices.Length;
-                var sx = new float[total]; var sy = new float[total]; var sz = new float[total];
+                for (int i = 0; i < count; i++) total += bm.Polys[i].Vertices.Length;
+                if (_sx.Length < total) { _sx = new float[total]; _sy = new float[total]; _sz = new float[total]; }
+                float[] sx = _sx, sy = _sy, sz = _sz;
                 int k = 0;
-                for (int i = 0; i < polys.Length; i++)
+                for (int i = 0; i < count; i++)
                 {
-                    WorkPoly w = polys[i] = FromRecord(bm.Polys[i]);
+                    WorkPoly w = polys[i];
+                    FromRecord(bm.Polys[i], w);
                     Transform<F>(w, px, vx, pl.PrePivot, pl.Location, orientation);
                     for (int v = 0; v < w.N; v++) { sx[k] = w.X[v]; sy[k] = w.Y[v]; sz[k] = w.Z[v]; k++; }
                 }
                 Sphere<F>(sx, sy, sz, k, out float cx, out float cy, out float cz, out float radius);
                 M.PrecomputeSphereFilter<F>(cx, cy, cz, radius);
                 _tailModel = bm; _tailNode = -1;
-                for (int i = 0; i < polys.Length; i++)
+                for (int i = 0; i < count; i++)
                 {
                     WorkPoly w = polys[i];
                     int iSurf = bm.Link[i];
@@ -514,31 +553,45 @@ namespace HP1.UEScript
                 else M._nodes[_tailNode].Link = value;
             }
 
-            static WorkPoly FromRecord(PolyRecord p)
+            // AddBrush's world polygons and sphere points: one set per tracker, reused brush after brush (a fresh set per
+            // brush allocated per mover re-add, ~200 brushes per tick on an HP2 hub arrival). FilterPoly only reads them.
+            readonly List<WorkPoly> _brushPolys = new();
+            float[] _sx = Array.Empty<float>(), _sy = Array.Empty<float>(), _sz = Array.Empty<float>();
+
+            // The record into w in a new WorkPoly's state (Reset: vertices past N zero, as a fresh one).
+            static void FromRecord(PolyRecord p, WorkPoly w)
             {
-                var w = new WorkPoly
-                {
-                    Bx = p.Base.x,
-                    By = p.Base.y,
-                    Bz = p.Base.z,
-                    Nx = p.Normal.x,
-                    Ny = p.Normal.y,
-                    Nz = p.Normal.z,
-                    Ux = p.TextureU.x,
-                    Uy = p.TextureU.y,
-                    Uz = p.TextureU.z,
-                    Vx = p.TextureV.x,
-                    Vy = p.TextureV.y,
-                    Vz = p.TextureV.z,
-                    N = p.Vertices.Length,
-                    PolyFlags = p.PolyFlags,
-                };
+                w.Reset();
+                w.Bx = p.Base.x; w.By = p.Base.y; w.Bz = p.Base.z;
+                w.Nx = p.Normal.x; w.Ny = p.Normal.y; w.Nz = p.Normal.z;
+                w.Ux = p.TextureU.x; w.Uy = p.TextureU.y; w.Uz = p.TextureU.z;
+                w.Vx = p.TextureV.x; w.Vy = p.TextureV.y; w.Vz = p.TextureV.z;
+                w.N = p.Vertices.Length;
+                w.PolyFlags = p.PolyFlags;
                 for (int i = 0; i < w.N; i++) { w.X[i] = p.Vertices[i].x; w.Y[i] = p.Vertices[i].y; w.Z[i] = p.Vertices[i].z; }
-                return w;
             }
 
             // ── FilterPoly (FUN_1038e000), arguments (iSurf, iNode, iCoplanarParent, Poly, Outside) ──
+            // FilterPoly's split scratch: the port's FPoly temporaries live on shipped's stack; here they are pooled, each
+            // reset to a new WorkPoly's state when rented (a fresh pair per visited node allocated ~26 MB per Core tick on
+            // HP2 Adv3DungeonQuest and its GCs stalled the tick past the audio prebuffer, 2026-11-27).
+            readonly Stack<WorkPoly> _polyPool = new();
+            WorkPoly RentPoly()
+            {
+                if (_polyPool.Count == 0) return new WorkPoly();
+                WorkPoly w = _polyPool.Pop();
+                w.Reset();
+                return w;
+            }
+
             void FilterPoly<F>(int iSurf, int iNode, int iCoplanar, WorkPoly poly, int outside) where F : struct, IFpuMode<F>
+            {
+                WorkPoly owned = null;   // the back part this call made current (poly = bp), returned when replaced or on exit
+                try { FilterPolyBody<F>(iSurf, iNode, iCoplanar, poly, outside, ref owned); }
+                finally { if (owned is not null) _polyPool.Push(owned); }
+            }
+
+            void FilterPolyBody<F>(int iSurf, int iNode, int iCoplanar, WorkPoly poly, int outside, ref WorkPoly owned) where F : struct, IFpuMode<F>
             {
                 // Node fields are read from the model at the moment of use, as in shipped (ebx is a pointer
                 // to the node): the half recursion (>= 14 vertices) and insertion of the front split part may
@@ -547,9 +600,10 @@ namespace HP1.UEScript
                 {
                     if (poly.N >= 14)
                     {
-                        var other = new WorkPoly();
+                        var other = RentPoly();
                         SplitInHalf(poly, other);
                         FilterPoly<F>(iSurf, iNode, iCoplanar, other, outside);
+                        _polyPool.Push(other);
                     }
                     int flags = M._nodes[iNode].NodeFlags;
                     bool front;
@@ -558,9 +612,10 @@ namespace HP1.UEScript
                     else
                     {
                         Plane pl = M._planes[iNode];
-                        var fp = new WorkPoly();
-                        var bp = new WorkPoly();
+                        var fp = RentPoly();
+                        var bp = RentPoly();
                         int r = SplitWithPlaneFast<F>(poly, (float)pl.X, (float)pl.Y, (float)pl.Z, (float)pl.W, fp, bp);
+                        if (r != 3) { _polyPool.Push(fp); _polyPool.Push(bp); }
                         if (r == 1) front = true;
                         else if (r == 2) front = false;
                         else if (r == 0)
@@ -579,7 +634,9 @@ namespace HP1.UEScript
                                 FilterPoly<F>(iSurf, child, iCoplanar, fp, outside != 0 || csgNow ? 1 : 0);
                             else if (outside != 0 || csgNow)
                                 AddPolyFragment<F>(iSurf, iNode, iCoplanar, 1, fp);
-                            poly = bp;
+                            _polyPool.Push(fp);
+                            if (owned is not null) _polyPool.Push(owned);
+                            poly = owned = bp;
                             front = false;
                         }
                         else return;

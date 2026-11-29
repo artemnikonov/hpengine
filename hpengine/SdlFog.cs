@@ -21,6 +21,10 @@ namespace HPEngine
         // Atlas per Core frame of the last Fill (index 0 master, i + 1 WorldFrame.Views[i]); a tile Core did not rebuild
         // this tick (the surface was not drawn by that frame) keeps its last bytes.
         public readonly List<byte[]> Atlases = new();
+        // Per Core frame of the last Fill: the draw records SetupForSurf gave a fog map this tick (Core's
+        // LevelFogMaps.RecordPolys keys: a record with volumetric lights, Render.dll.c:19944-19947); an HP2 Lumos carrier
+        // takes D3DDrv's single-texture path only then (SdlRenderer.DrawLumos).
+        public readonly List<HashSet<int>> Built = new();
 
         // Layout: shelves by descending VClamp, start (2,2), gap 2; vertex UV3 -> atlas.
         public FogScene(WorldMesh mesh)
@@ -50,9 +54,12 @@ namespace HPEngine
         // Core's tiles of this tick into the per-frame atlases.
         public void Fill(LevelFogMaps fm)
         {
+            foreach (HashSet<int> b in Built) b.Clear();
             if (fm is null || Surfaces.Count == 0) return;
             for (int f = 0; f < fm.Tiles.Count; f++)
             {
+                if (Built.Count <= f) Built.Add(new HashSet<int>());
+                if (f < fm.RecordPolys.Count) Built[f].UnionWith(fm.RecordPolys[f].Keys);
                 if (Atlases.Count <= f) Atlases.Add(new byte[W * H * 4]);
                 byte[] rgba = Atlases[f];
                 foreach (FogSurf s in Surfaces)

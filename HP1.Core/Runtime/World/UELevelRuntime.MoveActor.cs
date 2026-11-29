@@ -393,12 +393,12 @@ namespace HP1.UEScript
                     bool fits = FindSpot(GetCylinderExtent(actor), ref spot, tryCurrent: false);
                     if (!fits)
                     {
-                        Log($"far_move_findspot_fail actor={actor.GetProp(PK.Name)} "
+                        Journal?.Invoke($"far_move_findspot_fail actor={actor.GetProp(PK.Name)} "
                             + $"class={actor.Class?.Name} location={newLoc}");
                         return false;
                     }
                     if (spot != newLoc)
-                        Log($"far_move_findspot_adjust actor={actor.GetProp(PK.Name)} "
+                        Journal?.Invoke($"far_move_findspot_adjust actor={actor.GetProp(PK.Name)} "
                             + $"from={newLoc} to={spot}");
                     newLoc = spot;
                 }
@@ -459,11 +459,11 @@ namespace HP1.UEScript
 
             List<UEObject> overlaps = ActorEncroachmentOverlaps(actor, testLoc, testRot);
             UEObject level = interp.GetLevelInfo();
-            if (overlaps.Count > 0)
+            if (overlaps.Count > 0 && Journal != null)
             {
                 var names = new List<string>();
                 foreach (UEObject o in overlaps) names.Add($"{o.GetProp(PK.Name)}");
-                Log($"encroach_candidates actor={actor.GetProp(PK.Name)} "
+                Journal?.Invoke($"encroach_candidates actor={actor.GetProp(PK.Name)} "
                     + $"order=[{string.Join(",", names)}]");
             }
             foreach (UEObject other in overlaps)
@@ -503,7 +503,7 @@ namespace HP1.UEScript
 
             if (bTouchActors)
                 foreach (UEObject t in actor.TouchList())
-                    if (t is not null && !IsOverlappingFor(actor, t))
+                    if (t is not null && !IsOverlappingFor(actor, t, 0.5f))
                         UnTouchActor(interp, actor, t);
 
             // Second pass over the ORIGINAL overlap list (0x103abb30): the real
@@ -548,8 +548,24 @@ namespace HP1.UEScript
         // as tools/hp2/physics_tick_judge.py's world does); null in the product.
         internal Func<UEObject, Vector3, UERotator, bool> MoveActorForTest;
 
+        // HP2_BOOT_MOVE=<Actor> (the host's HP2_LEVEL_MOVE): that actor's moves — start, delta, answer, Hit, end — at full
+        // precision on stdout, logged, not changed.
+        static readonly string MoveLogActor = Environment.GetEnvironmentVariable("HP2_BOOT_MOVE");
         public bool MoveActor(UEInterpreter interp, UEObject actor, Vector3 delta, UERotator newRot,
             bool bTest, bool bIgnorePawns, bool bIgnoreBases, bool bNoFail, MoveCheck callerHit = null)
+        {
+            if (MoveLogActor is null || !string.Equals(actor?.GetProp(PK.Name)?.ToString(), MoveLogActor, StringComparison.OrdinalIgnoreCase))
+                return MoveActorBody(interp, actor, delta, newRot, bTest, bIgnorePawns, bIgnoreBases, bNoFail, callerHit);
+            static string V(Vector3 v) => $"{v.x:R} {v.y:R} {v.z:R}";
+            Console.WriteLine($"hp2_boot_move t={(actor.GetProp(PK.Level) as UEObject)?.GetProp(PK.TimeSeconds)} start {V(UEInterpreter.AsVector3(actor.GetProp(PK.Location)))} delta {V(delta)} test {bTest}");
+            callerHit ??= new MoveCheck();
+            bool r = MoveActorBody(interp, actor, delta, newRot, bTest, bIgnorePawns, bIgnoreBases, bNoFail, callerHit);
+            Console.WriteLine($"hp2_boot_move -> {r} hit time {callerHit.Time:R} actor {callerHit.Actor?.GetProp(PK.Name)} loc {V(callerHit.Location)} normal {V(callerHit.Normal)} end {V(UEInterpreter.AsVector3(actor.GetProp(PK.Location)))}");
+            return r;
+        }
+
+        bool MoveActorBody(UEInterpreter interp, UEObject actor, Vector3 delta, UERotator newRot,
+            bool bTest, bool bIgnorePawns, bool bIgnoreBases, bool bNoFail, MoveCheck callerHit)
         {
             if (MoveActorForTest is not null) return MoveActorForTest(actor, delta, newRot);
             // A. Guard: bStatic || !bMovable → refuse (Engine.dll.c:123784;
@@ -810,7 +826,7 @@ namespace HP1.UEScript
                 }
                 // UnTouch anything no longer overlapping (Engine.dll.c:124182-124188).
                 foreach (UEObject t in actor.TouchList())
-                    if (t is not null && !IsOverlappingFor(actor, t))
+                    if (t is not null && !IsOverlappingFor(actor, t, 0.1f))
                         UnTouchActor(interp, actor, t);
             }
 
@@ -1006,10 +1022,11 @@ namespace HP1.UEScript
             => (X87Ext.Fcom(X87Ext.Round64(X87Ext.Round64(X87Ext.From(pad) + X87Ext.From(dist)) * X87Ext.From(time)),
                 X87Ext.From(dist)) & X87Ext.C0) != 0;
 
-        // The UnTouch tests of MoveActor and CheckEncroachment: HP1's AActor::IsOverlapping, or HP2's with the 0.1
-        // tolerance both pass (`push 0x3dcccccd` [HP2 0x103b4c92], [HP2 0x103b5bc9..]).
-        bool IsOverlappingFor(UEObject a, UEObject b)
-            => UEGameProfile.Current.Game == UEEdition.Game.HP2 ? IsOverlappingHp2(a, b, 0.1f) : IsOverlapping(a, b);
+        // The UnTouch tests of MoveActor and CheckEncroachment: HP1's AActor::IsOverlapping, or HP2's with the caller's
+        // tolerance: MoveActor 0.1 (`push 0x3dcccccd` [HP2 0x103b4c92]), CheckEncroachment 0.5 (`push 0x3f000000`
+        // [HP2 0x103b5bcc]; Duel03/Duel10 Expelliarmus shield x Sound_FX1: the original keeps the touch one frame longer).
+        bool IsOverlappingFor(UEObject a, UEObject b, float hp2Tolerance)
+            => UEGameProfile.Current.Game == UEEdition.Game.HP2 ? IsOverlappingHp2(a, b, hp2Tolerance) : IsOverlapping(a, b);
 
         // Original: Engine.dll ?IsOverlapping@AActor@@QAEHPAV1@M@Z [HP2 0x103809c0] (HP2 only; HP1's is
         // ?IsOverlapping@AActor@@QBEHPBV1@@Z [HP1 0x10379d90]): Other->GetPrimitive()->PointCheck(Hit, Other, Location,

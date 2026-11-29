@@ -449,6 +449,7 @@ namespace HP1.UEScript
             UEObject player = SpawnPlayActor(interp, cfg);
             Input.ResetInputFull(interp, ViewportConsole, player);
             Log($"input_init viewport={Viewport.GetProp(PK.Name)}");
+            FlushRenderDeviceAllowPrecache();           // OpenWindow -> RenDev->SetRes -> Flush(1) (UELevelRuntime.Precache)
             DetailChange(interp, HighDetailActors);
             if (UEGameProfile.Current.Game == UEEdition.Game.HP2)
             {
@@ -481,6 +482,7 @@ namespace HP1.UEScript
         // GIsEditor 0). tools/hp2/engine_exec_judge.py ScreenActorsByGameState: the HP2 body against this port.
         internal void ScreenActorsByGameState(UEInterpreter interp)
         {
+            EventTap?.Invoke(this, "ScreenActorsByGameState");   // judge seam (HP2_BOOT_PRESCREEN), null in production
             UEObject pp = null;
             string curr = "";
             foreach (UEObject a in Actors)
@@ -571,6 +573,7 @@ namespace HP1.UEScript
             }
             else FrameProducer?.Audio.SetViewportSame();
             Input.ResetInputFull(interp, ViewportConsole, player);   // 247644..247651: Viewport->Input->ResetInput()
+            FlushRenderDeviceAllowPrecache();   // then Viewport->RenDev->Flush(1) [HP1 0x1039e5ec] [HP2 0x103a75e2]
             return player;
         }
 
@@ -760,6 +763,7 @@ namespace HP1.UEScript
                 if (src[i] is not null && !Static(src[i])) dst.Add(src[i]);
             Actors.Clear();
             Actors.AddRange(dst);
+            ActorsArrayRebuilt();
             Log($"phase sort_actors actors={Actors.Count} slot1={(_levelSlotOneLoaded && Actors.Count > 1 ? Actors[1].GetProp(PK.Name) : "empty")} firstNetRelevant={FirstNetRelevantActor} firstDynamic={FirstDynamicActor}");
         }
 

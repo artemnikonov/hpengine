@@ -502,7 +502,7 @@ namespace HP1.UEScript
         public const string HPEngineSection = "HPEngine";
 
         // NOT ORIGINAL (improvement): frame interpolation between 60 Hz logic ticks, always on
-        // (draw rate and its 120 cap — hpengine FramePacer.DrawHz). No menu item; an explicit "False"
+        // (draw rate: the monitor rate — hpengine FramePacer.DrawHz). No menu item; an explicit "False"
         // turns it off (one frame per logic tick).
         public const string SmoothMotionKey = "SmoothMotion";
         public bool SmoothMotion => !string.Equals(Get(ScopeSystem, HPEngineSection, SmoothMotionKey), "False", StringComparison.OrdinalIgnoreCase);

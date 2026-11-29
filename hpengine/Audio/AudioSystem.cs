@@ -89,16 +89,14 @@ namespace HPEngine.Audio
                     AL?.MixAdd(_frame, n);
                     MixedFrames += n;
                     for (int k = 0; k < 2 * n; k += 2)
-                    {
                         if (_frame[k] != 0f || _frame[k + 1] != 0f) SoundingFrames++;
-                        _queue.Enqueue(_frame[k]); _queue.Enqueue(_frame[k + 1]);
-                    }
+                    _queue.Push(_frame, 2 * n);
                     // The queue holds a fixed lead, never a backlog (Galaxy mixes Latency ahead of the play cursor; OpenAL
                     // its device buffer): audio the frames deliver beyond MaxLeadSeconds while the device keeps playing (a
                     // frame clock running ahead of the device after a load, clock drift) is dropped from the head at once,
                     // so it cannot sit there delaying every later sound (sound audit S1, 2026-11-20).
                     int max = 2 * (int)(Mixer.Rate * MaxLeadSeconds);
-                    while (_queue.Count > max) { _queue.Dequeue(); _queue.Dequeue(); QueueDropped++; }
+                    if (_queue.Count > max) { int d = (_queue.Count - max + 1) / 2; _queue.Drop(2 * d); QueueDropped += d; }
                 }
                 NoteFrameTick(tick: tick);
                 Sync(channels, resumeSerial, world);
@@ -114,7 +112,7 @@ namespace HPEngine.Audio
         public const float MaxLeadSeconds = PrebufferSeconds + 0.05f;
         double _clock; long _clocked;
         float[] _frame = new float[0];
-        readonly Queue<float> _queue = new();
+        readonly SampleRing _queue = new();
         public int QueueDropped, QueueUnderruns;
         // What the frames delivered so far carried (AudioTests [loadmap]: equals the sum over Core's Galaxy Updates).
         public double MixedSeconds; public int CallStopsApplied;
@@ -171,8 +169,7 @@ namespace HPEngine.Audio
         {
             lock (Gate)
             {
-                int k = 0;
-                for (; k < 2 * frames && _queue.Count > 0; k++) dst[k] = _queue.Dequeue();
+                int k = _queue.Pop(dst, 2 * frames);
                 System.Array.Clear(dst, k, 2 * frames - k);
             }
         }
@@ -195,16 +192,58 @@ namespace HPEngine.Audio
                 {
                     _primed = true;
                     if (_queue.Count > lead + 2 * (Mixer.Rate / 30))
-                        while (_queue.Count > lead) { _queue.Dequeue(); _queue.Dequeue(); QueueDropped++; }
+                    {
+                        int d = (_queue.Count - lead + 1) / 2;
+                        _queue.Drop(2 * d); QueueDropped += d;
+                    }
                 }
-                int k = 0;
-                if (_primed) for (; k < 2 * frames && _queue.Count > 0; k++) dst[k] = _queue.Dequeue();
+                int k = _primed ? _queue.Pop(dst, 2 * frames) : 0;
                 if (k < 2 * frames)
                 {
                     if (_primed) { QueueUnderruns++; _primed = false; }
                     System.Array.Clear(dst, k, 2 * frames - k);
                 }
             }
+        }
+    }
+
+    // The frame queue: interleaved samples in a ring, first in first out (a Queue<float> did it one sample per call). Grows
+    // by doubling: a frame after a load can deliver seconds at once, cut to the lead only after it is queued.
+    sealed class SampleRing
+    {
+        float[] _a = new float[1 << 15];
+        int _head, _count;
+        public int Count => _count;
+
+        public void Push(float[] src, int n)
+        {
+            if (_count + n > _a.Length) Grow(_count + n);
+            int tail = (_head + _count) % _a.Length, first = Math.Min(n, _a.Length - tail);
+            Array.Copy(src, 0, _a, tail, first);
+            Array.Copy(src, first, _a, 0, n - first);
+            _count += n;
+        }
+
+        public void Drop(int n) { _head = (_head + n) % _a.Length; _count -= n; }
+
+        // Moves up to n samples into dst[0..]; returns how many.
+        public int Pop(float[] dst, int n)
+        {
+            n = Math.Min(n, _count);
+            int first = Math.Min(n, _a.Length - _head);
+            Array.Copy(_a, _head, dst, 0, first);
+            Array.Copy(_a, 0, dst, first, n - first);
+            Drop(n);
+            return n;
+        }
+
+        void Grow(int need)
+        {
+            var b = new float[Math.Max(need, 2 * _a.Length)];
+            int first = Math.Min(_count, _a.Length - _head);
+            Array.Copy(_a, _head, b, 0, first);
+            Array.Copy(_a, 0, b, first, _count - first);
+            _a = b; _head = 0;
         }
     }
 }

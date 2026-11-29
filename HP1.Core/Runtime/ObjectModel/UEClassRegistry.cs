@@ -478,9 +478,25 @@ namespace HP1.Core
         // the whole outer chain of the export table, export name and class must all match. No
         // "first by leaf" or other heuristics: no unique match means null. Returns the package
         // file path and the 1-based export index.
+        // The answer is kept per (class, path): it is computed only from the package's export table (read once, kept in
+        // _resourcePackages, a missing package too) and its file under the install root (_packages[0]'s, which a level
+        // release never removes). The HUD asks it every tick (ExistingTextureProxy -> ResourceExportFromDisk): each ask
+        // walked the table and the install directories (UEInstallPath stat/scans). Install files do not change in a run.
+        readonly Dictionary<string, (string PackagePath, int ExportIndex)?> _resourceExports = new(StringComparer.OrdinalIgnoreCase);
+
         public (string PackagePath, int ExportIndex)? ResolveResourceExport(string objectPath, string className)
         {
             if (string.IsNullOrEmpty(objectPath) || _packages.Count == 0) return null;
+            string key = (className ?? "\0") + "|" + objectPath;   // null: any class
+            lock (_resourceExports)
+                if (_resourceExports.TryGetValue(key, out var known)) return known;
+            var at = ResolveResourceExportUncached(objectPath, className);
+            lock (_resourceExports) _resourceExports[key] = at;
+            return at;
+        }
+
+        (string PackagePath, int ExportIndex)? ResolveResourceExportUncached(string objectPath, string className)
+        {
             string[] parts = objectPath.Split('.');
             if (parts.Length < 2) return null;
             UnrealPackage pkg = ResourceExportTable(parts[0]);
@@ -716,15 +732,12 @@ namespace HP1.Core
         // bodies (PlaneV, PlaneC, PlaneF, Plane operators) were unreachable by virtual dispatch
         // ("Virtual function 'PlaneV' not found on Harry"). Natives were unaffected (they go
         // by index).
-        // ── THE PORT'S CLASS LOAD ORDER (DrawFrame sprite sort key, UESpriteSort; NOT ORIGINAL) ──
+        // ── THE CLASS LOAD ORDER (DrawFrame sprite sort key, UESpriteSort) ──
         //
-        // The original keys the sort by the UClass address — heap order, run-dependent. The port ranks a heap class by
-        // the moment it first materialises defaults (UEObject.LoadDefaults: map actors in Level.Actors order, then spawns),
-        // and right after it the classes named by its own defaultproperties class literals, depth first (the original's
-        // linker creates them while loading the class: PadLock.attachedParticleClass = Class'HPParticle.Lock').
-        // ponytail: classes the original creates from BYTECODE references at load are ranked only when first
-        // materialised here; matches the Tut1/Tut3 captures, add the bytecode walk if a capture disagrees.
-        // RF_Native classes (static objects in a DLL) take no rank: they sort after every heap class.
+        // The original keys the sort by the UClass address, which follows the moment StaticConstructObject allocated the
+        // class. The port ranks a heap class at its CreateExport in the linker walk (UELinkerSim, D-79-a; HP1 and HP2 run
+        // the same linker bodies, only SerializeExpr differs). RF_Native classes (static objects in a DLL) take no rank:
+        // they sort after every heap class.
         readonly Dictionary<string, int> _loadRank = new(UEPropNameComparer.Instance);
         // Which class took each rank (ReleaseLevelPackage drops only its own), and the next rank: ranks stay unique and
         // increasing after a release.
@@ -737,23 +750,52 @@ namespace HP1.Core
         {
             UClass c = Canonical(cls);
             if (c is null || _loadRank.ContainsKey(c.Name) || IsNativeClass(c)) return;
-            _loadRank[c.Name] = _nextRank++;
-            _rankOwner[c.Name] = c;
-            foreach (UClass r in DeclaredClassRefs(c)) NoteClassLoaded(r);
-            foreach (UClass r in UEObject.DefaultClassRefs(c)) NoteClassLoaded(r);
+            if (Linker is { } sim)
+            {
+                // D-79-a: a class is ranked when the linker walk creates it (UELinkerSim; HP1 and HP2 run the same linker
+                // bodies). A class the walk has not created yet is loaded here as the original's StaticLoadClass at this
+                // moment would load it (its closure with it).
+                sim.StaticLoadObject(c.Package?.PackageName, c.Name, "Class");
+                if (_loadRank.ContainsKey(c.Name)) return;
+                UnsimulatedClasses.Add(c.Name);
+            }
+            RankClass(c.Name, c);
         }
 
-        // Classes named by the class's own declared variables (UObjectProperty::PropertyClass, UClassProperty::MetaClass) in
-        // field order: UStruct::Serialize loads them before the defaults (SpellLearnTrigger.LessonBlackboard ->
-        // SpellBlackboard: live GObjObjects index 7927 -> 8095, Tut1Quirrell 9405).
-        static IEnumerable<UClass> DeclaredClassRefs(UClass c)
+        void RankClass(string name, UClass owner)
         {
-            foreach (var p in c.EnumerateFields<UELib.Core.UProperty>())
+            if (_loadRank.ContainsKey(name)) return;
+            _loadRank[name] = _nextRank++;
+            if (owner is not null) _rankOwner[name] = owner;
+        }
+
+        // Classes ranked outside the linker walk (no export found for them): the judge prints them.
+        public readonly List<string> UnsimulatedClasses = new();
+
+        // The linker walk (D-79-a), created at the first map load: the three ini classes UGameEngine's startup loads
+        // before Entry (launch: StaticLoadClass "ini:Engine.Engine.GameEngine" [HP2 Game.exe InitEngine 0x1090fa51];
+        // UGameEngine::Init [HP1 Engine 0x103985e0] [HP2 0x103a0fa0]: "ini:Engine.Engine.ViewportManager",
+        // "ini:Engine.Engine.Render", then Entry; HP1 Engine.dll.c:38200-38216, the same three loads in the HP2 body), then
+        // each LoadMap.
+        UELinkerSim _linker;
+        public UELinkerSim Linker
+        {
+            get
             {
-                if (p is UELib.Core.UObjectProperty op && op.Object is UClass pc) yield return pc;
-                if (p is UELib.Core.UClassProperty cp && cp.MetaClass is UClass mc) yield return mc;
+                if (_linker is not null || _packages.Count == 0) return _linker;
+                string systemDir = System.IO.Path.GetDirectoryName(_packages[0].FullPackageName);
+                string root = systemDir is null ? null : System.IO.Path.GetDirectoryName(systemDir);
+                if (root is null) return null;
+                _linker = new UELinkerSim(root);
+                _linker.ClassCreated += (pkg, name, native) => { if (!native) RankClass(name, Find(pkg, name)); };
+                foreach (string key in new[] { "GameEngine", "ViewportManager", "Render" })
+                    if (UEConfig.Global?.Get(UEConfig.ScopeSystem, "Engine.Engine", key) is string v && v.IndexOf('.') is int dot and > 0)
+                        _linker.StaticLoadObject(v.Substring(0, dot), v.Substring(dot + 1), "Class");
+                return _linker;
             }
         }
+
+        public void LinkerLoadMap(string mapPath) => Linker?.LoadMap(mapPath);
 
         UClass Canonical(UClass c)
         {

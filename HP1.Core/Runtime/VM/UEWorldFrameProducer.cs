@@ -101,6 +101,9 @@ namespace HP1.UEScript
         // (no TimeDilation, and also while paused). Set by RunEngineFrame.
         public UEObject Console;
         public float ViewportDelta;
+        // HP1: the wall time since the previous Galaxy Update when it is not ViewportDelta (a LoadMap fade Draw:
+        // UELevelRuntime.RunLoadMapFade sets it for one Draw); NaN otherwise.
+        public float GalaxyStep = float.NaN;
         public int ConsoleTickCount, ConsolePostRenderCount;
         // How many times the HUD BYTECODE actually ran. Counted HERE, because this is
         // where it runs: a frontend counter would measure redraws, and would
@@ -497,6 +500,11 @@ namespace HP1.UEScript
             _cacheValid = false;
             _cacheTick = int.MinValue;
             _canvas = null;
+            // NOT ORIGINAL (author 2026-11-27, part of the corona clock deviation, UECoronas header): the corona table is
+            // cleared at LoadMap. The original's GCache item survives LoadMap (no flush there), but its wall clock decays
+            // every slot by 3·(load time) before the first draw, so a load over 1/3 s empties it; the port's viewport
+            // clock does not see the load.
+            CoronaTable.Clear();
         }
 
         // Engine .rdata 0x104783e8: the ten priorities EmitParticles deals out in turn (0x103c351c `mov ecx, [4*eax +
@@ -697,6 +705,7 @@ namespace HP1.UEScript
             DirectChildFrames = ChildShadowUpdates = 0;
             EnhancedVisuals = UEConfig.Global?.VisualModeIsOriginal != true;   // before the particle step of this frame (AdvanceNewborn)
             _cameraCache = WorldFrameProjector.ProjectCamera(interp, player);
+            DrawPrecache?.Invoke(interp);   // UGameEngine::Draw: the precache branch right after PlayerCalcView
             // Probe (not the game): the render camera is overridden, like the original's hp1drawlog probe (CAMERA
             // override=1) — the frame, occlusion and its child frames are built for it; world logic never reads the camera.
             _audioCamera = _cameraCache;   // Galaxy listener — the viewport camera, not the probe override
@@ -1019,14 +1028,15 @@ namespace HP1.UEScript
             MusicState music = default;   // HP2: music is the ALAudio device's (PlayMusic), not a frame request
             if (!hp2)
             {
-                UEGalaxyAudio.JudgeTap?.Invoke(Audio, "update-begin", (actors, player, new GalaxyWorld(this).Listener, ViewportDelta, AudioRuntime));
+                float galaxyDt = float.IsNaN(GalaxyStep) ? ViewportDelta : GalaxyStep;
+                UEGalaxyAudio.JudgeTap?.Invoke(Audio, "update-begin", (actors, player, new GalaxyWorld(this).Listener, galaxyDt, AudioRuntime));
                 AmbientPass(actors, player);
                 // Rest of UGalaxyAudioSubsystem::Update — channel loop, bSongFinished, music block (UEGalaxyAudio).
                 // The frame's music request as the script left it (before this Update's Galaxy start block).
                 music = WorldFrameProjector.ProjectMusic(player);
                 UEObject levelInfo = null;
                 foreach (UEObject a0 in actors) { levelInfo = a0; break; }
-                Audio.Update(music, ViewportDelta, !string.IsNullOrEmpty(levelInfo?.GetProp(PK.Pauser)?.ToString()));
+                Audio.Update(music, galaxyDt, !string.IsNullOrEmpty(levelInfo?.GetProp(PK.Pauser)?.ToString()));
                 UEGalaxyAudio.JudgeTap?.Invoke(Audio, "update-end", null);
             }
             secT = Section(ref LastAmbientMs, secT);
@@ -1051,7 +1061,8 @@ namespace HP1.UEScript
                 UseTranslatedRenderPass ? null : _spriteActors, Audio?.Snapshot(), Audio?.ResumeSerial ?? 0,
                 UseTranslatedRenderPass ? null : _actorViewSets ?? ActorViewSets.From(_actorViews), _coronas, EnhancedVisuals,
                 UseTranslatedRenderPass ? null : _drawn, UseTranslatedRenderPass ? null : _drawnTextures,
-                Audio?.LastCallStops, mixDt, UseTranslatedRenderPass ? null : _drawOrder, _canvasScale, _textureFrames);
+                Audio?.LastCallStops, mixDt, UseTranslatedRenderPass ? null : _drawOrder, _canvasScale, _textureFrames,
+                _canvasCorpses.Count > 0 ? _canvasCorpses.ToArray() : null);
             _frameCache.ALCommands = alCalls;
             _frameCache.ScriptedTexels = TakeScriptedFrame();
             _frameCache.CanvasFovAngle = _canvasFov;
@@ -1148,6 +1159,7 @@ namespace HP1.UEScript
         public StaticGeometry CoronaLevel;                    // viewer level model: Model->Leaves / Model->Lights
         public IReadOnlyDictionary<int, UEObject> CoronaActorsByExport;
         public Func<UEVector, UEVector, bool> CoronaLineClear;   // (start, end): SingleLineCheck(TraceFlags 6) found nothing
+        public Func<(bool Known, UEObject Value)> ActorsDataAtNum;   // Actors.Data[Num] (UELevelRuntime.ActorsDataAtNum); null: residue
         public Func<UEVector, UEVector, bool> CoronaPawnClear;   // NOT ORIGINAL (Enhanced): no visible pawn on the ray (UELevelRuntime.CoronaPawnClear)
         Func<UEVector, UEVector, bool> _coronaEnhancedClear;
         int _coronaView;   // the frame whose corona block runs (its viewIndex), for CoronaFramePose
@@ -1213,6 +1225,7 @@ namespace HP1.UEScript
         // Texture flag word (UTexture +0x80) for a HUD resource reference; set by the
         // world when the producer is handed out (UELevelRuntime.FrameProducer -> UETextureFactsReader).
         public Func<object, int> TexturePolyFlags;
+        public Action<UEInterpreter> DrawPrecache;   // UELevelRuntime.DrawPrecacheBranch
 
         const int PF_Masked = 0x2, PF_Translucent = 0x4, PF_Modulated = 0x40,
                   PF_TwoSided = 0x100, PF_NoSmooth = 0x800;

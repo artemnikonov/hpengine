@@ -943,9 +943,10 @@ namespace HP1.UEScript
         //     value written there. Game code writes it in EmitParticles (every born particle's ChaosTimer/SpinPos after its
         //     catch-up, 0x103c34e5 / AddParticle 0x103c3538; a call with no born particle writes nothing) and in
         //     UpdateParticles' bSystemRelative branch (below) — so a call chains from the previous render-path call,
-        //     across emitters and frames (Lev_Tut3 186, Lev_Tut1 243 first particles bit-exact). Between calls the render
-        //     device path (D3DDrv/wined3d under DrawDecals / DrawComplexSurface) may overwrite it with a wined3d return
-        //     address or heap pointers: platform code, deliberately NOT emulated: a call always chains (D-73).
+        //     across emitters (Lev_Tut3 186, Lev_Tut1 243 first particles bit-exact); each frame's OccludeBsp resets it to
+        //     (0, 0) before the frame's draws (Hp1RenderSlotOccludeBspWrite, D-73-a). Between calls the render device path
+        //     (D3DDrv/wined3d under DrawDecals / DrawComplexSurface) may overwrite it with a wined3d return address or heap
+        //     pointers: platform code, deliberately NOT emulated (D-73, not original).
         //     appExp (Core 0x10126060, Damping > 0) is register-only; its return address lands at UpdateParticles'
         //     ebp-0x60, not at the slot. Session start: 0, 0 (no game write yet; the original holds a loader/platform
         //     residue there — D-73).
@@ -974,6 +975,23 @@ namespace HP1.UEScript
             Hp2RenderSlotGameWrites++;
         }
         internal int Hp2RenderSlotGameWrites;
+
+        // HP1 (D-73-a, author 2026-11-24 option A): OccludeBsp's local FSpanBuffer SpanBuffers[64] (ebp-0xd6c, stride 0x20) is
+        // initialised every call by `AllocIndex(0, 0, &GDynMem)` — StartY = EndY = 0 at +0/+4. On the master frame (OccludeBsp
+        // ebp 0x22f5ec, live) the render-path slot DrawParticleSystem esp - 0x1c0 = 0x22ef00 is SpanBuffers[52] + 0: the first
+        // render-path newborn of a frame reads (0, 0), not the previous frame's chain (live t1b CHG 511). The loop runs where
+        // UEOcclusion.Walk runs it (not for a level without nodes, not in the warp-camera branch). Not original in the bits:
+        // a child frame's OccludeBsp (0x3c deeper) leaves (GDynMem chunk pointer, 0) there, master FrameZone 52 the frame span's
+        // StartY/EndY ints — floats below 2^-63, behaviour-equal to 0 (D-73-addr). The device's later writes (D3DDrv/wined3d
+        // under DrawDecals / DrawComplexSurface) stay not emulated (2026-11-01, not original).
+        // Original: Render.dll ?OccludeBsp@URender@@QAEXPAUFSceneNode@@@Z [HP1 0x10b22480] — loop 0x10b22b57..0x10b22b79, AllocIndex 0x10b011f9 -> 0x10b2e4d0
+        internal void Hp1RenderSlotOccludeBspWrite()
+        {
+            if (UEGameProfile.Current.Game != UEEdition.Game.HP1) return;
+            RenderSlotChaos = 0f; RenderSlotSpin = 0f;
+            Hp1RenderSlotOccludeBspWrites++;
+        }
+        internal int Hp1RenderSlotOccludeBspWrites;
         internal bool GrbbPath { set => _grbbPath = value; }
         internal (bool Known, float Y, float Z) SetupResidue => (_setupResidueKnown, _setupResY, _setupResZ);
     }

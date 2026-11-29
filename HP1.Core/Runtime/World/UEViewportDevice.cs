@@ -34,8 +34,11 @@ namespace HP1.UEScript
     //     something other than requested;
     //   * saving happens ONLY on success. A failed resize leaves no trace in the config or in GetCurrentRes;
     //   * saving comes AFTER applying, not instead of it. Shipped gets this order for free (synchronous), and so does
-    //     the port: every device (HPEngine SdlViewportDevice with SDL_SyncWindow, the headless canvas) resizes
-    //     synchronously and reports the outcome on return.
+    //     the port: every device reports the outcome on return. Shipped's "applied" is the request stored in the
+    //     viewport fields (WinDrv disasm 0x1110eb25-0x1110eb4f: SizeX/SizeY = NewX/NewY, BlitFlags = the request's
+    //     flags), not a read-back of the window; the HPEngine SdlViewportDevice likewise reports a request SDL has
+    //     accepted until the window reaches it (macOS animates fullscreen, X11/Wayland may defer it) and never waits
+    //     inside the Core tick (D-36-resize-wait).
     //
     // The boundary follows the same seam: Core owns command parsing, step order and saving; the frontend owns the
     // resize itself and reports the ACTUAL values. GetCurrentRes is answered only by the frontend — it can have no
@@ -91,8 +94,9 @@ namespace HP1.UEScript
 
     public interface IViewportDevice
     {
-        // The ACTUAL viewport size right now — nothing else. An unfinished request must not be returned here: the
-        // menu branch (FEOptionsPage.uc:539) depends on this answer, and a "wished" value degenerates the comparison.
+        // The viewport size right now — the last APPLIED resize (a request the platform accepted, as shipped's fields),
+        // never a value echoed from the config: the menu branch (FEOptionsPage.uc:539) depends on this answer, and a
+        // "wished" value degenerates the comparison.
         int SizeX { get; }
         int SizeY { get; }
 
@@ -106,7 +110,7 @@ namespace HP1.UEScript
         //     (WinDrv.dll.c:5326-5330);
         //   * the tail of a successful resize saves the applied values into Fullscreen* keys in fullscreen mode and
         //     into Windowed* in windowed mode (:15366-15379).
-        // A request has no place here, for the same reason as the size.
+        // A refused request has no place here, for the same reason as the size.
         bool Fullscreen { get; }
 
         // A real resize. `colorBytes` == 0 means "keep the depth" — that is how `SetRes 800x600` without a third

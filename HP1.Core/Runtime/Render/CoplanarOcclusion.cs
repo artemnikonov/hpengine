@@ -140,7 +140,9 @@ namespace HP1.UEScript
         {
             ChainNode nj = chain[jPos];
             int zoneJ = front ? nj.Zone1 : nj.Zone0;
-            var pieces = new List<UEVector[]> { nj.Poly };
+            Scratch sc = Scratch.Get;   // allocation only: the piece lists are this thread's, a touched result is copied out
+            List<UEVector[]> pieces = sc.Pieces, next = sc.Next, rest = sc.Rest;
+            pieces.Clear(); pieces.Add(nj.Poly);
             bool touched = false;
             for (int iPos = 0; iPos < jPos && pieces.Count > 0; iPos++)
             {
@@ -159,22 +161,32 @@ namespace HP1.UEScript
                     if (stats != null && Overlaps(pieces, q, nj.Normal)) stats.InvisibleEarlierOverlaps++;
                     continue;
                 }
-                var next = new List<UEVector[]>();
+                next.Clear();
                 foreach (UEVector[] p in pieces)
                 {
-                    List<UEVector[]> rest = Subtract(p, q, nj.Normal);
-                    if (rest == null) next.Add(p);
+                    if (!SubtractInto(p, q, nj.Normal, rest)) next.Add(p);
                     else { next.AddRange(rest); touched = true; }
                 }
-                pieces = next;
+                (pieces, next) = (next, pieces);
             }
-            return touched ? pieces : null;
+            return touched ? new List<UEVector[]>(pieces) : null;
         }
 
         static bool Overlaps(List<UEVector[]> pieces, UEVector[] q, UEVector n)
         {
-            foreach (UEVector[] p in pieces) if (Subtract(p, q, n) != null) return true;
+            List<UEVector[]> rest = Scratch.Get.Rest;
+            foreach (UEVector[] p in pieces) if (SubtractInto(p, q, n, rest)) return true;
             return false;
+        }
+
+        // Per-thread scratch of Visible/SubtractInto/Split (the frontend's WorldMesh.Build and the Core thread both cut):
+        // none of these lists leaves the call that filled it; only arrays (ToArray) and copied lists are returned.
+        sealed class Scratch
+        {
+            [ThreadStatic] static Scratch _t;
+            internal static Scratch Get => _t ??= new Scratch();
+            internal readonly List<UEVector[]> Pieces = new(), Next = new(), Rest = new();
+            internal List<UEVector> Inside = new(), Out = new(), In = new();
         }
 
         static bool Drawable(StaticGeometry g, int node)
@@ -216,6 +228,14 @@ namespace HP1.UEScript
 
         public static List<UEVector[]> Subtract(UEVector[] p, UEVector[] q, UEVector n)
         {
+            var outside = new List<UEVector[]>();
+            return SubtractInto(p, q, n, outside) ? outside : null;
+        }
+
+        // Subtract into a caller's list (cleared first): false = no intersection (P intact).
+        static bool SubtractInto(UEVector[] p, UEVector[] q, UEVector n, List<UEVector[]> outside)
+        {
+            outside.Clear();
             double nx = 0, ny = 0, nz = 0;                           // Newell normal of Q
             for (int k = 0; k < q.Length; k++)
             {
@@ -236,8 +256,9 @@ namespace HP1.UEScript
             double cx = 0, cy = 0, cz = 0;
             foreach (UEVector v in q) { cx += v.x; cy += v.y; cz += v.z; }
             cx /= q.Length; cy /= q.Length; cz /= q.Length;
-            var outside = new List<UEVector[]>();
-            List<UEVector> inside = new List<UEVector>(p);
+            Scratch sc = Scratch.Get;
+            List<UEVector> inside = sc.Inside;
+            inside.Clear(); inside.AddRange(p);
             for (int e = 0; e < q.Length; e++)
             {
                 UEVector a = q[e], b = q[(e + 1) % q.Length];
@@ -249,20 +270,21 @@ namespace HP1.UEScript
                 ex /= len; ey /= len; ez /= len;
                 if ((cx - a.x) * ex + (cy - a.y) * ey + (cz - a.z) * ez > 0) { ex = -ex; ey = -ey; ez = -ez; }
                 double w = a.x * ex + a.y * ey + a.z * ez;
-                Split(inside, ex, ey, ez, w, out List<UEVector> outPart, out List<UEVector> inPart);
-                if (inPart == null) return null;
-                if (outPart != null) outside.Add(outPart.ToArray());
-                inside = inPart;
+                Split(inside, ex, ey, ez, w, sc.Out, sc.In, out bool outSolid, out bool inSolid);
+                if (!inSolid) return false;
+                if (outSolid) outside.Add(sc.Out.ToArray());
+                (sc.Inside, sc.In) = (sc.In, sc.Inside);
+                inside = sc.Inside;
             }
-            return outside;
+            return true;
         }
 
-        // Cut a convex polygon by line (e, w): out — d > 0, in — d < 0;
-        // points "on the line" go to both parts. A piece narrower than MinWidth → null.
+        // Cut a convex polygon by line (e, w) into o and i: out — d > 0, in — d < 0;
+        // points "on the line" go to both parts. A piece narrower than MinWidth → not solid.
         static void Split(List<UEVector> poly, double ex, double ey, double ez, double w,
-            out List<UEVector> outPart, out List<UEVector> inPart)
+            List<UEVector> o, List<UEVector> i, out bool outSolid, out bool inSolid)
         {
-            var o = new List<UEVector>(); var i = new List<UEVector>();
+            o.Clear(); i.Clear();
             int count = poly.Count;
             for (int k = 0; k < count; k++)
             {
@@ -279,8 +301,8 @@ namespace HP1.UEScript
                     o.Add(x); i.Add(x);
                 }
             }
-            outPart = Solid(o) ? o : null;
-            inPart = Solid(i) ? i : null;
+            outSolid = Solid(o);
+            inSolid = Solid(i);
         }
 
         // Piece width: 2·area / longest edge.

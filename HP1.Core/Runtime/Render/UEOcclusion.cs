@@ -109,6 +109,7 @@ namespace HP1.UEScript
         public float TimeSeconds;                        // LevelInfo +0x3b4
         public Func<int, ViewSource> SourceOf;           // port (D-61): iSurf -> level surface or mover polygon
         public Func<int, int, ViewSource> PolyOf;        // port (frame export): (iSurf, iNode) -> level surface or the mover polygon of the fragment's owner
+        public Action SpanBuffersInit;                   // the span-buffer init loop's stack writes over the render-path particle slot (D-73-a)
     }
 
     public sealed class UEOcclusion
@@ -402,6 +403,7 @@ namespace HP1.UEScript
         // ── FDynamicSprite::FDynamicSprite (0x10b30790) after a successful Setup ───────────────────────────
         // Corners — the screen rectangle at depth Z, back to world via the frame Uncoords; rows Y1..Y2 with [X1, X2);
         // the filter item (0x10b395e4) goes to the head of node 0's list.
+        // Original: Render.dll not exported: FUN_10b30790 FDynamicSprite::FDynamicSprite [HP1 0x10B30790] [HP2 0x10B30E40] — called by URender::SetupDynamics
         public UESprite CreateSprite(UESceneNode f, UEObject actor, in UERenderVisibility.ScreenBounds sb, int nodeCount)
         {
             EnsureCache(nodeCount);
@@ -426,14 +428,17 @@ namespace HP1.UEScript
             return s;
         }
 
-        // TransformPointBy(Uncoords) inlined (0x10b307f8..): (v − U.Origin), then ((dz·A.z + dy·A.y) + dx·A.x).
+        // TransformPointBy(Uncoords) inlined, per corner: (v − U.Origin), then ((dx·A.x + dy·A.y) + dz·A.z) — the x87 sequence
+        // fmul X.x/Y.x/Z.x, fmul X.y/Y.y/Z.y, faddp st(3)/st(5)/st(2) (dx·A.x + dy·A.y), then fmul X.z/Y.z/Z.z, faddp
+        // st(4)/st(4)/st(1) (+ dz·A.z), PC24 (HP1 0x10b30876..0x10b308d6, same bytes for the other three corners; HP2
+        // 0x10b30f26..0x10b30f86, 0x10b30fc5.., 0x10b31067.., 0x10b31108..0x10b31168 — identical sequence).
         static Vector3 Unproject(UESceneNode f, float vx, float vy, float vz)
         {
             BrushCoords u = f.Uncoords;
             float dx = vx - u.Origin.x, dy = vy - u.Origin.y, dz = vz - u.Origin.z;
-            return new Vector3((dz * u.X.z + dy * u.X.y) + dx * u.X.x,
-                               (dz * u.Y.z + dy * u.Y.y) + dx * u.Y.x,
-                               (dz * u.Z.z + dy * u.Z.y) + dx * u.Z.x);
+            return new Vector3((dx * u.X.x + dy * u.X.y) + dz * u.X.z,
+                               (dx * u.Y.x + dy * u.Y.y) + dz * u.Y.z,
+                               (dx * u.Z.x + dy * u.Z.y) + dz * u.Z.z);
         }
 
         // ── sprite item Filter (FUN_10b31160) ──────────────────────────────────────────────────────────────
@@ -443,6 +448,17 @@ namespace HP1.UEScript
             m.RenderNode(iNode, out float nx, out float ny, out float nz, out float nw, out _, out _, out int iBack,
                 out int iFront, out _, out _, out _, out _, out int numVerts, out _);
             UESprite s = it.Sprite;
+            if (SpriteLogged(s.Actor))
+            {
+                var sbd = new System.Text.StringBuilder();
+                for (int q = 0; q < 4; q++) sbd.Append($" P{q} {s.P[q].x:R} {s.P[q].y:R} {s.P[q].z:R} s {s.SX[q]:R} {s.SY[q]:R}");
+                if (iNode == 0)
+                {
+                    static string C(in BrushCoords b) => $"{b.Origin.x:R} {b.Origin.y:R} {b.Origin.z:R} {b.X.x:R} {b.X.y:R} {b.X.z:R} {b.Y.x:R} {b.Y.y:R} {b.Y.z:R} {b.Z.x:R} {b.Z.y:R} {b.Z.z:R}";
+                    Console.WriteLine($"hp2_boot_sprite Frame {s.Actor.GetProp(PK.Name)} coords+uncoords {C(_raster.Frame.Coords)} {C(_raster.Frame.Uncoords)} fx2 {_raster.Frame.FX2:R} fy2 {_raster.Frame.FY2:R} rprojz {_raster.Frame.RProjZ:R} z {s.Z:R}");
+                }
+                Console.WriteLine($"hp2_boot_sprite Filter {s.Actor.GetProp(PK.Name)} node {iNode} out {outside} plane {nx:R} {ny:R} {nz:R} {nw:R} rows {it.Rows.Y0}..{it.Rows.Y1}{sbd}");
+            }
             Span<float> d = stackalloc float[4];
             int front = 0, back = 0;
             for (int k = 0; k < 4; k++)
@@ -551,6 +567,24 @@ namespace HP1.UEScript
             PreRenders++;
             UESprite s = it.Sprite;
             UESpanRows r = it.Rows;
+            if (SpriteLogged(s.Actor))
+            {
+                bool had = s.Span is not null;
+                PreRenderCore(it, f, zone, s, r);
+                Console.WriteLine($"hp2_boot_sprite PreRender {s.Actor.GetProp(PK.Name)} rect {s.X1} {s.Y1} {s.X2} {s.Y2} rows {r.Y0}..{r.Y1}"
+                    + $" first {(r.R.Length > 0 ? r.R[0].X0 + "," + r.R[0].X1 : "-")} span {(had ? 1 : 0)} -> {(s.Span is not null ? 1 : 0)}");
+                return;
+            }
+            PreRenderCore(it, f, zone, s, r);
+        }
+
+        // HP2_BOOT_SPRITE=<Actor>[,<Actor>...] (the host's HP2_LEVEL_SPRITE): the sprite path of those actors, logged, not changed.
+        static readonly string[] SpriteLog = Environment.GetEnvironmentVariable("HP2_BOOT_SPRITE")?.Split(',');
+        internal static bool SpriteLogged(UEObject a) => SpriteLog is not null && a is not null
+            && Array.Exists(SpriteLog, n => string.Equals(n, a.GetProp(PK.Name)?.ToString(), StringComparison.OrdinalIgnoreCase));
+
+        void PreRenderCore(UEDynItem it, UESceneNode f, UESpanBuffer zone, UESprite s, UESpanRows r)
+        {
             if (s.Span is null)
             {
                 UESpanBuffer buf = zone.Sibling();
@@ -645,6 +679,7 @@ namespace HP1.UEScript
 
             UESpanBuffer[] zoneSpans = _zoneSpans;
             for (int z = 0; z < 64; z++) { zoneSpans[z] = _arena.Buffer(); zoneSpans[z].AllocIndex(0, 0); }
+            w.SpanBuffersInit?.Invoke();
             // 32-byte copy of the frame FSpanBuffer: shared row-head array and shared nodes.
             UESpanBuffer fs = f.SpanBuffer;
             UESpanBuffer fz = zoneSpans[frameZone];

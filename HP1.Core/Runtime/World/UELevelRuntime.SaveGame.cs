@@ -114,6 +114,18 @@ namespace HP1.UEScript
         // mods: the enabled HPEngine mods (UEGameEngine.Boot), written into the script record; null = none.
         public byte[] SaveGame(UEInterpreter interp, IReadOnlyList<string> mods = null)
         {
+            // No full collection during the save (perf, 2026-11-29): the save's large buffers (MemoryStream growth, ToArray,
+            // ~5 MB on HP2 Entryhall_hub) can trigger a gen2 on the ~800 MB heap; on that tick the HP2 save took 340-535 ms
+            // instead of ~110 (audit/product_budget.sh, budget 250). LowLatency defers gen2 to after the save; gen0/1 still
+            // run. Not game state: the GC mode changes no value the save writes.
+            var mode = System.Runtime.GCSettings.LatencyMode;
+            System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.LowLatency;
+            try { return SaveGameBody(interp, mods); }
+            finally { System.Runtime.GCSettings.LatencyMode = mode; }
+        }
+
+        byte[] SaveGameBody(UEInterpreter interp, IReadOnlyList<string> mods)
+        {
             if (interp is null) throw new ArgumentNullException(nameof(interp));
             if (string.IsNullOrEmpty(LoadedMapPath))
                 throw new InvalidOperationException("SaveGame: world not loaded (LoadedMapPath empty)");
@@ -150,7 +162,7 @@ namespace HP1.UEScript
                 // GLevel->CleanupDestroyed(1) (vtable +0x9c, Engine.dll.c:94285) —
                 // AFTER the progress frame and BEFORE SavePackage.
                 CleanupDestroyed();
-                FirstDeletedCount = 0;   // bForce: the list is freed entirely
+                FreeFirstDeleted();   // bForce: the list is freed entirely
                 byte[] saved = SerializeWorld(interp, level, mods);
                 // 0x103a256e-0x103a2610: AFTER SavePackage (does not reach the file)
                 // every Mover in the actor list gets SavedPos = (-1,-1,-1).
@@ -395,7 +407,7 @@ namespace HP1.UEScript
                 foreach (var kv in _saveDeps) { w.Write(kv.Key); w.Write(kv.Value); }
             }
             finally { _saveDeps = null; }
-            w.Write(travel.ToArray());
+            w.Write(travel.GetBuffer(), 0, (int)travel.Length);
             w.Flush();
             if (!save) return ms.ToArray();
             Log($"savegame_entry_travel {EntryTravelText(LevelEntryTravel)}");
@@ -492,22 +504,26 @@ namespace HP1.UEScript
                 w.Write(sf.SleepTimeLeft);
                 WriteProps(w, sf.Variables, index, o, "StateFrame.Variables");
             }
-            var kept = new List<KeyValuePair<string, object>>(o.Props.Count);
+            List<KeyValuePair<string, object>> kept = _keptProps;   // one object at a time (WriteValue never reaches WriteObject)
+            kept.Clear();
             HashSet<string> transient = TransientProps(o.Class);
             foreach (var kv in o.Props) if (!transient.Contains(kv.Key)) kept.Add(kv);
             WriteProps(w, kept.Count, kept, index, o, "Props");
+            kept.Clear();
         }
+        readonly List<KeyValuePair<string, object>> _keptProps = new();
 
         // UProperty::ShouldSerializeValue (Core.dll.c:21717): a persistent archive (SavePackage, Ar+0x1c != 0)
         // does not write a CPF_Transient (0x2000) property — after load it has the class default. Among them
         // LevelInfo.LevelAction: SaveGame writes the package during LEVACT_Saving, but 2 never reaches the file.
         // CPF_Native (0x1000) is written by C++ Serialize in shipped, while the port keeps such fields in Props — untouched.
         readonly Dictionary<UClass, HashSet<string>> _transientProps = new(HP1.UEScript.UERefComparer<UClass>.Instance);
+        static readonly HashSet<string> NoTransientProps = new(UEPropNameComparer.Instance);   // read only
         HashSet<string> TransientProps(UClass cls)
         {
-            var set = new HashSet<string>(UEPropNameComparer.Instance);
-            if (cls is null) return set;
+            if (cls is null) return NoTransientProps;
             if (_transientProps.TryGetValue(cls, out var cached)) return cached;
+            var set = new HashSet<string>(UEPropNameComparer.Instance);
             // The instance class is real (import stubs occur among ancestors — CanonicalSuper substitutes them).
             for (UClass c = cls; c is not null; c = UEInterpreter.CanonicalSuper(c))
                 foreach (UProperty p in c.EnumerateFields<UProperty>())

@@ -89,6 +89,12 @@ namespace HPEngine
             _tickCutOf = tick;
         }
 
+        // Per-frame scratch, reused: mover lerp flags, the batch's tick points (Store copies them), and the point-lerp test
+        // Get calls (one delegate; the batch it reads is set before each Get).
+        bool[] _lerps = System.Array.Empty<bool>();
+        UEVector[] _at = System.Array.Empty<UEVector>();
+        CutLayout _pointCut; int[] _pointVerts; Func<int, bool> _lerpsPoint;
+
         public void Build(WorldFrame frame, float levelTime, int tick = 0, float alpha = 1f)
         {
             if (_toWorldTick != tick)
@@ -149,7 +155,8 @@ namespace HPEngine
                 }
             }
             BrushCoords[] coords = null;
-            var lerps = new bool[Geo.Movers.Count];
+            if (_lerps.Length != Geo.Movers.Count) _lerps = new bool[Geo.Movers.Count];
+            var lerps = _lerps;
             for (int i = 0; i < lerps.Length; i++) lerps[i] = _moverAt.Has(i, tick) && _moverAt.Lerps(i, alpha);
             for (int b = 0; b < _parts.Count; b++)
             {
@@ -173,13 +180,15 @@ namespace HPEngine
                         coords = new BrushCoords[Geo.Movers.Count];
                         for (int i = 0; i < coords.Length; i++) coords[i] = _toWorld.TryGetValue(Geo.Movers[i].Actor.ObjectId, out BrushCoords c) ? c : default;
                     }
-                    var at = new UEVector[count];
+                    if (_at.Length < count) _at = new UEVector[count];
+                    var at = _at;   // scratch: Store copies it
                     for (int k = 0; k < count; k++)
                         at[k] = cut is not null ? coords[cut.Mover[k]].TransformPoint(cut.Local[k])
                             : coords[Geo.MoverOfNode[Mesh.NodeOfVertex[verts[k]]]].TransformPoint(Geo.LocalOfPoint[Mesh.PointOfVertex[verts[k]]]);
-                    _hist.Store(b, tick, at, default);   // no batch anchor: the cut is per mover (lerps)
+                    _hist.Store(b, tick, at.AsSpan(0, count), default);   // no batch anchor: the cut is per mover (lerps)
                 }
-                UEVector[] pts = _hist.Get(b, alpha, k => lerps[cut is not null ? cut.Mover[k] : Geo.MoverOfNode[Mesh.NodeOfVertex[verts[k]]]]);
+                _pointCut = cut; _pointVerts = verts;
+                UEVector[] pts = _hist.Get(b, alpha, _lerpsPoint ??= k => _lerps[_pointCut is not null ? _pointCut.Mover[k] : Geo.MoverOfNode[Mesh.NodeOfVertex[_pointVerts[k]]]]);
                 for (int k = 0; k < count; k++)
                 {
                     Vertex x = cut is not null ? cut.Tmpl[k] : Mesh.Vertices[verts[k]];

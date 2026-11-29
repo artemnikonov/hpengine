@@ -69,8 +69,7 @@ namespace HP1.UEScript
             if (_open.TryGetValue(pkgPath, out var pkg)) return pkg;
             try
             {
-                pkg = HP1.UEScript.UEPackageOpen.Load(pkgPath, FileAccess.Read);
-                pkg.InitializePackage(UnrealPackage.InitFlags.All);
+                pkg = UEPackageCache.Plain(pkgPath);   // shared: objects are touched under lock(pkg)
             }
             catch (Exception e)
             {
@@ -99,7 +98,9 @@ namespace HP1.UEScript
                     if (!IsTexture(exp)) continue;
                     string path = UETextureSource.FullPathOf(pkgName, exp);
                     if (!seen.Add(path)) continue;
-                    yield return RowOf(path, exp);
+                    Row row;
+                    lock (pkg) row = RowOf(path, exp);
+                    yield return row;
                 }
             }
         }
@@ -123,7 +124,7 @@ namespace HP1.UEScript
                     if (!IsTexture(exp)) continue;
                     string path = UETextureSource.FullPathOf(name, exp);
                     if (!string.Equals(path, uePath, StringComparison.OrdinalIgnoreCase)) continue;
-                    found = RowOf(path, exp);
+                    lock (pkg) found = RowOf(path, exp);
                     break;
                 }
                 if (found is not null) break;

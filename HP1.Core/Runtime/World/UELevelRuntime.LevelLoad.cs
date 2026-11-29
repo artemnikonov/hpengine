@@ -258,6 +258,7 @@ namespace HP1.UEScript
             _boundLevel = null;
             _boundInterp = null;
             Actors.Clear();
+            ActorsArrayLoaded();
             ActorsByExport.Clear();
             ActorsById.Clear();
             // Name occupancy is a property of the map PACKAGE and goes with it. Class
@@ -373,6 +374,7 @@ namespace HP1.UEScript
             TextureFacts.SetSource(
                 Path.GetFullPath(Path.Combine(Path.GetDirectoryName(mapPath) ?? ".", "..")),
                 mapPath);
+            PrecacheCarried = TextureFacts.CarryPrecacheBits(PrecacheSurvivors(mapPath));
             // Texture objects belong to the LOADED world: they must not survive a map change,
             // just like its collision hash or actor list.
             _traceTextureObjects.Clear();

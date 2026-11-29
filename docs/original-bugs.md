@@ -30,7 +30,7 @@ modern hardware or in rare spots. The decision numbers (D-xx) are entries of the
   By the project's estimate (the places are not listed), about 45 places in the shipped bytecode count a step per tick
   (cameras, aiming, levitation, frogs) and behave differently at other rates.
 - **Port.** Kept rate, not behaviour: game logic always ticks at 60 Hz (not original, author decision), and frames between
-  ticks are interpolated for display, capped at 120 Hz (`../hpengine/FramePacing.cs`). The 0.005 s clamp itself is ported.
+  ticks are interpolated for display at the monitor rate (`../hpengine/FramePacing.cs`). The 0.005 s clamp itself is ported.
 
 ## Mesh detail collapses with distance and low frame rate (D-62)
 

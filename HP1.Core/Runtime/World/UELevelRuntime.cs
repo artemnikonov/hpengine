@@ -76,8 +76,8 @@ namespace HP1.UEScript
         // `*(this+0x18)`), i.e. the map package: it holds ALL .unr exports
         // (all have outer = 0 — measured on Lev2_Quid1, 637/637). StaticFindObject ignores
         // flags (disasm 0x1015ba1d..0x1015ba67: name +0x20, outer +0x18, class) — a
-        // destroyed actor's name stays taken while the object is in the hash, i.e. until
-        // garbage collection; no GC runs during level play, so names are never freed here.
+        // destroyed actor's name stays taken while the object is in the hash: until CleanupDestroyed
+        // deletes the FirstDeleted list (FreeFirstDeleted) or garbage collection.
         // FName comparison is case-insensitive.
         readonly HashSet<string> _occupiedObjectNames = new(StringComparer.OrdinalIgnoreCase);
 
@@ -129,9 +129,10 @@ namespace HP1.UEScript
 
         public void SetActors(IEnumerable<UEObject> actors)
         {
-            FirstDeletedCount = 0;   // new world = new Level, FirstDeleted empty
+            _firstDeleted.Clear();   // new world = new Level, FirstDeleted empty
             Actors.Clear();
             Actors.AddRange(actors);
+            ActorsArrayLoaded();
             ActorsByExport.Clear();
             ActorsById.Clear();
             foreach (UEObject actor in Actors)
@@ -152,9 +153,16 @@ namespace HP1.UEScript
         }
 
         // Sweep of destroyed actors — ONE place for both lists, so the index never
-        // keeps dead actors that the list has already dropped.
-        void SweepDestroyed()
+        // keeps dead actors that the list has already dropped. Internal: fixture seam (selftest coronas_core_drawframe).
+        internal void SweepDestroyed()
         {
+            int num = Actors.Count, first = -1;
+            for (int i = 0; i < num && first < 0; i++)
+                if (Actors[i] is null || Actors[i].Destroyed) first = i;
+            if (first < 0) return;
+            // CompactActors leaves Data[NewNum..OldNum) as they were (DestroyActor nulled a destroyed actor's slot).
+            var tail = new UEObject[num];
+            for (int i = 0; i < num; i++) tail[i] = Actors[i] is UEObject t && !t.Destroyed ? t : null;
             for (int i = Actors.Count - 1; i >= 0; i--)
             {
                 UEObject a = Actors[i];
@@ -162,7 +170,61 @@ namespace HP1.UEScript
                 if (a is not null) ActorsById.Remove(a.ObjectId);
                 Actors.RemoveAt(i);
             }
+            ActorsArrayRemoved(tail, num);
         }
+
+        // ── ULevel::Actors as the TArray the original keeps: ArrayMax (+0x34) and the memory of the slack ──
+        //
+        // The corona block reads Actors.Data[Num] (UECoronas), so Core keeps what the slack [Num, Max) last held. Known
+        // slack is a prefix of [Num, Max): `_actorsSlack[k]` is Data[Num + k]; past it the memory is heap residue (a fresh
+        // allocation's tail or past the block). Writers, both games:
+        //   load — ULevelBase::Serialize [HP1 Engine 0x103adce0]: Empty(n) (Num 0, Max n [HP1 0x1034bc50]) then Add(n): Max = Num.
+        //   LoadMap rebuild (SortActorsForPlay) [HP1 Engine.dll.c:247590..]: Empty() (Max 0) then Add(n): Max = n + 3n/8 + 32,
+        //     a new block: no known slack.
+        //   SpawnActor — Actors.Add(1) [HP1 0x103a682a -> FArray::Add 0x10319d50]: Num+1 > Max -> Max = Num + 3·Num/8 + 32
+        //     (Num the new count, sar 3 after the cdq/and 7 rounding), realloc; then Data[old Num] = the actor.
+        //   DestroyActor [HP1 0x103a77c8]: Data[i] = NULL.
+        //   CompactActors [HP1 0x103a7b20] [HP2 Engine.dll.c:53664]: live actors moved down, Remove(NewNum, OldNum - NewNum)
+        //     moves no bytes, then (NewNum·3 < Max·2 || (Max − NewNum)·4 > 0x3fff) && (Max − NewNum > 0x40 || NewNum == 0)
+        //     -> Max = NewNum, realloc (the slack is gone).
+        // The port's compaction is SweepDestroyed (every destroyed slot); this follows the port's list.
+        public int ActorsMax { get; private set; }
+        readonly List<UEObject> _actorsSlack = new();
+
+        // Original: Engine.dll ?Serialize@ULevelBase@@UAEXAAVFArchive@@@Z [HP1 0x103adce0] (Empty(n) + Add(n))
+        void ActorsArrayLoaded() { ActorsMax = Actors.Count; _actorsSlack.Clear(); }
+
+        // Original: not exported: the Actors rebuild of UGameEngine::LoadMap [HP1 Engine.dll.c:247590..247600] (Empty + Add(n))
+        void ActorsArrayRebuilt()
+        {
+            int n = Actors.Count;
+            ActorsMax = n > 0 ? n + 3 * n / 8 + 32 : 0;
+            _actorsSlack.Clear();
+        }
+
+        // Original: not exported: FArray::Add [HP1 Engine 0x10319d50], called by ULevel::SpawnActor [HP1 0x103a682f]
+        void ActorsArrayAdding()
+        {
+            int num = Actors.Count + 1;
+            if (num > ActorsMax) { ActorsMax = num + 3 * num / 8 + 32; _actorsSlack.Clear(); }   // Num == Max: no slack to copy
+            else if (_actorsSlack.Count > 0) _actorsSlack.RemoveAt(0);                          // Data[old Num] is written
+        }
+
+        // Original: Engine.dll ?CompactActors@ULevel@@UAEXXZ [HP1 0x103a7b20] [HP2 Engine.dll.c:53664]
+        void ActorsArrayRemoved(UEObject[] before, int oldNum)
+        {
+            int num = Actors.Count;
+            var slack = new List<UEObject>(oldNum - num + _actorsSlack.Count);
+            for (int i = num; i < oldNum; i++) slack.Add(before[i]);
+            slack.AddRange(_actorsSlack);
+            _actorsSlack.Clear();
+            _actorsSlack.AddRange(slack);
+            int free = ActorsMax - num;
+            if ((num * 3 < ActorsMax * 2 || free * 4 > 0x3fff) && (free > 0x40 || num == 0)) { ActorsMax = num; _actorsSlack.Clear(); }
+        }
+
+        // Actors.Data[Num] as the memory holds it: (false, null) — heap residue.
+        public (bool Known, UEObject Value) ActorsDataAtNum() => _actorsSlack.Count > 0 ? (true, _actorsSlack[0]) : (false, null);
 
         // ── Frontend hooks ──
         // Journal sink (headless: the pinned journal; otherwise null).
@@ -209,6 +271,8 @@ namespace HP1.UEScript
                 if (value is not null) value.TexturePolyFlags = TextureFacts.PolyFlagsOfResource;
                 // Slot textures of a drawn mesh (DrawMesh/DrawLodMesh Update each): the frame's texture uses.
                 if (value is not null) value.MeshSlotTextures = p => MeshSource?.SlotTextures(p);
+                // Actors.Data[Num] for the corona block (UECoronas).
+                if (value is not null) value.ActorsDataAtNum = ActorsDataAtNum;
             }
         }
 
@@ -410,6 +474,7 @@ namespace HP1.UEScript
             FrameProducer.DrawDecals = DrawFrameDecals;
             FrameProducer.BeginDecalFrame = BeginDecalFrame;
             FrameProducer.AudioRuntime = this;
+            FrameProducer.DrawPrecache = DrawPrecacheBranch;
             BindParticleLineChecks(interp);
         }
 
@@ -709,22 +774,23 @@ namespace HP1.UEScript
             level.Props["Millisecond"] = t.Millisecond;
         }
 
-        // SLOWED FIRST FRAMES AFTER A LOAD (emulates the original's
-        // pacing, not an engine body; not original code).
+        // SLOWED FIRST FRAMES AFTER A LOAD (ticks 2-3 only: NOT ORIGINAL, author decision 2026-11-23,
+        // option 3; replaces the 2026-10-01 three-tick floor).
         //
-        // Shipped level time advances by real frame time clamped to 0.005..0.1
-        // (Engine.dll.c:262612). The original's first frames after LoadMap are slow
-        // (texture upload on first display), so by the first cutscene steps the level
-        // clock has accumulated a few tenths of a second. Game data depends on it: in
-        // Lev_Tut1b/Lev_Tut3 Harry is placed inside Trigger16 (Event=MU1, ReTriggerDelay
-        // 0.25), his first step is tick ~7, and Trigger.Touch (Trigger.uc:265) rejects the
-        // touch if Level.TimeSeconds < 0.25. A probe of the original (~18 FPS) plays the
-        // music; at 60–120 FPS only ~0.18 s accumulate by that tick and the music is lost.
-        //
-        // Rule: the first LoadStutterTicks ticks after world bring-up get a delta of at
-        // least shipped's upper clamp (0.1). Three ticks give 0.3 s at any frame rate.
-        // Enabled by a host with real frame pacing; fixed-step headless only with
-        // HP1_AS_PLAYER=1, so the pinned fixed-step journal does not shift.
+        // The original's rule (D-31, live captures 2026-10-30c/e): HP.exe MainLoop passes the raw clock
+        // difference, ULevel::Tick clamps it to 0.005..0.1. So the new level's FIRST tick needs no help here:
+        // at launch the map loads before the loop starts its clock (dt ~1e-6 -> 0.005), after a travel or a
+        // save load the next dt carries the whole load (0.82 s -> 0.1) — the window passes it as is
+        // (hpengine/HPEngineProgram.cs keeps the loading-screen hold in that dt). Ticks 2.. are real frame
+        // times; in the original the first world frames also pay Render->Precache and the first texture
+        // uploads (0.046-0.376 s on the captured runs): hardware cost, not code.
+        // Game data depends on that cost: in Lev_Tut1b/Lev_Tut3/Lev3_Intro Harry stands inside Trigger16
+        // (Event=MU1, ReTriggerDelay 0.25) and touches it on the new level's 8th tick; Trigger.Touch rejects
+        // it while Level.TimeSeconds < 0.25, so the original plays the start music only at <= ~47 fps after a
+        // load (captured original: plays; the original's rule at 60 Hz: lost).
+        // Rule: ticks 2..LoadStutterTicks after world bring-up get a delta of at least shipped's upper clamp
+        // (0.1), standing in for the original's first-frame cost. Enabled by a host with real frame pacing;
+        // fixed-step headless only with HP1_AS_PLAYER=1; a replay of the original's real dts turns it off.
         public const int LoadStutterTicks = 3;
         public bool EmulateLoadStutter { get; internal set; }   // UEGameEngine.SetRealFramePacing
         int _loadStutterTicksLeft;
@@ -735,8 +801,9 @@ namespace HP1.UEScript
             UEInterpreter.InitRunaway();   // GInitRunaway at the start of ULevel::Tick (Engine.dll.c:262584)
             if (_loadStutterTicksLeft > 0)
             {
+                bool firstTick = _loadStutterTicksLeft == LoadStutterTicks;   // the original's rule as is
                 _loadStutterTicksLeft--;
-                if (EmulateLoadStutter && realDelta < 0.1f) realDelta = 0.1f;
+                if (EmulateLoadStutter && !firstTick && realDelta < 0.1f) realDelta = 0.1f;
             }
             // ULevel::Tick, disasm 0x103b7062..0x103b70dc: fcom clamp against 0.005f
             // (0x10477bcc; less OR unordered -> 0.005f), then against 0.1f
@@ -806,7 +873,11 @@ namespace HP1.UEScript
         //   ULevel::Tick tail 0x103b74cc..0x103b74db: Ticked = !Ticked (every path);
         //   SpawnActor (Engine.dll.c:20191-20193): bTicked = !Ticked (ticks this pass).
         // Ticked is not serialized (ULevel::Serialize) and no constructor/LoadMap writes
-        // it: a new level starts at 0, and bTicked is transient, so every PLACED actor
+        // it: a new ULevel comes from StaticAllocateObject [HP1 0x101618e0] -> InitProperties
+        // [HP1 0x1015bc70] (class defaults from +0x28, the rest zero-filled), then ULevel::ULevel()
+        // [HP1 0x1034c9b0], which never touches +0x10c. The same path serves the first LoadMap,
+        // a travel and a save load (live: Ticked 0 at the first tick in all three,
+        // audit/captures_2026-10-30e §8; D-17 closed). A new level starts at 0, and bTicked is transient, so every PLACED actor
         // starts at 0 too — the FIRST ULevel::Tick after LoadMap skips all of them
         // (live original: positions and CutScene nCurAction
         // unchanged after tick 0); actors spawned during load (bTicked = 1) do tick.
@@ -846,8 +917,19 @@ namespace HP1.UEScript
         // flips only at the END (253087); the bDeleteMe re-check after each
         // event handles a recursive Destroy completing first. ──
         // Length of the Level->FirstDeleted list (ULevel+0x100): actors destroyed since
-        // the last CleanupDestroyed.
-        public int FirstDeletedCount { get; private set; }
+        // the last CleanupDestroyed: their names, as the list's actors are named in the level package.
+        readonly List<string> _firstDeleted = new();
+        public int FirstDeletedCount => _firstDeleted.Count;
+
+        // The FirstDeleted list freed by CleanupDestroyed: `delete` of every actor on it (the virtual destructor, slot +0xc
+        // with 1 [HP2 0x103b191f..0x103b1925]; HP1 the same body, Engine.dll.c:23740) -> ~UObject -> UnhashObject: the
+        // names leave the package, so MakeUniqueObjectName can hand them out again (PrivetDr's CreatureGenerator crowd:
+        // a GFemSly3 spawn takes GFemSly17 once the destroyed GFemSly17 is freed).
+        void FreeFirstDeleted()
+        {
+            foreach (string n in _firstDeleted) if (n is not null) _occupiedObjectNames.Remove(n);
+            _firstDeleted.Clear();
+        }
 
         // ── ULevel::SetActorZone (vtable 0xb0, Engine.dll.c FUN_103acdd0): the
         // full shipped lifecycle. On a zone change (old Region.Zone != new):
@@ -1020,7 +1102,8 @@ namespace HP1.UEScript
         // the query and the port's answer of every SingleLineCheck. Observes only; null in production.
         public static Action<UELevelRuntime, UEObject, UEObject, Vector3, Vector3, Vector3, int, LineCheckHit> SingleLineCheckTap;
         // Judge seam (audit/hp2_actor_judge.sh): the level about to run the GameInfo event (InitGame: its actors as LoadMap
-        // left them; Login: after BeginPlay, right before SpawnPlayActor's Login), the probe's pevent= point.
+        // left them; Login: after BeginPlay, right before SpawnPlayActor's Login), the probe's pevent= point;
+        // ScreenActorsByGameState: at that body's entry (tools/hp2/progress_judge.py's pre-screen start state).
         public static Action<UELevelRuntime, string> EventTap;
     }
 }

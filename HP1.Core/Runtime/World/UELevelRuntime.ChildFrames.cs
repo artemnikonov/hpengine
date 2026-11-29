@@ -108,6 +108,7 @@ namespace HP1.UEScript
                 WarpGenerateCalls++;
                 UELifecycle.CallEvent(interp, za, "Generate");
             };
+            w.SpanBuffersInit = null;                             // the frame producer binds it for its own frame tree
             w.TimeSeconds = w.LevelInfo is UEObject lv ? UEValue.AsFloat(lv.GetProp(PK.TimeSeconds))
                 : throw new InvalidOperationException("OccludeBsp: assert Actors(0)->IsA(ALevelInfo) — Level->Actors[0] is not a LevelInfo");
             return w;

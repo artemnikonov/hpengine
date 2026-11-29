@@ -468,7 +468,7 @@ namespace HP1.UEScript
             var end = new Vector3(loc.x, loc.y, loc.z - 8f);
             UEObject found = SingleLineCheckActor(interp, actor, actor, loc, end, extent,
                 traceFlags: 7);
-            Log($"find_base actor={actor.GetProp(PK.Name)} class={actor.Class?.Name} "
+            Journal?.Invoke($"find_base actor={actor.GetProp(PK.Name)} class={actor.Class?.Name} "
                 + $"location={loc} base={found?.GetProp(PK.Name) ?? (object)"None"}");
             if (!ReferenceEquals(actor.GetProp(PK.Base) as UEObject, found))
                 SetBase(interp, actor, found, notify: true);
@@ -503,7 +503,7 @@ namespace HP1.UEScript
             if (hit is null || !(hit.Value.Time < 1f)) return;
             Vector3 before = spot;
             spot = FindSpotMath.AdjustSpotPush(spot, hit.Value.Time, hit.Value.Normal, adjust);
-            Log($"find_spot_adjust from={before} to={spot} time={hit.Value.Time} "
+            Journal?.Invoke($"find_spot_adjust from={before} to={spot} time={hit.Value.Time} "
                 + $"normal={hit.Value.Normal} adjust={adjust}");
         }
 

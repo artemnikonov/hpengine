@@ -31,6 +31,8 @@ namespace HPEngine.Sprites
         readonly HashSet<int> _drawn = new();
 
         public readonly List<SpriteDraw> Draws = new();
+        readonly SpriteDrawPool _pool = new();
+        internal static readonly int[] Quad = { 0, 1, 2, 0, 2, 3 };
         public readonly SpriteReport Report = new();
         // AnimNext chain frame at draw time: UTexture::Get(Viewport->CurrentTime) = Update + AnimCur
         // (DrawActorSprite Render.dll.c:12024, Engine 0x103040f7; Update is UTexture vtable 0x1046df90 +0x7c). In game this is
@@ -79,7 +81,7 @@ namespace HPEngine.Sprites
 
         public void Build(WorldFrame frame)
         {
-            Draws.Clear(); Report.Clear();
+            Draws.Clear(); _pool.Reset(); Report.Clear();
             if (frame == null) { Report.Add("no_frame"); return; }
             _drawn.Clear();
             foreach (int id in frame.SpriteActors) _drawn.Add(id);
@@ -108,7 +110,9 @@ namespace HPEngine.Sprites
                 // not an invented orientation.
                 if (!frame.Camera.Valid) { Report.Add("no_camera"); continue; }
                 int pf = FlagsOf(style, _texFlags(name));
-                RenderUnhandled.SpriteTexture("sprite", _texFlags(name), $"{a.Name} {name}");
+                int tf = _texFlags(name);
+                if ((tf & ~RenderUnhandled.SpriteHandled & ~RenderUnhandled.SurfaceNoEffect) != 0)   // the example string only when noted
+                    RenderUnhandled.SpriteTexture("sprite", tf, $"{a.Name} {name}");
                 // Tile colour is ScaleGlow only: DrawActorSprite (0x10b32850..0x10b338ac) reads actor +0x17c
                 // (0x10b3299c, 0x10b329c6) and never reads AmbientGlow (+0x18c), neither itself nor in FUN_10b338f0
                 // (disasm); DrawIcon (Canvas vtable +0x64, 0x10b32c1c) receives (1,1,1)·ScaleGlow clamped above at 1. The
@@ -136,17 +140,15 @@ namespace HPEngine.Sprites
                         c = eye + (c - eye) * k; hw *= k; hh *= k;
                     }
                     else if (a.SpriteProjForward != 0f) Report.Add("projforward_z_not_positive");
-                    var d = new SpriteDraw
-                    {
-                        Kind = SpriteKind.Sprite, ActorId = a.ObjectId, Texture = name, LatePass = a.LatePass, NoSmooth = a.NoSmooth,
-                        Blend = SpriteMath.BlendOfFlags(pf), FrameView = view,
-                    };
+                    SpriteDraw d = _pool.Rent();
+                    d.Kind = SpriteKind.Sprite; d.ActorId = a.ObjectId; d.Texture = name; d.LatePass = a.LatePass; d.NoSmooth = a.NoSmooth;
+                    d.Blend = SpriteMath.BlendOfFlags(pf); d.FrameView = view;
                     // Corners: top-left, top-right, bottom-right, bottom-left (UV V down).
                     Put(d, c - right * hw + up * hh, 0f, 0f, glow);
                     Put(d, c + right * hw + up * hh, 1f, 0f, glow);
                     Put(d, c + right * hw - up * hh, 1f, 1f, glow);
                     Put(d, c - right * hw - up * hh, 0f, 1f, glow);
-                    d.Indices.AddRange(new[] { 0, 1, 2, 0, 2, 3 });
+                    d.Indices.AddRange(Quad);
                     Draws.Add(d);
                 }
             }

@@ -29,13 +29,52 @@ namespace HPEngine
         // windowed GetRes list (UEConsoleCommand.WindowedResolutions), not the host monitor's modes, so a scripted menu
         // route picks the same entry on every machine and display layout (core_thread_judge's Resolution pick).
         readonly bool _hostIndependentModes;
-        public SdlViewportDevice(SDL_Window* window, bool hostIndependentModes = false) { _w = window; _hostIndependentModes = hostIndependentModes; }
+        public SdlViewportDevice(SDL_Window* window, bool hostIndependentModes = false)
+        { _w = window; _hostIndependentModes = hostIndependentModes; PlatformFullscreen = PlatformFullscreenFlag; }
 
         (int W, int H) Pixels() { int w, h; SDL_GetWindowSizeInPixels(_w, &w, &h); return (w, h); }
-        public int SizeX => Pixels().W;
-        public int SizeY => Pixels().H;
+        bool PlatformFullscreenFlag() => (SDL_GetWindowFlags(_w) & SDL_WindowFlags.SDL_WINDOW_FULLSCREEN) != 0;
+        // The window's own fullscreen state; ViewportTests replace it to model a switch the platform defers.
+        internal Func<bool> PlatformFullscreen;
+
+        // The viewport state is the last ACCEPTED request until the window reaches it, as the original's viewport fields
+        // (ResizeViewport stores the request: WinDrv disasm 0x1110eb25-0x1110eb4f, SizeX/SizeY = NewX/NewY at +0x70/+0x74,
+        // BlitFlags = flags & ~0x20 at +0x190, then saves; it does not read the window back). SDL applies a request later
+        // on some platforms (macOS animates fullscreen; X11/Wayland window managers may defer it): the device does not wait
+        // for that inside the Core tick, it reports the request and reads the window again once the window is in the
+        // requested mode (Settle, every window-loop iteration and every read).
+        // ponytail: a request the window has not reached after 3 s (wall clock) is dropped and the window is read again
+        // — the only end for a request the platform silently ignores (SDL reports no asynchronous failure); a live
+        // X11/Wayland check (author) decides whether ENTER/LEAVE_FULLSCREEN events should end it instead.
+        (int W, int H, bool Full)? _target;
+        (int W, int H, bool Full) _before;
+        long _targetAt;
+        const long TargetMaxMs = 3000;
+
+        // Called by the window loop each iteration and by every read: ends a request the window has reached (or one too
+        // old), and signals the switch (ModeApplied) once.
+        public void Settle()
+        {
+            if (_target is not { } t) return;
+            var now = (Pixels(), PlatformFullscreen());
+            bool reached = now.Item2 == t.Full && (t.Full || now.Item1 == (t.W, t.H));
+            if (!reached && Environment.TickCount64 - _targetAt < TargetMaxMs) return;
+            _target = null;
+            ModeApplied?.Invoke((now.Item1.Item1, now.Item1.Item2, now.Item2) != _before);
+        }
+
+        // Startup only (UGameEngine::Init, before the first tick and frame): the warm-up ticks read the window's pixel
+        // size, so the startup mode is waited for here (bounded), not inside a tick.
+        public void AwaitStartupMode()
+        {
+            while (_target is not null) { SDL_PumpEvents(); Settle(); if (_target is not null) SDL_Delay(10); }
+        }
+
+        (int W, int H, bool Full) State() { Settle(); return _target ?? (Pixels().W, Pixels().H, PlatformFullscreen()); }
+        public int SizeX => State().W;
+        public int SizeY => State().H;
         public int ColorBytes => 4;
-        public bool Fullscreen => (SDL_GetWindowFlags(_w) & SDL_WindowFlags.SDL_WINDOW_FULLSCREEN) != 0;
+        public bool Fullscreen => State().Full;
 
         (int W, int H) Desktop()
         {
@@ -109,46 +148,38 @@ namespace HPEngine
         // re-applies the mouse capture only then).
         public Action<bool> ModeApplied;
 
-        // Synchronous (SDL_SyncWindow), as the original ResizeViewport: the outcome is known on return, Core stores it.
+        // Returns at once, as the original ResizeViewport: Applied once the platform has accepted the request (the state
+        // above then reports it), Rejected only when SDL refuses the call.
         public ViewportResizeOutcome Resize(int sizeX, int sizeY, int colorBytes, bool fullscreen)
         {
-            var before = (SizeX, SizeY, Fullscreen);
+            Settle();
+            var before = _target ?? (Pixels().W, Pixels().H, PlatformFullscreen());
+            (int W, int H) size;
             if (fullscreen)
             {
-                // The startup window is created hidden; a hidden window may defer the fullscreen switch past the wait below.
+                // The startup window is created hidden; a hidden window may defer the fullscreen switch.
                 if (!_hostIndependentModes && (SDL_GetWindowFlags(_w) & SDL_WindowFlags.SDL_WINDOW_HIDDEN) != 0) SDL_ShowWindow(_w);
                 if (!SDL_SetWindowFullscreenMode(_w, null) || !SDL_SetWindowFullscreen(_w, true)) return ViewportResizeOutcome.Rejected;
+                size = Desktop();
             }
             else
             {
-                if (Fullscreen && !SDL_SetWindowFullscreen(_w, false)) return ViewportResizeOutcome.Rejected;
-                SDL_SyncWindow(_w);
+                // Also cancels a fullscreen request the window has not reached yet.
+                if ((PlatformFullscreen() || before.Full) && !SDL_SetWindowFullscreen(_w, false)) return ViewportResizeOutcome.Rejected;
                 float d = SDL_GetWindowPixelDensity(_w);
                 if (!(d > 0)) d = 1f;
                 // A judge window (hostIndependentModes: hidden, never on screen) takes the request as is, like the original's
                 // ResizeViewport (no clamp, WinDrv.dll.c:15322-15342): limited by the host's usable display area, the canvas
                 // (and script state read from it, HP2 CutSceneManager.fCurrBorderHeight) followed the Dock and menu bar.
                 var (mw, mh) = _hostIndependentModes ? (sizeX, sizeY) : WindowMax();
-                int w = Math.Min(sizeX, mw), h = Math.Min(sizeY, mh);
-                if (!SDL_SetWindowSize(_w, (int)MathF.Round(w / d), (int)MathF.Round(h / d))) return ViewportResizeOutcome.Rejected;
+                int pw = (int)MathF.Round(Math.Min(sizeX, mw) / d), ph = (int)MathF.Round(Math.Min(sizeY, mh) / d);
+                if (!SDL_SetWindowSize(_w, pw, ph)) return ViewportResizeOutcome.Rejected;
+                size = ((int)MathF.Round(pw * d), (int)MathF.Round(ph * d));   // the pixels the window takes
             }
-            SDL_SyncWindow(_w);
-            // The platform may finish the mode switch after SyncWindow returns (macOS animates fullscreen); Core stores the
-            // mode it reads back, so wait until the window really is in the requested mode (bounded) before reporting.
-            // LIMITATIONS: the wait runs inside the Core tick (ToggleFullscreen / SetRes / startup come from the VM),
-            // so for up to 3 s (the macOS animation, ~0.5-1 s) no frame is drawn and no audio is mixed. SDL reports no
-            // asynchronous failure of a fullscreen request: "not in the mode after 3 s" is the only Rejected signal here, so
-            // where the window manager defers the switch (X11/Wayland: window minimised or on another desktop) a request
-            // that is still pending is reported Rejected — ToggleFullscreen then saves nothing, the startup chain falls back
-            // to windowed and saves StartupFullscreen=False — while the window may enter fullscreen later. Not checked on
-            // Linux; a pending-vs-failed signal needs a live X11/Wayland check (SDL_EVENT_WINDOW_ENTER/LEAVE_FULLSCREEN).
-            for (int waited = 0; Fullscreen != fullscreen && waited < 3000; waited += 10)
-            {
-                SDL_PumpEvents();
-                SDL_Delay(10);
-            }
-            if (Fullscreen != fullscreen) return ViewportResizeOutcome.Rejected;
-            ModeApplied?.Invoke((SizeX, SizeY, Fullscreen) != before);
+            if (_target is null) _before = before;
+            _target = (size.W, size.H, fullscreen);
+            _targetAt = Environment.TickCount64;
+            Settle();
             return ViewportResizeOutcome.Applied;
         }
     }

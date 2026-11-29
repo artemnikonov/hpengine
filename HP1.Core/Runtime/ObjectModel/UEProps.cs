@@ -164,6 +164,7 @@ namespace HP1.UEScript
         readonly object _lock = new object();
         string[] _keys = new string[16];   // slot -> key
         int[] _keyIds = new int[16];       // slot -> key id
+        bool[] _versionBlind = new bool[16];   // slot -> its key is in UEProps.VersionBlindKeys
         int _count;
         int[] _slotByKey = Array.Empty<int>();    // key id -> slot+1
         int[] _slotByProp = Array.Empty<int>();   // UProperty id -> slot+1
@@ -171,6 +172,8 @@ namespace HP1.UEScript
         public int SlotCount => Volatile.Read(ref _count);
         public string KeyAt(int slot) => Volatile.Read(ref _keys)[slot];
         public int KeyIdAt(int slot) => Volatile.Read(ref _keyIds)[slot];
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool VersionBlindAt(int slot) => Volatile.Read(ref _versionBlind)[slot];
 
         // Static arrays of a struct layout (function locals `local T X[N]`): slot and
         // declaration. UE1 zeroes the whole frame memory, which for an array means ArrayDim
@@ -204,12 +207,15 @@ namespace HP1.UEScript
             if (slot == _keys.Length)
             {
                 var nk = new string[slot * 2]; Array.Copy(_keys, nk, slot);
-                var ni = new int[slot * 2];    Array.Copy(_keyIds, ni, slot);
+                var ni = new int[slot * 2]; Array.Copy(_keyIds, ni, slot);
+                var nb = new bool[slot * 2]; Array.Copy(_versionBlind, nb, slot);
                 Volatile.Write(ref _keys, nk);
                 Volatile.Write(ref _keyIds, ni);
+                Volatile.Write(ref _versionBlind, nb);
             }
             _keys[slot] = UEPropKeys.Name(keyId);
             _keyIds[slot] = keyId;
+            _versionBlind[slot] = Array.Exists(UEProps.VersionBlindKeys, k => UEPropNameComparer.Instance.Equals(k, _keys[slot]));
             Volatile.Write(ref _count, slot + 1);
             if (keyId >= a.Length)
             {
@@ -441,8 +447,18 @@ namespace HP1.UEScript
             object old = v[slot], stored = value ?? PresentNull;
             v[slot] = stored;
             _version++;
-            if (versioned && !SameValue(old, stored)) _valueVersion++;
+            if (versioned && !SameValue(old, stored) && !_layout.VersionBlindAt(slot)) _valueVersion++;
         }
+
+        // Keys whose value changes do not move Version (every write of them is SetUnversioned): Version's only reader is
+        // the frame projection memo (WorldFrameProjector.MemoValid: the actor, its Region and its scale bags), and neither
+        // Project nor its helpers read these keys (no PK id, no literal for them in WorldFrame.cs/UESpriteSort/
+        // UEGalaxyVoiceMix.AmbientRadius; nothing there enumerates a bag). They change on every tick for most actors
+        // (counters of sight, latent sleep, particle age, HP2's script timer; the render's per-frame light tags), which
+        // made ~70% of the HP2 hub's projection misses re-project an identical snapshot. Exact names (as keys: a
+        // shadowed duplicate's key is not matched and stays versioned). HP1_FRAME_CACHE_VERIFY=1 re-projects every hit.
+        internal static readonly string[] VersionBlindKeys =
+            { "SightCounter", "LatentFloat", "Age", "fCurrTime", "ExtraTag", "LightingTag", "SpecialTag" };
 
         // A rewrite of the same value: the same reference (not an array or list: one re-stored after an in-place change
         // is a change), or a boxed scalar/vector/rotator with the same bits (so 0 and -0, or two NaN payloads, are

@@ -215,38 +215,39 @@ final class LineReader: @unchecked Sendable {
     Launcher.handFocus(to: p.processIdentifier, log: Launcher.launchLogURL)
   }
 
-  // The game is our child process, not launched through LaunchServices, so nothing activates it; from macOS 14 an app's
-  // own activate request (SDL_RaiseWindow) is only honoured if the active app yields to it. The launcher is the active
-  // app when Play is pressed: once the game has registered as an application (SDL video init), activate it from here.
-  // Without this its window stayed inactive (no key focus, OS cursor visible, "capture on ... focus False") until a click.
-  // The app registers before its window exists (HP2 shows its window seconds later, after the splash): activating it
-  // then leaves the later window without key focus, and closing the splash hands activation back to the launcher (author
-  // 2026-11-18). So activate the game whenever it is not the active app until its console log says, after "core warm"
-  // (printed after Splash.Close), that its window has input focus ("[Focus] gained"), or the deadline / the process ends.
-  // Active without a key window is the game's own half (SdlMouseCapture.MacKeyWindowWhenActive).
-  // Not the first "[Focus] gained" either (author 2026-11-20: still only every other launch): run logs show "[Focus] gained" at "core
-  // warm" and then "capture on ... focus False" until a click — macOS handed activation back after the game had it. So the
-  // hand-off ends only when the game has stayed the active app for `settle` seconds in a row after that line.
-  static func handFocus(to pid: pid_t, log: URL, deadline: Date = Date().addingTimeInterval(30), settle: TimeInterval = 2) {
-    var activeSince: Date? = nil
+  // The game is our child process, not launched through LaunchServices, so nothing activates it, and SDL 3 on macOS 14+
+  // does not activate itself at launch (SDL_cocoaevents.m applicationDidFinishLaunching: background_app_default). From
+  // macOS 14 activation is cooperative: the active app yields (NSApp.yieldActivation(to:)) and the target asks for it
+  // itself (NSApp.activate) when it is ready; the request is honoured while the yielding app is still active. So the
+  // launcher, active when Play is pressed, only yields to the game while it is active and NEVER activates it: the game asks
+  // once its window loop runs (SdlMouseCapture.MacActivate). Activating it from here (author 2026-11-18..27) handed
+  // activation to a process whose window thread was blocked for seconds in its startup load (HP2: ~10 s after its window
+  // and fullscreen Space appeared); each time it resumed processing events activation went to another app (focus log:
+  // the launcher at 1.7 s, GoLand at 13.4 s) and the game had no input until a click. Every change of who holds activation
+  // goes to <console log>-focus.log until the game exits (macOS 13: SDL's own activateIgnoringOtherApps works).
+  static func handFocus(to pid: pid_t, log: URL) {
+    var last = ""
+    let focusLog = log.deletingPathExtension().path + "-focus.log", start = Date()
+    FileManager.default.createFile(atPath: focusLog, contents: nil)
+    func note(_ what: String) {
+      guard what != last, let h = FileHandle(forWritingAtPath: focusLog) else { return }
+      last = what
+      h.seekToEndOfFile(); h.write(Data(String(format: "%.1f s ", Date().timeIntervalSince(start)).appending(what + "\n").utf8)); h.closeFile()
+    }
+    func state(_ app: NSRunningApplication?) -> String {
+      let f = NSWorkspace.shared.frontmostApplication
+      return "launcher active \(NSApp.isActive), game active \(app?.isActive ?? false), frontmost \(f?.bundleIdentifier ?? f?.localizedName ?? "none") (pid \(f?.processIdentifier ?? 0))"
+    }
     Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { t in
       MainActor.assumeIsolated {
-        if Date() > deadline || kill(pid, 0) != 0 { t.invalidate(); return }
+        if kill(pid, 0) != 0 { note("end: game exited"); t.invalidate(); return }
         guard let app = NSRunningApplication(processIdentifier: pid) else { return }
-        // The game's own word that its window has input focus after the splash ("[Focus] gained" after "core warm"), not a
-        // sample of isActive: HP1 prints "core warm" ~0.2 s after the splash closed, while macOS was still handing activation
-        // back to the launcher, so "active" was seen once and the window was left without focus (author 2026-11-19).
-        let said = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
-        let gained = said.range(of: "core warm").map { said[$0.upperBound...].contains("[Focus] gained") } ?? false
-        if app.isActive {
-          if gained {
-            if activeSince == nil { activeSince = Date() }
-            if Date().timeIntervalSince(activeSince!) >= settle { t.invalidate() }
-          }
-          return
-        }
-        activeSince = nil
-        if #available(macOS 14.0, *) { app.activate(from: .current) } else { app.activate(options: .activateIgnoringOtherApps) }
+        // Not the end: activation may bounce back to the launcher after the game first had it (focus log 2026-11-27:
+        // game 0.5 s, launcher 1.7 s), and the game asks only from its window loop, so the yield stays on until it exits.
+        if app.isActive { note("game active; " + state(app)); return }
+        var yielded = false
+        if #available(macOS 14.0, *), NSApp.isActive { NSApp.yieldActivation(to: app); yielded = true }
+        note(state(app) + (yielded ? ", yielded" : ""))
       }
     }
   }

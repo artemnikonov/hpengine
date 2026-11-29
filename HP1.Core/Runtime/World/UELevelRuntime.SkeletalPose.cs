@@ -1142,6 +1142,7 @@ namespace HP1.UEScript
         // command REND WIRE (URender::Exec 0x10b1f240, entered with this = the FExec base at +0x28: `xor`ed at 0x10b1f5aa..0x10b1f5b4;
         // REND BLEND toggles +0x40 (0x10b1f612), REND BONE +0x44 (0x10b1f5de)) besides the copy constructor / operator=. Core owns no
         // REND state (D-76: the console REND debug views are not ported), so the condition reduces to RendMap.
+        static readonly string DrawWeaponLogActor = Environment.GetEnvironmentVariable("HP2_BOOT_DRAWWEAPON");
         public int WeaponThirdPersonDraws;   // how many times the third-person weapon branch ran
         //
         // poses — frame vertices (WorldFrame.MeshPoses) from the same GetFrame: a skeletal mesh from the header
@@ -1170,6 +1171,17 @@ namespace HP1.UEScript
             RenderWeaponCoords(o, cache, frame, out Vector3 wloc, out UERotator wrot);
             o.Props["WeaponRot"] = wrot;
             o.Props["WeaponLoc"] = wloc;
+            if (DrawWeaponLogActor is not null && string.Equals(o.GetProp(PK.Name)?.ToString(), DrawWeaponLogActor, StringComparison.OrdinalIgnoreCase))
+            {
+                // HP2_BOOT_DRAWWEAPON=<Actor> (the host's HP2_LEVEL_DRAWWEAPON): each draw's frame coords, the weapon bone's
+                // camera-frame coords and the WeaponLoc/WeaponRot written, at full precision; logged, not changed.
+                static string V(Vector3 v) => $"{v.x:R} {v.y:R} {v.z:R}";
+                static string C(in BrushCoords b) => $"{V(b.Origin)} {V(b.X)} {V(b.Y)} {V(b.Z)}";
+                var m = MeshCatalog.Get((UEResourceRef)o.GetProp(PK.Mesh)) as Hp1SkeletalMesh;
+                Console.WriteLine($"hp2_boot_drawweapon t={(o.GetProp(PK.Level) as UEObject)?.GetProp(PK.TimeSeconds)} frame {C(frame)}");
+                if (m is not null) Console.WriteLine($"hp2_boot_drawweapon bone {C(CameraBoneCoords(cache, m, m.WeaponBoneIndex, frame))}");
+                Console.WriteLine($"hp2_boot_drawweapon loc {V(wloc)} rot {wrot.Pitch} {wrot.Yaw} {wrot.Roll}");
+            }
 
             if (o.GetProp(PK.Weapon) is UEObject w
                 && w.GetProp(PK.ThirdPersonMesh) is UEResourceRef

@@ -943,6 +943,7 @@ namespace HP1.UEScript
                 {
                     AnimObject = animObject,
                     AnimObjectPath = animObjectPath,
+                    DefaultAnimationRef = defaultAnimation,
                     Points = points,
                     TriVerts = triVerts,
                     WeightStart = weightStart,
@@ -1204,6 +1205,8 @@ namespace HP1.UEScript
         public string AnimObject { get; init; }
         // Full path of a DefaultAnimation imported from another package; null when it is an export of the mesh's own.
         public string AnimObjectPath { get; init; }
+        // The serialized DefaultAnimation object reference (package object index; the linker walk of D-79-a creates it).
+        public int DefaultAnimationRef { get; init; }
 
         // UPrimitive::BoundingBox (+0x28) and UMesh::BoundingBoxes (+0xa8):
         // input of USkeletalMesh::GetRenderBoundingBox.

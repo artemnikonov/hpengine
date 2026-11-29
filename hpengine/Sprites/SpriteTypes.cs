@@ -53,6 +53,24 @@ namespace HPEngine.Sprites
         public readonly List<int> Indices = new();
     }
 
+    // A builder's draws, reused across its Builds: Rent hands out the draws of the previous Build again, every field back
+    // to a new draw's value. A builder's Draws are read before its next Build (FrameDraws copies them into ActorDraws).
+    sealed class SpriteDrawPool
+    {
+        readonly List<SpriteDraw> _all = new();
+        int _used;
+        public void Reset() => _used = 0;
+        public SpriteDraw Rent()
+        {
+            if (_used == _all.Count) _all.Add(new SpriteDraw());
+            SpriteDraw d = _all[_used++];
+            d.Kind = default; d.ActorId = 0; d.Texture = null; d.Blend = default; d.ScreenSpace = false; d.LatePass = false;
+            d.Surf = -1; d.SurfPolyFlags = d.SurfTexturePolyFlags = 0; d.FrameView = SpriteDraw.AnyView; d.NoSmooth = false;
+            d.Vertices.Clear(); d.Indices.Clear();
+            return d;
+        }
+    }
+
     // Loud accounting: every refusal is counted by reason name.
     // An empty report means no refusals in the frame.
     public sealed class SpriteReport

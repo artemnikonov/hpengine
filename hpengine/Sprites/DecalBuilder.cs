@@ -31,17 +31,25 @@ namespace HPEngine.Sprites
             _size = size;
         }
 
+        // Scratch containers reused every window frame (cleared, never shared outside Build): built new per frame they were
+        // the window thread's largest garbage (a dictionary over every actor of the frame).
+        readonly List<int> _order = new();
+        readonly HashSet<int> _seen = new();
+        readonly Dictionary<int, int> _byId = new();
+        readonly Dictionary<int, SpriteDraw> _byView = new();
+        readonly SpriteDrawPool _pool = new();
+
         public void Build(WorldFrame frame)
         {
-            Draws.Clear(); Report.Clear();
+            Draws.Clear(); _pool.Reset(); Report.Clear();
             if (frame == null) { Report.Add("no_frame"); return; }
             var decals = frame.Decals;
             if (decals == null || decals.Count == 0) return;
 
-            var order = new List<int>();
-            var seen = new HashSet<int>();
+            var order = _order; order.Clear();
+            var seen = _seen; seen.Clear();
             for (int i = 0; i < decals.Count; i++) if (seen.Add(decals[i].DecalId)) order.Add(decals[i].DecalId);
-            var byId = new Dictionary<int, int>();
+            var byId = _byId; byId.Clear();
             for (int i = 0; i < frame.Actors.Count; i++) byId[frame.Actors[i].ObjectId] = i;
 
             foreach (int id in order)
@@ -65,12 +73,16 @@ namespace HPEngine.Sprites
                     DecalInstance rec = decals[k];
                     if (rec.DecalId != id || rec.Pieces == null) continue;
                     // One SpriteDraw per piece frame: a piece is drawn only in its own view.
-                    var byView = new Dictionary<int, SpriteDraw>();
+                    var byView = _byView; byView.Clear();   // only added to: enumerates in insertion order, as a new one
                     foreach (DecalPiece pc in rec.Pieces)
                     {
                         if (pc.Points == null) continue;
                         if (!byView.TryGetValue(pc.View, out SpriteDraw d))
-                            byView[pc.View] = d = new SpriteDraw { Kind = SpriteKind.Decal, ActorId = id, Texture = tex, Blend = SpriteBlend.Modulated, Surf = rec.Surf, SurfPolyFlags = rec.SurfPolyFlags, SurfTexturePolyFlags = rec.SurfTexturePolyFlags, FrameView = pc.View };
+                        {
+                            byView[pc.View] = d = _pool.Rent();
+                            d.Kind = SpriteKind.Decal; d.ActorId = id; d.Texture = tex; d.Blend = SpriteBlend.Modulated; d.Surf = rec.Surf;
+                            d.SurfPolyFlags = rec.SurfPolyFlags; d.SurfTexturePolyFlags = rec.SurfTexturePolyFlags; d.FrameView = pc.View;
+                        }
                         int b0 = d.Vertices.Count;
                         for (int i = 0; i < pc.Points.Length; i++)
                         {

@@ -42,7 +42,7 @@ namespace HP1.UEScript
 
         (int X, int Y) HudPreRender(UEInterpreter interp, UEObject player)
         {
-            _hud.Clear(); _hudDepthZ = null; _canvasFrameAtOrigin = false; _canvasActorsDrawn = false;
+            _hud.Clear(); _hudDepthZ = null; _canvasFrameAtOrigin = false; _canvasActorsDrawn = false; _canvasDrawn.Clear(); _canvasCorpses.Clear();
             if (interp is null || player is null)
                 return (_viewportX, _viewportY);
             if (_canvas is null)
@@ -205,7 +205,8 @@ namespace HP1.UEScript
         // (a pickup that hit a wall flying to the HUD: HProp.HitWall -> HPHud.RegisterPickupProp).
         // STOP (loud), no shipped carrier: sprites (DrawType 1/7), emitters (8), brushes, a ParticleFX, a UMesh with
         // ShowFlags & 0x20, ClearZ false (the actor would test against the world's depth, which the frontend does not keep
-        // past the world pass), DrawClippedActor of anything drawable, an actor also drawn by this tick's DrawFrame.
+        // past the world pass), DrawClippedActor of anything drawable, an actor also drawn by this tick's DrawFrame (a
+        // repeated canvas DrawActor of one actor and the corpse of a destroyed one are ported, CanvasMeshDraw).
         // Original: Engine.dll ?execDrawActor@UCanvas@@QAEXAAUFFrame@@QAX@Z [HP1 0x10389930] [HP2 0x10391C00]
         internal void CanvasDrawActor(UEObject canvas, UEObject a, bool wireFrame, bool clearZ)
             => DrawActorOnFrame(canvas, a, wireFrame, clearZ, null);
@@ -219,6 +220,10 @@ namespace HP1.UEScript
         }
         bool _canvasFrameAtOrigin;   // this frame's master Coords were left at the origin by a DrawClippedActor
         bool _canvasActorsDrawn;     // a canvas mesh draw joined this tick's mesh draws (CanvasMeshDraws)
+        readonly HashSet<int> _canvasDrawn = new();   // actors a canvas DrawActor drew this frame (their master pose is the canvas's)
+        readonly List<UEObject> _canvasCorpses = new();   // destroyed actors among them: the frame snapshots them (ProjectWorld)
+        public int CanvasCorpseCalls;   // canvas mesh DrawActor calls Setup accepted on a destroyed actor
+        internal UEObject CanvasCorpse(int id) => _canvasCorpses.Find(c => c.ObjectId == id);
 
         // Judge tap (canvas_judge.py): the state at the point the original calls Render->DrawActor — the actor, the
         // clipped frame (null: the canvas frame as it is) and the viewer's RendMap. Observes only.
@@ -272,12 +277,30 @@ namespace HP1.UEScript
         // URender::DrawActor on the master frame for a mesh actor: FDynamicSprite::Setup (MeshSpriteSetup; rejected -> nothing
         // drawn, no command), then DrawActorSprite's mesh branch (DrawMeshSprite) with the DrawLodMesh identity gate read
         // from the viewer's RendMap as the call sees it (after the WireFrame write).
-        public int CanvasMeshCalls, CanvasMeshDrawn;   // canvas mesh DrawActor calls; those Setup accepted and DrawMesh posed
+        // URender::DrawActor [HP2 0x10b344a0..0x10b3453a] keeps no per-actor state: an FDynamicSprite on its stack, Setup
+        // (0x10b30c70 via the thunk 0x10b01136), nonzero -> DrawActorSprite (0x10b32ee0 via 0x10b01299); nothing tests whether
+        // the actor was drawn before in this frame, so a second DrawActor of one actor is a second Setup + DrawMesh after a
+        // second ClearZ. Shipped carrier: HP2 HPHud.RegisterPickupProp appends to propArray without a duplicate test and
+        // HProp's global HitWall registers on every HitWall in PickupProp/DropOffProp; a prop that hits twice is in propArray
+        // twice and HPHud.PostRender calls its RenderHud (Canvas.DrawActor) twice per frame (the author's HP2 crash,
+        // GreenJellyBean0 in Adv1Willow). Port: the repeat runs Setup and DrawMeshSprite again (their side effects are the
+        // original's); its pose must equal the first canvas draw's (the frame carries one master pose per actor, a loud STOP
+        // otherwise), and each HudKind.Actor command makes the frontend draw the actor's master batches after its own depth clear.
+        public int CanvasMeshCalls, CanvasMeshDrawn, CanvasMeshRepeats;   // canvas mesh DrawActor calls; those drawn; repeats of an actor already canvas-drawn this frame
         void CanvasMeshDraw(UEObject a, UESceneNode master, int rendMap)
         {
             CanvasMeshCalls++;
             if (!MeshSpriteSetup(a, master, out UERenderVisibility.ScreenBounds sb)) return;
-            if (_actorViews.TryGetValue(a.ObjectId, out var views) && views.Count > 0)
+            // The double registration above leaves the prop in propArray after PickupProp's UnregisterPickupProp + Destroy, so
+            // RenderHud reaches the corpse every frame until CleanupDestroyed nulls the slot (> 0x7f destroyed actors).
+            // Shipped draws the corpse's last state: no bDeleteMe test (AActor +0x28 bit 0x200) on this path — execDrawActor
+            // [HP2 Engine 0x10391c00..] reads +0x28 only for the bHidden bit; no test of that bit anywhere in HP2 Render.dll
+            // (FDynamicSprite::Setup 0x10b30c70, DrawActorSprite 0x10b32ee0, DrawMesh 0x10b0e280 included); ULevel::DestroyActor
+            // leaves the actor's memory until CleanupDestroyed frees it. Port: the corpse is drawn from its props as
+            // DestroyActor left them (ExitProperties) and joins the frame's snapshots (_canvasCorpses -> ProjectWorld).
+            if (a.Destroyed) CanvasCorpseCalls++;
+            bool again = _canvasDrawn.Contains(a.ObjectId);
+            if (!again && _actorViews.TryGetValue(a.ObjectId, out var views) && views.Count > 0)
                 throw new NotSupportedException($"Canvas.DrawActor of {a.GetProp(PK.Name)}, which this tick's DrawFrame drew too: two "
                     + "draws of one actor in the master view, one in the world pass and one in the HUD — not ported (STOP)");
             List<MeshPose> poses = DrawMeshSprite(a, master, (int)sb.X1, (int)sb.Y1, (int)sb.X2, (int)sb.Y2, rendMap is 13 or 14 or 15 or 1);
@@ -285,15 +308,25 @@ namespace HP1.UEScript
             {
                 if (p.Weapon) throw new NotSupportedException($"Canvas.DrawActor of {a.GetProp(PK.Name)}: a third-person weapon draw on "
                     + "the canvas — not ported (STOP)");
-                _meshDraws.Add((-1, p));
+                if (!again) { _meshDraws.Add((-1, p)); continue; }
+                int i = _meshDraws.FindIndex(d => d.View == -1 && d.Pose.ObjectId == p.ObjectId && !d.Pose.Weapon);
+                if (i < 0 || _meshDraws[i].Pose.LodParts[0].Verts != p.LodParts[0].Verts || !SamePoints(_meshDraws[i].Pose.Points, p.Points))
+                    throw new NotSupportedException($"Canvas.DrawActor of {a.GetProp(PK.Name)} again in this frame with another pose or LOD "
+                        + "than its first canvas draw: two master poses of one actor — not ported (STOP)");
             }
             if (poses.Count == 0) return;
-            _actorViews[a.ObjectId] = new List<int> { -1 };
-            int[] m = _drawOrder[0];
-            Array.Resize(ref m, m.Length + 1);
-            m[^1] = a.ObjectId;
-            _drawOrder[0] = m;
-            _canvasActorsDrawn = true;
+            if (again) CanvasMeshRepeats++;
+            else
+            {
+                _canvasDrawn.Add(a.ObjectId);
+                if (a.Destroyed) _canvasCorpses.Add(a);
+                _actorViews[a.ObjectId] = new List<int> { -1 };
+                int[] m = _drawOrder[0];
+                Array.Resize(ref m, m.Length + 1);
+                m[^1] = a.ObjectId;
+                _drawOrder[0] = m;
+                _canvasActorsDrawn = true;
+            }
             CanvasMeshDrawn++;
             _hud.Add(new HudCommand(HudKind.Actor, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, null, null, null, default, 0, false, false,
                 actorId: a.ObjectId));

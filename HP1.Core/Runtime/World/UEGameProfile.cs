@@ -23,7 +23,7 @@ namespace HP1.UEScript
         // (UEActorGraphLoader.LoadImportedScriptPackages), as the linker loads it.
         // Overrides: UEPortScriptOverrides.HP2Table (author decisions 2026-11-16, NOT ORIGINAL): the options page's Video
         // column and HP1's improvements where hgame.u has the same defect.
-        // NotPorted: why a player frontend cannot run the game yet (the headless Boot runs it to its first STOP).
+        // NotPorted: why a player frontend refuses the game at the plain entry point (HP2 runs through --hp2-cmdline).
         // PackageBuild HP2: the v79 token map of the UELib fork (HP1.Core/ThirdParty/README.md), never auto-detected.
         // Natives: the natives whose HP2 body is matched (stage 4), one row each with its evidence in audit/hp2_natives.tsv
         // (checked by audit/hp2_native_judge.sh); every other native call is a loud STOP (UENativesCore.Pair registers
@@ -31,9 +31,8 @@ namespace HP1.UEScript
         public static readonly UEGameProfile HP2 = new(UEEdition.Game.HP2, new[] { "Core", "Engine" },
             UEPortScriptOverrides.HP2Table,
             UELib.UnrealPackage.GameBuild.BuildName.HP2,
-            "Harry Potter and the Chamber of Secrets (HP2) is recognised but not playable: the headless boot runs to its "
-            + "first unported native; natives (stage 4), physics (5), render (6), audio (7) and saves (8) are not ported "
-            + "(audit/hp2_plan_stage0_1_2026-11-15.md)",
+            "Harry Potter and the Chamber of Secrets (HP2) is started from the launcher's HP2 tab (--hp2-cmdline), not "
+            + "from this entry point; natives, physics, render, audio and saves are ported (EN and RU editions)",
             new System.Collections.Generic.HashSet<string>
             {
                 "Abs", "Add_ColorColor", "Add_FloatFloat", "Add_IntInt", "Add_RotatorRotator", "Add_VectorVector",

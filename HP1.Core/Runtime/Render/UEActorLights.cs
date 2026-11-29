@@ -50,7 +50,7 @@ namespace HP1.UEScript
         {
             if (_sets.TryGetValue((a.ObjectId, view), out Set ns) && ns.NoFaces) return Array.Empty<int>();
             // A plain UMesh: DrawMesh's UMesh branch decides its triangle list itself (MeshTriangleOrder.UMeshOrder), always.
-            if (_rt?.FindActorById(a.ObjectId)?.GetProp(PK.Mesh) is UEResourceRef { Class: var mc } mr
+            if (DrawnActor(a.ObjectId)?.GetProp(PK.Mesh) is UEResourceRef { Class: var mc } mr
                 && mc.Equals("Mesh", StringComparison.OrdinalIgnoreCase))
             {
                 if (view + 1 < 0 || view + 1 >= _frames.Count)
@@ -62,7 +62,7 @@ namespace HP1.UEScript
             if ((pf & MeshTriangleOrder.PF_AlphaBlendWord) == 0) return null;
             if (view + 1 < 0 || view + 1 >= _frames.Count)
                 throw new InvalidOperationException($"TriangleOrder: frame {view} outside the tick's tree ({_frames.Count} frames)");
-            UEObject live = _rt?.FindActorById(a.ObjectId)
+            UEObject live = DrawnActor(a.ObjectId)
                 ?? throw new InvalidOperationException($"TriangleOrder: actor {a.ObjectId} is not live");
             bool bias = UEValue.ToBool(live.GetProp("bTwoSidedBias"));
             float ch = UEValue.AsFloat(live.GetProp(PK.CollisionHeight));
@@ -74,7 +74,7 @@ namespace HP1.UEScript
         public float[] TwoSidedDepthScale(in ActorSnapshot a, int view, int[] triWedge, int[] wedgeVertex, int[] triMaterial,
             int[] materialFlags, UEVector[] points)
         {
-            UEObject live = _rt?.FindActorById(a.ObjectId)
+            UEObject live = DrawnActor(a.ObjectId)
                 ?? throw new InvalidOperationException($"TwoSidedDepthScale: actor {a.ObjectId} is not live");
             if (live.GetProp(PK.Mesh) is UEResourceRef { Class: var mc } && mc.Equals("Mesh", StringComparison.OrdinalIgnoreCase)) return null;
             if (!UEValue.ToBool(live.GetProp("bTwoSidedBias"))) return null;
@@ -84,6 +84,8 @@ namespace HP1.UEScript
                 throw new InvalidOperationException($"TwoSidedDepthScale: frame {view} outside the tick's tree ({_frames.Count} frames)");
             return MeshTriangleOrder.TwoSidedDepthScale(_frames[view + 1], triWedge, wedgeVertex, triMaterial, materialFlags, points, pf, true);
         }
+        // The drawn actor: live, or a corpse a Canvas.DrawActor drew this frame (UEWorldFrameProducer.CanvasCorpse).
+        UEObject DrawnActor(int id) => _rt?.FindActorById(id) ?? _rt?.FrameProducer?.CanvasCorpse(id);
         public void Clear() { _sets.Clear(); _used = 0; }
         // The SetupForActor result for the DrawMesh of frame `view` (−1 master, else WorldFrame.Views index).
         public bool TryGet(int objectId, int view, out Set s) { HP1.Core.UECoreOwner.Check("UEActorLights.TryGet"); return _sets.TryGetValue((objectId, view), out s); }
@@ -141,7 +143,7 @@ namespace HP1.UEScript
                 }
                 void AddIfDrawn(in ActorSnapshot a)
                 {
-                    if (a.Destroyed || !drawn.Contains(a.ObjectId)) return;
+                    if (!drawn.Contains(a.ObjectId)) return;   // a destroyed actor is posed only by a canvas draw of its corpse
                     if (!frame.ActorViews.SetOf.TryGetValue(a.ObjectId, out int si))
                         throw new InvalidOperationException($"actor lights: mesh {a.Name} drawn without frame membership (WorldFrame.ActorViews)");
                     if (Array.IndexOf(frame.ActorViews.Sets[si], view) < 0) return;
@@ -191,7 +193,7 @@ namespace HP1.UEScript
             }
             else if (string.Equals(cls, "Mesh", StringComparison.OrdinalIgnoreCase))
             {
-                if (rt.FindActorById(a.ObjectId)?.GetProp(PK.Mesh) is not UEResourceRef mr)
+                if (DrawnActor(a.ObjectId)?.GetProp(PK.Mesh) is not UEResourceRef mr)
                     throw new InvalidOperationException($"actor lights: plain mesh {a.Name} without a live Mesh");
                 MeshTriangleOrder.UMeshOrder(node, rt.MeshCatalog.GetVertexMesh(mr.Name, mr.ObjectPath), mp.Points,
                     rt.ReadSpanBased(), _viewerId != 0 && a.OwnerId == _viewerId, out int acc);

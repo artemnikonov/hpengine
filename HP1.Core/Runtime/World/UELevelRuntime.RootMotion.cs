@@ -61,7 +61,7 @@ namespace HP1.UEScript
                 residual -= slide * secondTime;
             }
             AdjustRootMovement(actor, residual);
-            Log($"root_move actor={actor.GetProp(PK.Name)} delta={delta} residual={residual}");
+            Journal?.Invoke($"root_move actor={actor.GetProp(PK.Name)} delta={delta} residual={residual}");
         }
 
         // USkeletalMesh::GetRootMovement (Engine.dll.c:48348-48429): ApplyAnim

@@ -11,6 +11,7 @@ namespace HPEngine.Sprites
     {
         public readonly List<SpriteDraw> Draws = new();
         public readonly SpriteReport Report = new();
+        readonly SpriteDrawPool _pool = new();
 
         // screenW — frame width in pixels; Core projected the tiles in Frame->X units (CoronaInstance.X0..Y1).
         // lerpedCamera — the master camera of a display frame between two logic ticks (FramePacing: alpha < 1; the frame
@@ -21,7 +22,7 @@ namespace HPEngine.Sprites
         // tick frame keeps Core's tiles as they are.
         public void Build(WorldFrame frame, int screenW, int screenH, CameraSnapshot? lerpedCamera = null)
         {
-            Draws.Clear(); Report.Clear();
+            Draws.Clear(); _pool.Reset(); Report.Clear();
             if (frame == null || !frame.Camera.Valid) return;
             UESceneNode display = null;
             bool betweenTicks = lerpedCamera.HasValue;
@@ -38,17 +39,14 @@ namespace HPEngine.Sprites
                 }
                 if (!t.OnScreen) { Report.Add("behind"); continue; }
                 float k = (float)screenW / t.FrameX;   // frame units -> pixels (a uniform scale)
-                var dr = new SpriteDraw
-                {
-                    Kind = SpriteKind.Corona, ActorId = t.ActorId, Texture = t.Skin,
-                    Blend = SpriteBlend.Translucent, ScreenSpace = true,
-                };
+                SpriteDraw dr = _pool.Rent();
+                dr.Kind = SpriteKind.Corona; dr.ActorId = t.ActorId; dr.Texture = t.Skin; dr.Blend = SpriteBlend.Translucent; dr.ScreenSpace = true;
                 float x0 = t.X0 * k, y0 = t.Y0 * k, x1 = t.X1 * k, y1 = t.Y1 * k;
                 dr.Vertices.Add(new SpriteVertex(x0, y0, 0f, 0f, 0f, c.R, c.G, c.B, 1f));
                 dr.Vertices.Add(new SpriteVertex(x1, y0, 0f, 1f, 0f, c.R, c.G, c.B, 1f));
                 dr.Vertices.Add(new SpriteVertex(x1, y1, 0f, 1f, 1f, c.R, c.G, c.B, 1f));
                 dr.Vertices.Add(new SpriteVertex(x0, y1, 0f, 0f, 1f, c.R, c.G, c.B, 1f));
-                dr.Indices.AddRange(new[] { 0, 1, 2, 0, 2, 3 });
+                dr.Indices.AddRange(SpriteBuilder.Quad);
                 Draws.Add(dr);
             }
         }

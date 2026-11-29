@@ -63,6 +63,45 @@ static class Program
         Directory.Delete(dir, true);
     }
 
+    // DEFERRED SWITCH (D-36-resize-wait): a real SDL window on the dummy video driver (hidden), whose fullscreen state is
+    // held windowed (PlatformFullscreen) — a switch the platform has accepted but not finished, as macOS animates it and
+    // an X11/Wayland window manager defers it (the dummy driver alone applies it at once). The original's ResizeViewport stores the request in the viewport fields
+    // and returns (WinDrv disasm 0x1110eb25-0x1110eb4f: SizeX/SizeY = NewX/NewY, BlitFlags = flags & ~0x20), so the
+    // device answers Applied at once, reports the requested mode, and ToggleDisplayMode saves StartupFullscreen=True.
+    // The old device busy-waited 3 s inside the Core tick and then reported Rejected (StartupFullscreen=False).
+    static unsafe void Deferred()
+    {
+        SDL.SDL3.SDL_SetHint(SDL.SDL3.SDL_HINT_VIDEO_DRIVER, "dummy");
+        if (!SDL.SDL3.SDL_Init(SDL.SDL_InitFlags.SDL_INIT_VIDEO)) { Check("deferred-sdl-init", false, SDL.SDL3.SDL_GetError()); return; }
+        SDL.SDL_Window* w = SDL.SDL3.SDL_CreateWindow("vp", 640, 480, SDL.SDL_WindowFlags.SDL_WINDOW_HIDDEN);
+        if (w == null) { Check("deferred-sdl-window", false, SDL.SDL3.SDL_GetError()); return; }
+        string dir = Path.Combine(Path.GetTempPath(), "hp1_vpd_" + Environment.ProcessId);
+        Directory.CreateDirectory(dir);
+        string sys = Path.Combine(dir, "sys.ini"), user = Path.Combine(dir, "user.ini");
+        File.WriteAllText(sys, "[Engine.Engine]\nViewportManager=WinDrv.WindowsClient\n[WinDrv.WindowsClient]\nStartupFullscreen=False\n"
+            + "WindowedViewportX=640\nWindowedViewportY=480\nFullscreenViewportX=640\nFullscreenViewportY=480\n");
+        File.WriteAllText(user, "");
+        var cfg = new HP1.UEScript.UEConfig(new HP1.UEScript.UEIniFile(sys), new HP1.UEScript.UEIniFile(user));
+        var vp = new SdlViewportDevice(w, hostIndependentModes: true);   // judge device: never shows the hidden window
+        int applied = 0; vp.ModeApplied = _ => applied++;
+        bool reached = false; vp.PlatformFullscreen = () => reached;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        HP1.UEScript.UEConsoleCommand.ToggleDisplayMode(cfg, vp);
+        long ms = sw.ElapsedMilliseconds;
+        Check("deferred-pending", applied == 0, $"ModeApplied fired {applied}x before the window reached the mode");
+        Check("deferred-no-wait", ms < 500, $"{ms} ms inside the call");
+        Check("deferred-reports-request", vp.Fullscreen, "device reads windowed after an accepted fullscreen request");
+        Check("deferred-startup-saved", cfg.Get(HP1.UEScript.UEConfig.ScopeSystem, "WinDrv.WindowsClient", "StartupFullscreen") == "True",
+            cfg.Get(HP1.UEScript.UEConfig.ScopeSystem, "WinDrv.WindowsClient", "StartupFullscreen"));
+        // The window reaches the mode: the device then reads the platform again and signals the switch once.
+        reached = true;
+        vp.Settle(); vp.Settle();
+        Check("deferred-settles", vp.Fullscreen && applied == 1, $"fullscreen={vp.Fullscreen} applied={applied}");
+        SDL.SDL3.SDL_DestroyWindow(w);
+        SDL.SDL3.SDL_Quit();
+        Directory.Delete(dir, true);
+    }
+
     static int Main()
     {
         // The author's case: usable area 1512x852 pt (menu bar and Dock out), title bar 28 pt, density 2.
@@ -90,6 +129,7 @@ static class Program
         Check("fullscreen-desktop-only", SdlViewportDevice.ModeList(modes, (3024, 1964), true) == "3024x1964");
 
         Startup();
+        Deferred();
 
         Console.WriteLine(_fail == 0 ? "VIEWPORT PASS" : $"VIEWPORT FAIL ({_fail})");
         return _fail == 0 ? 0 : 1;

@@ -143,7 +143,7 @@ namespace HPEngine
             for (int i = 0; i < frame.Actors.Count; i++)
             {
                 ActorSnapshot a = frame.Actors[i];
-                if (a.Destroyed) continue;
+                if (a.Destroyed && !_framePoses.ContainsKey(a.ObjectId)) continue;   // Core posed a corpse only for a canvas draw
                 Stats.Seen++;
                 // Actor PF_RenderFog by the actor's zone (ActorFogFrame.IsFogZone), not by the actor's own bFogZone bit
                 // (always false for non-ZoneInfo; see ActorFx/README).

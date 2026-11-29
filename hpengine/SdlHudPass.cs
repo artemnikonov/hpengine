@@ -21,6 +21,7 @@ namespace HPEngine
         SDL_GPUSampler* _hudSampler, _hudLinear, _hudLinearClamp;
         SDL_GPUTexture* _hudWhite;
         SDL_GPUBuffer* _hvb; uint _hvbCap;
+        SDL_GPUTransferBuffer* _hudUp; uint _hudUpCap;
         readonly Dictionary<string, nint> _hudTex = new(StringComparer.OrdinalIgnoreCase);
         readonly List<(int first, int count, HudBlend blend, bool clip, nint tex, nint sampler, int actor)> _hudRuns = new();   // actor ≥ 0: a canvas mesh draw
         float[] _hudVerts = Array.Empty<float>();
@@ -268,16 +269,15 @@ namespace HPEngine
             if (_hudVertCount == 0) return;
             uint size = (uint)(_hudVertCount * 32);
             EnsureDyn(ref _hvb, ref _hvbCap, size, SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_VERTEX);
-            var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = size };
-            var tb = SDL_CreateGPUTransferBuffer(_dev, &tci);
-            fixed (float* v = _hudVerts) System.Buffer.MemoryCopy(v, (void*)SDL_MapGPUTransferBuffer(_dev, tb, false), size, size);
+            byte* map = MapUpload(ref _hudUp, ref _hudUpCap, size);
+            var tb = _hudUp;
+            fixed (float* v = _hudVerts) System.Buffer.MemoryCopy(v, map, size, size);
             SDL_UnmapGPUTransferBuffer(_dev, tb);
             var cp = SDL_BeginGPUCopyPass(cmd);
             var s0 = new SDL_GPUTransferBufferLocation { transfer_buffer = tb };
             var d0 = new SDL_GPUBufferRegion { buffer = _hvb, size = size };
             SDL_UploadToGPUBuffer(cp, &s0, &d0, true);
             SDL_EndGPUCopyPass(cp);
-            SDL_ReleaseGPUTransferBuffer(_dev, tb);
         }
 
         // ── Gamma ramp (Brightness) ─────────────────────────────────────────────────────────────────

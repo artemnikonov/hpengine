@@ -457,7 +457,12 @@ namespace HP1.UEScript
             float lx = box.X.y * box.X.y + box.X.z * box.X.z + box.X.x * box.X.x;
             if (lx == 0f) { Hp2SetupSlotUnknown(); return false; }
             SetupBoundVisibleResidue(box, f.Parent is not null);
-            return UERenderVisibility.BoundVisible(f, box, out sb) && sb.Y2 > sb.Y1;
+            bool vis = UERenderVisibility.BoundVisible(f, box, out sb);
+            if (UEOcclusion.SpriteLogged(a))
+                System.Console.WriteLine($"hp2_boot_sprite GRBB {a.GetProp(PK.Name)} O {box.Origin.x:R} {box.Origin.y:R} {box.Origin.z:R} X {box.X.x:R} {box.X.y:R} {box.X.z:R}"
+                    + $" Y {box.Y.x:R} {box.Y.y:R} {box.Y.z:R} Z {box.Z.x:R} {box.Z.y:R} {box.Z.z:R}\nhp2_boot_sprite BoundVisible {a.GetProp(PK.Name)} -> {(vis ? 1 : 0)}"
+                    + $" bounds {sb.X1:R} {sb.Y1:R} {sb.X2:R} {sb.Y2:R} z {sb.Z1:R} {sb.Z2:R} frame X {f.X} Y {f.Y}");
+            return vis && sb.Y2 > sb.Y1;
         }
 
         // URender::DrawWorld by the direct path (Render.dll.c:2643-2660): master OccludeFrame (SetupDynamics, OccludeBsp,
@@ -578,7 +583,7 @@ namespace HP1.UEScript
                     throw new InvalidOperationException("DrawFrame coronas: line check / export index not bound to the producer");
                 _coronaView = viewIndex[f];
                 CoronaTable.Step(f, player, levelActors, RenderDeviceCoronas, CoronaLevel, CoronaActorsByExport,
-                    _viewportClock, CoronaClear);
+                    _viewportClock, CoronaClear, ActorsDataAtNum);
             }
             DrawFrame(master);
             _coronas = CoronaTable.Draws.ToArray();
@@ -692,6 +697,7 @@ namespace HP1.UEScript
             UESceneNode master = UESceneNode.CreateMaster(frameX, frameY, _cameraCache.Location, _cameraCache.Rotation, fov, rendMap,
                 _frameBanks);
             UEOcclusionWorld w = OcclusionWorldFor(interp, player);
+            w.SpanBuffersInit = Hp1RenderSlotOccludeBspWrite;
             master.Level = w.Level;
             // CreateMasterFrame (Render.dll.c:8113-8118): ZoneNumber = UModel::PointRegion(LevelInfo, Coords.Origin).
             master.Zone = w.Bsp is null ? 0 : w.Bsp.FindRegion(master.Coords.Origin).ZoneNumber & 0xff;

@@ -299,6 +299,21 @@ namespace HP1.UEScript
         readonly Dictionary<UFunction, UFunction> _stubDecl = new(UERefComparer<UFunction>.Instance);
 
         static readonly List<UELValueRef?> NoOutRefs = new List<UELValueRef?>(0);
+        // Shared boxes of script bool / int / byte values (constants, comparison results): boxes are immutable, and every
+        // VM comparison of these types is by value (UEValue.ValueEquals: ReferenceEquals is only a shortcut that gives
+        // the same answer). Float and vector boxes are NOT shared: a shared NaN box would be ReferenceEquals to itself.
+        internal static readonly object BoxTrue = true, BoxFalse = false;
+        static readonly object[] SmallInts = MakeBoxes(-1, 257, i => i);
+        static readonly object[] Bytes = MakeBoxes(0, 256, i => (byte)i);
+        static object[] MakeBoxes(int first, int count, Func<int, object> box)
+        {
+            var a = new object[count];
+            for (int i = 0; i < count; i++) a[i] = box(first + i);
+            return a;
+        }
+        internal static object Box(bool b) => b ? BoxTrue : BoxFalse;
+        internal static object Box(int v) => (uint)(v + 1) < (uint)SmallInts.Length ? SmallInts[v + 1] : v;
+        internal static object Box(byte v) => Bytes[v];
         // Collection list — one per call nesting depth (an argument may itself be
         // a call); returned as an array right away. A new List per call with its
         // array growing would be a notable share of tick garbage.

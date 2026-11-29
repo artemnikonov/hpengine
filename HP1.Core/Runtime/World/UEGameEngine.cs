@@ -61,8 +61,8 @@ namespace HP1.UEScript
         // and ULevel::DetailChange depend on it. A test harness does not request it.
         // BOOT STOP POINTS FOR VALIDATION HARNESSES. There is ONE boot sequence — here;
         // a harness keeps no copy of its own, it configures and stops this one at the declared
-        // points: after packages, after the actor graph, after the collision hash (before Entry
-        // and BootstrapPlayWorld). false stops the boot, Boot returns null.
+        // points: after packages, after the actor graph, after the collision hash (Entry is up before the map; this is
+        // before BootstrapPlayWorld). false stops the boot, Boot returns null.
         // Boot writes the boot journal lines itself; the game sets no stop points.
         public sealed class BootStops
         {
@@ -128,6 +128,15 @@ namespace HP1.UEScript
             n.SaveSlot = saveSlot;                                    // HP2 appInit's SAVESLOT= (GSys+0x40)
             n.AppInitSaveSlot();
             stops?.NativesCreated?.Invoke(n);
+            // Original: Engine.dll ?Init@UGameEngine@@UAEXXZ [HP2 0x103a0fa0, thunk 0x10301c5d] (the Entry-then-map order)
+            // UGameEngine::Init: LoadMap(FURL("Entry")) [HP1 0x10398703] [HP2 0x103a10e2] — the whole load and BeginPlay of
+            // Entry, its linker and every package its play links (HP2's status items: HP2_Menu.utx) — then the GLevel/GEntry
+            // swap [HP2 0x103a119b], and only then Browse(startup URL) [HP2 0x103a13b2] loads the map. So Entry's names,
+            // objects and spawns all come before the map's (UENameTable: the first spelling wins; live HP2 Quidditch: the map
+            // spells 'PostFanFare_Win', hgame.u 'PostFanfare_Win', the original prints hgame's).
+            n.Runtime.LifecycleCandidatesHook = UEGameEngineNatives.NativeCandidates;
+            n.InstallSaveGameHandlers(interp);
+            n.EnsureEntryWorld(interp);
             string mapPath = Path.Combine(gameRoot, "Maps", mapName + ".unr");
             mapPath = UEInstallPath.File(mapPath) ?? mapPath;
             if (File.Exists(mapPath) && UEPackageVerify.FirstMissingPackage(gameRoot, mapPath) is string missingPackage)
@@ -136,11 +145,6 @@ namespace HP1.UEScript
             journal.Add($"bsp nodes={bsp.NodeCount} leafHullValues={bsp.LeafHullValueCount}");
             n.SetBsp(bsp);
             n.SetReachSpecs(HeadlessBspModel.LoadReachSpecs(mapPath));
-            // UGameEngine::Init [HP2 Engine 0x103a0fa0, thunk 0x10301c5d] browses FURL("Entry") before the startup map: the
-            // Entry map's linker, so its names and its imports' (hgame...), are in the name table before the map's
-            // (UENameTable; the port loads Entry's world after the map's graph). Live HP2 Quidditch: the map spells
-            // 'PostFanFare_Win', hgame.u 'PostFanfare_Win'; the original prints hgame's.
-            UENameTable.Linker(UEInstallPath.File(Path.Combine(gameRoot, "Maps", "Entry.unr")));
             var actors = LoadActorGraph(mapPath, interp);
             journal.Add($"graph actors={actors.Count}");
             if (stops?.ActorGraphLoaded is { } afterGraph && !afterGraph(actors)) return null;
@@ -148,9 +152,6 @@ namespace HP1.UEScript
             n.SetBrushSource(mapPath, HeadlessBspModel.LoadModelBounds(mapPath));
             n.InitCollisionHash();   // ULevel::SetActorCollision(1) — before events and spawns
             if (stops?.CollisionReady is { } afterCollision && !afterCollision()) return null;
-            n.Runtime.LifecycleCandidatesHook = UEGameEngineNatives.NativeCandidates;
-            n.InstallSaveGameHandlers(interp);
-            n.EnsureEntryWorld(interp);
             // The game decodes first-use data at load, behind the load screen (UELevelRuntime.LoadWarm.cs); the harness
             // (forceSurfaceLightmapsInFrame: false) keeps the lazy order its pinned logs were taken with.
             n.Runtime.WarmCachesOnLoad = forceSurfaceLightmapsInFrame;
@@ -282,7 +283,7 @@ namespace HP1.UEScript
                     return $"{name}.{prop}={a.GetProp(prop)} state={a.CurrentStateName}";
             return "";
         }
-        // A host with real frame pacing (the windowed game): the original's load-time delta (UELevelRuntime.EmulateLoadStutter).
+        // A host with real frame pacing (the windowed game): ticks 2-3 after a load >= 0.1 s (UELevelRuntime.EmulateLoadStutter, not original).
         public void SetRealFramePacing(bool on) => _n.Runtime.EmulateLoadStutter = on;
 
         public void Tick(int count, float deltaSeconds)

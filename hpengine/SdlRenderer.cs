@@ -539,8 +539,10 @@ namespace HPEngine
         }
         // The atlas of the frame the current view draws.
         SDL_GPUTexture* _fog => FogTex((_curView < _frameOfView.Count ? _frameOfView[_curView] : -1) + 1);
+        IReadOnlyList<HashSet<int>> _fogBuilt = Array.Empty<HashSet<int>>();   // FogScene.Built of the last upload
         public void UploadFog(FogScene fog)
         {
+            _fogBuilt = fog.Built;
             if (fog.Surfaces.Count == 0) return;
             for (int f = 0; f < fog.Atlases.Count; f++) UploadLevels(FogTex(f), new[] { (_fogW, _fogH, fog.Atlases[f]) });
         }
@@ -691,15 +693,30 @@ namespace HPEngine
             buf = SDL_CreateGPUBuffer(_dev, &ci);
         }
 
+        // Upload transfer buffers kept across frames, one per call site, mapped with cycle=true: while the GPU still reads
+        // the previous frame's region SDL maps a fresh one, so no frame overwrites bytes in flight (the same bytes reach the
+        // destination as with a buffer created and released per upload).
+        byte* MapUpload(ref SDL_GPUTransferBuffer* tb, ref uint cap, uint need)
+        {
+            if (tb == null || need > cap)
+            {
+                if (tb != null) SDL_ReleaseGPUTransferBuffer(_dev, tb);
+                cap = Math.Max(need, cap * 2);
+                var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = cap };
+                tb = SDL_CreateGPUTransferBuffer(_dev, &tci);
+            }
+            return (byte*)SDL_MapGPUTransferBuffer(_dev, tb, true);
+        }
+        SDL_GPUTransferBuffer* _dynUp, _wibUp; uint _dynUpCap, _wibUpCap;
+
         void UploadActors(SDL_GPUCommandBuffer* cmd)
         {
             if (_dynICount == 0) return;
             uint vb = (uint)(_dynVCount * sizeof(Vertex)), ib = (uint)(_dynICount * 4);
             EnsureDyn(ref _dvb, ref _dvbCap, vb, SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_VERTEX);
             EnsureDyn(ref _dib, ref _dibCap, ib, SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_INDEX);
-            var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = vb + ib };
-            var tb = SDL_CreateGPUTransferBuffer(_dev, &tci);
-            byte* map = (byte*)SDL_MapGPUTransferBuffer(_dev, tb, false);
+            byte* map = MapUpload(ref _dynUp, ref _dynUpCap, vb + ib);
+            var tb = _dynUp;
             fixed (Vertex* v = _dynV) System.Buffer.MemoryCopy(v, map, vb, vb);
             fixed (uint* i = _dynI) System.Buffer.MemoryCopy(i, map + vb, ib, ib);
             SDL_UnmapGPUTransferBuffer(_dev, tb);
@@ -711,7 +728,6 @@ namespace HPEngine
             var d1 = new SDL_GPUBufferRegion { buffer = _dib, size = ib };
             SDL_UploadToGPUBuffer(cp, &s1, &d1, true);
             SDL_EndGPUCopyPass(cp);
-            SDL_ReleaseGPUTransferBuffer(_dev, tb);
         }
 
         // ---- world surface animation ----
@@ -802,7 +818,7 @@ namespace HPEngine
         bool[] _mask = Array.Empty<bool>();
         List<int>[] _logSurfs = Array.Empty<List<int>>();   // DrawLog: drawn surfaces per (view, batch)
         // Per view the HP2 Lumos carrier ranges in _wib (WorldMesh.Select): batch, range, the PolyFlags argument and alpha byte.
-        List<(int Batch, uint First, uint Count, int Flags, int Alpha, int Surf)>[] _lumos = Array.Empty<List<(int, uint, uint, int, int, int)>>();
+        List<(int Batch, uint First, uint Count, int Flags, int Alpha, int Surf, int FogRec)>[] _lumos = Array.Empty<List<(int, uint, uint, int, int, int, int)>>();
 
         void BuildWorldIndices()
         {
@@ -828,7 +844,7 @@ namespace HPEngine
                 if (DrawnOfView(vi).Lumos.Any(l => l.Node < 0))
                     Refuse("HP2 Lumos carrier on a mover polygon: its DrawComplexSurface flags and alpha (DrawnWorld.Lumos) are not drawn — drawn with the static surface flags");
                 if ((_mesh?.LumosUnported ?? 0) > lumosRefusedBefore)
-                    Refuse("HP2 Lumos carrier without D3DDrv's multitexture pass (fog map or no lightmap: the alpha byte is not the blend factor there) — drawn with the static surface flags");
+                    Refuse("HP2 Lumos carrier in an unlit batch (no lightmap: D3DDrv's single-texture path without a fog map, not ported) — drawn with the static surface flags");
             }
         }
 
@@ -837,9 +853,8 @@ namespace HPEngine
             if (_wIdx.Count == 0) return;
             uint ib = (uint)(_wIdx.Count * 4);
             EnsureDyn(ref _wib, ref _wibCap, ib, SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_INDEX);
-            var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = ib };
-            var tb = SDL_CreateGPUTransferBuffer(_dev, &tci);
-            byte* map = (byte*)SDL_MapGPUTransferBuffer(_dev, tb, false);
+            byte* map = MapUpload(ref _wibUp, ref _wibUpCap, ib);
+            var tb = _wibUp;
             fixed (uint* i = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_wIdx)) System.Buffer.MemoryCopy(i, map, ib, ib);
             SDL_UnmapGPUTransferBuffer(_dev, tb);
             var cp = SDL_BeginGPUCopyPass(cmd);
@@ -847,7 +862,6 @@ namespace HPEngine
             var d0 = new SDL_GPUBufferRegion { buffer = _wib, size = ib };
             SDL_UploadToGPUBuffer(cp, &s0, &d0, true);
             SDL_EndGPUCopyPass(cp);
-            SDL_ReleaseGPUTransferBuffer(_dev, tb);
         }
 
         int ChildOf(int kind, int key) => _tree.ChildOf(_curView, kind, key);
@@ -1185,27 +1199,46 @@ namespace HPEngine
         void DrawLumos(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, float* fu, SDL_GPUTextureSamplerBinding* samplers, int di, Batch b, nint tex, ref int bound)
         {
             if (_curView >= _lumos.Length || _lumos[_curView] is not { Count: > 0 } list) return;
-            foreach (var (bi, first, count, pf, alpha, surf) in list)
+            foreach (var (bi, first, count, pf, alpha, surf, fogRec) in list)
             {
                 if (bi != di || count == 0) continue;
                 if (((pf | b.PolyFlags) & WorldMesh.PF_Masked) != 0)
                     Refuse($"HP2 Lumos carrier surf {surf}: masked (texel alpha of palette entry 0 as D3DDrv uploads it not established) — not ported");
                 int pidx = RenderRules.LumosPipe(pf);
                 bool lumosCase = RenderRules.LumosCase(pf);
+                // D3DDrv takes the multitexture pass unless the record has a fog map [HP2 D3DDrv 0x10003b94..0x10003bbc];
+                // Core decides that per frame (FogScene.Built). Live: Adv8Forest's fog-zone carriers had none at every
+                // point (audit/captures_hp2_2026-11-24/lumosfog, SURF fogmap=0), drawn with the byte.
+                int fi = (_curView < _frameOfView.Count ? _frameOfView[_curView] : -1) + 1;
+                bool fogMap = fogRec >= 0 && fi < _fogBuilt.Count && _fogBuilt[fi].Contains(fogRec);
+                if (fogMap)
+                    Refuse($"HP2 Lumos carrier surf {surf} with a fog map: D3DDrv's single-texture path's lightmap pass (SetBlending(0x40) kept as the Lumos blend by its state cache, factor = lightmap alpha) is not ported and has no live sample — texture and fog passes only");
                 if (pidx != bound) { SDL_BindGPUGraphicsPipeline(pass, _pipe[pidx]); bound = pidx; }
                 bool at = RenderRules.AlphaTest(pf);
                 fu[0] = 0; fu[1] = at ? 1 : 0; fu[2] = Dbg == "red" ? 1 : Dbg == "tex" ? -1 : 0; fu[3] = Dbg == "lm" ? 1 : 0;
                 fu[4] = _uvOff[di * 2]; fu[5] = _uvOff[di * 2 + 1]; fu[6] = b.SpecialLit ? 1 : 0; fu[7] = lumosCase ? 2 : 0;
                 SetClip(fu);
-                fu[15] = lumosCase ? alpha / 255f : 0;
+                // With a fog map: D3DDrv's single-texture path [HP2 D3DDrv 0x10003bbc -> 0x100040b6], diffuse alpha 0xff
+                // [0x100041cb, 0x100042bb], so the factor is the texel alpha as uploaded (255, see above), not the byte; the fog
+                // map is drawn over it below. A fog-pass batch never folds its tile (a record without a fog map this frame
+                // keeps stale tile bytes).
+                fu[15] = lumosCase ? (fogMap ? 1f : alpha / 255f) : 0;
+                if (b.FogPass) fu[14] = 1;
                 SDL_PushGPUFragmentUniformData(cmd, 0, (nint)fu, 64);
                 samplers[0] = new SDL_GPUTextureSamplerBinding { texture = (SDL_GPUTexture*)tex, sampler = b.NoSmooth ? _point : World };
                 samplers[1] = new SDL_GPUTextureSamplerBinding { texture = _atlas, sampler = _lmSampler };
                 samplers[2] = new SDL_GPUTextureSamplerBinding { texture = _fog, sampler = _lmSampler };
                 SDL_BindGPUFragmentSamplers(pass, 0, samplers, 3);
-                if (DrawLog.On) DrawLog.Draw("WORLD", b.Group, pidx, at, pf, b.Material, $"{b.At.x:F0},{b.At.y:F0},{b.At.z:F0}", new[] { surf }, count, $"\tlumos={alpha}");
+                if (DrawLog.On) DrawLog.Draw("WORLD", b.Group, pidx, at, pf, b.Material, $"{b.At.x:F0},{b.At.y:F0},{b.At.z:F0}", new[] { surf }, count, fogMap ? "\tlumos=texel" : $"\tlumos={alpha}");
                 SDL_DrawGPUIndexedPrimitives(pass, count, 1, first, 0, 0);
                 fu[7] = 0; fu[15] = 0;
+                if (!fogMap) continue;
+                // Its fog map pass, SetBlending(0x10000000) = ONE/INVSRCALPHA, as DrawWorld's (D3DDrv.dll.c:6258-6265).
+                SDL_BindGPUGraphicsPipeline(pass, _pipe[7]); bound = 7;
+                fu[0] = 3; fu[1] = 0;
+                SDL_PushGPUFragmentUniformData(cmd, 0, (nint)fu, 64);
+                if (DrawLog.On) DrawLog.Draw("WORLDFOG", b.Group, 7, false, 0x10000000, b.Material, $"{b.At.x:F0},{b.At.y:F0},{b.At.z:F0}", new[] { surf }, count);
+                SDL_DrawGPUIndexedPrimitives(pass, count, 1, first, 0, 0);
             }
         }
 

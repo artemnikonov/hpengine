@@ -61,19 +61,25 @@ namespace HPEngine.Sprites
 
         public static bool PrimitivePorted(int prim) => prim == 0 || prim == 1 || prim == 2 || prim == 3;
 
+        // Scratch containers reused every window frame (cleared, never shared outside Build).
+        readonly List<int> _order = new();
+        readonly HashSet<int> _seen = new();
+        readonly Dictionary<int, int> _byId = new();
+        readonly SpriteDrawPool _pool = new();
+
         public void Build(WorldFrame frame)
         {
-            Draws.Clear(); Report.Clear(); LiquidQuads = 0;
+            Draws.Clear(); _pool.Reset(); Report.Clear(); LiquidQuads = 0;
             if (frame == null) { Report.Add("no_frame"); return; }
             var list = frame.Particles;
             if (list == null || list.Count == 0) return;
 
             // Emitters in order of their first particle in the frame (emitter draw order is not an observed
             // original value here).
-            var order = new List<int>();
-            var seen = new HashSet<int>();
+            var order = _order; order.Clear();
+            var seen = _seen; seen.Clear();
             for (int i = 0; i < list.Count; i++) if (seen.Add(list[i].EmitterId)) order.Add(list[i].EmitterId);
-            var byId = new Dictionary<int, int>();
+            var byId = _byId; byId.Clear();
             for (int i = 0; i < frame.Actors.Count; i++) byId[frame.Actors[i].ObjectId] = i;
 
             foreach (int id in order)
@@ -99,7 +105,9 @@ namespace HPEngine.Sprites
                 if (!_size(tex, out int uSize, out int vSize)) { Report.Add("texture_unresolved:" + tex); continue; }
 
                 int pf = SpriteMath.StyleFlags(style) | _texFlags(tex);
-                RenderUnhandled.SpriteTexture("particle", _texFlags(tex), $"{e.Name} {tex}");
+                int tf = _texFlags(tex);
+                if ((tf & ~RenderUnhandled.SpriteHandled & ~RenderUnhandled.SurfaceNoEffect) != 0)   // the example string only when noted
+                    RenderUnhandled.SpriteTexture("particle", tf, $"{e.Name} {tex}");
                 bool white = SpriteMath.WhiteVertex(pf);
                 // Droplet edge UV in fractions: (USize−1)/USize, (VSize−1)/VSize.
                 float u1 = (uSize - 1f) / uSize, v1 = (vSize - 1f) / vSize;
@@ -108,11 +116,9 @@ namespace HPEngine.Sprites
                 foreach (int view in SpriteMath.ViewsOf(frame, id))
                 {
                     SpriteMath.ViewCamera(frame, view, out UEVector eye, out UEVector fwd, out UEVector right, out UEVector up);
-                    var d = new SpriteDraw
-                    {
-                        Kind = SpriteKind.Particle, ActorId = id, Texture = tex, LatePass = e.LatePass,
-                        Blend = SpriteMath.BlendOfFlags(pf), FrameView = view,
-                    };
+                    SpriteDraw d = _pool.Rent();
+                    d.Kind = SpriteKind.Particle; d.ActorId = id; d.Texture = tex; d.LatePass = e.LatePass;
+                    d.Blend = SpriteMath.BlendOfFlags(pf); d.FrameView = view;
                     for (int i = 0; i < list.Count; i++)
                     {
                         ParticleInstance pi = list[i];
@@ -159,7 +165,7 @@ namespace HPEngine.Sprites
             Corner(d, pi.Pos, right, up, hw, hh, cs, sn, u1, v1, r, g, b);
             Corner(d, pi.Pos, right, up, hw, -hh, cs, sn, u1, 0f, r, g, b);
             Corner(d, pi.Pos, right, up, -hw, -hh, cs, sn, 0f, 0f, r, g, b);
-            d.Indices.AddRange(new[] { b0, b0 + 1, b0 + 2, b0, b0 + 2, b0 + 3 });
+            AddQuad(d, b0);
         }
 
         // fld SpinPos; fmul 65536f; fmul 0.15915494f (PC24: each product rounds to float); fistp (round to nearest even;
@@ -226,7 +232,7 @@ namespace HPEngine.Sprites
                 PutL(d, p, right, down, ex * len, ey * len, u1, 0f, r, g, b);
             }
             // Fan per FUN_10b15090: (0,1,2), (0,2,3).
-            d.Indices.AddRange(new[] { b0, b0 + 1, b0 + 2, b0, b0 + 2, b0 + 3 });
+            AddQuad(d, b0);
             LiquidQuads++;
         }
 
@@ -235,6 +241,11 @@ namespace HPEngine.Sprites
         {
             UEVector w = p + right * ox + down * oy;
             d.Vertices.Add(new SpriteVertex(w.x, w.y, w.z, u, v, r, g, b, 1f));
+        }
+
+        static void AddQuad(SpriteDraw d, int b0)
+        {
+            d.Indices.Add(b0); d.Indices.Add(b0 + 1); d.Indices.Add(b0 + 2); d.Indices.Add(b0); d.Indices.Add(b0 + 2); d.Indices.Add(b0 + 3);
         }
 
         static bool Finite(float f) => !float.IsNaN(f) && !float.IsInfinity(f);

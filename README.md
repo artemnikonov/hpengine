@@ -29,12 +29,12 @@ and runs them on new code. Both games run on the same engine.
 
 ## Status
 
-Version: **beta (0.5.0)**.
+Version: **1.0.0**.
 
 | game | status |
 |---|---|
 | Harry Potter 1 (Philosopher's / Sorcerer's Stone) | **playable**: the full campaign was completed on 0.1.0 |
-| Harry Potter 2 (Chamber of Secrets) | **first beta**, new in 0.5.0: it starts, plays and saves, but its campaign has not yet been played through to the end on HPEngine (see [Known issues](#known-issues)) |
+| Harry Potter 2 (Chamber of Secrets) | **playable**: it starts, plays and saves and was measured against the original game; its campaign has not yet been played through to the end on HPEngine (see [Known issues](#known-issues)). English and Russian editions |
 
 Coming from 0.1.0? See [CHANGELOG.md](CHANGELOG.md) for how to move your saves.
 
@@ -352,7 +352,7 @@ Your saved games stay in the same place with or without mods. A save made with a
 restarts its level from the beginning, with the progress you had when you entered it; the game says so at the top of
 the screen. A save made by 0.1.0 loads only with the mods off.
 
-This is a beta: a mod may not work. Small mods (changed scripts, textures, translations, single maps) are the ones to
+Mods are experimental: a mod may not work. Small mods (changed scripts, textures, translations, single maps) are the ones to
 expect to work. Checked on 0.3.0: every map of 11 popular mods, including Restored + Free Play, loads, except two maps
 named `Entry` (they have no player start; the original stops on them too) and Sofas and Armchairs, which needs a class
 from Harry Potter 2. Mods made for the fan 1.55 may misbehave on 1.53. If a mod fails, the launcher shows the reason:
@@ -369,20 +369,23 @@ Both games:
 - macOS and Windows builds are not signed: Gatekeeper and SmartScreen warn on first launch.
 - No `.app` bundle in the manual archive on macOS; run from Terminal or use the launcher.
 - Please report anything that differs from the original: see [Reporting a bug](#reporting-a-bug).
+- 1.0.0 was checked by comparing it with the running original game, not by a full playthrough; checks by hand on
+  real hardware (window modes, gamepads, sound by ear, UK and European builds) are still to come.
 
 Harry Potter 1:
 
 - Native Windows startup and localized menus were tested on Windows 11 Pro 26H2 (OS build 26300.9818) with the Nordic
   multilingual CD. A full campaign and save/load on Windows still need verification; earlier tests were under CrossOver.
-- Mods are in beta: a mod not listed in [Mods](#mods) has not been checked and may not work.
+- Mods are experimental: a mod not listed in [Mods](#mods) has not been checked and may not work.
 - UK 1.1 and Russian: they play through, but are not yet proven exact against those builds. Russian menu text uses a substitute font
   (not original). Other releases (European English and the other languages) are unverified: they install and run with
   a warning, and nobody has checked them yet. Modified copies (patches, mods, modded re-releases) also install and run
   with a warning; please check a bug with the unmodified game before reporting it.
 
-Harry Potter 2 (first beta):
+Harry Potter 2:
 
 - Its campaign has not yet been played through to the end on HPEngine; please report anything that stops you.
+- The French and Spanish editions are not supported yet.
 - Rebinding keys or buttons on its Controls page is not available yet.
 - Mods made for Metallicafan212's HP2 engine (all published HP2 map and script mods checked) do not load yet: see [Mods](#mods).
 
@@ -412,8 +415,8 @@ loadable in later HPEngine versions.
 `<game folder>/HPEngineData/Default.ini`; the 3D world is then drawn as the 2001 renderer drew it. See
 [docs/settings.md](docs/settings.md).
 
-**Is Chamber of Secrets finished?** It is a first beta: it starts, plays and saves on the same engine, but its campaign
-has not yet been played through to the end on HPEngine. Install it from the launcher's **Harry Potter 2** tab (see
+**Is Chamber of Secrets finished?** It is part of 1.0.0: it starts, plays and saves on the same engine and was measured
+against the original game, but its campaign has not yet been played through to the end on HPEngine. Install it from the launcher's **Harry Potter 2** tab (see
 [Install](#install)).
 
 **Does it run on Intel Macs?** Yes, the macOS Launcher is universal. It has been tested under Rosetta on Apple Silicon,

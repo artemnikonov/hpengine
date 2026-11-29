@@ -51,6 +51,7 @@ namespace HP1.UEScript
             return (HP1.Core.X87Ext.Fcom(l * l, Vector3.SizeSquared64(v.x, v.y, v.z)) & HP1.Core.X87Ext.C0) != 0;
         }
 
+        // Original: Engine.dll ?physFalling@AActor@@QAEXMH@Z [HP1 0x103eea20] [HP2 0x103fb560] (HP2 thunk 0x10302F63)
         public void PhysFalling(UEInterpreter interp, UEObject actor, float dt, int iteration = 0)
         {
             // (No hook requirement: like PhysWalking, this answers its own
@@ -226,7 +227,7 @@ namespace HP1.UEScript
                 (float hitFraction, Vector3 hitNormal, UEObject hitActor) =
                     WalkMove(interp, actor, delta, fallHit);
                 Vector3 moved = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-                Log($"falling_move actor={actor.GetProp(PK.Name)} from={location} to={moved} velocity={actor.GetProp(PK.Velocity)} gravity={gravity} blocked={(hitFraction < 1f).ToString().ToLowerInvariant()} fraction={hitFraction:R} normal={hitNormal} hit={hitActor?.GetProp(PK.Name) ?? (object)"Level"}");
+                Journal?.Invoke($"falling_move actor={actor.GetProp(PK.Name)} from={location} to={moved} velocity={actor.GetProp(PK.Velocity)} gravity={gravity} blocked={(hitFraction < 1f).ToString().ToLowerInvariant()} fraction={hitFraction:R} normal={hitNormal} hit={hitActor?.GetProp(PK.Name) ?? (object)"Level"}");
                 if (actor.Destroyed) return;
                 // 0x103efe9a..0x103efede: a pawn that moved into water (Physics==3) — APawn::startSwimming(OldVelocity,
                 // timeTick, float((1 − Time)·timeTick + remaining), Iterations) before hit handling; return.
@@ -245,11 +246,14 @@ namespace HP1.UEScript
                     && UEInterpreter.ClassIsA(actor.Class, "Decoration"))
                     actor.Props["numLandings"] = Math.Max(UEInterpreter.ToInt(actor.GetProp(PK.numLandings)) - 1, 0);
 
-                // HP2 [0x103fc8b0..0x103fc8e1]: the bBounce fork also requires the hit actor not to be a Mover (its class
-                // chain walked against AMover::PrivateStaticClass 0x105ec028); a bouncing actor hitting a mover lands.
-                // Ch6WizardCard WCGriffindor0 on ElevatorMover0 at frame 26: the original lands, Physics 1.
-                if (hitFraction < 1f && UEInterpreter.ToBool(actor.GetProp(PK.bBounce))
-                    && !(UEGameProfile.Current.Game == UEEdition.Game.HP2 && hitActor is not null && UEInterpreter.ClassIsA(hitActor.Class, "Mover")))
+                // HP2 adds one gate to the bBounce fork (disasm [HP2 0x103FC8BD..0x103FC8E1], physFalling FUN_103fb560): a
+                // hit actor that IsA Mover takes the normal landed / wall path (jz 0x103FC951) — a bouncing pickup lands on
+                // a lift (Entryhall_hub Jellybean54 on Mover60, frame 11: tools/hp2/progress_judge.py entry010;
+                // Ch6WizardCard WCGriffindor0 on ElevatorMover0 at frame 26). HP1 tests
+                // bBounce and calls HitWall with no class test (disasm [HP1 0x103eff6e..0x103effb2]).
+                bool bounceOffMover = UEGameProfile.Current.Game == UEEdition.Game.HP2 && hitActor is not null
+                    && UEInterpreter.ClassIsA(hitActor.Class, "Mover");
+                if (hitFraction < 1f && UEInterpreter.ToBool(actor.GetProp(PK.bBounce)) && !bounceOffMover)
                 {
                     // ── bBounce BRANCH (85370-85379) ─────────────────────────
                     //
@@ -312,9 +316,21 @@ namespace HP1.UEScript
                     // then continues through processHitWall/slide (85286).
                     if (pawn) TryMount(interp, actor, new Vector3(0f, 0f, 1f), fallHit);
                     ProcessHitWall(interp, actor, hitNormal, hitActor);
-                    Vector3 slide = (delta - hitNormal * Vector3.Dot(delta, hitNormal))
-                        * (1f - hitFraction);
-                    if (Vector3.Dot(delta, slide) >= 0f)
+                    // x87 [HP2 0x103fcab3..0x103fcba3] [HP1 0x103f0148..0x103f0293]: Delta·Normal in the register, each
+                    // Normal component times it stored as float, Delta minus that per float component, then each times
+                    // (1 − Time) from the register (`fld 1.0; fsub Time`, never stored), stored as float; then Delta·slide
+                    // from the register against 0. The sums' order is each build's: HP2 (y + z) + x, HP1 (x + z) + y.
+                    // Register = double. (Ch3Diffindo ChocolateFrog12 Tick4274: a float (1 − Time) put the slide's Z one ulp
+                    // off, so Velocity.Z = (Location − OldLocation)/dt differed by 0.002.)
+                    bool hp2Order = UEGameProfile.Current.Game == UEEdition.Game.HP2;
+                    double Dot3(Vector3 a, Vector3 b) => hp2Order
+                        ? ((double)a.y * b.y + (double)a.z * b.z) + (double)a.x * b.x
+                        : ((double)a.x * b.x + (double)a.z * b.z) + (double)a.y * b.y;
+                    double dn = Dot3(delta, hitNormal);
+                    Vector3 off = delta - new Vector3((float)(hitNormal.x * dn), (float)(hitNormal.y * dn), (float)(hitNormal.z * dn));
+                    double rest = 1.0 - hitFraction;
+                    Vector3 slide = new Vector3((float)(off.x * rest), (float)(off.y * rest), (float)(off.z * rest));
+                    if (Dot3(slide, delta) >= 0.0)
                     {
                         Vector3 oldNormal = hitNormal;
                         (float secondFraction, Vector3 secondNormal, UEObject secondActor) =
@@ -512,7 +528,7 @@ namespace HP1.UEScript
             // journal line sits between the physics fallout and the walking
             // continuation, exactly where the pre-lift headless host put it.
             if (remainingTime > 0f || iteration > 0)
-                Log($"falling_landed actor={actor.GetProp(PK.Name)} physics={actor.GetProp(PK.Physics)}");
+                Journal?.Invoke($"falling_landed actor={actor.GetProp(PK.Name)} physics={actor.GetProp(PK.Physics)}");
             if (pawn && UEInterpreter.ToInt(actor.GetProp(PK.Physics)) == 1)
             {
                 Vector3 accel = UEInterpreter.AsVector3(actor.GetProp(PK.Acceleration));

@@ -110,7 +110,7 @@ namespace HP1.UEScript
 
             SetBase(interp, pawn, hitActor, notify: true);
             Vector3 delta = mountPoint - location;
-            Log($"mount actor={pawn.GetProp(PK.Name)} base={hitActor?.GetProp(PK.Name)}"
+            Journal?.Invoke($"mount actor={pawn.GetProp(PK.Name)} base={hitActor?.GetProp(PK.Name)}"
                 + $" delta={delta} node={node} surfFlags=0x{surfaceFlags.Value:x}");
             UELifecycle.CallEvent(interp, pawn, "Mount", delta);
             return true;

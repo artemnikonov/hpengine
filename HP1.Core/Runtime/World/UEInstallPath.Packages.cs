@@ -39,9 +39,22 @@ namespace HP1.UEScript
         public static string MapPackageFile(string root, string name) =>
             Resolve(root, name, out int index) is string file && index == 1 ? file : null;
 
+        // The answer for (root, name, language) is kept for the process (perf C2, 2026-11-28): every miss on the way lists
+        // a directory (File's case-insensitive search), and UENameTable.Linker asks once per import (HP2 boot ~3000 asks,
+        // ~1 s; an HP2 travel ~0.1 s). The install's files do not change while the game runs: the port writes no file with
+        // a path entry's extension (saves are Save/*.hp1sav and *.bmp, settings and logs HPEngineData), so a package
+        // added under the install is seen by the next process.
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Root, string Name, string Lang), (string File, int Index)> _resolved = new();
+
         static string Resolve(string root, string name, out int index)
         {
             string lang = Language;
+            (string file, index) = _resolved.GetOrAdd((root, name, lang), k => (ResolveUncached(k.Root, k.Name, k.Lang, out int i), i));
+            return file;
+        }
+
+        static string ResolveUncached(string root, string name, string lang, out int index)
+        {
             for (index = 0; index < PackagePaths.Length; index++)
             {
                 string plain = string.Format(PackagePaths[index], name);

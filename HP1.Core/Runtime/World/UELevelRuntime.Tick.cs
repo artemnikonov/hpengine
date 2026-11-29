@@ -125,7 +125,7 @@ namespace HP1.UEScript
             if (FirstDeletedCount > 0x7f)
             {
                 CleanupDestroyed();
-                FirstDeletedCount = 0;
+                FreeFirstDeleted();
             }
             if (ProfileTicks) ProfileActorsTicks += System.Diagnostics.Stopwatch.GetTimestamp() - passStart;
             UEWorldFrameProducer.AllocNote("actors");
@@ -171,6 +171,8 @@ namespace HP1.UEScript
 
         // tickType: ELevelTick of the pass, 2 = LEVELTICK_All, 1 = LEVELTICK_ViewportsOnly (bPlayersOnly).
         // Original: Engine.dll ?Tick@AActor@@UAEHMW4ELevelTick@@@Z [HP1 0x103b3840] [HP2 0x103c0e10] (the parent and owner ticks)
+        // HP2 AActor fields ticked or orphaned before the actor itself, in this order (TickActor, DestroyActor).
+        static readonly string[] TickParentProps = { "TickParent", "TickParent2" };
         public void TickActor(UEInterpreter interp, UEObject actor, float dt,
             HashSet<UEObject> visiting, int tickType = 2)
         {
@@ -187,7 +189,7 @@ namespace HP1.UEScript
             // owner's TickParent or TickParent2 is this actor (each callee's bTicked gate prevents a second tick).
             bool hp2 = UEGameProfile.Current.Game == UEEdition.Game.HP2;
             if (hp2)
-                foreach (string parent in new[] { "TickParent", "TickParent2" })
+                foreach (string parent in TickParentProps)
                     if (actor.GetProp(parent) is UEObject tp && !tp.Destroyed) TickActor(interp, tp, dt, visiting, tickType);
             if (actor.GetProp(PK.Owner) is UEObject owner && !owner.Destroyed
                 && !(hp2 && (ReferenceEquals(owner.GetProp("TickParent"), actor) || ReferenceEquals(owner.GetProp("TickParent2"), actor))))

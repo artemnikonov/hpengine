@@ -1113,6 +1113,12 @@ namespace HP1.UEScript
                             walk.Iteration);
                         return WalkGateResult.Return;
                     }
+                    // HP2 only, 0x103f6cf5..0x103f6d1f: IsA(Pawn) && Physics == 2 -> return (the SetBase's BaseChange
+                    // left walking, e.g. Pawn.JumpOffPawn: Velocity.Z 180 kept, no velocity tail). HP1 0x103e9ea2 has
+                    // only the swimming test.
+                    if (UEGameProfile.Current.Game == UEEdition.Game.HP2 && UEInterpreter.ClassIsA(actor.Class, "Pawn")
+                        && UEInterpreter.ToInt(actor.GetProp(PK.Physics)) == 2)
+                        return WalkGateResult.Return;
                 }
             }
 

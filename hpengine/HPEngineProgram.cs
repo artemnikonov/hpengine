@@ -30,6 +30,7 @@ namespace HPEngine
             var causeEvents = new List<string>();
             var consoleAt = new List<(int Tick, string Cmd)>();
             var probeExecAt = new List<(int Tick, string Cmd)>();
+            var iniSeeds = new List<(string, string, string, string)>();   // --ini <Section>:<Key>=<Value>: snapshot/probe system-scope seed
             var consoleCmds = new List<string>();   // --console "<command>": same entry as the menu ConsoleCommand (UEConsoleCommand.Execute)
             var books = new List<(int Tick, string Page)>();
             var keys = new List<(int Tick, string Key)>();   // --key <post tick>:<EInputKey name>: Press before that post tick, Release before the next (CoreInputSink, the window's route)
@@ -56,6 +57,7 @@ namespace HPEngine
                     case "--bench": bench = int.Parse(args[++i]); break;
                     case "--size": var p = args[++i].Split('x'); w = int.Parse(p[0]); h = int.Parse(p[1]); sizeFromArgs = true; break;
                     case "--console": consoleCmds.Add(args[++i]); break;
+                    case "--ini": var iv = args[++i]; int ic = iv.IndexOf(':'), ie = iv.IndexOf('='); iniSeeds.Add((UEConfig.ScopeSystem, iv[..ic], iv[(ic + 1)..ie], iv[(ie + 1)..])); break;   // snapshot/probe: a system ini value from the start (the frame judge's capture config, drawlog_map.sh PORT_INI)
                     case "--probe-exec-at": var pe = args[++i]; int pc0 = pe.IndexOf(':'); probeExecAt.Add((int.Parse(pe[..pc0]), pe[(pc0 + 1)..])); break;   // <warm tick>:<command>, the live probe's exec/pexec (UEGameEngine.ConsoleProbe), before that warm tick
                     case "--console-at": var ca = args[++i]; int cc = ca.IndexOf(':'); consoleAt.Add((int.Parse(ca[..cc]), ca[(cc + 1)..])); break;   // <post tick>:<command>, before that post tick
                     case "--drawlog": DrawLog.Path = args[++i]; break;   // snapshot draw-call log (DrawLog.cs)
@@ -73,6 +75,7 @@ namespace HPEngine
                     case "--window-stress": WindowStress = true; break;   // window script: key/mouse through the SDL queue, slow Core ticks, forced tick-end interleaving (CoreThread.cs WindowScript)
                     case "--digest": DigestOut = new StreamWriter(args[++i]); break;   // window: per-tick state digest (judge)
                     case "--frame-trace": FrameTrace = new StreamWriter(args[++i]); break;   // window: wall time of every tick and presented frame, menu region (audit/product_budget.sh)
+                    case "--frame-digest": FrameDigest.Path = args[++i]; break;   // window: per-Core-frame digest of audio, particles, texture frames, HUD and mixed samples (audit/draw_rate_judge.sh)
                     case "--world-digest": WorldDigest.Path = args[++i]; break;   // window: per-20-tick whole-world digest (judge, CoreThread.cs)
                     case "--world-ref": WorldDigest.RefPath = args[++i]; break;   // window: dump the world bytes at the first tick differing from this digest
                     case "--world-dump": WorldDigest.DumpAt = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture); break;   // window: dump the world bytes at this tick
@@ -80,6 +83,7 @@ namespace HPEngine
                     case "--mods-in-judge-window": ModsInJudgeWindow = true; break;
                     // check only (audit/hp2_window_boot.sh): the player's windowed game (run log, mods, splash, saved settings),
                     // every window hidden, drawn offscreen, no audio device or OS input — so no window reaches the screen
+                    case "--disk-audio": DiskAudio = args[++i]; break;   // judge/bench window: a real-time paced audio device writing to this file (SDL disk driver), so underruns are counted silently (tools/stall_sweep.sh)
                     case "--hidden-game": OffscreenWindow = HiddenGame = true; break;   // check only (audit/mod_window_boot.sh): the player's mod overlay under a judge window
                 }
 
@@ -106,10 +110,14 @@ namespace HPEngine
             map ??= hp2Cmd.Map;
             // Startup map without --map, as in the original: UGameEngine::Init reads `[URL] LocalMap`
             // (Default.ini: LocalMap=Startup.unr, the main menu with the intro).
-            map ??= System.IO.Path.GetFileNameWithoutExtension(
-                new UEIniFile(UELevelRuntime.DefaultIniPath(Path.Combine(root, "System"))).Get("URL", "LocalMap") ?? "")
-                is { Length: > 0 } localMap ? localMap
-                : throw new InvalidDataException("Default.ini: no [URL] LocalMap — the start map is not set");
+            try
+            {
+                map ??= System.IO.Path.GetFileNameWithoutExtension(
+                    new UEIniFile(UELevelRuntime.DefaultIniPath(Path.Combine(root, "System"))).Get("URL", "LocalMap") ?? "")
+                    is { Length: > 0 } localMap ? localMap
+                    : throw new InvalidDataException("Default.ini: no [URL] LocalMap — the start map is not set");
+            }
+            catch (InvalidDataException e) { return StartFailed(e.Message, dialog); }
             // A judge/bench window (hidden, or a scripted session) is no player session: no run log, mods, splash or saved settings.
             bool judgeWindow = Script is not null || OffscreenWindow;
             bool windowedGame = HPEngine.Packaging.FatalDialog.WindowedGame(args);
@@ -126,8 +134,13 @@ namespace HPEngine
                 ? HPEngine.Packaging.InstallRoot.Hp2DataDir(hp2SaveDir) : HPEngine.Packaging.InstallRoot.DataDir(dir);
             if (windowedGame)   // only the windowed game
             {
-                string logs = Path.Combine(DataDir(root), "logs");
-                StartRunLog(logs);
+                string logs;
+                try { logs = Path.Combine(DataDir(root), "logs"); StartRunLog(logs); }
+                catch (Exception e) when (e is UnauthorizedAccessException or IOException)
+                {
+                    return StartFailed($"HPEngine cannot write its settings and logs to {HPEngine.Packaging.InstallRoot.DataDirName} in {root} " +
+                        $"({e.Message}). The game folder must be writable; unpack HPEngine over a game copy you can write to.", dialog);
+                }
                 // After StartRunLog's handler, so the log has the crash before the dialog waits for OK.
                 // ponytail: window thread only (Core tick failures are rethrown there, CoreThread.ThrowIfFailed); macOS
                 // shows a dialog on the main thread, and a crash on another thread cannot know that thread is free.
@@ -210,10 +223,11 @@ namespace HPEngine
             // <install>/HPEngineData (Default.ini/DefUser.ini with the original sections); shipped files are untouched.
             // Only the windowed game owns the player's settings: snapshots and probes (--shot, --video, probe modes) get
             // the in-memory store (null), so a `--console "set ini:..."` in a check never rewrites the player's overlay.
-            // Galaxy measures its own Update step by the wall clock (UEGalaxyAudio.WallClock): the player's window only;
-            // judge, scripted and hidden windows keep the frame's dt so their runs stay deterministic.
+            // Galaxy (HP1) and ALAudio (HP2) measure their own Update step by the wall clock (UEGalaxyAudio.WallClock,
+            // UEALAudio.WallClock): the player's window only; judge, scripted and hidden windows keep the frame's dt so their
+            // runs stay deterministic.
             if (windowedGame && !judgeWindow)
-                UEGalaxyAudio.WallClock = () =>
+                UEGalaxyAudio.WallClock = UEALAudio.WallClock = () =>
                 {
                     long t = Stopwatch.GetTimestamp(), f = Stopwatch.Frequency;
                     return ((t / f) << 32) + ((t % f) << 32) / f;   // FTime: seconds, 32.32 fixed point
@@ -223,7 +237,8 @@ namespace HPEngine
             {
                 host = UEGameEngine.Boot(root, map, selectHardwareRenderDevice: true,
                     configStore: windowedGame ? new UEConfig.FileStore(DataDir(install))
-                        : visual is null ? null : UEConfig.SeededMemory((UEConfig.ScopeSystem, UEConfig.HPEngineSection, UEConfig.VisualModeKey, visual)),
+                        : visual is null && iniSeeds.Count == 0 ? null
+                        : UEConfig.SeededMemory((visual is null ? iniSeeds : iniSeeds.Prepend((UEConfig.ScopeSystem, UEConfig.HPEngineSection, UEConfig.VisualModeKey, visual))).ToArray()),
                     // HP2 (DECISIONS 2026-11-16, save dir (b)): only the launcher's --hp2-savedir, never the install's Save.
                     saveDir: hp2CmdLine is not null ? hp2SaveDir : root == install ? null : Path.Combine(install, "Save"),
                     mods: activeMods, saveSlot: hp2Cmd.SaveSlot);
@@ -240,9 +255,9 @@ namespace HPEngine
             // A port override whose function the loaded scripts (a mod's) no longer have does not run: say so in the log.
             if (windowedGame)
                 foreach (string line in UEGameEngine.ScriptOverrideWarnings()) Console.Error.WriteLine("[Overrides] WARNING: " + line);
-            // Windowed game (not a snapshot): the first ticks after the world comes up use the original's load-time delta
-            // (≥0.1 s, UELevelRuntime.EmulateLoadStutter). Otherwise Trigger.Touch rejects touches before level time 0.25 s,
-            // and the startup music MU1 (Tut1b, Tut3, Lev3_Intro) does not start. Snapshots go without it (frame determinism).
+            // Windowed game (not a snapshot): ticks 2-3 after the world comes up get >= 0.1 s (UELevelRuntime.EmulateLoadStutter,
+            // not original). Otherwise Trigger.Touch rejects touches before level time 0.25 s, and the startup music MU1
+            // (Tut1b, Tut3, Lev3_Intro) does not start. Snapshots go without it (frame determinism).
             if (shot is null) host.SetRealFramePacing(true);
             Console.WriteLine($"core boot {sw.ElapsedMilliseconds} ms");
             int tIdx = Array.IndexOf(args, "--travel-at");   // travel probe: --travel-at <tick> <map>
@@ -376,15 +391,17 @@ namespace HPEngine
             // Key character as Windows VK (SdlKeyMap.LayoutScancode): the French digit row yields digits, non-Latin
             // letters yield Latin by US position. This is the SDL3 default; set explicitly so as not to depend on it.
             SDL_SetHint(SDL_HINT_KEYCODE_OPTIONS, "french_numbers,latin_letters");
-            // An offscreen capture (--shot) must not keep the display awake; the game window still disables the screensaver.
-            if (shot is not null) SDL_SetHint("SDL_VIDEO_ALLOW_SCREENSAVER", "1");
+            // An offscreen capture (--shot) or a hidden judge window (--offscreen-window, --hidden-game) must not keep the
+            // display awake (author 2026-11-29: the locked screen stayed on during check runs); the game window still
+            // disables the screensaver.
+            if (shot is not null || OffscreenWindow) SDL_SetHint("SDL_VIDEO_ALLOW_SCREENSAVER", "1");
             // Text input is on for the whole session (UWindow edit fields, the console); without this hint SDL shows the
             // on-screen keyboard on a device without a physical one (Steam Deck: the keyboard popped up at every start, author
             // 2026-11-18). A physical keyboard still types; on the Deck Steam+X opens the keyboard when it is wanted.
             SDL_SetHint("SDL_ENABLE_SCREEN_KEYBOARD", "0");
-            if (!SDL_Init(SDL_InitFlags.SDL_INIT_VIDEO)) { Console.Error.WriteLine(SDL_GetError()); return 2; }
+            if (!SDL_Init(SDL_InitFlags.SDL_INIT_VIDEO)) return NoGpu("video: " + SDL_GetError(), dialog);
             var r = new Renderer { Anisotropy = host.Runtime.Config?.Anisotropy ?? 16 };
-            if (!r.Create(shot is null, w, h, OffscreenWindow)) { Console.Error.WriteLine("GPU: " + SDL_GetError()); return 2; }
+            if (!r.Create(shot is null, w, h, OffscreenWindow)) return NoGpu("GPU: " + SDL_GetError(), dialog);
             if (shot is null)
             {
                 // The window is Core's viewport device (Resolution/Display Mode menu, SetRes, ToggleFullscreen). Startup
@@ -396,6 +413,7 @@ namespace HPEngine
                 WindowViewport = vp;
                 SdlViewportDevice.OpenStartup(vp, host.Runtime.Config, Environment.CommandLine, sizeFromArgs || OffscreenWindow ? (w, h) : null);
                 if (!OffscreenWindow) SDL_ShowWindow(r.Window);   // created hidden (SdlRenderer.Create); a fullscreen startup shows it inside Resize
+                vp.AwaitStartupMode();
                 Console.WriteLine($"[Viewport] {vp.SizeX}x{vp.SizeY}{(vp.Fullscreen ? " fullscreen" : " window")}");
                 // Warm-up ticks step Core at the window's real pixel size, not the 1280x720 default: the shipped viewport
                 // has its final size before the first frame, and HP2 HPConsole creates the UWindow root once, at the first
@@ -420,11 +438,11 @@ namespace HPEngine
             // AfterTick of the first tick that does.
             host.RunOwedLoadFrame();
             AfterTick(r);
+            // NOT ORIGINAL (platform; author 2026-11-18): the game window takes the foreground BEFORE the splash closes, so
+            // closing the splash does not hand the foreground to another app's window. Not on macOS: activation there is
+            // requested once the window loop runs (SdlMouseCapture.MacActivate), never while the startup still blocks.
+            if (shot is null && !OffscreenWindow && r.Window != null && !OperatingSystem.IsMacOS()) SDL_RaiseWindow(r.Window);
             Splash.Close();   // ExitSplash after InitEngine (HP.exe 0x1090b0eb; HP2 Game.exe the same place, 0x1090d460)
-            // The launcher hands focus to this process until it owns an on-screen window and is active, which the splash
-            // already satisfies; with the splash gone the game window must take key focus itself (macOS: otherwise
-            // "focus False" until the player clicks or switches apps; author 2026-11-18).
-            if (shot is null && !OffscreenWindow) SDL_RaiseWindow(r.Window);
             // Windowless travel probe: --travel-png <dir>, the same Core carriers as the window (fade frames and the
             // loading screen), but the frame goes to PNG. Together with --travel-at <tick> <map>.
             int tpIdx = Array.IndexOf(args, "--travel-png");
@@ -455,7 +473,9 @@ namespace HPEngine
             sw.Restart();
             // Window audio comes up BEFORE warm-up and receives each of its frames, as Galaxy from the first engine frame
             // (sound commands live one frame; music fades over frames).
-            GameAudio audio = video is null && shot is null ? new GameAudio(host, root, device: !judgeWindow) : null;
+            if (DiskAudio is not null) { SDL_SetHint("SDL_AUDIO_DRIVER", "disk"); SDL_SetHint("SDL_AUDIO_DISK_OUTPUT_FILE", DiskAudio); }
+            GameAudio audio = video is null && shot is null ? new GameAudio(host, root, device: !judgeWindow || DiskAudio is not null) : null;
+            FrameDigest.Hook(host, audio, drain: judgeWindow && DiskAudio is null);
             // --look-at <actor>: snapshot camera at LookDist from the actor (along its yaw, raised by a third), looking at
             // it; the same substitution as --cam.
             if (shot is not null && lookAt is not null)
@@ -496,9 +516,6 @@ namespace HPEngine
             }
             if (probe is not null && host.Runtime.FrameProducer is { ProbeCamera: null } fp0) fp0.ProbeCamera = probe;   // --warm 0
             Console.WriteLine($"core warm {warmed} ticks {sw.ElapsedMilliseconds} ms");
-            // The macOS launcher hands focus to the game until it reads "[Focus] gained" after "core warm" (launcher/Launcher.swift
-            // handFocus): the window either has input focus now or gets it later (SDL_EVENT_WINDOW_FOCUS_GAINED in the loop).
-            if (r.Window != null && (SDL_GetWindowFlags(r.Window) & SDL_WindowFlags.SDL_WINDOW_INPUT_FOCUS) != 0) Console.WriteLine("[Focus] gained");
             foreach (string cmd in consoleCmds)
                 Console.WriteLine($"console '{cmd}' -> '{UEConsoleCommand.Execute(host.Runtime.Config, cmd)}'");
             foreach (string ev in causeEvents)
@@ -559,7 +576,7 @@ namespace HPEngine
             WorldFrame frame = rt.LatestFrame;
             var noMetrics = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
             WorldMesh.TextureInfo texInfo = (string mat, out float tw, out float th, out int pf) =>
-                { bool ok = Metrics.TryGet(mat, out tw, out th, out float ds, out pf); tw *= ds; th *= ds; if (!ok) noMetrics.Add(mat); return ok; };
+                { bool ok = Metrics.TryGet(mat, out tw, out th, out float ds, out pf); pf |= rt.PrecacheTexturePolyFlags(mat); tw *= ds; th *= ds; if (!ok) noMetrics.Add(mat); return ok; };
             var atlas = new LightmapAtlas(g, nearBack: true);
             int tiles = 0;
             if (rt.SurfaceLightmaps is { } slm) foreach (var t in slm.Tiles) if (atlas.Write(t, out _, out _, out _, out _)) tiles++;
@@ -591,7 +608,7 @@ namespace HPEngine
                 if (!Metrics.TryGet(path, out float fu, out float fv, out _, out _) && !(fu > 0 && fv > 0)) return false;
                 u = (int)fu; v = (int)fv; return u > 0 && v > 0;
             };
-            Func<string, int> texFlags = path => { Metrics.TryGet(path, out _, out _, out _, out int tpf); return tpf; };
+            Func<string, int> texFlags = path => { Metrics.TryGet(path, out _, out _, out _, out int tpf); return tpf | rt.PrecacheTexturePolyFlags(path); };
             Func<string, bool> isIce = path => Metrics.Find(path)?.Class == "IceTexture";
             // Taken per tick while Core is idle (TakeTick); a class the tick did not list is read from Core here.
             Func<string, float> lifeSpan = cls => TickLifeSpans.TryGetValue(cls, out float ls) ? ls : ClassLifeSpan(cls);
@@ -747,6 +764,22 @@ namespace HPEngine
         }
 
         // NOT ORIGINAL: a start-up failure in a native dialog (when: packaging/FatalDialog.cs). Works before SDL_Init.
+        // No window or GPU device: a "[Crash] " line the launchers' banner shows (exit 2 has no line of its own) and, for a
+        // player start, the dialog — was a silent exit (review 2026-11-28).
+        // A start-up failure before the crash handler and run log exist: a "[Crash] " line, the dialog for a player start, exit 4.
+        static int StartFailed(string msg, bool dialog)
+        {
+            Console.Error.WriteLine("[Crash] " + msg);
+            if (dialog) FatalBox(msg);
+            return HPEngine.Packaging.InstallRoot.ExitCode;
+        }
+        static int NoGpu(string why, bool dialog)
+        {
+            string msg = "the game window could not be opened (" + why + ")";
+            Console.Error.WriteLine("[Crash] " + msg);
+            if (dialog) FatalBox(msg);
+            return 2;
+        }
         static void FatalBox(string message) =>
             SDL_ShowSimpleMessageBox(SDL_MessageBoxFlags.SDL_MESSAGEBOX_ERROR, "HPEngine", message, null);
 
@@ -1147,7 +1180,7 @@ namespace HPEngine
         static bool WindowStress;
         static StreamWriter DigestOut;
         // --frame-trace (audit/product_budget.sh, audit/hp2_menu_region_check.sh): one line per Core tick (its wall time, the
-        // synchronous presentations inside it, HP2 SAVEPACTORS calls/ms in it, the menu region it got and Core's console flags when the region was taken)
+        // synchronous presentations inside it, HP2 SAVEPACTORS calls/ms in it, GC counts, the total GC pause ms and allocated MB so far, the mover brushes the tracker re-added so far, the menu region it got and Core's console flags when the region was taken)
         // and per presented frame (the wall gap since the previous presentation and its kind: w window, p save progress,
         // f LoadMap fade, l loading screen, g the travel gate). Written from both threads: the writer is the lock.
         static StreamWriter FrameTrace;
@@ -1159,11 +1192,12 @@ namespace HPEngine
             lock (FrameTrace)
             {
                 if (traceLast != 0) FrameTrace.WriteLine(FormattableString.Invariant($"frame gap={(now - traceLast) * 1000.0 / Stopwatch.Frequency:F2} kind={kind}")
-                    + (drawStart != 0 ? FormattableString.Invariant($" draw={(now - drawStart) * 1000.0 / Stopwatch.Frequency:F2}") : ""));
+                    + (drawStart != 0 ? FormattableString.Invariant($" draw={(now - drawStart) * 1000.0 / Stopwatch.Frequency:F2} walloc={GC.GetAllocatedBytesForCurrentThread() / 1048576.0:F2}") : ""));
                 traceLast = now;
             }
         }
         static bool OffscreenWindow, ModsInJudgeWindow, HiddenGame;
+        static string DiskAudio;
 
         static int Window(UEGameEngine host, Renderer r, GameAudio audio)
         {
@@ -1332,7 +1366,7 @@ namespace HPEngine
             WorldFrame jobBefore = null; float jobBeforeLevelTime = 0f, jobDt = 0f; int tickIndex = 0; long jobStart = 0, jobEnd = 0;
             void TickJob(float dt, int pxw, int pxh, int menuRegion, int k)
             {
-                long traceT0 = Stopwatch.GetTimestamp(), tracePa = host.Runtime.SavePersistentActorsTicks; int traceL = loadScreens, traceF = fadeFrames, traceP = progressFrames, tracePaN = host.Runtime.SavePersistentActorsCalls;
+                long traceT0 = Stopwatch.GetTimestamp(), traceA0 = GC.GetAllocatedBytesForCurrentThread(), tracePa = host.Runtime.SavePersistentActorsTicks; int traceL = loadScreens, traceF = fadeFrames, traceP = progressFrames, tracePaN = host.Runtime.SavePersistentActorsCalls;
                 string traceFlags = null;
                 if (FrameTrace is not null && host.Runtime.ViewportConsole is UEObject tc)
                     traceFlags = $"uw={UEInterpreter.ToBool(tc.GetProp("bUWindowActive"))} vb={UEInterpreter.ToBool(tc.GetProp("bVendorBar"))}";
@@ -1357,7 +1391,7 @@ namespace HPEngine
                 jobEnd = Stopwatch.GetTimestamp();
                 if (FrameTrace is not null)
                     lock (FrameTrace)
-                        FrameTrace.WriteLine(FormattableString.Invariant($"tick {k} ms={(jobEnd - traceT0) * 1000.0 / Stopwatch.Frequency:F2} load={loadScreens - traceL} fade={fadeFrames - traceF} progress={progressFrames - traceP} pa={host.Runtime.SavePersistentActorsCalls - tracePaN}/{(host.Runtime.SavePersistentActorsTicks - tracePa) * 1000.0 / Stopwatch.Frequency:F2} region={menuRegion} w={pxw} {traceFlags} gc={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} map={Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? "")}"));
+                        FrameTrace.WriteLine(FormattableString.Invariant($"tick {k} ms={(jobEnd - traceT0) * 1000.0 / Stopwatch.Frequency:F2} load={loadScreens - traceL} fade={fadeFrames - traceF} progress={progressFrames - traceP} pa={host.Runtime.SavePersistentActorsCalls - tracePaN}/{(host.Runtime.SavePersistentActorsTicks - tracePa) * 1000.0 / Stopwatch.Frequency:F2} region={menuRegion} w={pxw} {traceFlags} gc={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} gcpause={GC.GetTotalPauseDuration().TotalMilliseconds:F2} alloc={GC.GetTotalAllocatedBytes() / 1048576.0:F1} tmb={(GC.GetAllocatedBytesForCurrentThread() - traceA0) / 1048576.0:F1} movers={host.Runtime.Bsp?.Tracker?.BrushesAdded ?? 0} map={Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? "")}"));
             }
             // After the tick, Core idle (window thread): the single-thread loop's post-tick steps in their order, then the
             // tick's frame for drawing. true: the loading screen was held (now/last moved past the hold).
@@ -1393,7 +1427,7 @@ namespace HPEngine
                         SDL_Delay(16);
                     }
                     loadShownAt = -1; loadScreen = null; loadHud = null;
-                    now = sw.Elapsed.TotalSeconds; last = now;   // hold time is not the next tick's delta
+                    now = sw.Elapsed.TotalSeconds;   // `last` stays: the next tick's dt carries load + hold, as the original's carries its load (ULevel::Tick clamps it to 0.1)
                     held = true;
                 }
                 if (exitRequested) { Console.WriteLine("[Exit] Closing by request"); running = false; }
@@ -1420,10 +1454,11 @@ namespace HPEngine
             }
             if (threaded) SwitchPair();
             Script?.Push(0);
+            bool activationAsked = false;   // macOS: the one activation request, on the first loop pass (events already pumped)
             while (running)
             {
                 // PACING (NOT ORIGINAL, FramePacing.cs). Logic: Core tick 60 times per second (--fps overrides);
-                // drawing at the monitor rate, at most FramePacer.MaxDrawHz. The original has NO limit: HP.exe MainLoop (0x10914a60)
+                // drawing at the monitor rate (FramePacer.DrawHz). The original has NO limit: HP.exe MainLoop (0x10914a60)
                 // sleeps only when GetMaxTickRate > 0, and in single player it is 0 (UGameEngine::GetMaxTickRate 0x103a06d0).
                 // The limit fixes the original's problems on fast hardware: (1) Core, like ULevel::Tick, clamps the delta
                 // from below to 0.005 s, so above 200 ticks/s the game would outrun the clock; (2) float data clocks: Tut1
@@ -1469,6 +1504,7 @@ namespace HPEngine
                 // below: a tick that ended between two reads would be posted without the events queued before it having been
                 // polled (they would reach Core one tick late, the mouse motion of two ticks in one).
                 bool coreIdle = !threaded || !coreThread.Busy;
+                WindowViewport?.Settle();   // a resize the window finishes after Resize returned (macOS fullscreen animation)
                 if (coreIdle)
                 {
                     SDL_Event e;
@@ -1504,7 +1540,7 @@ namespace HPEngine
                         input.Feed(e);
                     }
                 }
-                if (!isolated && !OffscreenWindow) HPEngine.Input.SdlMouseCapture.MacKeyWindowWhenActive(r.Window);
+                if (!activationAsked && !isolated && OperatingSystem.IsMacOS()) { activationAsked = true; HPEngine.Input.SdlMouseCapture.MacActivate(r.Window); }
                 // Stress: every second tick ends between the poll and the dispatch decision (its requests served meanwhile).
                 if (stress && !coreIdle && (tickIndex & 1) == 0)
                 {
@@ -1514,6 +1550,13 @@ namespace HPEngine
                 double now = sw.Elapsed.TotalSeconds;
                 if (QuitAfter > 0 && now >= QuitAfter) running = false;
                 bool ticked = false;
+                // The finished job's Core time is booked as soon as Core is idle, before the next tick can be posted (which
+                // sets jobStart again): a late tick posts its successor in the same iteration it ends.
+                if (threaded && coreIdle && jobStart != 0)
+                {
+                    double ms = (jobEnd - jobStart) * 1000.0 / Stopwatch.Frequency;
+                    core += ms; allCore += ms; jobStart = 0;
+                }
                 if (!threaded)
                 {
                     if (running && pacer.LogicDue(now))
@@ -1559,14 +1602,8 @@ namespace HPEngine
                         coreThread.Start(() => TickJob(dt, pxw, pxh, menuRegion, k));
                         Script?.Push(tickIndex);
                         jobPending = true; ticked = true; ticks++; allTicks++;
-                        // Core time of the previous job is booked when it is taken; this one's start is t0.
                         jobStart = t0;
                     }
-                }
-                if (threaded && jobEnd != 0 && !coreThread.Busy && jobStart != 0)
-                {
-                    double ms = (jobEnd - jobStart) * 1000.0 / Stopwatch.Frequency;
-                    core += ms; allCore += ms; jobStart = 0;
                 }
                 tickedSinceDraw |= ticked;
                 if (threaded && presentedDuringJob) continue;   // Core's synchronous presentation holds the window
@@ -1587,7 +1624,7 @@ namespace HPEngine
                 if (hold.View is HPEngine.Travel.TravelView.LoadingScreen or HPEngine.Travel.TravelView.HeldFrame)
                     Console.Error.WriteLine($"[Travel] view {hold.View} not supported by the window (screen — synchronous, no frame copy)");
                 r.RenderToWindow(fly);
-                TracePresent(r.HideWorld ? 'g' : 'w', t1);   // g: the travel gate (black, no world); draw: this frame's build + render
+                TracePresent(r.HideWorld ? 'g' : 'w', t1);   // g: the travel gate (black, no world); draw: this frame's build + render; walloc: MB the window thread allocated so far
                 if (Script is not null && pendingShot is null) for (int st = shotScan; st < tickIndex; st++) { shotScan = st + 1; if (Script.ShotAt(st) is string sp) { pendingShot = sp; break; } }
                 if (Script is not null && spotRequest is null) for (int st = spotScan; st < tickIndex; st++) { spotScan = st + 1; if (Script.ReportAt(st) is string rp) { spotRequest = rp; break; } }
                 if (spotRequest is not null && !(threaded && coreThread.Busy))

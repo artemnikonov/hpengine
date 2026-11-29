@@ -16,13 +16,12 @@ namespace HPEngine
 {
     public sealed class FramePacer
     {
-        // Draw-rate cap (interpolation is always on, no menu item). Not above 120: the same
-        // reasons as logic at 60 — the original's fire freezes above 128 fps (float Age), and the 0.005 s clamp in
-        // ULevel::Tick outruns the clock above 200 — should anything ever tie to the draw rate.
-        public const double MaxDrawHz = 120;
-
-        // Draw rate for the pacer: the monitor rate capped at MaxDrawHz; 0 (no interpolation) when [HPEngine] SmoothMotion=False.
-        public static double DrawHz(double displayHz, bool smooth) => smooth ? Math.Min(displayHz, MaxDrawHz) : 0;
+        // Draw rate for the pacer: the monitor rate, no cap (interpolation is always on, no menu item); 0 (no interpolation)
+        // when [HPEngine] SmoothMotion=False. The 120 cap (2026-10-15, "should anything ever tie to the draw rate") was
+        // removed 2026-11-28: audit/draw_rate_judge.sh runs the same session at 60/120/144/240 Hz drawing and Core's output
+        // (tick and world digests, every Core frame's audio, particles, texture frames, HUD, mixed samples, saves) is
+        // byte-identical. The fire freeze (128) and the 0.005 s clamp (200) are logic-rate limits, and logic stays at 60.
+        public static double DrawHz(double displayHz, bool smooth) => smooth ? displayHz : 0;
 
         // Window title with fps and Core/frame timings — only with the launch flag --perf-title (no developer tools for the player, D-77); otherwise null and the window keeps its plain title.
         // The plain title the window is created with (SdlRenderer) and keeps without --perf-title: Core's
@@ -187,20 +186,33 @@ namespace HPEngine
         // ponytail: a record that appears or vanishes between the ticks (the decal crossing onto another surface, a
         // MultiDecalLevel neighbour) is drawn as the tick's — its in-between part (at most one tick's step wide) is only
         // known to a re-clip; Core would have to clip per display frame to draw it.
-        public static IReadOnlyList<DecalInstance> Decals(IReadOnlyList<DecalInstance> prev, IReadOnlyList<DecalInstance> cur, float t)
+        // Each current record's counterpart in the previous tick depends only on the tick pair: found once per pair (by the
+        // list references; Core builds the lists new per frame), the display frames between the two ticks share it.
+        static IReadOnlyList<DecalInstance> _matchPrev, _matchCur;
+        static DecalInstance?[] _match; static bool _matchAny;
+        static (DecalInstance?[], bool) DecalMatch(IReadOnlyList<DecalInstance> prev, IReadOnlyList<DecalInstance> cur)
         {
-            if (t >= 1f || prev is null || cur is null || cur.Count == 0) return cur;
+            if (ReferenceEquals(prev, _matchPrev) && ReferenceEquals(cur, _matchCur)) return (_match, _matchAny);
             var match = new DecalInstance?[cur.Count];
             bool any = false;
             for (int i = 0; i < cur.Count; i++)
-                foreach (DecalInstance p in prev)
+                for (int q = 0; q < prev.Count; q++)
                 {
+                    DecalInstance p = prev[q];
                     if (p.DecalId != cur[i].DecalId || p.Surf != cur[i].Surf) continue;
                     UEVector a = Centre(p), b = Centre(cur[i]);
                     if (IsCut(a, b)) break;
                     match[i] = p; any = true;
                     break;
                 }
+            _matchPrev = prev; _matchCur = cur; _match = match; _matchAny = any;
+            return (match, any);
+        }
+
+        public static IReadOnlyList<DecalInstance> Decals(IReadOnlyList<DecalInstance> prev, IReadOnlyList<DecalInstance> cur, float t)
+        {
+            if (t >= 1f || prev is null || cur is null || cur.Count == 0) return cur;
+            var (match, any) = DecalMatch(prev, cur);
             if (!any) return cur;
             var r = new DecalInstance[cur.Count];
             for (int i = 0; i < cur.Count; i++)
@@ -312,12 +324,26 @@ namespace HPEngine
                 if (!SameCamera(a, b)) { r[i] = b; continue; }
                 Affine m = new()
                 {
-                    M00 = Lerp(a.M.M00, b.M.M00, t), M01 = Lerp(a.M.M01, b.M.M01, t), M02 = Lerp(a.M.M02, b.M.M02, t), M03 = Lerp(a.M.M03, b.M.M03, t),
-                    M10 = Lerp(a.M.M10, b.M.M10, t), M11 = Lerp(a.M.M11, b.M.M11, t), M12 = Lerp(a.M.M12, b.M.M12, t), M13 = Lerp(a.M.M13, b.M.M13, t),
-                    M20 = Lerp(a.M.M20, b.M.M20, t), M21 = Lerp(a.M.M21, b.M.M21, t), M22 = Lerp(a.M.M22, b.M.M22, t), M23 = Lerp(a.M.M23, b.M.M23, t),
+                    M00 = Lerp(a.M.M00, b.M.M00, t),
+                    M01 = Lerp(a.M.M01, b.M.M01, t),
+                    M02 = Lerp(a.M.M02, b.M.M02, t),
+                    M03 = Lerp(a.M.M03, b.M.M03, t),
+                    M10 = Lerp(a.M.M10, b.M.M10, t),
+                    M11 = Lerp(a.M.M11, b.M.M11, t),
+                    M12 = Lerp(a.M.M12, b.M.M12, t),
+                    M13 = Lerp(a.M.M13, b.M.M13, t),
+                    M20 = Lerp(a.M.M20, b.M.M20, t),
+                    M21 = Lerp(a.M.M21, b.M.M21, t),
+                    M22 = Lerp(a.M.M22, b.M.M22, t),
+                    M23 = Lerp(a.M.M23, b.M.M23, t),
                 };
-                var c = new BrushCoords { Origin = Lerp(a.Coords.Origin, b.Coords.Origin, t), X = Lerp(a.Coords.X, b.Coords.X, t),
-                    Y = Lerp(a.Coords.Y, b.Coords.Y, t), Z = Lerp(a.Coords.Z, b.Coords.Z, t) };
+                var c = new BrushCoords
+                {
+                    Origin = Lerp(a.Coords.Origin, b.Coords.Origin, t),
+                    X = Lerp(a.Coords.X, b.Coords.X, t),
+                    Y = Lerp(a.Coords.Y, b.Coords.Y, t),
+                    Z = Lerp(a.Coords.Z, b.Coords.Z, t)
+                };
                 r[i] = new ViewFrame(b.Parent, b.Kind, b.Recursion, m, Lerp(a.ClipN, b.ClipN, t), Lerp(a.ClipD, b.ClipD, t), b.Flip, b.Sources, c, b.Zone);
             }
             return r;
@@ -369,14 +395,45 @@ namespace HPEngine
             bool lerps = CameraLerps(prev.Camera, cur.Camera, t);
             IReadOnlyList<ViewFrame> views = lerps ? Views(prev.Views, cur.Views, t) : cur.Views;
             bool sameTree = lerps && SameTree(prev.Views, cur.Views);
+            PairUnion u = lerps ? UnionOf(prev, cur, sameTree) : null;
             return new WorldFrame(cur.Tick, cur.Label, cur.Actors, Lerp(prev.Camera, cur.Camera, t), cur.Audio, cur.Music,
                 Hud(prev.Hud, cur.Hud, t), Particles(prev.Particles, cur.Particles, t, dt), cur.LocalPlayerId, cur.LevelAmbient, cur.HighDetailActors,
                 Decals(prev.Decals, cur.Decals, t), cur.Paused, cur.ViewFlash, cur.DrawWorld, cur.Reverb,
                 views, cur.MeshPoses, cur.SpriteActors,
                 cur.AudioChannels, cur.AudioResumeSerial, cur.ActorViews, cur.Coronas, cur.EnhancedVisuals,
-                lerps ? Drawn(prev.Drawn, cur.Drawn, sameTree) : cur.Drawn,
-                lerps ? cur.DrawnTextures.Union(prev.DrawnTextures, StringComparer.OrdinalIgnoreCase).ToArray() : cur.DrawnTextures,
+                lerps ? u.Drawn : cur.Drawn,
+                lerps ? u.Textures : cur.DrawnTextures,
                 cur.AudioCallStops, cur.AudioMixDt, cur.DrawOrder, cur.CanvasScale, cur.TextureFrames, cur.ScriptedTexels);
+        }
+
+        // The union of the drawn sets depends only on the tick pair (lerps reads t only as t >= 1, which Frame returns
+        // before), so it is computed once per pair and the display frames between two ticks share it. Keyed by the inputs
+        // themselves: Core builds Drawn / DrawnTextures new per occlusion and never changes them after publishing.
+        sealed class PairUnion
+        {
+            public IReadOnlyList<DrawnWorld> PrevDrawn, CurDrawn, Drawn;
+            public IReadOnlyList<string> PrevTextures, CurTextures, Textures;
+            public bool SameTree;
+        }
+        static PairUnion _pair;
+
+        static PairUnion UnionOf(WorldFrame prev, WorldFrame cur, bool sameTree)
+        {
+            PairUnion u = _pair;
+            if (u is not null && u.SameTree == sameTree && ReferenceEquals(u.PrevDrawn, prev.Drawn) && ReferenceEquals(u.CurDrawn, cur.Drawn)
+                && ReferenceEquals(u.PrevTextures, prev.DrawnTextures) && ReferenceEquals(u.CurTextures, cur.DrawnTextures))
+                return u;
+            _pair = u = new PairUnion
+            {
+                PrevDrawn = prev.Drawn,
+                CurDrawn = cur.Drawn,
+                PrevTextures = prev.DrawnTextures,
+                CurTextures = cur.DrawnTextures,
+                SameTree = sameTree,
+                Drawn = Drawn(prev.Drawn, cur.Drawn, sameTree),
+                Textures = cur.DrawnTextures.Union(prev.DrawnTextures, StringComparer.OrdinalIgnoreCase).ToArray(),
+            };
+            return u;
         }
 
         // The tick's frame with its own copy of the actor list: Core rotates three snapshot buffers (WorldFrameProjector.
@@ -413,13 +470,16 @@ namespace HPEngine
 
         public bool Has(int key, int tick) => _e.TryGetValue(key, out var e) && e.Tick == tick;
 
-        public void Store(int key, int tick, UEVector[] pts, UEVector anchor)
+        // pts is copied. The array two ticks old is reused for it (Get returns only Cur or Buf, so nothing still holds it).
+        public void Store(int key, int tick, ReadOnlySpan<UEVector> pts, UEVector anchor)
         {
             if (!_e.TryGetValue(key, out var e)) _e[key] = e = new Entry();
             if (e.Tick == tick) return;
+            UEVector[] free = e.Prev;
             e.PrevPrevAt = e.PrevAt; e.PrevPrevTick = e.PrevTick;
             e.Prev = e.Cur; e.PrevAt = e.CurAt; e.PrevTick = e.Tick;
-            e.Cur = (UEVector[])pts.Clone(); e.CurAt = anchor; e.Tick = tick;
+            e.Cur = free is not null && free.Length == pts.Length ? free : new UEVector[pts.Length];
+            pts.CopyTo(e.Cur); e.CurAt = anchor; e.Tick = tick;
         }
 
         // true if the display frame at t interpolates this key (consecutive ticks, no cut, no jerk of its anchor).

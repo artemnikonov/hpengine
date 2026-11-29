@@ -137,7 +137,7 @@ namespace HP1.UEScript
             foreach (UEObject a in Actors.ToArray())
             {
                 if (hp2 && a is not null)
-                    foreach (string parent in new[] { "TickParent", "TickParent2" })
+                    foreach (string parent in TickParentProps)
                         if (ReferenceEquals(a.GetProp(parent), self)) a.Props[parent] = null;
                 if (a is null || a.Destroyed || ReferenceEquals(a, self)) continue;
                 if (ReferenceEquals(a.GetProp(PK.Owner) as UEObject, self))
@@ -173,7 +173,7 @@ namespace HP1.UEScript
             ExitProperties(self.Class, self);   // ConditionalDestroy -> UObject::Destroy (253087)
             // Outside the editor the actor joins Level->FirstDeleted (disasm
             // 0x103a7801..0x103a7812); CleanupDestroyed clears the list.
-            FirstDeletedCount++;
+            _firstDeleted.Add(self.GetProp(PK.Name)?.ToString());
             DestroyTeardownHook?.Invoke(self);
             return true;
         }
@@ -468,6 +468,7 @@ namespace HP1.UEScript
             else SetOwner(interp, actor, null);
             if (instigator is not null) actor.Props["Instigator"] = instigator;
 
+            ActorsArrayAdding();
             Actors.Add(actor);
             ActorsById[actor.ObjectId] = actor;
             interp.SpawnLog.Add(actor);

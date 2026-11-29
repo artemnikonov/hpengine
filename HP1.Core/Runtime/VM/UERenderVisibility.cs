@@ -101,7 +101,7 @@ namespace HP1.UEScript
             UESceneNode f = banks?.Take() ?? new UESceneNode();
             f.X = x; f.Y = y; f.Fov = fovAngle;
             f.Coords = MasterCoords(location, rotation);
-            f.Uncoords = HashBoxes.Transpose(f.Coords);
+            f.Uncoords = MasterUncoords(f.Coords);
             f.ComputeRenderSize(fovAngle, pc24: false);
             // URender::CreateMasterFrame (Render.dll.c:8085-8100): span buffer covers the whole screen.
             f.SpanBuffer = banks?.Spans.Buffer() ?? new UESpanBuffer();
@@ -115,7 +115,7 @@ namespace HP1.UEScript
         {
             var f = new UESceneNode { X = x, Y = y, Fov = fovAngle };
             f.Coords = MasterCoords(location, rotation);
-            f.Uncoords = HashBoxes.Transpose(f.Coords);
+            f.Uncoords = MasterUncoords(f.Coords);
             f.ComputeRenderSize(fovAngle, pc24: false);
             return f;
         }
@@ -178,6 +178,19 @@ namespace HP1.UEScript
                 c.Origin = new Vector3(c.Origin.x + location.x, c.Origin.y + location.y, c.Origin.z + location.z);
                 return c;
             }
+            finally { UEWorldFrameProducer.FastMathWindow = window; }
+        }
+
+        // FSceneNode::ComputeRenderCoords' Uncoords = FCoords::Transpose(Coords) (Engine.dll.c:28499) belongs to the same
+        // CreateMasterFrame, before PreRender's appEnableFastMath (HP1 UGameEngine::Draw 0x1039fdd2 < 0x1039fe40; HP2 body
+        // 0x103a8aa0: Render vtable +0x68 at 0x103a8e1b < +0x60 at 0x103a8e62): PC64 like MasterCoords. In PC24 its
+        // origin rows lose a bit under cancellation (Adv11aCorridor master frame: Uncoords.Origin.z 679.161682 vs the
+        // original's 679.161621) and every FDynamicSprite corner built through it moves (L10e corridor170).
+        static BrushCoords MasterUncoords(in BrushCoords coords)
+        {
+            bool window = UEWorldFrameProducer.FastMathWindow;
+            UEWorldFrameProducer.FastMathWindow = false;
+            try { return HashBoxes.Transpose(coords); }
             finally { UEWorldFrameProducer.FastMathWindow = window; }
         }
 

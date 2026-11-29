@@ -112,6 +112,19 @@ namespace HP1.UEScript
             return result;
         }
 
+        // Every Model export but the level's own (ULevel.Model): the brush models URender::Precache walks with it.
+        public static List<HeadlessBspModel> LoadBrushModels(string mapPath)
+        {
+            (UnrealPackage package, byte[] packageBytes) = PackageOf(mapPath);
+            UExportTableItem level = ResolveLevelModel(package, packageBytes);
+            var list = new List<HeadlessBspModel>();
+            foreach (UExportTableItem export in package.Exports)
+                if (!ReferenceEquals(export, level)
+                    && string.Equals(export.Class?.ObjectName?.ToString(), "Model", StringComparison.OrdinalIgnoreCase))
+                    list.Add(ParseModelExport(package, packageBytes, export));
+            return list;
+        }
+
         public static HeadlessBspModel Load(string mapPath)
         {
             (UnrealPackage package, byte[] packageBytes) = PackageOf(mapPath);

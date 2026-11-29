@@ -48,6 +48,17 @@ namespace HP1.UEScript
             return v;
         }
 
+        // FName(Text, FNAME_Find): the registered spelling, or null when the name is not in the table (nothing added).
+        // The table: the linker-registered packages (Engine.u closure, Entry, maps, DynamicLoadObject's packages) and every
+        // name the port made. HP2 qintro035 3000 ticks: the same package set as the SwARc host's opens (HP2_LEVEL_FILES);
+        // HP2_Menu.utx is linked at the level's status items, in the original during Entry's play (the port does not play
+        // Entry) — same names and spellings once linked.
+        public static string Find(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return null;
+            lock (_lock) return _spelling.TryGetValue(Fold(text), out string v) ? v : null;
+        }
+
         // appStricmp in the C locale folds A..Z only.
         static string Fold(string s)
         {

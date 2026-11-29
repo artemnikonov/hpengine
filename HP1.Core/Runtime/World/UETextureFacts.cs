@@ -45,6 +45,13 @@ namespace HP1.UEScript
         private readonly Dictionary<string, UETextureFacts> _cache =
             new(UEPropNameComparer.Instance);
         private Dictionary<string, int> _polyBits;
+        // Bits URender::Precache ORs into the live UTexture word (UELevelRuntime.Precache): by IdentityKey for the
+        // surface readers, by object path for the canvas and the frontend's metrics. A map change moves the imported
+        // textures' bits to _precacheCarried; the next level's load keeps those of the texture objects that survive it
+        // (CarryPrecacheBits). Identity is an FName match: case-insensitive.
+        private readonly Dictionary<string, (string Path, int Bits)> _precache = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, int> _precacheByPath = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, (string Path, int Bits)> _precacheCarried = new(StringComparer.OrdinalIgnoreCase);
 
         // Installation root (the one containing System/Maps/Textures/...) and the map path for textures embedded in
         // the map itself.
@@ -59,6 +66,7 @@ namespace HP1.UEScript
             {
                 _packages.Clear();
                 _cache.Clear();
+                StashPrecache();
             }
             _installRoot = installRoot;
             _mapPath = mapPath;
@@ -83,11 +91,69 @@ namespace HP1.UEScript
         {
             _packages.Clear();
             _cache.Clear();
+            StashPrecache();
             _installRoot = null;
             _mapPath = null;
         }
 
+        // `Surf.Texture->PolyFlags |= bits` of URender::Precache; true when a bit is new. A local export is keyed by the
+        // map it belongs to: the caller passes only the game level's own (Entry's embedded textures are other objects).
+        public bool OrPrecacheBits(SurfMaterialRef material, int bits)
+        {
+            string key = material.IdentityKey, path = material.Path;
+            _precache.TryGetValue(key, out var had);
+            if ((had.Bits | bits) == had.Bits) return false;
+            _precache[key] = (path, had.Bits | bits);
+            _precacheByPath.TryGetValue(path, out int byPath);
+            _precacheByPath[path] = byPath | bits;
+            return true;
+        }
+
+        // The level's texture objects go: a map-embedded texture ("<map>#n") dies with its package; an imported one is
+        // carried until the next load says whether it survives.
+        void StashPrecache()
+        {
+            foreach (var kv in _precache)
+                if (!kv.Key.StartsWith("<map>#", StringComparison.Ordinal))
+                    _precacheCarried[kv.Key] = (kv.Value.Path,
+                        (_precacheCarried.TryGetValue(kv.Key, out var c) ? c.Bits : 0) | kv.Value.Bits);
+            _precache.Clear();
+            _precacheByPath.Clear();
+        }
+
+        // The new level's load: the carried bits of the texture objects in `survivors` (IdentityKey; null = all) go back
+        // on the texture word, the others were collected (a collected texture is loaded again from its package, its word
+        // from disk). UELevelRuntime.PrecacheSurvivors says which survive. Returns how many were kept.
+        public int CarryPrecacheBits(ICollection<string> survivors)
+        {
+            int kept = 0;
+            foreach (var kv in _precacheCarried)
+            {
+                if (survivors is not null && !survivors.Contains(kv.Key)) continue;
+                _precache.TryGetValue(kv.Key, out var had);
+                _precache[kv.Key] = (kv.Value.Path, had.Bits | kv.Value.Bits);
+                _precacheByPath.TryGetValue(kv.Value.Path, out int byPath);
+                _precacheByPath[kv.Value.Path] = byPath | kv.Value.Bits;
+                kept++;
+            }
+            _precacheCarried.Clear();
+            return kept;
+        }
+
+        internal IReadOnlyDictionary<string, int> PrecacheBitsByPath => _precacheByPath;   // the carry check (runtime_poc --precache-carry)
+
+        // The Precache bits of a texture by object path (the frontend's UETextureMetrics rows, canvas resources).
+        public int PrecacheBitsOfPath(string path)
+            => path is not null && _precacheByPath.TryGetValue(path, out int b) ? b : 0;
+
         public UETextureFacts Read(SurfMaterialRef material)
+        {
+            UETextureFacts f = ReadPackageWord(material);
+            return f is not null && _precache.TryGetValue(material.IdentityKey, out var pc) && pc.Bits is int bits && (f.PolyFlags | bits) != f.PolyFlags
+                ? new UETextureFacts(f.FootstepSound, f.PolyFlags | bits) : f;
+        }
+
+        UETextureFacts ReadPackageWord(SurfMaterialRef material)
         {
             if (material is null) return null;
             // KEY — THE SAME IDENTITY THAT FindExport RESOLVES, not the truncated form
@@ -98,8 +164,8 @@ namespace HP1.UEScript
             if (_cache.TryGetValue(key, out UETextureFacts cached)) return cached;
 
             UnrealPackage package = Package(material);
-            UExportTableItem export = FindExport(package, material);
-            var facts = FactsOfExport(export);
+            UETextureFacts facts;
+            lock (package) facts = FactsOfExport(FindExport(package, material));   // shared package (UEPackageCache)
             _cache[key] = facts;
             return facts;
         }
@@ -153,6 +219,9 @@ namespace HP1.UEScript
             new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, UnrealPackage> _packagesByPath =
             new(StringComparer.OrdinalIgnoreCase);
+        // The package word of one export (package file + export index) is file data: kept for the process, so a level
+        // change does not read the package again. The bits script writes are applied per call below, never cached here.
+        private static readonly Dictionary<string, int> _exportWords = new(StringComparer.OrdinalIgnoreCase);
 
         public int PolyFlagsOfResource(object tex)
         {
@@ -181,19 +250,28 @@ namespace HP1.UEScript
                     ?? throw new NotSupportedException(
                         $"UCanvas::DrawTile: texture {cls}'{path}' does not resolve to a package export");
                 string file = HP1.Core.UEClassRegistry.PhysicalPath(at.PackagePath);
-                if (!_packagesByPath.TryGetValue(file, out UnrealPackage pkg))
+                string exportKey = file + "|" + at.ExportIndex;
+                bool known;
+                lock (_exportWords) known = _exportWords.TryGetValue(exportKey, out hit);
+                if (!known)
                 {
-                    pkg = HP1.UEScript.UEPackageOpen.Load(at.PackagePath, FileAccess.Read);
-                    pkg.InitializePackage(UnrealPackage.InitFlags.All);
-                    _packagesByPath[file] = pkg;
+                    if (!_packagesByPath.TryGetValue(file, out UnrealPackage pkg))
+                    {
+                        // Objects constructed, only the one export deserialized (FactsOfExport loads it), as
+                        // UESoundCatalog.OpenPackage: deserializing a whole texture package for one word cost ~60 MB.
+                        pkg = HP1.UEScript.UEPackageOpen.Load(at.PackagePath, FileAccess.Read);
+                        pkg.InitializePackage(UnrealPackage.InitFlags.RegisterClasses | UnrealPackage.InitFlags.Construct);
+                        _packagesByPath[file] = pkg;
+                    }
+                    hit = FactsOfExport(pkg.Exports[at.ExportIndex - 1]).PolyFlags;
+                    lock (_exportWords) _exportWords[exportKey] = hit;
                 }
-                hit = FactsOfExport(pkg.Exports[at.ExportIndex - 1]).PolyFlags;
                 _resourceFlags[key] = hit;
             }
             // Bits WRITTEN by bytecode into this texture object, over the package word: FEBook.Created sets
             // LogoTexture1/2.bMasked = true, and shipped draws the logo masked (without it — black index-0 background
             // under the menu buttons). The proxy carries only written properties and sizes.
-            int poly = hit;
+            int poly = hit | PrecacheBitsOfPath(path);
             if (UEInterpreter.ExistingTextureProxy(tex) is UEObject written)
                 foreach (var pair in PolyBits())
                     if (written.Props.TryGetValue(pair.Key, out object v))
@@ -248,8 +326,7 @@ namespace HP1.UEScript
                         $"TraceTexture: package {material.SourcePackage} not found on any "
                         + $"of the [Core.System] paths under {root}");
             }
-            UnrealPackage package = HP1.UEScript.UEPackageOpen.Load(path, FileAccess.Read);
-            package.InitializePackage(UnrealPackage.InitFlags.All);
+            UnrealPackage package = UEPackageCache.Plain(path);
             _packages[packageName] = package;
             return package;
         }

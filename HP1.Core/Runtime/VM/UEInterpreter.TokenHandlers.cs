@@ -350,19 +350,19 @@ namespace HP1.UEScript
             // 30583, 43785, 30151, 55595) — the literal value from the stream. The
             // parsed value comes from UELib ConstTokens.cs.
             Register<Tok.TrueToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = true, Result = UEStmtResult.Next });
+                new UEEvalResult { Value = BoxTrue, Result = UEStmtResult.Next });
             Register<Tok.FalseToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = false, Result = UEStmtResult.Next });
+                new UEEvalResult { Value = BoxFalse, Result = UEStmtResult.Next });
             Register<Tok.IntZeroToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = 0, Result = UEStmtResult.Next });
+                new UEEvalResult { Value = Box(0), Result = UEStmtResult.Next });
             Register<Tok.IntOneToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = 1, Result = UEStmtResult.Next });
+                new UEEvalResult { Value = Box(1), Result = UEStmtResult.Next });
             Register<Tok.IntConstToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = ((Tok.IntConstToken)tok).Value, Result = UEStmtResult.Next });
+                new UEEvalResult { Value = Box(((Tok.IntConstToken)tok).Value), Result = UEStmtResult.Next });
             Register<Tok.IntConstByteToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = (int)((Tok.IntConstByteToken)tok).Value, Result = UEStmtResult.Next });
+                new UEEvalResult { Value = Box((int)((Tok.IntConstByteToken)tok).Value), Result = UEStmtResult.Next });
             Register<Tok.ByteConstToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = ((Tok.ByteConstToken)tok).Value, Result = UEStmtResult.Next });
+                new UEEvalResult { Value = Box(((Tok.ByteConstToken)tok).Value), Result = UEStmtResult.Next });
             Register<Tok.FloatConstToken>((interp, frame, tok) =>
                 new UEEvalResult { Value = ((Tok.FloatConstToken)tok).Value, Result = UEStmtResult.Next });
             Register<Tok.StringConstToken>((interp, frame, tok) =>
@@ -473,13 +473,12 @@ namespace HP1.UEScript
                         // port's own VectorToString ("F6") and the comment below. → "1.500000".
                         converted = PercentF(AsFloat(v)); break;
                     case CastToken.NameToString:    converted = v?.ToString() ?? "None"; break;
-                    // string → name (UE1 opcode 0x5A; UELib emits it as
-                    // StringToName after the dll patch). HP1 baseScript.
-                    // BroadcastTrigger does `name(Event)`; wrap as UEName so it
-                    // compares against name literals ('None', tags). Empty/null
-                    // string → 'None' (UE1 name-of-empty convention).
+                    // string → name (UE1 opcode 0x5A; UELib emits it as StringToName after the dll patch).
+                    // FName(*Str, FNAME_Find): push ebp (0) [HP1 0x10135791] [HP2 0x10136561] — a name not in the
+                    // table is NAME_None, nothing is added (HP2 cut 00309 "FollowSpline IP_SlythBeater1Path": None).
+                    // Original: Core.dll ?execStringToName@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10135730] [HP2 0x10136500]
                     case CastToken.StringToName:
-                        converted = new UEName(string.IsNullOrEmpty(v as string) ? "None" : (string)v); break;
+                        converted = new UEName(UENameTable.Find(v as string) ?? "None"); break;
                     // Vector/Rotator: FVector::Rotation (0x1014e460) and
                     // (UnitCoords/R).XAxis (0x1013ab10) — shipped bodies, see UEValue.
                     case CastToken.VectorToRotator: converted = UEValue.RotatorFromVector(AsVector3(v)); break;

@@ -1396,7 +1396,16 @@ namespace HP1.UEScript
                 // Class'Core.Class'))` (WindowConsole.CreateRootWindow) metacasts it
                 // and instantiates it.
                 if (found is UELib.Core.UClass foundType) return foundType;
-                return new UEResourceRef(foundClass, leaf, path);
+                // StaticLoadObject returns the object itself, so its path is the export's own names, not the request's
+                // spelling (names compare case-insensitively): HP2 00020FlyingFordIntro asks for
+                // HPSounds.Adv1willow.Anglia_stalled_loop and FordFlying0.AmbientSound is HPSounds.Adv1Willow.Anglia_stalled_loop
+                // in the original (tools/hp2/progress_judge.py flyingford000, Tick1218).
+                if (dot < 0) return new UEResourceRef(foundClass, leaf, path);
+                // UELib's GetPath is the Outer chain; for an export of a resource package that chain already starts at
+                // the package (HPSounds.Adv1Willow.Anglia_stalled_loop), for a script package's export it does not.
+                string pkgName = path.Substring(0, path.IndexOf('.')), own = found.GetPath();
+                return new UEResourceRef(foundClass, found.Name.ToString(),
+                    own.StartsWith(pkgName + ".", StringComparison.OrdinalIgnoreCase) ? own : pkgName + "." + own);
             }
             string pkg = dot >= 0 ? path.Substring(0, path.IndexOf('.')) : path;
             if (UEClassRegistry.Shared is not null && UEClassRegistry.Shared.KnowsPackage(pkg))
@@ -1517,6 +1526,11 @@ namespace HP1.UEScript
                 default: return true;
             }
         }
+
+        // A native whose body is a bool expression binds here (C# prefers the delegate with the lambda's exact return
+        // type) and returns the shared boxes (UEInterpreter.Box) instead of a new box per call.
+        protected void Pair(int idx, string name, Func<UEInterpreter, UEFrame, object[], bool> handler)
+            => Pair(idx, name, (interp, frame, args) => UEInterpreter.Box(handler(interp, frame, args)));
 
         protected virtual void Pair(int idx, string name, UENativeHandler handler)
         {

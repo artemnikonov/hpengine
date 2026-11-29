@@ -351,4 +351,66 @@ namespace HPEngine
             if (_ref.TryGetValue(tick, out string want) && want != sha) { _dumped = true; File.WriteAllBytes($"{Path}.t{tick}.bin", b); }
         }
     }
+
+    // Core-frame digest (--frame-digest <file>, audit/draw_rate_judge.sh): one line per Core frame as it reaches the mixer
+    // (UELevelRuntime.PresentAudioFrameNow: the tick's frames and those built inside a tick — LoadMap fade, loading, post-load,
+    // save progress, al-calls): label, tick, the audio it hands the frontend (mixDt, call stops, channel table, OpenAL
+    // calls), its particles, texture-animation frames, HUD, flash and pause (the camera is StateDigest's view actor), and the hash of the samples the
+    // mixer queued for it. A window without an audio device (judge) drains the queue here, so every frame's samples are
+    // hashed and nothing is dropped at MaxLeadSeconds. Written on the thread that builds the frame.
+    static class FrameDigest
+    {
+        public static string Path;
+        public static int Fade, Loading, Paused;   // branch counters (fade / loading Draws, paused frames) for the judge
+
+        public static void Hook(UEGameEngine host, GameAudio audio, bool drain)
+        {
+            if (Path is null || audio is null) return;
+            var w = new StreamWriter(Path) { AutoFlush = false };
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => { lock (w) w.Flush(); };
+            Action<WorldFrame> feed = host.Runtime.PresentAudioFrameNow;
+            var pcm = new float[0];
+            host.Runtime.PresentAudioFrameNow = f =>
+            {
+                long before = audio.System.MixedFrames;
+                feed(f);
+                int n = (int)(audio.System.MixedFrames - before);
+                string samples = "-";
+                if (drain && n > 0)
+                {
+                    if (pcm.Length < 2 * n) pcm = new float[2 * n];
+                    audio.System.TakeQueued(pcm, n);
+                    samples = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(pcm.AsSpan(0, 2 * n))), 0, 12);
+                }
+                if (f.Label == "fade") Fade++; else if (f.Label == "loading") Loading++;
+                if (f.Paused) Paused++;
+                lock (w) w.WriteLine(Line(f, n, samples));
+            };
+        }
+
+        static string F(float v) => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        static string V(UEVector v) => $"{F(v.x)},{F(v.y)},{F(v.z)}";
+
+        static string Line(WorldFrame f, int mixed, string samples)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append("stops ").AppendJoin(',', f.AudioCallStops).Append('\n');
+            if (f.AudioChannels is { } ch)
+                foreach (var p in ch) sb.Append("chan ").Append(p is null ? "-" : $"{p.Serial} {p.Sound} {p.Playing} {p.Started} {p.Ended} {p.Pos.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}").Append('\n');
+            if (f.ALCommands is { } al) foreach (var c in al) sb.Append("al ").Append(c.ToString()).Append('\n');
+            foreach (ParticleInstance p in f.Particles)
+                sb.Append("p ").Append(p.EmitterId).Append(' ').Append(p.Serial).Append(' ').Append(p.View).Append(' ').Append(V(p.Pos)).Append(' ').Append(V(p.Vel))
+                  .Append(' ').Append(F(p.Width)).Append(' ').Append(F(p.Length)).Append(' ').Append(F(p.Alpha)).Append(' ').Append(V(p.Color)).Append(' ').Append(F(p.SpinPos))
+                  .Append(' ').Append(F(p.DripTimer)).Append(' ').Append(p.TexturePath).Append('\n');
+            foreach (var kv in f.TextureFrames.OrderBy(k => k.Key, StringComparer.Ordinal)) sb.Append("tex ").Append(kv.Key).Append('=').Append(kv.Value).Append('\n');
+            foreach (HudCommand h in f.Hud)
+                sb.Append("hud ").Append(h.Kind).Append(' ').Append(F(h.X)).Append(',').Append(F(h.Y)).Append(',').Append(F(h.XL)).Append(',').Append(F(h.YL))
+                  .Append(' ').Append(h.TexturePath).Append(' ').Append(h.Text).Append(' ').Append(h.Color).Append('\n');
+            sb.Append("flash ").Append(F(f.ViewFlash.R)).Append(',').Append(F(f.ViewFlash.G))
+              .Append(',').Append(F(f.ViewFlash.B)).Append(',').Append(F(f.ViewFlash.W));
+            byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sb.ToString()));
+            string hud = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('|', f.Hud.Select(h => $"{h.Kind} {F(h.X)},{F(h.Y)},{F(h.XL)},{F(h.YL)} {h.TexturePath} {h.Text}")))), 0, 6);
+            return $"{f.Label} tick={f.Tick} paused={f.Paused} mixDt={F(f.AudioMixDt)} mixed={mixed} pcm={samples} particles={f.Particles.Count} tex={f.TextureFrames.Count} al={f.ALCommands?.Count ?? 0} hud={f.Hud.Count}/{hud} sha={Convert.ToHexString(hash, 0, 12)}";
+        }
+    }
 }

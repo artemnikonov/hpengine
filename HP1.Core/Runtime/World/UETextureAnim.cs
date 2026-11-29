@@ -59,12 +59,13 @@ namespace HP1.UEScript
                 {
                     UnrealPackage pkg = Open(pkgPath);
                     if (pkg is null) continue;
-                    foreach (var exp in pkg.Exports)
-                    {
-                        if (exp.Object is not UClass c) continue;
-                        string sup = c.Super?.Name;
-                        if (!string.IsNullOrEmpty(sup)) super[exp.ObjectName.ToString()] = sup;
-                    }
+                    lock (pkg)
+                        foreach (var exp in pkg.Exports)
+                        {
+                            if (exp.Object is not UClass c) continue;
+                            string sup = c.Super?.Name;
+                            if (!string.IsNullOrEmpty(sup)) super[exp.ObjectName.ToString()] = sup;
+                        }
                 }
                 var r = new HashSet<string>(StringComparer.Ordinal);
                 foreach (string name in super.Keys)
@@ -88,8 +89,7 @@ namespace HP1.UEScript
             if (_open.TryGetValue(pkgPath, out var pkg)) return pkg;
             try
             {
-                pkg = HP1.UEScript.UEPackageOpen.Load(pkgPath, FileAccess.Read);
-                pkg.InitializePackage(UnrealPackage.InitFlags.All);
+                pkg = UEPackageCache.Plain(pkgPath);   // shared: objects are touched under lock(pkg)
             }
             catch (Exception e)
             {
@@ -136,7 +136,8 @@ namespace HP1.UEScript
                     if (!classes.Contains(exp.ClassName?.ToString() ?? "Class")) continue;
                     string path = UETextureSource.FullPathOf(pkgName, exp);
                     if (!seen.Add(path)) continue;
-                    Entry e = EntryOf(pkg, pkgName, exp, path);
+                    Entry e;
+                    lock (pkg) e = EntryOf(pkg, pkgName, exp, path);
                     if (e is not null) yield return e;
                 }
             }
@@ -165,7 +166,7 @@ namespace HP1.UEScript
                     if (!classes.Contains(exp.ClassName?.ToString() ?? "Class")) continue;
                     string path = UETextureSource.FullPathOf(pkgName, exp);
                     if (!string.Equals(path, uePath, StringComparison.OrdinalIgnoreCase)) continue;
-                    found = EntryOf(pkg, pkgName, exp, path);
+                    lock (pkg) found = EntryOf(pkg, pkgName, exp, path);
                     matched = true;
                     break;
                 }

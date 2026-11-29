@@ -201,7 +201,7 @@ namespace HP1.UEScript
                 if (frame.Cursor < frame.Tokens.Count && frame.Tokens[frame.Cursor] is Tok.EndFunctionParmsToken)
                     frame.Cursor++;
             }
-            return new UEEvalResult { Value = result, Result = UEStmtResult.Next };
+            return new UEEvalResult { Value = Box(result), Result = UEStmtResult.Next };
         }
 
         // Advance past an EX_Skip + its wrapped child WITHOUT evaluating it.

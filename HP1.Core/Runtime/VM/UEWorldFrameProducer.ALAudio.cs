@@ -62,6 +62,18 @@ namespace HP1.UEScript
             return (calls, dt);
         }
 
+        // The calls made outside a Draw (LoadMap's Audio->SetViewport before BeginLoad) handed to the frontend at once, in a
+        // frame of no world that carries only them and the clock span since the last drain (0 right after a Draw).
+        public void PresentALCallsNow(WorldFrame basis, Action<WorldFrame> present)
+        {
+            if (present is null || Al.Commands.Count == 0) return;
+            (UEALAudio.Command[] calls, float mixDt) = DrainALCommands();
+            present(new WorldFrame(basis?.Tick ?? -1, "al-calls", Array.Empty<ActorSnapshot>(), default, Array.Empty<AudioCommand>(),
+                default, Array.Empty<HudCommand>(), Array.Empty<ParticleInstance>(), -1, reverb: basis?.Reverb ?? default,
+                audioResumeSerial: basis?.AudioResumeSerial ?? 0, audioMixDt: mixDt)
+            { ALCommands = calls });
+        }
+
         // ── USound -> UEALAudio.Sound ─────────────────────────────────────────
         // One device record per USound object (by object path, case-insensitive as FName paths are), made the first time a
         // caller hands the device that sound. What RegisterSound [HP2 ALAudio 0x10003400] reads of it: +0xb4 (DataFlags),
@@ -123,17 +135,22 @@ namespace HP1.UEScript
             {
                 UEObject a = id != 0 ? _rt.FindActorById(id) : null;
                 if (a is null) return null;
+                // ALAudio reads the AActor fields at their offsets (UEALAudio.Actor: +0x1e0 SoundRadius, +0x1e1 SoundVolume,
+                // +0x1e2 SoundPitch, ...): Actor's slot, not a subclass's property of the same name (HP2 SpecialEvent declares
+                // its own SoundRadius / SoundVolume / SoundPitch: Grandstaircase_hub SpecialEvent0, Actor.SoundRadius 32,
+                // SpecialEvent.SoundRadius 192; tools/hp2/progress_judge.py stair020, the music handle 24 in the original).
+                object F(string n) => a.GetProp(UEObject.PropKey(a.Class, "Actor", n));
                 return new UEALAudio.Actor
                 {
                     Owner = (a.GetProp(PK.Owner) as UEObject)?.ObjectId ?? 0,
                     Location = UEValue.AsVector3(a.GetProp(PK.Location)),
                     Velocity = UEValue.AsVector3(a.GetProp(PK.Velocity)),
-                    AmbientSound = _p.ALSound(a.GetProp(PK.AmbientSound)),
-                    SoundRadius = UEValue.AsByte(a.GetProp(PK.SoundRadius)),
-                    SoundVolume = UEValue.AsByte(a.GetProp(PK.SoundVolume)),
-                    SoundPitch = UEValue.AsByte(a.GetProp(PK.SoundPitch)),
-                    LightType = UEValue.AsByte(a.GetProp(PK.LightType)),
-                    LightBrightness = UEValue.AsByte(a.GetProp(PK.LightBrightness)),
+                    AmbientSound = _p.ALSound(F("AmbientSound")),
+                    SoundRadius = UEValue.AsByte(F("SoundRadius")),
+                    SoundVolume = UEValue.AsByte(F("SoundVolume")),
+                    SoundPitch = UEValue.AsByte(F("SoundPitch")),
+                    LightType = UEValue.AsByte(F("LightType")),
+                    LightBrightness = UEValue.AsByte(F("LightBrightness")),
                 };
             }
             public int ViewActor => View?.ObjectId ?? 0;
