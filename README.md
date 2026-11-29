@@ -29,7 +29,7 @@ and runs them on new code. Both games run on the same engine.
 
 ## Status
 
-Version: **1.0.0**.
+Version: **1.0.1**.
 
 | game | status |
 |---|---|
@@ -408,6 +408,30 @@ Please [open an issue](../../issues/new/choose). What helps most:
 **Where do I get the games?** HPEngine needs the original PC release: the CD or a copy you installed from it. The
 games are not sold digitally.
 
+**What exactly do I need, step by step?** (1) The PC game: your CD, or the game folder of a copy you installed from it
+(Harry Potter 1 also takes the game's installer, a `.zip` of the game folder and, on macOS, a disc image). No disc drive?
+Install the game, or copy its CD, on a computer that has one, and bring over the game folder. (2) The launcher for
+your system from [Releases](../../releases). (3) Start the launcher, open the game's tab, add your copy, press Play.
+Details: [Quick start](#quick-start), [Install](#install).
+
+**It is "abandonware", why do I need my own copy?** "Abandonware" is not a legal status: the games are still under
+copyright, so HPEngine cannot include or link their files. It reads the copy you have.
+
+**Does it work with my language / edition?** See [tested editions](#requirements): Harry Potter 1 in US and UK English,
+Russian and the Nordic multilingual CD; Harry Potter 2 in English and Russian. Other releases install with a warning;
+please report how they run.
+
+**Is this the PS1 game?** No. HPEngine runs the **PC** games (Philosopher's / Sorcerer's Stone, 2001; Chamber of
+Secrets, 2002), which are different games from the PlayStation and other console versions.
+
+**Is it an emulator or a recompilation?** Neither. HPEngine is a new engine: it runs the games' own UnrealScript code and
+data as they shipped, and the original engine's functions are rewritten from the 2001/2002 binaries and checked against
+them. Game logic runs at a fixed 60 ticks per second, so nothing breaks at high frame rates; drawing follows your
+display (120, 144, 240 Hz).
+
+**Which Macs? iPhone, Android?** Macs with Apple Silicon (M1 or later) and Intel Macs; PowerPC Macs are not supported.
+There is no iPhone, iPad or Android version yet.
+
 **Do my saves from the original games work?** No. HPEngine has its own save format, so start a new game; its saves stay
 loadable in later HPEngine versions.
 
@@ -415,7 +439,7 @@ loadable in later HPEngine versions.
 `<game folder>/HPEngineData/Default.ini`; the 3D world is then drawn as the 2001 renderer drew it. See
 [docs/settings.md](docs/settings.md).
 
-**Is Chamber of Secrets finished?** It is part of 1.0.0: it starts, plays and saves on the same engine and was measured
+**Is Chamber of Secrets finished?** It is part of 1.0: it starts, plays and saves on the same engine and was measured
 against the original game, but its campaign has not yet been played through to the end on HPEngine. Install it from the launcher's **Harry Potter 2** tab (see
 [Install](#install)).
 

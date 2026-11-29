@@ -146,6 +146,19 @@ namespace HP1.UEScript
                 Rewrite(scope, sections);
             }
 
+            // Original: Engine.dll not exported: FUN_103cf190 [HP1 0x103CF190] (FConfigFile::Write: unwind string
+            //   "FConfigFile::Write", Catch_103cf3f0; called by FConfigCacheIni::Flush FUN_103ceed0) [HP2 Game.exe 0x1091DDD0]
+            // Original: Core.dll ?appSaveStringToFile@@YAHABVFString@@PBGPAVFFileManager@@@Z [HP1 0x10153CB0] [HP2 0x101553A0]
+            // Original: not exported: FFileManagerWindows::CreateFileWriter [HP1 Editor.dll copy FUN_102159f0, HP.exe is packed]
+            //   [HP2 Game.exe FUN_10909100] (unwind string "FFileManagerWindows::CreateFileWriter")
+            // A file that cannot be written is NOT an error. Write clears Dirty first (HP1 0x103cf1cf, HP2 0x1091de2a), then
+            // appSaveStringToFile calls CreateFileWriter(Filename, Flags 0, GNull) (HP1 0x10153cef..0x10153d00, HP2
+            // 0x101553df..0x101553f0); CreateFile failing (read-only, locked, no access) logs only under FILEWRITE_NoFail
+            // (HP1 0x10215b18..0x10215b21, HP2 0x10909298..0x109092a6), so nothing is logged and NULL is returned;
+            // appSaveStringToFile answers 0 and Flush drops the result (HP1 0x103cef59, HP2 0x1091d9e7). The in-memory
+            // values stay (SaveConfig flushes with Read 0, Core 0x1015b516), there is no retry, and the next change of the
+            // same file writes the whole file again — as this store does: `sections` is kept and the next Save rewrites it.
+            // Nothing is shown to the player. A write failing after the open goes to the same GNull device.
             void Rewrite(string scope, Dictionary<string, Dictionary<string, List<string>>> sections)
             {
                 // The file is rewritten whole: the overlay is small, and partial ini edits cause drift between
@@ -162,9 +175,19 @@ namespace HP1.UEScript
                     sb.Append('\n');
                 }
                 // ANSI, as FConfigFile::Read reads it (ISO-8859-1 in the parser).
-                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(PathFor(scope)));
-                System.IO.File.WriteAllText(PathFor(scope), sb.ToString(), System.Text.Encoding.GetEncoding(28591));
+                try
+                {
+                    System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(PathFor(scope)));
+                    System.IO.File.WriteAllText(PathFor(scope), sb.ToString(), System.Text.Encoding.GetEncoding(28591));
+                }
+                catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException)
+                {
+                    WriteFailures++;   // CreateFileWriter answered NULL: appSaveStringToFile returns 0, nobody looks
+                }
             }
+
+            // Test seam: how many rewrites the file system refused (the original's "appSaveStringToFile returned 0").
+            internal int WriteFailures;
 
             public IEnumerable<(string, string, string, IReadOnlyList<string>)> Load()
             {

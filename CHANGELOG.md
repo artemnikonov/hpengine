@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.1 — 2026-11-29
+
+Fixed (Chamber of Secrets):
+
+- **Lip sync**: characters' mouths did not move while they spoke in 1.0.0. They move with the voice again.
+- **A save could not be loaded on some installations** (issue #10): with a Russian localization that sets the save
+  extension to `rus`, loading crashed the game. Loading now finds the save the way the original does.
+- On a wide screen the health bolt no longer shows beside the loading picture (the original's picture covers it).
+
+Fixed (both games):
+
+- The game no longer stops when its settings file cannot be written (e.g. a read-only `Default.ini`, issue #12): like
+  the original, the change stays for the session and the file is left as it is.
+
 ## 1.0.0 — 2026-11-29
 
 HPEngine leaves beta. Updating from 0.5.x: the launcher updates itself; your game, saves, settings and mods stay where they are.

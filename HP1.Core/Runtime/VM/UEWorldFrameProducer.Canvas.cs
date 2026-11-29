@@ -408,10 +408,16 @@ namespace HP1.UEScript
             // of that height has; both restored after it.
             int savedRegion = _consoleRegionX; UEObject loadRoot = null, loadClip = null; object savedGuiScale = null;
             (object X, object Y, object W, object H) savedClip = default;
+            // In the original the picture covers the whole screen, so on the LEVACT_Loading frame nothing drawn before the
+            // console shows: UGameEngine::Draw [HP2 0x103a8aa0] calls Actor.PostRender (0x103a8f0d: the HUD, e.g. the health
+            // bolt at (10, 8)) before Console.PostRender. In the region the bars would show it (author 2026-11-29); dropped.
+            bool loadingFrame = interp.GetLevelInfo()?.GetProp("LevelAction") is byte la && la == 1;
+            int coveredHud = 0;
             if (LevelInfo43 && UEGameProfile.Current.Game == UEEdition.Game.HP2 && (long)_viewportX * 3 > (long)_viewportY * 4
-                && ((interp.GetLevelInfo()?.GetProp("LevelAction") is byte la && la == 1)
+                && (loadingFrame
                     || ((c.GetProp("Viewport") as UEObject)?.GetProp(PK.Actor) is UEObject va && UEInterpreter.ToBool(va.GetProp("bShowLoadingScreen")))))
             {
+                if (loadingFrame) coveredHud = _hud.Count;
                 _consoleRegionX = _viewportY * 4 / 3;
                 if (c.GetProp("Root") is UEObject root)
                 {
@@ -433,6 +439,7 @@ namespace HP1.UEScript
                 if (loadRoot is not null) loadRoot.Props["GUIScale"] = savedGuiScale;
                 if (loadClip is not null) { loadClip.Props["X"] = savedClip.X; loadClip.Props["Y"] = savedClip.Y; loadClip.Props["W"] = savedClip.W; loadClip.Props["H"] = savedClip.H; }
             }
+            if (coveredHud > 0) _hud.RemoveRange(0, coveredHud);
         }
         void ConsolePostRenderBody(UEInterpreter interp, UEObject c)
         {

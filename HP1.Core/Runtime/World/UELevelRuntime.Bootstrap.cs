@@ -1219,7 +1219,7 @@ namespace HP1.UEScript
             _travelTakenLevel = level; _travelTakenUrl = next;
             _serverTravelBrowsing = true;
             // The new map's package is named after URL.Map (see LevelPackageName).
-            _pendingLevelPackage = System.IO.Path.GetFileNameWithoutExtension(target.Map);
+            _pendingLevelPackage = System.IO.Path.GetFileNameWithoutExtension(target.Map.Substring(target.Map.LastIndexOf('\\') + 1));
             Log($"travel_take next={next} url={url} items={items} restart={_travelRestart}");
             return true;
         }
@@ -1259,7 +1259,7 @@ namespace HP1.UEScript
             _travelRestart = string.Equals(next, "?RESTART", StringComparison.OrdinalIgnoreCase);
             _capturedUrl = target;
             url = target.Map + target.OptionsString;
-            _pendingLevelPackage = System.IO.Path.GetFileNameWithoutExtension(target.Map);
+            _pendingLevelPackage = System.IO.Path.GetFileNameWithoutExtension(target.Map.Substring(target.Map.LastIndexOf('\\') + 1));
             Log($"travel_take client={next} url={url} items={items} restart={_travelRestart}");
             return true;
         }

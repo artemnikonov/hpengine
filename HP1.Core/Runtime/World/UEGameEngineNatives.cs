@@ -296,18 +296,25 @@ namespace HP1.UEScript
             UEConsoleCommand.FlushHandler = () => Runtime.FlushGCache();
         }
 
+        // Original: Engine.dll ?Exec@UGameEngine@@UAEHPBGAAVFOutputDevice@@@Z [HP2 0x103a29b5..0x103a2be7] (the LOADGAME branch)
         internal void LoadGameTravel(UEInterpreter interp, int slot)
         {
             Directory.CreateDirectory(SaveDir); Directory.CreateDirectory(GameSaveDir);
-            // The original's URL is "%s\Save%i.usa" (0x104dace0: the slot directory's platform path). The port's save
-            // directory is its own (D-01) and its travel finds a ".usa" body there by name (SaveFilePath), so the URL
-            // carries the file name only; URL.Map's name part, all LoadPersistentActors takes of it, is the same.
-            string file = $"Save{slot}.usa";
+            // The original's URL is "%s\Save%i.usa" (0x104dace0) with %s = GSys+0x40, the slot directory: SavePath * "Slot<n>"
+            // or SavePath, where SavePath is appUserDir() * "Save" (<My Documents>\Harry Potter II\Save) or, when that is
+            // empty, the constant "..\Save" (0x101b980c) [HP2 Core 0x10156f3d..0x1015710c]. Either prefix keeps FURL off
+            // its host rule whatever [URL] SaveExt says: a drive path ("X:") skips it, and a '.' at index 0 is not a host
+            // dot (FURL ctor `test eax,0xfffffffe; jle` [HP1 Engine 0x1042ec4e] [HP2 Engine 0x1043d09e]). The port's save directory is its own (D-01) and its travel finds the body by
+            // the name after the last '\' (SaveFilePath), so the URL carries the original's "..\Save" form; a bare
+            // "Save0.usa" became a host URL under a localisation's SaveExt=rus (public issue #10).
+            string file = LoadGameUrl(SaveSlot, slot);
             _journal.Add($"loadgame slot={slot} file={file}");
             UEObject lvl = interp.GetLevelInfo();
             interp.Invoke(lvl, interp.FindEventFunction(lvl, "ServerTravel")
                 ?? throw new InvalidDataException("LevelInfo.ServerTravel missing"), file, false);
         }
+        internal static string LoadGameUrl(int? saveSlot, int slot)
+            => (saveSlot is int n ? $@"..\Save\Slot{n}" : @"..\Save") + $@"\Save{slot}.usa";
         private readonly Dictionary<int, (string Url, bool Items)> _travelProbe = new();
         // appSeconds for the LoadMap fade (UELevelRuntime.RunLoadMapFade); a test may replace it.
         public Func<double> WallSeconds = () => System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
@@ -1565,8 +1572,10 @@ namespace HP1.UEScript
                     byte[] data = null; string savedMap = null, savedMapPath = null, badReason = null;
                     _loadNotice = null; _loadNoticePopup = null;   // a notice belongs to one load
                     // HP2's LOADGAME names the save "Save<N>.usa" and SaveGame writes "save<N>": found as Windows finds it.
+                    // The save's name is what follows the URL's last '\' (LoadGameTravel's "..\Save\Save<N>.usa").
+                    string saveStem = Path.GetFileNameWithoutExtension(map.Substring(map.LastIndexOf('\\') + 1));
                     string targetPath = isSave ? (UEGameProfile.Current.Game == UEEdition.Game.HP2
-                            ? UEInstallPath.File(SaveFilePath(Path.GetFileNameWithoutExtension(map))) : null) ?? SaveFilePath(Path.GetFileNameWithoutExtension(map))
+                            ? UEInstallPath.File(SaveFilePath(saveStem)) : null) ?? SaveFilePath(saveStem)
                         : UEInstallPath.File(Path.Combine(_gameRoot, "Maps", map.EndsWith(".unr", StringComparison.OrdinalIgnoreCase) ? map : map + ".unr"))
                           ?? Path.Combine(_gameRoot, "Maps", map.EndsWith(".unr", StringComparison.OrdinalIgnoreCase) ? map : map + ".unr");
                     if (!File.Exists(targetPath))

@@ -265,6 +265,9 @@ namespace HP1.UEScript
         // author's (c)): a load runs no Update, so the first one after it steps by the load's wall time (clamped to 1 s) and
         // the ambient rescan runs in that frame. Null (headless, judges): Update steps by Clock, the level's frame clock.
         public static Func<long> WallClock;
+        // The device's own clock read (appSeconds / rdtsc x GSecondsPerCycle): Update's step [0x100055f5..0x10005653], PlaySound's
+        // +0x2c stamp [0x10004450..0x100044b9] and its lip-sync start [0x1000475c..0x100047d3] read the same clock.
+        long DeviceNow => WallClock?.Invoke() ?? Clock;
 
         // Judge-only (tools/hp2/progress_judge.py, DECISIONS 2026-11-23 "ambient group order", author's (d)): the rescan's
         // sort key of a sound by its object path — the host's USound* address — in place of Sound.Order. Null: Sound.Order.
@@ -460,7 +463,7 @@ namespace HP1.UEScript
             src.Priority = stored;
             src.Location = (flags & 0x10) == 0 ? loc : default;
             src.Radius = radius == 0f ? 10f : radius;
-            src.Timestamp = Clock;
+            src.Timestamp = DeviceNow;
             src.FadeTime = fadeTime;
             src.FadeElapsed = 0f;
             src.FadeState = 0f < fadeTime ? 1 : 0;
@@ -493,7 +496,7 @@ namespace HP1.UEScript
             Al(slot, "Rewind");
             Al(slot, "Play");
             // The player starts at appSeconds as float seconds (0x10004750..0x100047d3: fild FTime; fmul 2^-32; fstp dword).
-            if (src.Lip is not null) LipStart(src.Lip, (X87Ext.From(Clock) * F(Pow2m32)).ToFloat());
+            if (src.Lip is not null) LipStart(src.Lip, (X87Ext.From(DeviceNow) * F(Pow2m32)).ToFloat());
             return slot;
         }
 
@@ -824,7 +827,7 @@ namespace HP1.UEScript
                 upx = R(F(upx) * inv).ToFloat(); upy = R(F(upy) * inv).ToFloat(); upz = R(F(upz) * inv).ToFloat();
             }
             // Frame time: FTime difference of its own clock (WallClock; without it Clock), clamped to [0.0001, 1] (0x100055f5..0x100056a6).
-            long now = WallClock?.Invoke() ?? Clock;
+            long now = DeviceNow;
             float dt = R(X87Ext.From(now) * F(Pow2m32) - X87Ext.From(_time) * F(Pow2m32)).ToFloat();
             _time = now;
             if (Lt(dt, 0.0001f)) dt = 0.0001f;
