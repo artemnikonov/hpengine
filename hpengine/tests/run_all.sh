@@ -16,7 +16,8 @@ bad=0; n=0
 # which names the project that does not build.
 prebuilt=0; dotnet build AllTests.proj -m -nologo -v q > /dev/null 2>&1 && prebuilt=1
 for t in $want; do
-  [ -f "$t/$t.csproj" ] || { echo "  MISSING $t"; bad=1; continue; }
+  # The public export (tools/publish_public.sh) carries only some suites and no audit/: there a listed suite may be absent.
+  [ -f "$t/$t.csproj" ] || { [ -d ../../audit ] || { echo "  not exported: $t"; continue; }; echo "  MISSING $t"; bad=1; continue; }
   n=$((n + 1))
   if [ $prebuilt = 0 ] && ! (cd "$t" && dotnet build -nologo -v q > /dev/null 2>&1); then echo "  BUILD FAIL $t"; bad=1; continue; fi
   out=$(cd "$t" && timeout 1200 dotnet run --no-build 2>&1); rc=$?
