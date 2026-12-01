@@ -72,6 +72,19 @@ static partial class T
             Check("every source file and save unchanged", originals.All(kv => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(kv.Key))) == kv.Value));
             Check("read-only source attribute unchanged", (File.GetAttributes(readOnly) & FileAttributes.ReadOnly) != 0);
             fired.Add("language:default");
+            // A read-only settings file: the write is refused as Core's UEConfig.FileStore does (no exception), the file and
+            // its attribute stay, no temporary file is left.
+            string settings = Path.Combine(data, "Default.ini");
+            byte[] before = File.ReadAllBytes(settings);
+            File.SetAttributes(settings, File.GetAttributes(settings) | FileAttributes.ReadOnly);
+            bool savedReadOnly = true;
+            try { savedReadOnly = GameLanguage.Save(game, "fin"); } catch (Exception e) { Check("read-only settings: no exception", false, e.GetType().Name); }
+            Check("read-only settings: write refused", !savedReadOnly);
+            Check("read-only settings: file unchanged", File.ReadAllBytes(settings).SequenceEqual(before));
+            Check("read-only settings: attribute kept", (File.GetAttributes(settings) & FileAttributes.ReadOnly) != 0);
+            Check("read-only settings: no temporary file", !File.Exists(settings + ".language-new"));
+            File.SetAttributes(settings, File.GetAttributes(settings) & ~FileAttributes.ReadOnly);
+            fired.Add("language:readonly");
             var window = new MainWindow(game, tmp, "0.3.0-beta", false); window.Show(); Dispatcher.UIThread.RunJobs();
             var box = Find<ComboBox>(window, "GameLanguage");
             Seq("chooser only installed languages", new[] { "Game default", "English", "Finnish" }, box.Items.Cast<string>());

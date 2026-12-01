@@ -1230,8 +1230,13 @@ namespace HP1.UEScript
                 Runtime.PickTargetNative(interp, frame, args));
             // Original: Engine.dll ?execConsoleCommand@APlayerPawn@@QAEXAAUFFrame@@QAX@Z [HP1 0x103d5770] [HP2 0x103e2c50]
             // Original: Engine.dll ?execConsoleCommand@AActor@@QAEXAAUFFrame@@QAX@Z [HP1 0x10406d50] [HP2 0x104143d0]
-            // UConsole::execConsoleCommand [HP1 0x1038b460] [HP2 0x10393840] (UBOOL Viewport->Exec, its text to the console) is NOT
-            // this body, yet binds here by its name: a Console.ConsoleCommand call gets this string answer (not ported).
+            // Original: Engine.dll ?execConsoleCommand@UConsole@@QAEXAAUFFrame@@QAX@Z [HP1 0x1038b460] [HP2 0x10393840]
+            // The three natives share the name and bind here; the body follows the original by the object:
+            //   Console — *(UBOOL*)Result = Viewport->Exec(S, the console's FOutputDevice (+0x28)): the whole viewport chain,
+            //     its text to the console (UConsole::Serialize -> eventMessage(None, line, 0)); false makes the typed console
+            //     (Console.Typing.KeyEvent, UWindowConsoleClientWindow.Notify) print Core.int [Errors] Exec;
+            //   PlayerPawn with a Player (+0x4bc) — Player->Exec(S, FStringOutputDevice): the same chain, its text the result;
+            //   otherwise (any other actor, a PlayerPawn without a Player) — XLevel->Engine->Exec (UEConsoleCommand.Execute).
             Pair(0, "ConsoleCommand", (interp, frame, args) =>
             {
                 // Core-owned (UEConsoleCommand.Execute): the RESULT is gameplay —
@@ -1240,10 +1245,53 @@ namespace HP1.UEScript
                 // Key bindings are owned by the runtime's UEInput (the bootstrap loads it
                 // from [Engine.Input]); KEYBINDING needs it. The viewport device is the
                 // frontend's: GetCurrentRes/SetRes must see the ACTUAL canvas, not what the ini saved.
-                return UEConsoleCommand.Execute(Runtime?.Config, args.Length > 0 ? args[0]?.ToString() : null,
-                    Runtime?.Input, _viewport, interp, FrameProducer?.ALAudio, LiveActors());
+                string command = args.Length > 0 ? args[0]?.ToString() : null;
+                string Engine(string c) => UEConsoleCommand.Execute(Runtime?.Config, c, Runtime?.Input, _viewport, interp,
+                    FrameProducer?.ALAudio, LiveActors());
+                UEObject self = frame.Context ?? frame.Object;
+                if (UEInterpreter.ClassIsA(self?.Class, "Console"))
+                    return ViewportLine(interp, (self.GetProp("Viewport") as UEObject)?.GetProp(PK.Actor) as UEObject, command ?? "",
+                        Engine, line => UELifecycle.CallEventArgs(interp, self, "Message", new object[] { null, line, new UEName("None") }),
+                        typed: true);
+                if (UEInterpreter.ClassIsA(self?.Class, "PlayerPawn") && self.GetProp(PK.Player) is UEObject)
+                {
+                    var text = new System.Text.StringBuilder();   // FStringOutputDevice: every Log appended
+                    ViewportLine(interp, self, command ?? "", Engine, t => text.Append(t));
+                    return text.ToString();
+                }
+                return Engine(command);
             });
         }
+
+        // Viewport->Exec of a typed or scripted line (UEExecChain.ViewportExec). A word the original's chain takes but the
+        // port does not answer never halts the game here (author decision 2026-11-29, D-90 (b), NOT ORIGINAL): the console
+        // shows "Not supported in HPEngine: <word>", the run journal and the log get a line, and the line counts as taken
+        // (the original's executor took it, so no "Unrecognized command"). A word no executor takes returns false, the
+        // original's answer (D-90 (a)).
+        // A typed line (`typed`: the console's own ConsoleCommand) also survives a loud STOP of the port reached while it runs —
+        // in an exec function it started or anything that calls (author follow-up 2026-11-29 within D-90: a typed console
+        // command never halts the game; the port's STOP exception types). The script frames unwind (UEInterpreter.Run's
+        // finally); writes made before the STOP stay, as the original's would up to that point, but the rest of the
+        // function the original would have run is not run — a partial side effect may remain. STOPs outside a typed line
+        // (the frame, ticks, a later frame the line's effect reaches) are unchanged.
+        bool ViewportLine(UEInterpreter interp, UEObject actor, string command, Func<string, string> engine, Action<string> output,
+            bool typed = false)
+        {
+            try { return UEExecChain.ViewportExec(interp, actor, command, Runtime?.Input, engine, output, Runtime?.Journal); }
+            catch (Exception e) when (e is NotSupportedException or KeyNotFoundException
+                || typed && e is InvalidOperationException or System.IO.InvalidDataException)
+            {
+                int pos = 0;
+                string word = UEExecChain.ParseToken(command, ref pos, 0x100, useEscape: false);
+                if (Runtime?.ViewportConsole is UEObject console)
+                    UELifecycle.CallEventArgs(interp, console, "Message", new object[] { null, NotSupportedLine + word, new UEName("None") });
+                Runtime?.Journal?.Invoke($"console_not_supported command=\"{command}\" reason=\"{e.Message}\"");
+                HP1.Core.UETrace.Warn($"[console] \"{command}\": {NotSupportedLine}{word} ({e.Message})");
+                return true;
+            }
+        }
+
+        internal const string NotSupportedLine = "Not supported in HPEngine: ";
 
         // The port's live objects of an actor class (GlobalSetProperty's GObjObjects walk): the game level's and the
         // resident Entry's actors.

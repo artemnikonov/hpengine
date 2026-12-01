@@ -149,7 +149,9 @@ namespace HP1.UEScript
         //        ParticleInstance.Serial (presentation identity of a Core particle for the display-frame interpolation).
         //   34 — MeshPose.LatePass: the DrawFrame pass of the sprite that drew the pose is Core's; a third-person weapon is
         //        drawn in its pawn's pass (it is drawn inside the pawn's DrawActorSprite), not by its own Style/Opacity.
-        public const int Version = 34;
+        //   35 — WorldFrame.PointerTracing / PlayerControl (NOT ORIGINAL, iOS touch controls, public PR #9, D-91): Core says
+        //        whether the player is in the spell lesson and whether he directly controls Harry; the touch overlay reads them.
+        public const int Version = 35;
 
         // Contract types. The order is fixed — it is also the print order.
         public static readonly Type[] Types =
@@ -867,6 +869,12 @@ namespace HP1.UEScript
             { "WorldFrame.CanvasScale", new ContractField(ContractFieldKind.Presentation,
                 "UEWorldFrameProducer.SetScreen (canvas = screen / scale before the step)", "NOT ORIGINAL (D-44 Interface Size, author 2026-11-08): UEConfig.UIScaleFor(H, [HPEngine] UIScaleStep)", "hpengine HudBatcher.Build",
                 ContractFieldStatus.Consumed, "hpengine HudBatcher.Build (the frame's HUD commands scaled by it)") },
+            { "WorldFrame.PointerTracing", new ContractField(ContractFieldKind.Presentation,
+                "WorldFrameProjector.ProjectWorld", "NOT ORIGINAL (D-91, iOS touch controls): the viewport actor's state is SpellLearning (Harry.uc state SpellLearning, entered by SpellLearnTrigger.uc GotoState('SpellLearning')); HP2 has no such state, never true there", "hpengine TouchControls.AppendOverlay",
+                ContractFieldStatus.Consumed, "hpengine TouchControls.AppendOverlay (a touch draws with the mouse instead of the sticks; iOS only)") },
+            { "WorldFrame.PlayerControl", new ContractField(ContractFieldKind.Presentation,
+                "WorldFrameProjector.ProjectWorld", "NOT ORIGINAL (D-91, iOS touch controls): viewport actor alive, LevelInfo.Pauser empty, DrawWorld, not PointerTracing, myHUD.bCutSceneMode false, Player.Console UWindow not up (UEInput.MenuActive)", "hpengine TouchControls.AppendOverlay",
+                ContractFieldStatus.Consumed, "hpengine TouchControls.AppendOverlay (the touch sticks and buttons work only then; iOS only)") },
             { "WorldFrame.ActorViews", new ContractField(ContractFieldKind.Presentation,
                 "UEWorldFrameProducer.DirectRenderStep (DrawFrame)", "each frame of the tree draws its own Frame->Sprite list (Render.dll.c:1011-1014): frames that drew each actor", "hpengine SdlRenderer/SdlActors",
                 ContractFieldStatus.Consumed, "hpengine SdlRenderer.DrawActors (actor batch only in passes of its view set)") },

@@ -32,6 +32,8 @@ namespace HP1.UEScript
             public float R, G, B;
             public int ObjectId, ExportIndex, Brightness;
             public bool Ambient, NonIncidence, Static, NoDelete, DynamicLight, SpecialLit, Movable, Dark;
+            public bool Plane;   // LD_Plane (light byte +0x1f4 == 1)
+            public UEVector Dir;   // LD_Plane: FLightInfo +0x14, (GMath.UnitCoords /= GetViewRotation).XAxis in WORLD axes (0x10b06b3b..0x10b06bb0)
         }
 
         public struct Exported
@@ -41,6 +43,8 @@ namespace HP1.UEScript
             public float R, G, B;
             public int ExportIndex, ObjectId;
             public bool Dark;   // bDarkLight (light actor +0x1f0 bit 0x10): the sum is floored at 0 after this light
+            public bool Plane;   // LD_Plane: angle from Dir (VertexLight)
+            public UEVector Dir;
         }
 
         // No count check on the exported records (accept path thunk_FUN_10b097b0, reject-with-counter path
@@ -128,10 +132,25 @@ namespace HP1.UEScript
                 if (L.Dark) { r = -r; g = -g; b = -b; }
                 var src = new Source
                 {
-                    Position = a.Location, Radius = L.WorldRadius, RadiusInner = L.RadiusInner * (1f / 256f) * L.WorldRadius,
-                    R = r, G = g, B = b, ObjectId = a.ObjectId, ExportIndex = a.ExportIndex, Brightness = L.Brightness,
-                    Ambient = L.Source == 2, NonIncidence = L.Effect == 13, Static = L.Static, NoDelete = L.NoDelete,
-                    DynamicLight = L.DynamicLight, SpecialLit = L.SpecialLit, Movable = L.Movable, Dark = L.Dark,
+                    Position = a.Location,
+                    Radius = L.WorldRadius,
+                    RadiusInner = L.RadiusInner * (1f / 256f) * L.WorldRadius,
+                    R = r,
+                    G = g,
+                    B = b,
+                    ObjectId = a.ObjectId,
+                    ExportIndex = a.ExportIndex,
+                    Brightness = L.Brightness,
+                    Ambient = L.Source == 2,
+                    NonIncidence = L.Effect == 13,
+                    Static = L.Static,
+                    NoDelete = L.NoDelete,
+                    DynamicLight = L.DynamicLight,
+                    SpecialLit = L.SpecialLit,
+                    Movable = L.Movable,
+                    Dark = L.Dark,
+                    Plane = L.Source == 1,
+                    Dir = L.Source == 1 ? UEPawnMovement.GMathForward(new UERotator(SL.Pitch, SL.Yaw, SL.Roll)) : default,
                 };
                 _lights.Add(src);
             }
@@ -342,8 +361,17 @@ namespace HP1.UEScript
                 float fade = _counter[L.ObjectId] * (1f / 255f);
                 into[count++] = new Exported
                 {
-                    Position = L.Position, Radius = L.Ambient ? -L.Radius : L.Radius, RadiusInner = L.RadiusInner,
-                    R = L.R * fade, G = L.G * fade, B = L.B * fade, ExportIndex = L.ExportIndex, ObjectId = L.ObjectId, Dark = L.Dark,
+                    Position = L.Position,
+                    Radius = L.Ambient ? -L.Radius : L.Radius,
+                    RadiusInner = L.RadiusInner,
+                    R = L.R * fade,
+                    G = L.G * fade,
+                    B = L.B * fade,
+                    ExportIndex = L.ExportIndex,
+                    ObjectId = L.ObjectId,
+                    Dark = L.Dark,
+                    Plane = L.Plane,
+                    Dir = L.Dir,
                 };
             }
             return count;
@@ -384,6 +412,10 @@ namespace HP1.UEScript
         //   d = L − P (float stores), d2 = (dx² + dy²) + dz² (fst [ebp-0x20]), dist = FastSqrt table 0x10b4ca44
         //   (0x10b02c8d-0x10b02cab — FogMap.FastSqrt, NOT an exact sqrt);
         //   LD_Ambient (light byte +0x1f4 == 2, 0x10b02cbe): angle 1, light vector N·dist;
+        //   LD_Plane (== 1, 0x10b02d3f..0x10b02d88): angle = (Nz·Dz + Ny·Dy) + Nx·Dx, light vector D·dist, where D is the
+        //          record's +0x14 — the light's forward in WORLD axes (ComputeFromActor 0x10b06b3b..0x10b06bb0, not
+        //          transformed by the Frame), while N is in the Frame's axes: the original dots a view-space normal with a
+        //          world vector. Here (world normals) that is N·W, W = Dx·X + Dy·Y + Dz·Z over the frame axes;
         //   otherwise angle = ((dy·Ny + dz·Nz) + dx·Nx) / dist (0x10b02d8a-0x10b02d9f, no guard on dist);
         //   glossy (2·ScaleGlow == 1.4f, 0x10b385c4): (angle + 1)² − 1.5; angle ·= 2·ScaleGlow; angle < 0 -> 0;
         //   K > 0: s = 2·((ly·Ny + lz·Nz) + lx·Nx), r = l − N·s, rp = (rx·Ex + rz·Ez) + ry·Ey;
@@ -395,7 +427,8 @@ namespace HP1.UEScript
         // End: a channel whose BITS are >= 0x3f800000 unsigned (>= 1.0 or negative) becomes 1.0 (0x10b02fc6-0x10b03030).
         // The shipped vertex and light positions are in frame coordinates; here they are world coordinates relative to
         // the eye — the same numbers only for an identity frame at the origin (validate_vertex_light's observer).
-        public static (float r, float g, float b) VertexLight(UEVector p, UEVector n, UEVector eye,
+        // Original: Render.dll not exported: FUN_10b02b10 [HP1 0x10B02B10] [HP2 0x10B02B10] (light manager vtable slot 6)
+        public static (float r, float g, float b) VertexLight(UEVector p, UEVector n, UEVector eye, in BrushCoords frame,
             Exported[] lights, int count, (float r, float g, float b) zoneAmbient, float scaleGlow, float glow,
             float specK, float specC, bool glossy)
         {
@@ -414,6 +447,15 @@ namespace HP1.UEScript
                 {
                     angle = 1f;
                     lx = dist * n.x; ly = dist * n.y; lz = dist * n.z;
+                }
+                else if (L.Plane)
+                {
+                    UEVector D = L.Dir;
+                    float wx = (D.x * frame.X.x + D.y * frame.Y.x) + D.z * frame.Z.x;
+                    float wy = (D.x * frame.X.y + D.y * frame.Y.y) + D.z * frame.Z.y;
+                    float wz = (D.x * frame.X.z + D.y * frame.Y.z) + D.z * frame.Z.z;
+                    angle = (n.z * wz + n.y * wy) + n.x * wx;
+                    lx = dist * wx; ly = dist * wy; lz = dist * wz;
                 }
                 else
                 {
@@ -604,7 +646,7 @@ namespace HP1.UEScript
         // Point RGB (3 floats per point). Unlit (UnlitFlag) — GUnlitColor for all points: FUN_10b0d3c0 under PF_Unlit
         // overwrites each vertex's light (Render.dll.c:22074-22083); D3DDrv multiplies the texel by it in gamma (MODULATE).
         public static void LightPoints(in ActorSnapshot a, in ActorInputs j, UEVector[] pts, UEVector[] N, int np,
-            Exported[] lights, int count, UEVector eye, float[] L, bool unlit)
+            Exported[] lights, int count, UEVector eye, in BrushCoords frame, float[] L, bool unlit)
         {
             var amb = j.Amb;
             if (unlit)
@@ -615,7 +657,7 @@ namespace HP1.UEScript
             }
             for (int i = 0; i < np; i++)
             {
-                var (r, g, b) = VertexLight(pts[i], N[i], eye, lights, count, amb, a.ScaleGlow, j.Glow, j.K, j.C, j.Glossy);
+                var (r, g, b) = VertexLight(pts[i], N[i], eye, frame, lights, count, amb, a.ScaleGlow, j.Glow, j.K, j.C, j.Glossy);
                 L[i * 3] = r; L[i * 3 + 1] = g; L[i * 3 + 2] = b;
             }
         }

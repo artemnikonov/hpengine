@@ -729,7 +729,9 @@ namespace HP1.UEScript
             // only by the typed console — Engine.u Console state Typing, when UConsole.ConsoleCommand returns false —
             // and by the log window, WTerminal::TypeChar (Window.dll); never by this native.
             // A word a listed native executor takes (UEExecChain tables, UEngine::Exec's sub-executors included) but the
-            // port does not answer stays a loud STOP. Unknown: HP.exe's GExec (FExecHook::Exec) — the shipped exe is
+            // port does not answer stays a loud STOP here; on the viewport chain (the typed console, PlayerPawn.ConsoleCommand
+            // with a Player: UEExecChain.ViewportExec) the caller turns that STOP, and the HP2 profile's, into the line
+            // "Not supported in HPEngine: <word>" (D-90 (b), UEGameEngineNatives.ViewportLine). Unknown: HP.exe's GExec (FExecHook::Exec) — the shipped exe is
             // packed, its words are not readable; a word only it takes would land on "" here (logged; kept by the author's
             // decision 2026-11-15, D-89 (3)).
             if (UEExecChain.KnownNativeWord(command) is string word)

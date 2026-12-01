@@ -567,6 +567,22 @@ namespace HP1.UEScript
         // alias and goes out as an exec command.
         bool _inAlias;
 
+        // UInput::Exec of a line outside a key event — the typed console and a scripted ConsoleCommand on the viewport
+        // chain (UEExecChain.ViewportExec): its BUTTON/PULSE/TOGGLE/AXIS and alias branches read Action/Delta (UInput
+        // +0xea8/+0xeac, GetInputAction/GetInputDelta), which only Process [HP1 0x103a58bc..0x103a58eb] [HP2
+        // 0x103af31c..0x103af34b] and UpdateInput (Hold, [HP1 0x103a59fd]) set around ExecInputCommands and reset to
+        // IST_None / 0 right after; SetInputAction has no caller (HP1 Engine.asm). So the line runs with IST_None, delta 0:
+        // BUTTON/PULSE/TOGGLE change nothing, AXIS adds 0 (SPEEDBASE) or nothing, an alias's lines go to UInput::Exec
+        // only (ExecInputCommands' Action != 1 branch). "Bad ... command" is Log'ged to the line's output device (`ar`).
+        internal void ExecOutsideKeyEvent(UEInterpreter interp, UEObject pawn, string command, Action<string> ar)
+        {
+            _ar = ar;
+            try { Exec(interp, pawn, command, InputAction.None, 0f, depth: 0); }
+            finally { _ar = null; }
+        }
+
+        Action<string> _ar;
+
         // Original: Engine.dll ?Exec@UInput@@UAEHPBGAAVFOutputDevice@@@Z [HP1 0x103A5200] [HP2 0x103AEC60]
         // Original: Engine.dll ?ExecInputCommands@UInput@@MAEXPBGAAVFOutputDevice@@@Z [HP1 0x103A4FF0] [HP2 0x103AEA50]
         void Exec(UEInterpreter interp, UEObject pawn, string command,
@@ -590,7 +606,7 @@ namespace HP1.UEScript
             if (string.Equals(head, "BUTTON", StringComparison.OrdinalIgnoreCase))
             {
                 string prop = FirstToken(rest);
-                if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Button_command"); return; }
+                if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Button_command"); _ar?.Invoke("Bad Button command"); return; }
                 if (action == InputAction.Press) pawn.Props[prop] = (byte)1;
                 else if (action == InputAction.Release
                       && UEInterpreter.ToInt(pawn.GetProp(prop)) != 0) pawn.Props[prop] = (byte)0;
@@ -599,14 +615,14 @@ namespace HP1.UEScript
             if (string.Equals(head, "PULSE", StringComparison.OrdinalIgnoreCase))
             {
                 string prop = FirstToken(rest);
-                if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Button_command"); return; }
+                if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Button_command"); _ar?.Invoke("Bad Button command"); return; }
                 if (action == InputAction.Press) pawn.Props[prop] = (byte)1;
                 return;
             }
             if (string.Equals(head, "TOGGLE", StringComparison.OrdinalIgnoreCase))
             {
                 string prop = FirstToken(rest);
-                if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Toggle_command"); return; }
+                if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Toggle_command"); _ar?.Invoke("Bad Toggle command"); return; }
                 if (action == InputAction.Press)
                     pawn.Props[prop] = (byte)(UEInterpreter.ToInt(pawn.GetProp(prop)) ^ 0x80);
                 return;
@@ -614,7 +630,7 @@ namespace HP1.UEScript
             if (string.Equals(head, "AXIS", StringComparison.OrdinalIgnoreCase))
             {
                 string prop = FirstToken(rest);
-                if (prop is null || !IsAxisProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Axis_command"); return; }
+                if (prop is null || !IsAxisProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Axis_command"); _ar?.Invoke("Bad Axis command"); return; }
                 float speed = ParseFloatOption(rest, "SPEED=", 1.0f);
                 float speedBase = ParseFloatOption(rest, "SPEEDBASE=", 0.0f);
                 float current = UEInterpreter.AsFloat(pawn.GetProp(prop));

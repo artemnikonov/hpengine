@@ -27,7 +27,11 @@ static partial class T
         // The language modes of launcher/Launcher.swift, run on GameLanguage.cs (the owner): launcher/test_update.sh compares.
         if (args.Length == 3 && args[0] == "--language-select")
         {
-            try { HPEngine.Packaging.GameLanguage.Save(args[1], args[2] == "default" ? null : args[2]); Console.WriteLine("OK"); return 0; }
+            try
+            {
+                if (HPEngine.Packaging.GameLanguage.Save(args[1], args[2] == "default" ? null : args[2])) { Console.WriteLine("OK"); return 0; }
+                Console.WriteLine("FAIL HPEngineData/Default.ini is not writable"); return 1;
+            }
             catch (InvalidDataException e) { Console.WriteLine("FAIL " + e.Message); return 1; }
         }
         if (args.Length == 2 && args[0] == "--language-list")
@@ -85,7 +89,7 @@ static partial class T
         Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods();
         Console.WriteLine("branches: " + string.Join(" ", fired.OrderBy(x => x)));
         if (fails > 0) return 1;
-        foreach (var b in new[] { "language:overlay", "language:window", "language:missing", "language:stale", "language:default", "language:edition" })
+        foreach (var b in new[] { "language:overlay", "language:window", "language:missing", "language:stale", "language:default", "language:readonly", "language:edition" })
             if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         foreach (var b in new[] { "proto:all-kinds", "proto:malformed", "ini:roundtrip", "ini:missing-section", "dir:3os", "pick:prerelease-build", "smoke:not-installed", "smoke:installed", "smoke:toggle", "smoke:reorder", "smoke:pad", "rm:keep", "rm:all", "rm:marker-first", "rm:symlink", "notice:cases", "notice:window", "err:pick", "mods:missing", "mods:misplaced", "mods:play-blocked", "mods:conflict", "mods:order-window", "map:list", "map:window", "own:rule", "own:window", "pad:reset", "pad:nothing", "pad:map", "keys:shortcuts", "scope:rules", "scope:window", "hp2:off", "title:rules", "title:window", "steam:vdf", "steam:running", "steam:add", "steam:damaged", "steam:denied" })
             if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }

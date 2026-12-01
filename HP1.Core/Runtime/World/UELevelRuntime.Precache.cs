@@ -115,7 +115,8 @@ namespace HP1.UEScript
         }
         HashSet<string> _entryImportKeys;   // the resident Entry package's imports (read once per session)
 
-        // Surf.Texture->PolyFlags bits Precache wrote, by texture object path (the frontend's metrics rows).
-        public int PrecacheTexturePolyFlags(string path) => TextureFacts.PrecacheBitsOfPath(path);
+        // Surf.Texture->PolyFlags bits Precache wrote, by texture object path — live Core state. The frontend reads the
+        // frame's copy (WorldFrame.PrecacheBitsOf), never this.
+        public int PrecacheTexturePolyFlags(string path) { HP1.Core.UECoreOwner.Check("UELevelRuntime.PrecacheTexturePolyFlags"); return TextureFacts.PrecacheBitsOfPath(path); }
     }
 }

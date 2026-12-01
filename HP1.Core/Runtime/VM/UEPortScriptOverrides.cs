@@ -46,15 +46,8 @@
 // and the pickup sound is lost; other ticks, including the first with divisor −1, run the bytecode as-is
 // (details at JellybeanFlyTick).
 //
-// baseHarry.KeyDownEvent (author decision 2026-10-30, NOT ORIGINAL: no cheat codes, no developer console; D-77).
-// The shipped body (baseHarry.uc:732-780) is only the key-string cheat matcher: it appends Chr(Key) to _CurrentString
-// (reset after a 1 s pause) and on a match runs HarryTriggerCheat (TriggerEvent 'HarryCheat'), HarryDebugModeOn
-// (TurnDebugModeOn -> HPConsole.bDebugMode = true, the one gate of the developer mode: Tab typing console, console
-// key -> ShowConsole, F2-F5 GotoShortcut, F8 NextCamera, F11 HUD counters, Insert SShot, cutscene fast-forward, the
-// menu's level select / language / version buttons, page skipping, the "Debug" label), HarryGetsFullHealth,
-// HarrySuperJump, HarryNormalJump. Its only caller is HPConsole.KeyEvent on every key press. The override does
-// nothing, so no typed string changes anything. The other bDebugMode source, the config key, is cut in
-// UEObjectConfig.LoadConfig. Script-internal ConsoleCommand (options page, saves, travel) is untouched.
+// The cheat matcher (baseHarry.KeyDownEvent, HP2 harry.KeyDownEvent) and HP2's Shift+F7 (FEBook.KeyEvent) run as
+// shipped: the developer console and debug mode are the original's (author decision 2026-11-29, D-90, revises D-77).
 //
 // SneakNorris.stateJump.HitWall (author decision 2026-11-11, NOT ORIGINAL: the cat climbs at any frame rate; D-81).
 // Details at SneakJumpHitWall.
@@ -63,7 +56,7 @@
 // change; D-83). Details at ChangePageClosesComboList.
 //
 // FEBook.KeyEvent, FEStoryBookPage.KeyEvent (author decision 2026-11-15, IMPROVEMENT, NOT ORIGINAL; D-89 (7)): the
-// splash skip and the story-book page skip of the shipped debug mode (bDebugMode, cut by D-77) for every player.
+// splash skip and the story-book page skip of the shipped debug mode (bDebugMode) for every player.
 // Details at KeySkipsSplash / SpaceSkipsStoryPage.
 using System;
 using System.Collections.Generic;
@@ -96,7 +89,6 @@ namespace HP1.UEScript
             ("FEOptionsPage", "ProcessKey", OptionsProcessKey),
             ("HPMenuOptionHSlider", "BeforePaint", OwnFontBeforePaint),
             ("HPMenuOptionCheckBox", "BeforePaint", OwnFontBeforePaint),
-            ("baseHarry", "KeyDownEvent", (interp, self, args, original) => null),
             ("stateJump", "HitWall", SneakJumpHitWall),
             ("FEBook", "ChangePage", ChangePageClosesComboList),
             ("FEBook", "KeyEvent", KeySkipsSplash),
@@ -120,9 +112,7 @@ namespace HP1.UEScript
         //   HPMenuOptionHSlider/CheckBox.BeforePaint — neither sets C.Font either (the foreign font);
         //   FEInputPage.LocalizeStrings — HPMenu.int lacks Localized_kn_ 0, 91-93, 112-121 (F1-F10), 236/237; the Controls
         //   page is FEInputPage (KEYBINDING for 255 keys into BoundKey1/2 as FEOptionsPage), so LoadExistingKeys, ProcessKey
-        //   and the device check of BeforePaint are D-75's;
-        //   harry.KeyDownEvent — the cheat matcher (ChrisMode, EliJump, GoyleMode, ...; D-77);
-        //   FEBook.KeyEvent — Shift+F7 toggles HPConsole.bDebugMode for every player in HP2 (D-77; Hp2KeyEventNoDebugToggle).
+        //   and the device check of BeforePaint are D-75's.
         // Not taken (HP2 has no such defect or function): FEBook.ChangePage (HP2's FEInputPage/FESoundVideoPage.HideWindow
         // close their lists: CloseUpWithNoSound), killbean (HProp.FlyToNewPosition clamps the divisor to 1),
         // SneakNorris (no script class), FEStoryBookPage, the splash skip (HP2 FEBook.bShowSplash is never set). The
@@ -140,8 +130,6 @@ namespace HP1.UEScript
             ("FEInputPage", "LoadExistingKeys", OptionsLoadKeys),
             ("FEInputPage", "ProcessKey", OptionsProcessKey),
             ("FEInputPage", "BeforePaint", OptionsBeforePaint),
-            ("harry", "KeyDownEvent", (interp, self, args, original) => null),
-            ("FEBook", "KeyEvent", Hp2KeyEventNoDebugToggle),
             ("FEInputPage", "ShowWindow", Hp2InputShowsDifficulty),
         };
 
@@ -319,7 +307,6 @@ namespace HP1.UEScript
         // (ReleaseChangedTargets). No mod or package is named in the comparison.
         static readonly (string Edition, string Target, string Hash)[] ShippedScriptHashes =
         {
-            ("US153", "baseHarry.KeyDownEvent", "bea2b0e874257aae"),
             ("US153", "FEBook.ChangePage", "347c82b260c97a42"),
             ("US153", "FEBook.KeyEvent", "96a7f23e710f65e8"),
             ("US153", "FEStoryBookPage.KeyEvent", "85aa17df40b5f021"),
@@ -338,7 +325,6 @@ namespace HP1.UEScript
             ("US153", "killbean.Tick", "7705e1c7b0f236c0"),
             ("US153", "stateJump.HitWall", "2658214266400307"),
             ("US153", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
-            ("UK11", "baseHarry.KeyDownEvent", "bea2b0e874257aae"),
             ("UK11", "FEBook.ChangePage", "347c82b260c97a42"),
             ("UK11", "FEBook.KeyEvent", "96a7f23e710f65e8"),
             ("UK11", "FEStoryBookPage.KeyEvent", "85aa17df40b5f021"),
@@ -356,7 +342,6 @@ namespace HP1.UEScript
             ("UK11", "killbean.Tick", "7705e1c7b0f236c0"),
             ("UK11", "stateJump.HitWall", "2658214266400307"),
             ("UK11", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
-            ("RU_EA", "baseHarry.KeyDownEvent", "bea2b0e874257aae"),
             ("RU_EA", "FEBook.ChangePage", "347c82b260c97a42"),
             ("RU_EA", "FEBook.KeyEvent", "96a7f23e710f65e8"),
             ("RU_EA", "FEStoryBookPage.KeyEvent", "85aa17df40b5f021"),
@@ -377,7 +362,6 @@ namespace HP1.UEScript
             ("RU_EA", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
             // R4 modded EN re-release (its v3 and v4 share the .u files): its bound functions are the US ones recompiled, so
             // the compared form gives the US153 hashes (its raw export bytes differed for 16 of them)
-            ("MODDED_EN", "baseHarry.KeyDownEvent", "bea2b0e874257aae"),
             ("MODDED_EN", "HPMenuOptionCheckBox.BeforePaint", "640ad1d86e3e9c29"),
             ("MODDED_EN", "FEBook.ChangePage", "347c82b260c97a42"),
             ("MODDED_EN", "FEBook.KeyEvent", "96a7f23e710f65e8"),
@@ -397,7 +381,6 @@ namespace HP1.UEScript
             ("MODDED_EN", "stateJump.HitWall", "2658214266400307"),
             ("MODDED_EN", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
             // R5 City disc: only HPBase.u of its scripts differs from US 1.53, and none of the bound functions in it
-            ("CITY_PL", "baseHarry.KeyDownEvent", "bea2b0e874257aae"),
             ("CITY_PL", "FEBook.ChangePage", "347c82b260c97a42"),
             ("CITY_PL", "FEBook.KeyEvent", "96a7f23e710f65e8"),
             ("CITY_PL", "FEStoryBookPage.KeyEvent", "85aa17df40b5f021"),   // HPMenu.u byte-identical to US (sha1 3d9aa801)
@@ -417,7 +400,6 @@ namespace HP1.UEScript
             ("CITY_PL", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
             // HP2 (the HP2Table targets; every HP2 release has the same functions: `override_hash` lines of
             // --hp2-improvements with HP2IMPR_OTHER_SYSTEM).
-            ("HP2_EN", "FEBook.KeyEvent", "4938db64bbcd5172"),
             ("HP2_EN", "FEInputPage.BeforePaint", "355070a3b24bc824"),
             ("HP2_EN", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
             ("HP2_EN", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
@@ -426,12 +408,10 @@ namespace HP1.UEScript
             ("HP2_EN", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
             ("HP2_EN", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
             ("HP2_EN", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
-            ("HP2_EN", "harry.KeyDownEvent", "d18c80144eeb7831"),
             ("HP2_EN", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
             ("HP2_EN", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
             ("HP2_EN", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
             ("HP2_EN", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
-            ("HP2_RU_EA", "FEBook.KeyEvent", "4938db64bbcd5172"),
             ("HP2_RU_EA", "FEInputPage.BeforePaint", "355070a3b24bc824"),
             ("HP2_RU_EA", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
             ("HP2_RU_EA", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
@@ -440,12 +420,10 @@ namespace HP1.UEScript
             ("HP2_RU_EA", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
             ("HP2_RU_EA", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
             ("HP2_RU_EA", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
-            ("HP2_RU_EA", "harry.KeyDownEvent", "d18c80144eeb7831"),
             ("HP2_RU_EA", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
             ("HP2_RU_EA", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
             ("HP2_RU_EA", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
             ("HP2_RU_EA", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
-            ("HP2_MODIFIED", "FEBook.KeyEvent", "4938db64bbcd5172"),
             ("HP2_MODIFIED", "FEInputPage.BeforePaint", "355070a3b24bc824"),
             ("HP2_MODIFIED", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
             ("HP2_MODIFIED", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
@@ -454,7 +432,6 @@ namespace HP1.UEScript
             ("HP2_MODIFIED", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
             ("HP2_MODIFIED", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
             ("HP2_MODIFIED", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
-            ("HP2_MODIFIED", "harry.KeyDownEvent", "d18c80144eeb7831"),
             ("HP2_MODIFIED", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
             ("HP2_MODIFIED", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
             ("HP2_MODIFIED", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
@@ -985,14 +962,6 @@ namespace HP1.UEScript
             }
             return original();
         }
-
-        // HP2 FEBook.KeyEvent (NOT ORIGINAL, D-77 for HP2, author decision 2026-11-16): its first branch, F7 pressed (Key 118,
-        // Action IST_Press), returns true and with Shift down first flips HPConsole.bDebugMode — unlike HP1's F7
-        // (HPConsole.ToggleDebugMode, gated by Version.bDebugEnabled), it needs no debug build, so every player could turn on
-        // the developer mode (the cheat matcher's gate, the Tab console). Here the press is taken as shipped (true) without
-        // the flip; every other key runs the shipped body.
-        static object Hp2KeyEventNoDebugToggle(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
-            => UEInterpreter.ToInt(args[1]) == 1 && UEInterpreter.ToInt(args[0]) == 118 ? true : original();
 
         // FEStoryBookPage.KeyEvent (FEStoryBookPage.uc:466-503): Space pressed goes to the next page once the page has
         // been shown longer than _MinTimeOnPage — the shipped debug-mode branch (bAllowPageSkipping = bDebugMode) for

@@ -120,7 +120,10 @@ namespace HPEngine.Packaging
             return string.Join(nl, result) + nl;
         }
 
-        public static void Save(string install, string code)
+        // A refused write (read-only Default.ini or folder) is not an exception, as Core's UEConfig.FileStore.Rewrite: the file
+        // stays as it was and the answer is false. The existing file is opened for writing first, because a rename replaces a
+        // read-only file on Unix.
+        public static bool Save(string install, string code)
         {
             LanguageChoice choice = code == null ? null : Available(install).FirstOrDefault(c => c.Code == code)
                 ?? throw new InvalidDataException("The selected language is no longer installed: " + code);
@@ -130,10 +133,20 @@ namespace HPEngine.Packaging
             text = Set(text, "Engine.Engine", "Language", choice?.Code);
             // baseNarrator.SetLanguage stores Caps(Name) in its globalconfig CurLanguageName (HPBase baseNarrator.uc).
             text = Set(text, "HPBase.baseNarrator", "CurLanguageName", choice != null && Names.TryGetValue(choice.Code, out string name) ? name.ToUpperInvariant() : null);
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
             string temp = path + ".language-new";
-            File.WriteAllText(temp, text, Encoding.Latin1);   // UEConfig.FileStore's encoding (codepage 28591)
-            File.Move(temp, path, true);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                if (File.Exists(path)) using (new FileStream(path, FileMode.Open, FileAccess.Write)) { }
+                File.WriteAllText(temp, text, Encoding.Latin1);   // UEConfig.FileStore's encoding (codepage 28591)
+                File.Move(temp, path, true);
+                return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                try { File.Delete(temp); } catch (Exception d) when (d is IOException or UnauthorizedAccessException) { }
+                return false;
+            }
         }
 
         // Selected folder's Default.ini and *.<code> text (to System/), its <Name>.<code>_<ext> packages under their own

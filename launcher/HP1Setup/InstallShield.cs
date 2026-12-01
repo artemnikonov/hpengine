@@ -21,6 +21,13 @@ using System.Text;
 
 static class InstallShield
 {
+    // A volume without the "ISc(" signature: another installer format (e.g. a Windows Installer package's MS cabinet).
+    // (IOException: InvalidDataException is sealed; every caller catches both.)
+    public sealed class NotCabinet(string file) : IOException($"{file} is not an InstallShield cabinet");
+    // A file whose data is not in any volume (the English HP2 CD's Spanish and French dialogue groups hold a Dummy.txt
+    // like that): unshield reports it and goes on with the next file, and so does Extract.
+    sealed class Absent(int index) : IOException($"file {index} is not inside the cabinet");
+
     const uint Signature = 0x28635349;   // "ISc("
     const ushort Split = 1, Obfuscated = 2, Compressed = 4, Invalid = 8;
     const byte LinkPrev = 1;
@@ -44,7 +51,7 @@ static class InstallShield
         string Volume(int i, string suffix) => FileCI(dir, $"{prefix}{i}.{suffix}");
         string hdr = Volume(1, "hdr") ?? Volume(1, "cab") ?? throw new InvalidDataException($"no {prefix}1.hdr or {prefix}1.cab");
         byte[] h = File.ReadAllBytes(hdr);
-        if (h.Length < 20 || U32(h, 0) != Signature) throw new InvalidDataException($"{Path.GetFileName(hdr)} is not an InstallShield cabinet");
+        if (h.Length < 20 || U32(h, 0) != Signature) throw new NotCabinet(Path.GetFileName(hdr));
         uint version = U32(h, 4), descOffset = U32(h, 12), descSize = U32(h, 16);
         int major = version >> 24 == 1 ? (int)((version >> 12) & 0xf)
             : version >> 24 is 2 or 4 ? (int)(version & 0xffff) / 100 : 0;
@@ -122,7 +129,8 @@ static class InstallShield
                     int src = (f.LinkFlags & LinkPrev) != 0 ? (int)f.LinkPrevious : (int)i;
                     string target = Path.Combine(outDir, rel), tmp = target + ".hp1part";
                     Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                    Save(src, fds[src], tmp);
+                    try { Save(src, fds[src], tmp); }
+                    catch (Absent) { File.Delete(tmp); continue; }
                     if (written.TryGetValue(rel, out bool before))
                     {
                         bool same = File.ReadAllBytes(tmp).AsSpan().SequenceEqual(File.ReadAllBytes(target));
@@ -198,7 +206,7 @@ static class InstallShield
                 if (_major <= 5 && index > last) continue;   // IS5: the file starts in a later volume
                 break;
             }
-            if (_s.Length == (long)f.DataOffset) throw new InvalidDataException($"file {index} is not inside the cabinet");
+            if (_s.Length == (long)f.DataOffset) throw new Absent(index);
         }
 
         uint Open(int v)
@@ -209,7 +217,7 @@ static class InstallShield
             var b = new byte[20 + 64];
             int need = 20 + (_major is 0 or 5 ? 40 : 64);
             if (_s.ReadAtLeast(b, need, throwOnEndOfStream: false) < need || U32(b, 0) != Signature)
-                throw new InvalidDataException($"{Path.GetFileName(p)} is not an InstallShield cabinet");
+                throw new NotCabinet(Path.GetFileName(p));
             ulong dataOffset, firstIndex, lastIndex, firstOffset, firstExp, firstComp, lastOffset, lastExp, lastComp;
             if (_major is 0 or 5)
             {

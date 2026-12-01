@@ -269,6 +269,8 @@ namespace HP1.UEScript
                 if (value is not null) value.OcclusionWorldFor = OcclusionWorld;
                 // Texture flag word of a HUD tile (UCanvas::DrawTile) — a world reader.
                 if (value is not null) value.TexturePolyFlags = TextureFacts.PolyFlagsOfResource;
+                // The Precache bits by path as of the frame (WorldFrame.PrecacheBits).
+                if (value is not null) value.PrecacheBits = () => TextureFacts.PrecacheSnapshot;
                 // Slot textures of a drawn mesh (DrawMesh/DrawLodMesh Update each): the frame's texture uses.
                 if (value is not null) value.MeshSlotTextures = p => MeshSource?.SlotTextures(p);
                 // Actors.Data[Num] for the corona block (UECoronas).

@@ -316,6 +316,15 @@ rm -rf "$G1/System/4" "$G2/System/4"
 a=$("$L" --language-select "$G1" nor); b=$(DT --language-select "$G2" nor)
 [ "$a" = "$b" ] && [ "$a" = "FAIL The selected language is no longer installed: nor" ] && ok "language_select_removed" || bad "language_select_removed: launcher '$a', owner '$b'"
 langcmp removed
+# A read-only settings file (GameLanguage.Save, as UEConfig.FileStore): the write is refused without an exception, the file
+# and its read-only mode stay, no temporary file is left; both launchers answer the same.
+chmod a-w "$G1/HPEngineData/Default.ini" "$G2/HPEngineData/Default.ini"; cp "$G1/HPEngineData/Default.ini" "$T/lang_ro_before"
+a=$("$L" --language-select "$G1" fin); b=$(DT --language-select "$G2" fin)
+[ "$a" = "$b" ] && [ "$a" = "FAIL HPEngineData/Default.ini is not writable" ] && ok "language_select_readonly" || bad "language_select_readonly: launcher '$a', owner '$b'"
+cmp -s "$G1/HPEngineData/Default.ini" "$T/lang_ro_before" && [ ! -w "$G1/HPEngineData/Default.ini" ] && [ ! -e "$G1/HPEngineData/Default.ini.language-new" ] \
+    && ok "language_readonly_file_kept" || bad "language_readonly_file_kept: file, mode or temporary file changed"
+langcmp readonly
+chmod u+w "$G1/HPEngineData/Default.ini" "$G2/HPEngineData/Default.ini"
 G3="$T/nordic"; for x in 0:eng 1:dan 2:fin 3:swe 4:nor; do mkdir -p "$G3/System/${x%%:*}"; printf '[Engine.Engine]\nLanguage=%s\n' "${x#*:}" > "$G3/System/${x%%:*}/Default.ini"; done
 for e in "UK 1.1: modified" "US 1.53: exact"; do for g in "$G3" "$G1"; do
     a=$("$L" --edition-label "$e" "$g"); b=$(DT --edition-label "$e" "$g")

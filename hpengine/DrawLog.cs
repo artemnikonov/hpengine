@@ -17,6 +17,8 @@ namespace HPEngine
         public static string Path;              // --drawlog
         static System.IO.StreamWriter _w;
         public static bool On => _w != null;
+        static readonly bool VertexDump = System.Environment.GetEnvironmentVariable("HP1_DRAWLOG_PV") == "1";
+        static int B8(float v) => (int)MathF.Round(v * 255f);
         public static string Pass = "main";
         static readonly (bool blend, string src, string dst, bool zw, bool cw)[] _pipes = new (bool, string, string, bool, bool)[64];
 
@@ -153,7 +155,22 @@ namespace HPEngine
             }
             if (x0 > x1) return "\tbox=none";
             var c = verts[0];
-            return $"\tbox={F(x0)},{F(y0)},{F(x1)},{F(y1)}\trz={R(r0)},{R(r1)}\tcol={F(c.R)},{F(c.G)},{F(c.B)}";
+            // pv (HP1_DRAWLOG_PV=1): every vertex in front of the eye as screen x,y, 1/depth and 8-bit colour — against the original's
+            // DETAIL `v=` diffuse per vertex (tools/origprobe/vertex_color_compare.py).
+            string pv = "";
+            if (VertexDump)
+            {
+                var sb = new System.Text.StringBuilder("\tpv=");
+                foreach (var v in verts)
+                {
+                    var q = Clip(rows, v);
+                    if (q.Z < 0f) continue;
+                    sb.Append(F((q.X / q.W + 1f) * 0.5f * _w0)).Append(',').Append(F((1f - q.Y / q.W) * 0.5f * _h0)).Append(',')
+                      .Append((1f / q.W).ToString("G6", CultureInfo.InvariantCulture)).Append(',').Append(B8(v.R)).Append(',').Append(B8(v.G)).Append(',').Append(B8(v.B)).Append(';');
+                }
+                pv = sb.ToString();
+            }
+            return $"\tbox={F(x0)},{F(y0)},{F(x1)},{F(y1)}\trz={R(r0)},{R(r1)}\tcol={F(c.R)},{F(c.G)},{F(c.B)}{pv}";
         }
 
         // Clip coordinates of a vertex: Camera.Rows rows act on the camera-relative point (eye at rows[16..18]).

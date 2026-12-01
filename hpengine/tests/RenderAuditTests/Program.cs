@@ -160,7 +160,7 @@ static class Program
         // Core path: the point light of an unlit actor = GUnlitColor on all channels (FUN_10b0d3c0 :22074-22083), no zone ambient.
         var Lu = new float[6];
         HP1.UEScript.UEActorLighting.LightPoints(UnlitActor(0.5f, 128, 3, true), new HP1.UEScript.UEActorLighting.ActorInputs { Amb = (0.3f, 0.3f, 0.3f), Glow = 0.4f },
-            new UEVector[2], new UEVector[2], 2, Array.Empty<HP1.UEScript.UEActorLighting.Exported>(), 0, default, Lu, true);
+            new UEVector[2], new UEVector[2], 2, Array.Empty<HP1.UEScript.UEActorLighting.Exported>(), 0, default, HP1.UEScript.BrushCoords.Identity, Lu, true);
         Check("d5.light_points", Lu.All(x => Math.Abs(x - 0.75f) < 1e-6f), string.Join(",", Lu));
         // bMeshEnviroMap -> PF_Environment (FUN_10b338f0, Render.dll.c:39793); environment UV/light in FUN_10b0d3c0
         // (disasm 0x10b0d3f9-0x10b0d621): T = reflection of the view ray D about the world normal N; u = (T.x+1)/2,

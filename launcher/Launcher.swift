@@ -564,7 +564,10 @@ final class LineReader: @unchecked Sendable {
     return result.joined(separator: nl) + nl
   }
   struct LanguageError: Error { let text: String }
-  nonisolated static func saveLanguage(game: URL, _ code: String?) throws {
+  // GameLanguage.Save: a refused write (read-only Default.ini or folder) is not an error thrown, as Core's UEConfig.FileStore:
+  // the file stays as it was, no temporary file is left, the answer is false (replaceItemAt refuses a read-only file).
+  @discardableResult
+  nonisolated static func saveLanguage(game: URL, _ code: String?) throws -> Bool {
     var choice: LanguageChoice? = nil
     if let code {
       guard let c = languages(game: game).first(where: { $0.code == code }) else { throw LanguageError(text: "The selected language is no longer installed: " + code) }
@@ -575,12 +578,19 @@ final class LineReader: @unchecked Sendable {
     text = iniSet(text, "HPEngine", "DataLanguage", choice?.code)
     text = iniSet(text, "Engine.Engine", "Language", choice?.code)
     text = iniSet(text, "HPBase.baseNarrator", "CurLanguageName", choice.flatMap { languageNames[$0.code]?.uppercased() })
-    try FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
     let temp = URL(fileURLWithPath: u.path + ".language-new")
-    try text.data(using: .isoLatin1, allowLossyConversion: true)!.write(to: temp)
-    if FileManager.default.fileExists(atPath: u.path) { _ = try FileManager.default.replaceItemAt(u, withItemAt: temp) }
-    else { try FileManager.default.moveItem(at: temp, to: u) }
+    do {
+      try FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try text.data(using: .isoLatin1, allowLossyConversion: true)!.write(to: temp)
+      if FileManager.default.fileExists(atPath: u.path) { _ = try FileManager.default.replaceItemAt(u, withItemAt: temp) }
+      else { try FileManager.default.moveItem(at: temp, to: u) }
+      return true
+    } catch {
+      try? FileManager.default.removeItem(at: temp)
+      return false
+    }
   }
+  nonisolated static let languageNotWritable = "HPEngineData/Default.ini is not writable"
   // The chooser's entries: "Game default" (nil), the languages, and a pick whose folder is gone ("Unavailable (<code>)").
   nonisolated static func languageEntries(_ langs: [LanguageChoice], selected: String?) -> [(code: String?, label: String)] {
     var e: [(code: String?, label: String)] = [(nil, languageDefault)] + langs.map { ($0.code, $0.label) }
@@ -604,7 +614,7 @@ final class LineReader: @unchecked Sendable {
   }
   func setLanguage(_ code: String?) {
     guard !playing, !running, code != language else { return }
-    do { try Launcher.saveLanguage(game: Launcher.gameURL, code); error = nil }
+    do { error = try Launcher.saveLanguage(game: Launcher.gameURL, code) ? nil : "Could not change game language: " + Launcher.languageNotWritable }
     catch let e as LanguageError { error = "Could not change game language: " + e.text }
     catch { self.error = "Could not change game language: " + error.localizedDescription }
     loadLanguages()
@@ -2775,7 +2785,10 @@ struct MainView: View {
       print("selected=" + (Launcher.selectedLanguage(game: g) ?? "-")); exit(0)
     case "--language-select" where a.count == 4:
       // <game dir> <code|default>: the chooser's write; "OK", or "FAIL <text>" and exit 1.
-      do { try Launcher.saveLanguage(game: URL(fileURLWithPath: a[2]), a[3] == "default" ? nil : a[3]); print("OK"); exit(0) }
+      do {
+        if try Launcher.saveLanguage(game: URL(fileURLWithPath: a[2]), a[3] == "default" ? nil : a[3]) { print("OK"); exit(0) }
+        print("FAIL " + Launcher.languageNotWritable); exit(1)
+      }
       catch let e as Launcher.LanguageError { print("FAIL " + e.text); exit(1) }
       catch { print("FAIL \(error)"); exit(1) }
     case "--edition-label" where a.count == 4:

@@ -204,8 +204,8 @@ public sealed partial class MainWindow : Window
             if (_loadingLanguage || _playing || _running || _language.SelectedIndex < 0) return;
             try
             {
-                HPEngine.Packaging.GameLanguage.Save(_game, _language.SelectedIndex == 0 ? null : _languages[_language.SelectedIndex - 1].Code);
-                _error = null;
+                _error = HPEngine.Packaging.GameLanguage.Save(_game, _language.SelectedIndex == 0 ? null : _languages[_language.SelectedIndex - 1].Code)
+                    ? null : "Could not change game language: HPEngineData/Default.ini is not writable";
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { _error = "Could not change game language: " + e.Message; }
             Refresh();

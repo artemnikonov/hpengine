@@ -80,6 +80,7 @@ namespace HP1.UEScript
         public static readonly int bCollideWorld = UEPropKeys.Id("bCollideWorld");
         public static readonly int bConstantSpeed = UEPropKeys.Id("bConstantSpeed");
         public static readonly int bCorona = UEPropKeys.Id("bCorona");
+        public static readonly int bCutSceneMode = UEPropKeys.Id("bCutSceneMode");
         public static readonly int bDarkLight = UEPropKeys.Id("bDarkLight");
         public static readonly int bDisabled = UEPropKeys.Id("bDisabled");
         public static readonly int bDontLoopSong = UEPropKeys.Id("bDontLoopSong");
@@ -144,6 +145,7 @@ namespace HP1.UEScript
         public static readonly int bUnlit = UEPropKeys.Id("bUnlit");
         public static readonly int Buoyancy = UEPropKeys.Id("Buoyancy");
         public static readonly int bUpdate = UEPropKeys.Id("bUpdate");
+        public static readonly int bUWindowActive = UEPropKeys.Id("bUWindowActive");
         public static readonly int bVelocityRelative = UEPropKeys.Id("bVelocityRelative");
         public static readonly int bViewTarget = UEPropKeys.Id("bViewTarget");
         public static readonly int bWaterZone = UEPropKeys.Id("bWaterZone");

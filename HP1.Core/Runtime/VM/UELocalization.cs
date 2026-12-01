@@ -199,7 +199,7 @@ namespace HP1.UEScript
         // Not the ANSI code page (Windows-1252: 0x92 would be U+2019): the byte path is a plain widening loop,
         // 0x10153a5f `movzx cx, byte ptr [eax + edx]` / 0x10153a67 `mov word ptr [edx + 2*eax - 2], cx`, with no
         // MultiByteToWideChar / appFromAnsi call in the body (0x101538a0-0x10153a71), so 0x80-0x9F stay U+0080-U+009F
-        // (checked 2026-11-15 for Flipendo 1.7's Windows-1252 text; SelfTest load_file_to_string_utf16_bom).
+        // (checked 2026-11-15 against a Windows-1252 reading; SelfTest load_file_to_string_utf16_bom).
         // Original: Core.dll ?appLoadFileToString@@YAHAAVFString@@PBGPAVFFileManager@@@Z [HP1 0x101538A0]
         internal static string LoadFileToString(string path) => DecodeFileBytes(File.ReadAllBytes(path));
 

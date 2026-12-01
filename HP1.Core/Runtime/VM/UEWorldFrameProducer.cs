@@ -1065,6 +1065,7 @@ namespace HP1.UEScript
                 _canvasCorpses.Count > 0 ? _canvasCorpses.ToArray() : null);
             _frameCache.ALCommands = alCalls;
             _frameCache.ScriptedTexels = TakeScriptedFrame();
+            if (PrecacheBits is not null) _frameCache.PrecacheBits = PrecacheBits();   // after this frame's DrawPrecache
             _frameCache.CanvasFovAngle = _canvasFov;
             _frameCache.CanvasFrameSize = _canvasFov > 0f ? (_viewportX, _viewportY) : default;
             TextureUses(_frameCache);   // the frame's world and actor texture uses, into its TextureFrames
@@ -1226,6 +1227,7 @@ namespace HP1.UEScript
         // world when the producer is handed out (UELevelRuntime.FrameProducer -> UETextureFactsReader).
         public Func<object, int> TexturePolyFlags;
         public Action<UEInterpreter> DrawPrecache;   // UELevelRuntime.DrawPrecacheBranch
+        public Func<IReadOnlyDictionary<string, int>> PrecacheBits;   // UETextureFactsReader.PrecacheSnapshot
 
         const int PF_Masked = 0x2, PF_Translucent = 0x4, PF_Modulated = 0x40,
                   PF_TwoSided = 0x100, PF_NoSmooth = 0x800;

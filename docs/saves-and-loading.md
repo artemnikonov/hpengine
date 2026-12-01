@@ -15,8 +15,9 @@ Core. The one deliberate difference is the file: the port writes its own save fo
   process-wide cache (skeleton headers, mesh vertex tween caches).
 - `LevelAction = 2` never reaches the file: the property is `CPF_Transient`, and a persistent archive skips transient
   properties. Only the player sees it, for one frame: `PaintProgress` temporarily sets the player's `FlashFog` to
-  (0, 0.1, 0.25, 0.2), draws once and restores it; `baseConsole.DrawLevelAction` prints the Localize key `nearly_nick_40`,
-  which is **absent** from the shipped `.int`, so the original prints the Localize placeholder text.
+  (0, 0.1, 0.25, 0.2), draws once and restores it; `baseConsole.DrawLevelAction` prints
+  `Localize("all", "nearly_nick_40", "HPDialog")`, present in every edition's `hpdialog.<lang>` under `[all]` ("Your game will
+  restart from this Save Game book." in the English `.int`).
 - `PaintProgress` is skipped entirely when the save is made from inside a frame: the gate is the byte at `UGameEngine+0x108`,
   `Draw`'s own "drawing" flag. The level-start autosave is ticked by `UConsole::PreRender`, so it paints no progress frame
   and consumes no script or RNG step.

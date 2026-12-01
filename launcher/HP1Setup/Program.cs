@@ -39,8 +39,10 @@
 //
 // --game hp2: Harry Potter and the Chamber of Secrets (2002) instead (the launcher's HP2 tab): recognised by its
 // System/Engine.dll + System/hgame.u (UEEdition.Identify: Game HP2, data set by hgame.u); manifests hp2_en.sha1 /
-// hp2_ru_ea.sha1 (the RU EA release is EN's tier, author 2026-11-17), the modified re-release with WARNING modified.
-// Each game refuses the other's copy (other_game). The EN retail CD has no unpacked game: its InstallShield cabinet
+// hp2_ru_ea.sha1 (the RU EA release is EN's tier, author 2026-11-17), the modified re-release with WARNING modified, and
+// an unknown Engine.dll beside hgame.u (no HPBase.u) installed like an unknown HP1 release: Unverified, WARNING + REPORT
+// (author 2026-11-30). Localized files follow the source's Language in both games (Localize). Each game refuses the other's
+// copy (other_game). The EN retail CD has no unpacked game: its InstallShield cabinet
 // (setup/data1.hdr + data2.cab) is unpacked in the install layout (InstallShield.cs: the groups that go into the game
 // folder, in the language setup/Setup.ini [Languages] Default names) and setup/hgame.u is put into System, as the CD's
 // setup script copies it there (the file is not in the cabinet).
@@ -65,14 +67,17 @@ static class Program
     // UEGameEngineNatives.cs: System/DefUser.ini) or that the Check names; copied with this case.
     static readonly string[] CanonIni = { "System/DefUser.ini", "System/Default.ini", "System/0/Default.ini" };
 
-    // Manifest and name of every data set UEEdition rates Exact or Supported (the tier is UEEdition's).
-    static readonly Dictionary<UEEdition.DataSet, (string manifest, string name)> Editions = new()
+    // Manifest, name and language of every data set UEEdition rates Exact or Supported (the tier is UEEdition's). The
+    // language is the manifest's own [Engine.Engine] Language: its <Name>.<lang>_<ext> and <Name>.<lang> files are the
+    // ones Localize renames for a copy of another language (HP1: only UK 1.1 has such files; HP2 EN: AllDialog.USA_uax
+    // and the four System/*.usa; HP2 RU EA: MenuArt.Rus_utx and the six System/*.rus).
+    static readonly Dictionary<UEEdition.DataSet, (string manifest, string name, string lang)> Editions = new()
     {
-        [UEEdition.DataSet.US153] = ("us153.sha1", "US 1.53"),
-        [UEEdition.DataSet.UK11] = ("uk11.sha1", "UK 1.1"),
-        [UEEdition.DataSet.RU_EA] = ("ru_ea.sha1", "RU EA"),
-        [UEEdition.DataSet.HP2_EN] = ("hp2_en.sha1", "EN"),
-        [UEEdition.DataSet.HP2_RU_EA] = ("hp2_ru_ea.sha1", "RU EA"),
+        [UEEdition.DataSet.US153] = ("us153.sha1", "US 1.53", "eng"),
+        [UEEdition.DataSet.UK11] = ("uk11.sha1", "UK 1.1", "eng"),
+        [UEEdition.DataSet.RU_EA] = ("ru_ea.sha1", "RU EA", "eng"),
+        [UEEdition.DataSet.HP2_EN] = ("hp2_en.sha1", "EN", "usa"),
+        [UEEdition.DataSet.HP2_RU_EA] = ("hp2_ru_ea.sha1", "RU EA", "rus"),
     };
 
     static bool _hp2;   // --game hp2: Chamber of Secrets
@@ -84,6 +89,7 @@ static class Program
     static Process _child;   // a running unpacker, stopped on SIGTERM before its output folder is removed
     const int MaxNest = 3;   // archives or installers inside each other
     static Reject _hint;   // why a source gave nothing (archive, image), reported if no source is usable
+    static Reject _otherCab;   // a .cab that is no InstallShield cabinet (e.g. a disc's EA registration Data1.cab): said last
 
     static int Main(string[] args)
     {
@@ -170,7 +176,7 @@ static class Program
             }
             if (root is not null) break;
         }
-        if (root is null) throw first ?? _hint ?? new Reject("nothing_found", NothingFound);
+        if (root is null) throw first ?? _hint ?? _otherCab ?? new Reject("nothing_found", NothingFound);
 
         Console.WriteLine("STEP copy");
         bool same = string.Equals(Path.TrimEndingDirectorySeparator(root), Path.TrimEndingDirectorySeparator(dest),
@@ -371,7 +377,10 @@ static class Program
         catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException
                                   or IndexOutOfRangeException or ArgumentException or OverflowException)
         {
-            _hint ??= new Reject("unpack_failed", $"Could not read the InstallShield cabinet {Path.GetFileName(header)}: {e.Message}");
+            if (e is InstallShield.NotCabinet) _otherCab ??= new Reject("unpack_failed", $"{Path.GetFileName(header)} is in an installer format HPEngine cannot unpack yet. "
+                    + "Install the game with the CD's Setup.exe (on Linux or Steam Deck through Proton or Wine) and add the installed "
+                    + "game folder here, and please report this disc so it can be supported: " + UEEdition.Issues);
+            else _hint ??= new Reject("unpack_failed", $"Could not read the InstallShield cabinet {Path.GetFileName(header)}: {e.Message}");
             return null;
         }
     }
@@ -542,26 +551,25 @@ static class Program
         if (!_hp2 && id.Game == UEEdition.Game.HP2)
             throw new Reject("other_game", "This is Harry Potter and the Chamber of Secrets (2002). Install it on the launcher's "
                 + "Harry Potter 2 tab; here Harry Potter and the Philosopher's Stone (PC, 2001) is installed.");
-        if (_hp2 && id.Game != UEEdition.Game.HP2 && files.ContainsKey("System/HPBase.u"))
-            throw new Reject("other_game", "This is Harry Potter and the Philosopher's Stone (2001). Install it on the launcher's "
-                + "Harry Potter 1 tab; here Harry Potter and the Chamber of Secrets (PC, 2002) is installed.");
+        var hp1Here = new Reject("other_game", "This is Harry Potter and the Philosopher's Stone (2001). Install it on the launcher's "
+            + "Harry Potter 1 tab; here Harry Potter and the Chamber of Secrets (PC, 2002) is installed.");
+        if (_hp2 && id.Game != UEEdition.Game.HP2 && files.ContainsKey("System/HPBase.u")) throw hp1Here;
         string[] keys = _hp2 ? new[] { "System/Engine.dll", "System/hgame.u" } : new[] { "System/Engine.dll", "System/Render.dll", "System/HPBase.u" };
         if (keys.FirstOrDefault(k => !files.ContainsKey(k)) is string absent)
             throw new Reject("missing_files", $"{absent} is missing. A full copy of the game is needed: the installed game folder or the game CD.");
-        // Core tells the games apart by Engine.dll alone: another Engine.dll beside hgame.u would run as HP1. Refused.
-        if (_hp2 && id.Game != UEEdition.Game.HP2)
-            throw new Reject("unknown_engine", "System/Engine.dll is not the Chamber of Secrets engine HPEngine knows (sha1 "
-                + id.EngineSha1 + "), so HPEngine cannot run this copy. Please report it: " + UEEdition.Issues);
+        // Both keys present and still not HP2 (UEEdition.IsHP2): a known HP1 Engine.dll beside hgame.u, which Core runs as HP1.
+        // An unknown Engine.dll beside hgame.u is HP2 (Unverified: installed with a WARNING, author 2026-11-30).
+        if (_hp2 && id.Game != UEEdition.Game.HP2) throw hp1Here;
         // Releases with modified game scripts (the author's inventory, audit/versions_survey_2026-11-03.md, or a listed
         // DLL build with another HPBase.u) and unknown releases have no manifest: installed as found, with a WARNING.
-        (string manifest, string name) ed = Editions.TryGetValue(id.Data, out var known) ? known : ("", id.Data switch
+        (string manifest, string name, string lang) ed = Editions.TryGetValue(id.Data, out var known) ? known : ("", id.Data switch
         {
             UEEdition.DataSet.CITY_PL => "City re-release",
             UEEdition.DataSet.MODDED_EN or UEEdition.DataSet.HP2_MODIFIED => "Modded re-release",
             _ => id.Tier == UEEdition.Support.Modified ? "Modified release" : "Unknown release",
-        });
+        }, "");
         var manifest = ed.manifest == "" ? new List<Entry>() : LoadManifest(ed.manifest);
-        var localized = _hp2 ? new List<string>() : Localize(manifest, SourceLanguage(root));
+        var localized = Localize(manifest, SourceLanguage(root), ed.lang, files.ContainsKey);
         var missing = manifest.Where(e => !files.ContainsKey(e.Path)).Select(e => e.Path).ToList();
         if (missing.Count > 0)
             throw new Reject("missing_files", $"{missing.Count} game file(s) missing here (for example "
@@ -590,7 +598,7 @@ static class Program
         // The WARNING/REPORT lines are for the log and bug reports only: the launchers do not show them (author 2026-11-20).
         if (localized.Count > 0)
             Console.WriteLine($"WARNING localized {localized.Count} localized game file(s) ({string.Join(", ", localized.Take(3))}) are for the "
-                + $"language of this copy's Default.ini, not UK English: present, not verified against {ed.name}.");
+                + $"language of this copy's Default.ini, not {ed.name}'s ({ed.lang}): present, not verified against {ed.name}.");
         if (differ.Count > 0)
             Console.WriteLine($"WARNING modified {differ.Count} game file(s) differ from {ed.name} (for example "
                 + $"{string.Join(", ", differ.Take(3))}). " + UEEdition.ModifiedWarning);
@@ -616,23 +624,29 @@ static class Program
         return "";
     }
 
-    // A manifest's <Name>.eng_<ext> files (UK 1.1 only: the HP1 manifests have no others) are the Language=eng ones. For
-    // another source language the entry becomes <Name>.<lang>_<ext> (Core's lookup), required but unhashed (Sha1 ""),
-    // and its plain <Name>.<ext> sibling is dropped (Core never reads it beside a language file; its bytes are the
-    // language's, not UK English). lang=int: only plain names, so the .eng_ entries go. No Language / eng: unchanged.
-    // Returns the localized paths. Hashes of other languages are not known: never claimed verified.
-    static List<string> Localize(List<Entry> manifest, string lang)
+    // A manifest's language files (own = the manifest's Language: UK 1.1 "eng", HP2 EN "usa", HP2 RU EA "rus"; matched
+    // case-insensitively, HP2 EN spells AllDialog.USA_uax) are the ones Core opens for that Language. For another source
+    // language an entry becomes Core's name for it, required but unhashed (Sha1 ""): package <Name>.<own>_<ext> ->
+    // <Name>.<lang>_<ext> (appFindPackageFile, UEInstallPath.Packages.cs), its plain <Name>.<ext> sibling dropped (Core
+    // never reads it beside a language file; its bytes are the language's); text <Name>.<own> -> <Name>.<lang> when the
+    // copy has it, else dropped: Localize reads <package>.<Language> and then <package>.int (UELocalization.Localize),
+    // and the .int files stay in the manifest. lang=int: only plain names and .int text, so the entries go. No
+    // Language / own: unchanged. Returns the localized paths. Hashes of other languages are not known: never claimed verified.
+    static List<string> Localize(List<Entry> manifest, string lang, string own, Func<string, bool> present)
     {
         var done = new List<string>();
-        if (lang is "" or "eng") return done;
-        foreach (var e in manifest.Where(e => e.Path.Contains(".eng_", StringComparison.Ordinal)).ToList())
+        if (lang == "" || lang == own) return done;
+        foreach (var e in manifest.ToList())
         {
-            int dot = e.Path.LastIndexOf(".eng_", StringComparison.Ordinal);
-            string plain = e.Path[..dot] + "." + e.Path[(dot + 5)..];
+            string ext = Path.GetExtension(e.Path), stem = e.Path[..^ext.Length];
+            bool text = ext.Equals("." + own, StringComparison.OrdinalIgnoreCase);
+            if (!text && !ext.StartsWith("." + own + "_", StringComparison.OrdinalIgnoreCase)) continue;
             manifest.Remove(e);
             if (lang == "int") continue;
-            manifest.RemoveAll(x => x.Path.Equals(plain, StringComparison.OrdinalIgnoreCase));
-            string path = e.Path[..dot] + "." + lang + "_" + e.Path[(dot + 5)..];
+            string rest = text ? "" : ext[(own.Length + 1)..];   // "_<ext>"
+            if (!text) manifest.RemoveAll(x => x.Path.Equals(stem + "." + rest[1..], StringComparison.OrdinalIgnoreCase));
+            string path = stem + "." + lang + rest;
+            if (text && !present(path)) continue;
             manifest.Add(new Entry("", 0, path));
             done.Add(path);
         }

@@ -59,19 +59,27 @@ not have.
   the duel spell (Left Rictusempra, Down Mimblewimble, Right Expelliarmus; Up drinks Wiggenweld and, in a duel, cycles the spell).
 - Gamepad: while a gamepad is in use the Controls page lists its buttons and left-stick directions (defaults
   included) under the connected controller type's names ("Pad A", "Pad Cross", "D-pad Up") and rebinds them like keys;
-  with keyboard and mouse it is the original page. HP2 shows the pad view; rebinding on HP2's Controls page is not
-  ported yet (for keys either). The Launcher's More menu has "Reset Gamepad Bindings". In menus the
+  with keyboard and mouse it is the original page. HP2 shows the pad view; keys are rebound on HP2's Controls page
+  as in the original. The Launcher's More menu has "Reset Gamepad Bindings". In menus the
   d-pad moves the cursor between controls, changes sliders with Left/Right and steps through open drop-down lists
   (A picks, B closes).
+- iOS (not original, D-91): on-screen touch controls act as a gamepad (movement and camera sticks, Jump, Cast, Menu)
+  when no gamepad is in use and only while the player controls Harry; a gamepad is therefore always reported as
+  connected, so the Controls page and prompts follow the gamepad profile. Menus take taps where the finger is (a tap is a
+  mouse click at that point, on the same control rectangles), and a spell lesson's pattern is traced by dragging a finger
+  along it (the finger is the mouse with Cast held). The screen keyboard is not shown (typing needs a hardware keyboard);
+  there is no start-up splash window; the window is always full screen at the device's resolution. The iOS target starts
+  HP1 only.
 - HP1: any key skips the start-up splash screens, and Space turns a story-book page, the first page and one-page
   stories included, once it has been shown for 2 seconds; the original allows both only in its hidden debug mode.
 - Alt+Enter does not toggle again on key repeat. In a window the mouse is captured without an
   extra click.
-- No developer console and no cheat codes (HP2: the typed cheats and the menu's Shift+F7 debug switch do nothing).
+- The original's developer console, debug mode and cheat codes work as in the original. A console command the original
+  understands but HPEngine does not implement prints "Not supported in HPEngine: <command>" instead of running.
 - Start-up failures are shown: started without a launcher, the engine shows a dialog when it finds no game folder
   (exit code 4), a mod is broken (5), the start map does not exist (6) or it crashes; the launchers show the same line.
 - Linux: X11 (XWayland) is preferred to native Wayland; `SDL_VIDEO_DRIVER=wayland` chooses Wayland.
-- Own save format (see [Install](../README.md#where-things-are)); the original's saves are not shown.
+- Own save format (see [Install](install.md#where-things-are)); the original's saves are not shown.
 - Mods are switched on and off from a `Mods` folder without changing the game files (the original has no mod switch).
 - The launchers (Windows, Linux, macOS) can select an installed language before starting the game, and work with a
   gamepad. Multilingual distribution

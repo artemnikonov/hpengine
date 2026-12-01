@@ -93,10 +93,38 @@ modern hardware or in rare spots. The decision numbers (D-xx) are entries of the
 - **Port.** The script-visible timing is exact; the buffered tail plays out, and the song resumes at its position (both not
   original).
 
+## Looping animations pause for one frame per loop
+
+- **Symptom.** Some looping animations freeze for one animation frame (1/30 s) at the end of every loop: Ron's `run`,
+  Filch's and Ron's `Breathe`, the ghosts' `Float`, the knights' `Idle`, and others. It is easiest to see at high frame rates.
+- **Cause.** `USkeletalMesh::ApplyAnim` (Engine.dll, key search 0x1041c098..0x1041c0ff) samples the track at
+  `t = min(AnimFrame, 1) * TrackTime`. After the last key it blends back toward key 0, up to `TrackTime`. In these shipped
+  sequences the last key of every track is a copy of key 0, and `TrackTime` is one frame longer than the last key, so the
+  pose stays still for that last frame. On the maps where Harry's family, Filch, the knights and the ghosts appear, 36 of
+  278 skeletal sequences have this shape. Examples: `skronMesh.run` (last key at 0.6667 s, `TrackTime` 0.7000 s) and
+  `skghostMesh.Float` (3.2000 s and 3.2333 s).
+- **Port.** Kept. `SkeletalPose.SampleTrack` runs the same key search, so the pause is reproduced. Changing it would be an
+  author decision ("not original").
+
+## Peeves stops on a dead-end path after the Lev_Tut3b duel
+
+- **Symptom.** After Harry wins the duel, Peeves flies off through the walls toward the path node `HPath_F1`. He floats
+  there for the rest of the level and never reaches his exit station `baseStation1`.
+- **Cause.** Shipped data. In `tut3Peeves.dieing`, `tut3peeves2` switches to `exitfirstPath=HPath_F1` and
+  `exitstationdestination=baseStation1` and re-enters `patrol`. `patrol` calls `FindPath(navP, stationDestination)` (native
+  553, `APawn::findPath`, Engine.dll 0x10402560), a depth-first walk over each node's `Paths`. In `Lev_Tut3b` that walk
+  cannot reach `baseStation1`:
+  - `HPath_F1`'s only path leads to `HPath_F2`, and `HPath_F2`'s lead to `HPath_F1` and `HPath_F3`.
+  - `HPath_F3` has an empty `Paths` list. The reach spec 25 `HPath_F3 -> HPath_F2` exists but is not listed.
+  - `baseStation1` is linked only to `HPath_A3`.
+
+  `FindPath` returns None, so after `MoveTo(HPath_F1)` the state falls into its idle loop. That loop plays `idleAnimName`,
+  which is `None` for this Peeves. Progress is not affected: `Peevesdies` fires earlier in `dieing`.
+- **Port.** Reproduced. The port's `FindPath` is the shipped walk; on this map it returns None from `HPath_F1`, `HPath_F2`,
+  `HPath_F3`, `hpath_f0` and `HPath_A0`, and returns `baseStation1` only from `HPath_A3`.
+
 ## Data that contradicts itself or is empty
 
-- **Missing save caption.** `baseConsole.DrawLevelAction` looks up the Localize key `nearly_nick_40` while saving; the key is
-  absent from the shipped `.int`, so the original draws the Localize placeholder. The port reproduces this (not changed).
 - **Empty recording.** `HPSounds.critters_sfx.critters.pig_squeal1` has no audio data; `FSoundData::GetPeriod` returns 0.0
   for it instead of failing, and the port does the same. The only mp2 with `iEndPosn` 0, `HPSounds.menu_sfx.s_menu_enter`,
   has `bIsMP2 = 0`, so it never reaches the stream path with a zero length (open: the zero-length branch is refused loudly).
@@ -106,5 +134,42 @@ modern hardware or in rare spots. The decision numbers (D-xx) are entries of the
   the US sizes: leftovers of the localisation. The game never loads them (see `editions.md`).
 - **Old package versions.** Shipped `Ambient.uax` and `Critters.uax` are package version 69, which carries no `+0x4c` byte
   counter; `USound::Serialize` computes it with the mp2 decoder at load time.
-- **Cheat/debug code.** The shipped key-string cheat matcher in `baseHarry.KeyDownEvent` and the developer console are removed
-  in the port (not original, D-77).
+- **Cheat/debug code.** The shipped key-string cheat matcher in `baseHarry.KeyDownEvent` and the developer console work as
+  in the original (D-90); a console word the port does not implement prints "Not supported in HPEngine: <word>".
+
+## Harry Potter and the Chamber of Secrets (2002)
+
+The same engine runs the second game, and its shipped data and scripts have faults of their own. In each case below, the
+port runs the shipped logic unchanged and reproduces the fault.
+
+- **The crab bucket in Ch1Rictusempra stops for good.** `ElevatorMover3` (the crab bucket) has `MoverEncroachType` 1.
+  `ULevel::MoveActor` [HP2 0x103b4317..0x103b433c] therefore sweeps the mover's whole collision box,
+  (3328,-208,32)-(3680,144,1632), which is much larger than the bucket itself. A fire crab lying anywhere under that box
+  stops it: `Mover.EncroachingOn` calls `MakeGroupReturn`, which does `GotoState(, 'Open'/'Close')`. The bucket's
+  `ElevatorTriggerGradual` state has neither label and has already cleared `bMoveKey`, and `ElevatorMover.MoveKeyframe`
+  returns at once while `bMoveKey` is false. In a headless port run with a crab under it, the bucket stopped at z -255.24
+  instead of -304 and did not move after a second trigger. The stop is confirmed from the original code. That it is
+  permanent is the port's result: what the game's VM does with a missing state label was not checked in the
+  disassembly.
+- **Small fire crabs become impossible to hit.** In `firecrabSmall.DoFlip.Tick`, when a pushed crab comes to rest at a
+  ledge (`VSize(Velocity) < 5` and `OnALedge`), the script calls `SetCollisionSize(CollisionRadius - 10, CollisionHeight)`.
+  `AActor::SetCollisionSize` [HP2 0x103808b0] stores the value without a clamp. The radius comes back only when the crab
+  is hit while lying flipped on safe ground (`HandleSpellFlipendo`/`HandleSpellRictusempra` in `stayFlipped`). A crab with
+  radius 18 goes to 8 and then to -2, and spells pass straight through it. In the port, a line check through the crab hits
+  it at radius 18 and 8 and misses it at -2.
+- **An early bean in BeanRewardRoom is lost.** For the first two seconds `HPHud` state `Loading` hides the status bar.
+  Until the bar is drawn once, `nCanvasSizeX/Y` stay 0. A bean picked up in that window computes its flight target in
+  `StatusGroup.GetItemLocation` by dividing by zero, and the target is NaN. The bean flies toward it, and
+  `APawn::physFlying` [HP2 0x103fdbe0] deletes it as having "flown out of the world". This happens before the pickup is
+  counted, so the pickup sound plays and the bean is gone without being counted. The port shows the same: NaN target at
+  tick 4, bean destroyed at tick 5, no `PickupItem` call. The same pickup after the HUD has been drawn is counted
+  normally.
+- **Noise bursts in four music files.** Four shipped songs contain a short burst of full-scale noise in one stereo
+  channel, heard as a loud crack in one ear:
+  - the start of `sm_DRC_DRACO_Theme_LP` (Grand Staircase), left channel;
+  - the start of `sm_wwa_skurgeExploreEdit_01_ogg` (Whomping Willow, Skurge), left channel;
+  - the start of `SM_QUD_Boost_01` (Quidditch), right channel;
+  - two bursts about 55.4 s and 55.7 s into `SM_SCL_StealthSneak_01_mx` (Forbidden Forest), right channel.
+
+  The noise is in the files: an independent Vorbis decoder produces it as well, and the port's decoder matches the game's
+  own Vorbis libraries sample for sample on these four files.

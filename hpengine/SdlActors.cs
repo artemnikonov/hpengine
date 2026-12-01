@@ -325,7 +325,8 @@ namespace HPEngine
                 ViewOut o = j.Out[k];
                 o.View = j.ViewIds[k];
                 int view = o.View == HPEngine.Sprites.SpriteDraw.AnyView ? -1 : o.View;
-                HPEngine.Sprites.SpriteMath.ViewCamera(_frame, view, out o.Eye, out _, out _, out _);
+                HPEngine.Sprites.SpriteMath.ViewCamera(_frame, view, out o.Eye, out UEVector vf, out UEVector vr, out UEVector vu);
+                var frameAxes = new BrushCoords { X = vr, Y = -vu, Z = vf };   // the view's Frame axes (ViewCamera: fwd = Z, right = X, up = −Y)
                 // Vertex fog over points WITHOUT the Fatness shift (fog is per mesh vertex, the shift comes later in the
                 // shader; see ActorFx/README); sources are this actor's light-culling list; basis of this view's frame.
                 if (o.Fog.Length < np * 4) o.Fog = new float[np * 4];
@@ -337,7 +338,7 @@ namespace HPEngine
                 // Specular (light manager slot 6, FUN_10b02b10: the vertex in the Frame's view space, Render.dll.c:16923-16935)
                 // from this view's eye.
                 if (o.Light.Length < np * 3) o.Light = new float[np * 3];
-                UEActorLighting.LightPoints(a, o.In, j.Draw, N, np, o.Lights, o.Count, o.Eye, o.Light, UEActorLighting.UnlitFlag(a, _core.ViewLit));
+                UEActorLighting.LightPoints(a, o.In, j.Draw, N, np, o.Lights, o.Count, o.Eye, frameAxes, o.Light, UEActorLighting.UnlitFlag(a, _core.ViewLit));
                 o.Order = _core.TriangleOrder(a, view, j.Raw.triWedge, j.Raw.wedgeVertex, j.Raw.triMaterial, j.Raw.materialFlags, j.Tick);
                 o.DepthScale = _core.TwoSidedDepthScale(a, view, j.Raw.triWedge, j.Raw.wedgeVertex, j.Raw.triMaterial, j.Raw.materialFlags, j.Tick);
                 o.Runs.Clear();

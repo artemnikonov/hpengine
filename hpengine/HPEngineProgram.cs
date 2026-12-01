@@ -9,10 +9,19 @@ using static SDL.SDL3;
 
 namespace HPEngine
 {
-    static unsafe class Program
+    static unsafe partial class Program
     {
         const int NoMapExitCode = 6;   // the windowed game: no Maps/<start map>.unr (the Launchers read it: EngineError.Pick)
         static int Main(string[] args)
+        {
+#if IOS
+            return RunIos(args);
+#else
+            return Run(args);
+#endif
+        }
+
+        static int Run(string[] args)
         {
             HarnessEnv.WarnUnread();   // harness probes do not affect the engine: loud
             // macOS: a held key repeats its character (WM_CHAR repeat, as Windows gives the original) instead of opening the
@@ -208,7 +217,7 @@ namespace HPEngine
                 return NoMapExitCode;
             }
             // Startup splash (HP.exe WinMain): before the engine comes up, closed once the first map is loaded.
-            if (windowedGame && UELevelRuntime.ShowsSplash(string.Join(" ", args)))
+            if (!OperatingSystem.IsIOS() && windowedGame && UELevelRuntime.ShowsSplash(string.Join(" ", args)))
             {
                 var inis = UELevelRuntime.InstallInis(Path.Combine(root, "System"));
                 var splashConfig = new UEConfig(inis.System, inis.User);
@@ -576,7 +585,7 @@ namespace HPEngine
             WorldFrame frame = rt.LatestFrame;
             var noMetrics = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
             WorldMesh.TextureInfo texInfo = (string mat, out float tw, out float th, out int pf) =>
-                { bool ok = Metrics.TryGet(mat, out tw, out th, out float ds, out pf); pf |= rt.PrecacheTexturePolyFlags(mat); tw *= ds; th *= ds; if (!ok) noMetrics.Add(mat); return ok; };
+                { bool ok = Metrics.TryGet(mat, out tw, out th, out float ds, out pf); pf |= frame.PrecacheBitsOf(mat); tw *= ds; th *= ds; if (!ok) noMetrics.Add(mat); return ok; };
             var atlas = new LightmapAtlas(g, nearBack: true);
             int tiles = 0;
             if (rt.SurfaceLightmaps is { } slm) foreach (var t in slm.Tiles) if (atlas.Write(t, out _, out _, out _, out _)) tiles++;
@@ -608,7 +617,7 @@ namespace HPEngine
                 if (!Metrics.TryGet(path, out float fu, out float fv, out _, out _) && !(fu > 0 && fv > 0)) return false;
                 u = (int)fu; v = (int)fv; return u > 0 && v > 0;
             };
-            Func<string, int> texFlags = path => { Metrics.TryGet(path, out _, out _, out _, out int tpf); return tpf | rt.PrecacheTexturePolyFlags(path); };
+            Func<string, int> texFlags = path => { Metrics.TryGet(path, out _, out _, out _, out int tpf); return tpf | (path is not null && TickPrecacheBits.TryGetValue(path, out int pb) ? pb : 0); };
             Func<string, bool> isIce = path => Metrics.Find(path)?.Class == "IceTexture";
             // Taken per tick while Core is idle (TakeTick); a class the tick did not list is read from Core here.
             Func<string, float> lifeSpan = cls => TickLifeSpans.TryGetValue(cls, out float ls) ? ls : ClassLifeSpan(cls);
@@ -704,6 +713,7 @@ namespace HPEngine
 
         static MoverScene Movers;
         static readonly List<HPEngine.Hud.HudQuad> _hud2 = new();
+        static bool _loggedControl;
         static readonly List<HPEngine.Hud.HudQuad> _coronaQuads = new();
         static float LastRealDt = 1f / 60f;
         static readonly List<ActorDraw> _spritePool = new();
@@ -733,6 +743,8 @@ namespace HPEngine
         // The frame Core's TextureUses gave each chain head this tick (WorldFrame.TextureFrames, TakeTick). A chain the
         // frame did not list was not used by Core this tick: drawn as its head, said once per texture (loud).
         static IReadOnlyDictionary<string, string> TickTextureFrames = new Dictionary<string, string>();
+        // The Precache bits of the tick (WorldFrame.PrecacheBits, TakeTick): the sprites' and particles' texture word.
+        static IReadOnlyDictionary<string, int> TickPrecacheBits = new Dictionary<string, int>();
         static string TexFrame(string path)
         {
             if (path is not null && TickTextureFrames.TryGetValue(path, out string frame)) return frame;
@@ -862,6 +874,7 @@ namespace HPEngine
             Fog.Fill(Host.Runtime.FogMaps);   // Core's fog maps of the tick, per frame of the tree
             Cur.Actors.Alpha = alpha;
             TickTextureFrames = f.TextureFrames;
+            TickPrecacheBits = f.PrecacheBits;
             Cur.Actors.Prepare(f, Wall.Elapsed.TotalSeconds);
             Movers.TakeTick(f.Tick);
             TickLifeSpans.Clear();
@@ -913,6 +926,12 @@ namespace HPEngine
                     v0.R, v0.G, v0.B, cd.Texture, cd.NoSmooth));
             }
             HPEngine.Hud.ScreenEffects.Overlay(_hud2, _coronaQuads, HPEngine.Hud.ScreenEffects.FlashQuad(f.ViewFlash, pw, ph), quads);
+            if (HPEngine.Input.TouchControls.Enabled && f.PlayerControl != _loggedControl)   // iOS run log: when the touch controls switch (WorldFrame.PlayerControl)
+            {
+                _loggedControl = f.PlayerControl;
+                Console.WriteLine($"[Control] {(f.PlayerControl ? "player controls Harry" : "no direct control")}{(f.PointerTracing ? " (spell lesson)" : "")}");
+            }
+            HPEngine.Input.TouchControls.AppendOverlay(_hud2, pw, ph, f.PointerTracing, f.PlayerControl);   // NOT ORIGINAL: iOS touch controls (none elsewhere)
             r.SetHud(_hud2);
             r.SetCanvasActors(f.Hud, f.CanvasFovAngle, f.CanvasFrameSize.X * f.CanvasScale, f.CanvasFrameSize.Y * f.CanvasScale);
             // Menu brightness (UClient.Brightness, FEOptionsPage.BrightnessChanged): D3DDrv gamma ramp over the whole frame.
@@ -1214,8 +1233,14 @@ namespace HPEngine
             // Input: hpengine/Input: SDL events -> InputStage -> CoreInputSink before the Core tick. Escape is a game key.
             // Free camera (F) only with --debug-cam.
             var input = new HPEngine.Input.InputStage { Warn = Console.Error.WriteLine };
+            HPEngine.Input.TouchControls.MouseMotion = input.OnMouseMotion;   // a drawing finger moves like the mouse (iOS)
+            HPEngine.Input.TouchControls.MenuPointer = input.OnMenuTouch;   // a finger on a menu taps there (iOS)
+            input.ToCanvas = ScaleCursor;
             var sink = new HPEngine.Input.CoreInputSink(host.Interp, host.Runtime) { Warn = Console.Error.WriteLine, Viewport = device };
-            SDL_StartTextInput(r.Window);
+            // iOS: UIKit shows its on-screen keyboard while text input is on, whatever SDL_ENABLE_SCREEN_KEYBOARD says, and it
+            // stayed over the game all session. Text input only with a hardware keyboard there (one connected later types keys
+            // but no characters until the next start).
+            if (!OperatingSystem.IsIOS() || SDL_HasKeyboard()) SDL_StartTextInput(r.Window);
             // Mouse capture: InputStage decides (SetMouseCapture events), the window carries it out; a mode switch re-applies.
             // On the Core thread both halves run on the window thread, Core waiting: the capture, then the cursor read right
             // after it (a release puts the cursor back); the cursor of a tick is otherwise read before the tick is posted,
@@ -1241,7 +1266,7 @@ namespace HPEngine
             // Gamepad: Core polls it in its tick. On the Core thread the first poll is read on the window thread (Core waiting);
             // from then on the window thread reads the pad before posting each tick and Core gets that state (SDL updates
             // the pad only in the event pump, so it is the state the single-thread loop reads inside the tick).
-            UEInput.GamepadRead padRead = Script is not null ? Script.ReadPad : HPEngine.Input.SdlGamepad.Read;
+            UEInput.GamepadRead padRead = Script is not null ? Script.ReadPad : HPEngine.Input.TouchControls.Read;   // = SdlGamepad.Read without touch controls
             bool padActive = false, padOk = false; UEInput.GamepadState padState = default;
             if (threaded)
                 input.Gamepad = (out UEInput.GamepadState s) =>
@@ -1421,6 +1446,7 @@ namespace HPEngine
                         while (SDL_PollEvent(&ev))
                         {
                             DisplayEvent((SDL_EventType)ev.type);
+                            if (!isolated) HPEngine.Input.TouchControls.Feed(ev);   // a finger lifted during the load is released
                             if (!isolated && !input.PumpLoadHold(ev, sink, audio.Focus)) running = false;
                         }
                         host.Runtime.PresentLoadMapScreenNow(loadScreen);
@@ -1513,6 +1539,7 @@ namespace HPEngine
                         if (stress && e.common.timestamp == WindowScript.OsStamp) { stressFed++; input.Feed(e); continue; }
                         DisplayEvent((SDL_EventType)e.type);
                         if (isolated) continue;   // judge/bench window: scripted input only
+                        HPEngine.Input.TouchControls.Feed(e);
                         var type = (SDL_EventType)e.type;
                         if (type == SDL_EventType.SDL_EVENT_WINDOW_FOCUS_GAINED) Console.WriteLine("[Focus] gained");
                         if (!input.OnWindowEvent(e, sink, audio.Focus)) { running = false; break; }

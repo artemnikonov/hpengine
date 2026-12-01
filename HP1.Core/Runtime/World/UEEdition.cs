@@ -2,15 +2,16 @@
 // select the native behaviour of that release's DLLs and the launcher can name (or refuse) what it found.
 //   native set  System/Engine.dll + System/Render.dll (the bodies Core ports);
 //   script set  System/HPBase.u (the .u build; Engine.u/HarryPotter.u differ together with it in every known release);
-//   exe         System/HP.exe or one of the long names some releases use (Flipendo docs/engine-hooks.md, patch 0001):
+//   exe         System/HP.exe or one of the long names some releases use (seen in players' installs):
 //               only the protection (SafeDisc retail / community No-CD) — it carries no game code the port runs.
-// Sources: the project's release inventory (hashes of R1..R5) and Flipendo's HP.exe table
-// (src/surreal-patches/0001-game-detection.patch). The data set of the exe-only rows (EU, IT, disc #18) is
+// Sources: the project's release inventory (hashes of R1..R5) and HP.exe hashes from players' public bug
+// reports. The data set of the exe-only rows (EU, IT, the unknown disc) is
 // not on hand: such a root identifies as Unknown (Tier Unverified: installed and run with a warning) unless its DLLs/.u
 // match a known set.
 // HP2 (Chamber of Secrets, build HPCos_021009_1205-1): one Engine.dll build in every known release (EN InstallShield,
 // RU EA Hit-Parade, a modified Inno re-release; the maintainer's release notes); the editions differ only in System/hgame.u.
-// The game a root holds (Game) is decided by that Engine.dll hash alone; every other root is HP1 as before.
+// The game a root holds (Game): HP2 for that Engine.dll, or for an unknown Engine.dll beside System/hgame.u with no
+// System/HPBase.u (an unknown HP2 release: Unverified, run with the HP2 bodies; author 2026-11-30); every other root is HP1.
 // A parallel RU branch may keep its own table;
 // this file is the one owner for the editions it lists.
 using System;
@@ -28,8 +29,8 @@ namespace HP1.UEScript
         // (DLL stamps 2001-10-19..22) with eng/0407/040c/0809 tables; that it is the UK 1.1 retail data is an assumption.
         public enum DataSet { Unknown, US153, UK11, RU_EA, CITY_PL, MODDED_EN, HP2_EN, HP2_RU_EA, HP2_MODIFIED }
 
-        // Which game's scripts and DLLs a root holds. HP2: its Engine.dll is the HP2 build (HP2Engines); any other root
-        // is HP1, recognised or not (an unrecognised HP1 release runs with a warning, as before HP2 was known).
+        // Which game's scripts and DLLs a root holds (IsHP2). An unrecognised release of either game runs with a warning:
+        // an unknown HP1 one with the US bodies, an unknown HP2 one with the HP2 bodies (author 2026-11-30).
         public enum Game { HP1, HP2 }
 
         // Which DLL bodies Core ports for a root: the Render.dll build (the only DLL whose ported behaviour differs
@@ -41,7 +42,7 @@ namespace HP1.UEScript
         public sealed record Info(Id Edition, DataSet Data, string ExeName, string ExeSha1, ExeInfo? Exe,
                                   string EngineSha1, string RenderSha1, string HPBaseSha1, string HGameSha1 = null)
         {
-            public Game Game => EngineSha1 is not null && Array.IndexOf(HP2Engines, EngineSha1) >= 0 ? Game.HP2 : Game.HP1;
+            public Game Game => IsHP2(EngineSha1, HPBaseSha1, HGameSha1) ? Game.HP2 : Game.HP1;
 
             // Which DLL bodies Core ports for this root: by Render.dll alone (a mixed root keeps its Render build).
             public RenderSet Render => RenderSha1 is not null && Renders.TryGetValue(RenderSha1, out RenderSet r) ? r : RenderSet.Unknown;
@@ -97,7 +98,7 @@ namespace HP1.UEScript
 
         public const string Issues = "https://github.com/artemnikonov/hpengine/issues";
 
-        // System/<name> of the game executable, first match wins (Flipendo: some releases rename HP.exe).
+        // System/<name> of the game executable, first match wins (some releases rename HP.exe).
         public static readonly string[] ExeNames =
         {
             "HP.exe", "Harry Potter and the Philosophers Stone.exe", "Harry Potter and the Philosopher's Stone.exe",
@@ -106,14 +107,14 @@ namespace HP1.UEScript
 
         public static readonly IReadOnlyDictionary<string, ExeInfo> Exes = new Dictionary<string, ExeInfo>
         {
-            ["f7abfd7d56a6792e119964aa40af2190b8fe4ec4"] = new(false, "US 1.53 retail, SafeDisc (R1; Flipendo: EN retail 1.0)"),
+            ["f7abfd7d56a6792e119964aa40af2190b8fe4ec4"] = new(false, "US 1.53 retail, SafeDisc (R1)"),
             ["9aad58812940d27c7cd96d2920c726cc2d2fdde9"] = new(true, "community No-CD, EN (early EN build archive, US no-CD, modded EN build v4)"),
             ["7d5664c62634596fecf09013aa1aaf902a50cb27"] = new(true, "No-CD of the RU EA Hit-Parade release and of an EN image (modded EN build v3)"),
-            ["5d7ff458f6a9c3f6ff70725ecb3dada3b320998e"] = new(false, "RU EA Hit-Parade retail, SafeDisc (Flipendo)"),
-            ["aac3b600dfc3ee689a2323021d3cf9f5c862cce9"] = new(false, "EU EN/FR/DE retail (Flipendo issue #11; SafeDisc or No-CD not known)"),
-            ["526232593aa0a5ebb57beed89ddecc9b992ab04f"] = new(false, "ES/IT/PT CD, Italian install (Flipendo issue #15)"),
-            ["061afa5b6a71a717fe0b4d52e00bdf34adac4847"] = new(false, "ES/IT/PT CD, Italian exe with a community widescreen patch (Flipendo issue #15)"),
-            ["597899fabeeb52e943356cf9134fa11ad657d29f"] = new(false, "original disc, language and release not known (Flipendo issue #18)"),
+            ["5d7ff458f6a9c3f6ff70725ecb3dada3b320998e"] = new(false, "RU EA Hit-Parade retail, SafeDisc (player report)"),
+            ["aac3b600dfc3ee689a2323021d3cf9f5c862cce9"] = new(false, "EU EN/FR/DE retail (player report; SafeDisc or No-CD not known)"),
+            ["526232593aa0a5ebb57beed89ddecc9b992ab04f"] = new(false, "ES/IT/PT CD, Italian install (player report)"),
+            ["061afa5b6a71a717fe0b4d52e00bdf34adac4847"] = new(false, "ES/IT/PT CD, Italian exe with a community widescreen patch (player report)"),
+            ["597899fabeeb52e943356cf9134fa11ad657d29f"] = new(false, "original disc, language and release not known (player report)"),
             ["97882c5533b8eae434b10fab743f812a2993cfe4"] = new(false, "City disc (2002 re-release of US 1.53, Language=pol slot holding English or Russian text), patched SafeDisc exe (R5)"),
         };
 
@@ -142,6 +143,12 @@ namespace HP1.UEScript
             ("f7b7b69e91b2d5525fe9601e6a5b278af624ed7f", "5bb9b8d169b3735c11a10da55800cd95c5105800", DataSet.HP2_RU_EA),
             ("f7b7b69e91b2d5525fe9601e6a5b278af624ed7f", "c2f2894be9ddbae972210877b92384d59bd6d643", DataSet.HP2_MODIFIED),
         };
+
+        // THE ONE RULE for "this root is HP2": a known HP2 Engine.dll, or an Engine.dll that is neither a known HP1 nor HP2
+        // build beside System/hgame.u with no System/HPBase.u (author 2026-11-30: every HP2 edition is accepted, as HP1's).
+        static bool IsHP2(string engine, string hpbase, string hgame)
+            => engine is not null && (Array.IndexOf(HP2Engines, engine) >= 0
+                || hgame is not null && hpbase is null && !Array.Exists(Sets, s => s.Engine == engine));
 
         public static DataSet HP2DataOf(string engineSha1, string hgameSha1)
         {
@@ -202,10 +209,11 @@ namespace HP1.UEScript
             lock (IdentifyRuns) IdentifyRuns[key] = IdentifyRuns.GetValueOrDefault(key) + 1;
             string sys = UEInstallPath.Dir(Path.Combine(installRoot, "System"));
             string engine = Sha1Of(sys, "Engine.dll"), render = Sha1Of(sys, "Render.dll"), hpbase = Sha1Of(sys, "HPBase.u");
-            if (engine is not null && Array.IndexOf(HP2Engines, engine) >= 0)
+            // HP2 has no HPBase.u; hgame.u is hashed only where it can make the root HP2 (HP1 roots hash what they did before).
+            string hgame = engine is not null && (hpbase is null || Array.IndexOf(HP2Engines, engine) >= 0) ? Sha1Of(sys, "hgame.u") : null;
+            if (IsHP2(engine, hpbase, hgame))
             {
-                // HP2 has no HPBase.u; hgame.u is hashed only for an HP2 Engine.dll (HP1 roots hash what they did before).
-                string hgame = Sha1Of(sys, "hgame.u"), gameExe = Sha1Of(sys, HP2Exe);
+                string gameExe = Sha1Of(sys, HP2Exe);
                 return new Info(Id.Unknown, HP2DataOf(engine, hgame), gameExe is null ? null : HP2Exe, gameExe, null, engine, render, hpbase, hgame);
             }
             string exeName = null, exeSha = null;

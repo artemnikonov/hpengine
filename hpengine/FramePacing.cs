@@ -403,7 +403,8 @@ namespace HPEngine
                 cur.AudioChannels, cur.AudioResumeSerial, cur.ActorViews, cur.Coronas, cur.EnhancedVisuals,
                 lerps ? u.Drawn : cur.Drawn,
                 lerps ? u.Textures : cur.DrawnTextures,
-                cur.AudioCallStops, cur.AudioMixDt, cur.DrawOrder, cur.CanvasScale, cur.TextureFrames, cur.ScriptedTexels);
+                cur.AudioCallStops, cur.AudioMixDt, cur.DrawOrder, cur.CanvasScale, cur.TextureFrames, cur.ScriptedTexels,
+                cur.PointerTracing, cur.PlayerControl, cur.PrecacheBits);
         }
 
         // The union of the drawn sets depends only on the tick pair (lerps reads t only as t >= 1, which Frame returns
@@ -450,7 +451,8 @@ namespace HPEngine
                 f.Decals, f.Paused, f.ViewFlash, f.DrawWorld, f.Reverb,
                 f.Views, f.MeshPoses, f.SpriteActors,
                 f.AudioChannels, f.AudioResumeSerial, f.ActorViews, f.Coronas, f.EnhancedVisuals,
-                f.Drawn, f.DrawnTextures, f.AudioCallStops, f.AudioMixDt, f.DrawOrder, f.CanvasScale, f.TextureFrames, f.ScriptedTexels);
+                f.Drawn, f.DrawnTextures, f.AudioCallStops, f.AudioMixDt, f.DrawOrder, f.CanvasScale, f.TextureFrames, f.ScriptedTexels,
+                f.PointerTracing, f.PlayerControl, f.PrecacheBits);
         }
 
         static bool SameTree(IReadOnlyList<ViewFrame> prev, IReadOnlyList<ViewFrame> cur)

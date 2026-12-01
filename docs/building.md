@@ -15,6 +15,68 @@ Tests that need no game files:
 
     sh hpengine/tests/run_all.sh
 
+## iOS
+
+Use .NET SDK 11.0.100 with iOS workload set 11.0.100.1 and Xcode 27.2. The `BuildForIos`
+property selects the iOS app target. The app uses the same engine and Metal shaders as the desktop builds.
+
+From the repository root, the simulator build script builds into a local build directory
+(`.artifacts/ios-simulator`) and writes a ZIP containing the resulting app. It expects the SDK in
+`.artifacts/ios-simulator/dotnet` with the iOS workload installed; `HPENGINE_IOS_BOOTSTRAP=1` lets it download both
+(Microsoft's `dotnet-install.sh` and the workload from NuGet). It downloads the SDL 3.4.16 disk image (SHA-256 checked)
+when the XCFramework is missing.
+
+    HPENGINE_IOS_BOOTSTRAP=1 sh hpengine/ios/build-simulator.sh
+
+For an existing toolchain, install the workload manually:
+
+    dotnet workload install ios --version 11.0.100.1
+
+Download the disk image from the [SDL 3.4.16 release](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.16)
+and copy `SDL3.xcframework` out of it. If you build SDL from source, use the **SDL3.xcframework** target
+in `Xcode/SDL/SDL.xcodeproj`. Set `sdl_framework` to the absolute path to that XCFramework.
+
+From the repository root, build for an Apple Silicon simulator:
+
+```sh
+dotnet build hpengine/HPEngine.csproj -c Release -r iossimulator-arm64 \
+    -p:BuildForIos=true -p:SdlIosFramework="$sdl_framework" -p:EnableCodeSigning=false
+```
+
+For a physical device, change the runtime identifier to `ios-arm64`, remove `EnableCodeSigning=false`,
+and supply the signing identity and provisioning profile for your Apple development team. Override
+`ApplicationId` if your profile uses a different bundle identifier.
+
+### Xcode
+
+`hpengine/ios/HPEngine.xcodeproj` has one iOS app target, `HPEngine`. Its build phase (`hpengine/ios/xcode-build-phase.sh`) runs
+the build script above for the selected destination (`iossimulator-arm64` or `ios-arm64`), copies the .NET app into
+Xcode's product and signs nested code with the identity Xcode chose. Pick a team under **Signing & Capabilities**
+(automatic signing) and change the bundle identifier if `org.hpengine.ios` is taken for it; Build and Run then work as
+for any iOS app, on a device or in "My Mac (Designed for iPad)". The app icon is the launcher's original artwork
+(`launcher/icon.swift --ios`, drawn and compiled by the build phase, nothing committed); the home screen shows "Harry
+Potter". For gameplay tests, enable the shared scheme's `--map Lev_Tut1`
+argument (Edit Scheme > Run > Arguments) to start in a level instead of the start-up sequence. The iOS Simulator builds and installs, but its GPU
+(Metal family Apple2) is below what SDL_GPU needs, so the game draws nothing there.
+
+### Game files
+
+Copy an installed PC Harry Potter 1 folder (the folder containing `System` and `Maps`) into the app's folder
+under **On My iPhone** or **On My iPad** in Files, or drag it onto the app in Finder's file sharing (device connected
+by USB), and name it `game`. HP2 is not started by the iOS target yet.
+
+### Controls
+
+A paired gamepad works as on the desktop. Without one, on-screen touch controls are a virtual gamepad while the player
+directly controls Harry: drag on the left part of the screen to move, on the right part to turn the camera, the green
+button jumps (A), the blue button casts (X), the small top-left button opens the menu (Start). Touch and hold still for a
+moment on the right part, then drag: the finger is the PC mouse with its button held (Cast). The overlay hides while a
+physical pad is connected and the screen is not touched. On iOS a gamepad is always reported as connected (the touch
+controls are one), so the Controls page and the prompts follow the gamepad profile. In cut-scenes, menus and pauses the sticks and buttons are off
+(the Menu button stays): in a menu a tap is a click where the finger is (drag for sliders). In a spell lesson any touch
+draws at once and the wand follows the finger, so the pattern is traced by dragging along it. The desktop launcher is
+outside this iOS target.
+
 ## What is not in this repository
 
 The port is checked against the original game: every native function is compared with the original machine code run

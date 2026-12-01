@@ -58,42 +58,99 @@ namespace HP1.UEScript
             "CDTRACK", "CDVOLUME", "MUSICORDER", "ASTAT" };               // Galaxy (audio subsystem) Exec
         static readonly string[] WinDrvWords = { "EndFullscreen", "ToggleFullscreen", "GetCurrentRes", "GetCurrentColorDepth",
             "GetColorDepths", "GetCurrentRenderDevice", "GetRes", "SetRes", "Preferences" };
+        // HP2's chain (tools/hp2/exec_chain_words.py, AS PINNED): HP1's words plus the HP2-only runs — UViewport::Exec
+        // THUMBNAIL, SAVETHUMBNAIL, SHOWCOLL, SHOWPATHS; UGameEngine::Exec LOADGAME, SAVEPACTORS; UWindowsViewport::Exec
+        // IsFullscreen; the audio subsystem is ALAudio's (UALAudioSubsystem::Exec) in place of Galaxy's last four.
+        static readonly string[] Hp2ViewportWords = [.. ViewportWords, "THUMBNAIL", "SAVETHUMBNAIL", "SHOWCOLL", "SHOWPATHS"];
+        static readonly string[] Hp2EngineWords = [.. EngineWords, "LOADGAME", "SAVEPACTORS"];
+        static readonly string[] Hp2SubExecutorWords = [.. SubExecutorWords[..^4], "ASTAT", "PAUSESOUNDS", "UNPAUSESOUNDS",
+            "RESTARTSOUNDS", "WEAPONRADIUS", "ROLLOFF", "PLAYINGSOUNDSTATS", "SETVOLUMES", "SOUNDSOURCESTATES", "MUTESOUNDS", "UNMUTESOUNDS"];
+        static readonly string[] Hp2WinDrvWords = [.. WinDrvWords, "IsFullscreen"];
+        static bool Hp2 => UEGameProfile.Current.Game == UEEdition.Game.HP2;
+        static string[] ViewportStage => Hp2 ? Hp2ViewportWords : ViewportWords;
+        static string[] EngineStage => Hp2 ? Hp2EngineWords : EngineWords;
+        static string[] SubExecutorStage => Hp2 ? Hp2SubExecutorWords : SubExecutorWords;
+        static string[] WinDrvStage => Hp2 ? Hp2WinDrvWords : WinDrvWords;
+        // UInput::Exec's own words, the same in both games (exec_chain_words: HP2 differences none); the alias table besides.
+        static readonly string[] InputWords = { "BUTTON", "PULSE", "TOGGLE", "AXIS", "KEYNAME", "KEYBINDING" };
 
         // Stages 2..5 and the WinDrv tail — after UInput::Exec declined.
         // Returns the object whose exec function took the command (null = nobody).
         public static UEObject ExecAfterInput(UEInterpreter interp, UEObject actor, string command, Action<string> log)
         {
-            if (NativeStage(command, RenDevWords, "RenDev->Exec (URenderDevice/UD3DRenderDevice)", log)) return null;
-            if (NativeStage(command, ViewportWords, "UViewport::Exec", log)) return null;
-            UEObject console = (actor?.GetProp(PK.Player) as UEObject)?.GetProp(PK.Console) as UEObject;
-            if (console is not null && ScriptConsoleExec(interp, console, command, actor, log)) return console;
-            if (NativeStage(command, LevelWords, "ULevel::Exec", log)) return null;
-            if (actor?.GetProp(PK.Level) is UEObject level && level.GetProp(PK.Game) is UEObject game
-                && ScriptConsoleExec(interp, game, command, actor, log)) return game;
-            if (actor?.GetProp(PK.myHUD) is UEObject hud && ScriptConsoleExec(interp, hud, command, actor, log)) return hud;
-            if (actor is not null && ScriptConsoleExec(interp, actor, command, actor, log)) return actor;
-            for (UEObject inv = actor?.GetProp(PK.Inventory) as UEObject; inv is not null; inv = inv.GetProp(PK.Inventory) as UEObject)
-                if (ScriptConsoleExec(interp, inv, command, actor, log)) return inv;
-            if (NativeStage(command, EngineWords, "UGameEngine::Exec/UEngine::Exec", log)) return null;
-            if (NativeStage(command, SubExecutorWords, "a UEngine::Exec sub-executor (USystem, StaticExec, Client, Render, Audio)", log)) return null;
-            if (NativeStage(command, WinDrvWords, "UWindowsViewport::Exec", log)) return null;
+            if (Walk(interp, actor, command, log, (w, stage) => NativeStage(command, w, stage, log), out UEObject taker)) return taker;
             log?.Invoke($"input_exec_unrecognized command=\"{command}\" "
                 + "(none of the listed stages; HP.exe's GExec words are unknown)");
             return null;
         }
 
-        // ParseCommand: the word at the start of the line (after spaces/tabs), case-insensitive,
-        // followed by end of line, a space or a tab.
-        // True = the stage takes the command (the chain stops here); the port does not execute it — loud, not fatal.
-        // NOT ORIGINAL (the original runs such a binding): kept by the author's decision 2026-11-15 (D-89 (2)).
-        static bool NativeStage(string command, string[] words, string stage, Action<string> log)
+        // The stages after UInput::Exec in the original order; `native(word, stage)` runs for a native stage's word.
+        // True = a stage took the command; `taker` = the object whose exec function took it (null for a native stage).
+        static bool Walk(UEInterpreter interp, UEObject actor, string command, Action<string> log, Action<string, string> native,
+            out UEObject taker)
+        {
+            taker = null;
+            if (Native(command, RenDevWords, "RenDev->Exec (URenderDevice/UD3DRenderDevice)", native)) return true;
+            if (Native(command, ViewportStage, "UViewport::Exec", native)) return true;
+            UEObject console = (actor?.GetProp(PK.Player) as UEObject)?.GetProp(PK.Console) as UEObject;
+            if (console is not null && ScriptConsoleExec(interp, console, command, actor, log)) { taker = console; return true; }
+            if (Native(command, LevelWords, "ULevel::Exec", native)) return true;
+            if (actor?.GetProp(PK.Level) is UEObject level && level.GetProp(PK.Game) is UEObject game
+                && ScriptConsoleExec(interp, game, command, actor, log)) { taker = game; return true; }
+            if (actor?.GetProp(PK.myHUD) is UEObject hud && ScriptConsoleExec(interp, hud, command, actor, log)) { taker = hud; return true; }
+            if (actor is not null && ScriptConsoleExec(interp, actor, command, actor, log)) { taker = actor; return true; }
+            for (UEObject inv = actor?.GetProp(PK.Inventory) as UEObject; inv is not null; inv = inv.GetProp(PK.Inventory) as UEObject)
+                if (ScriptConsoleExec(interp, inv, command, actor, log)) { taker = inv; return true; }
+            if (Native(command, EngineStage, "UGameEngine::Exec/UEngine::Exec", native)) return true;
+            if (Native(command, SubExecutorStage, "a UEngine::Exec sub-executor (USystem, StaticExec, Client, Render, Audio)", native)) return true;
+            return Native(command, WinDrvStage, "UWindowsViewport::Exec", native);
+        }
+
+        static bool Native(string command, string[] words, string stage, Action<string, string> native)
         {
             if (WordOf(command, words) is not string w) return false;
+            native(w, stage);
+            return true;
+        }
+
+        // Original: WinDrv.dll ?Exec@UWindowsViewport@@UAEHPBGAAVFOutputDevice@@@Z [HP1 0x11107bf0] [HP2 0x11107e90]
+        // Original: Engine.dll ?Exec@UViewport@@UAEHPBGAAVFOutputDevice@@@Z [HP1 0x10384560] [HP2 0x1038c100]
+        // Original: Engine.dll ?Exec@UPlayer@@UAEHPBGAAVFOutputDevice@@@Z [HP1 0x103f9cd0] [HP2 0x10406050]
+        // Viewport->Exec of a line that is not a key binding: the typed console (UConsole::execConsoleCommand [HP1 0x1038b460]
+        // [HP2 0x10393840]: Viewport->Exec(S, the console)) and PlayerPawn.ConsoleCommand with a Player
+        // (APlayerPawn::execConsoleCommand [HP1 0x103d5770] [HP2 0x103e2c50]: Player->Exec). UInput::Exec first, then Walk.
+        // A native stage's word runs the port's executor (`native` = UEConsoleCommand.Execute; its answer goes to `output`,
+        // a word it does not answer throws NotSupportedException). UInput's BUTTON/PULSE/TOGGLE/AXIS and its alias table run
+        // with IST_None outside a key event (UEInput.ExecOutsideKeyEvent).
+        // True = an executor of the original chain took the line (Exec's UBOOL), false = none did.
+        public static bool ViewportExec(UEInterpreter interp, UEObject actor, string command, UEInput input,
+            Func<string, string> native, Action<string> output, Action<string> log)
+        {
+            int pos = 0;
+            string head = ParseToken(command, ref pos, 0x100, useEscape: false);
+            string iw = WordOf(command, InputWords);
+            if (iw is "BUTTON" or "PULSE" or "TOGGLE" or "AXIS" || iw is null && input?.TryGetAlias(head, out _) == true)
+            {
+                if (input is null || actor is null)
+                    throw new NotSupportedException("ConsoleCommand: " + command + " — UInput::Exec without the viewport's input or actor");
+                input.ExecOutsideKeyEvent(interp, actor, command, output);
+                return true;
+            }
+            void Run() { string text = native(command); if (!string.IsNullOrEmpty(text)) output(text); }
+            if (iw is not null) { Run(); return true; }
+            return Walk(interp, actor, command, log, (w, stage) => Run(), out _);
+        }
+
+        // ParseCommand: the word at the start of the line (after spaces/tabs), case-insensitive,
+        // followed by end of line, a space or a tab.
+        // The stage takes the command (the chain stops here); the port does not execute it — loud, not fatal.
+        // NOT ORIGINAL (the original runs such a binding): kept by the author's decision 2026-11-15 (D-89 (2)).
+        static void NativeStage(string command, string w, string stage, Action<string> log)
+        {
             log?.Invoke($"input_exec_native_unported command=\"{command}\" stage=\"{stage}\" word={w}");
             if (_nativeNoted.Add(command))   // once per distinct command: a held key repeats it
                 HP1.Core.UETrace.Warn($"[input] key-bound command \"{command}\" is taken by native stage {stage} "
                     + $"(word {w}), which the port does not execute; the key does nothing");
-            return true;
         }
 
         static readonly HashSet<string> _nativeNoted = new(StringComparer.OrdinalIgnoreCase);
@@ -110,8 +167,8 @@ namespace HP1.UEScript
 
         // A word of one of the listed native executors (the tables above), or null.
         public static string KnownNativeWord(string command)
-            => WordOf(command, RenDevWords) ?? WordOf(command, ViewportWords) ?? WordOf(command, LevelWords)
-               ?? WordOf(command, EngineWords) ?? WordOf(command, SubExecutorWords) ?? WordOf(command, WinDrvWords);
+            => WordOf(command, RenDevWords) ?? WordOf(command, ViewportStage) ?? WordOf(command, LevelWords)
+               ?? WordOf(command, EngineStage) ?? WordOf(command, SubExecutorStage) ?? WordOf(command, WinDrvStage);
 
         // ── UObject::ScriptConsoleExec (Core.dll.c:16255-16398) ────────────────
         // Token (ParseToken, 0x40 / HP2 0x80, escape) -> function by name (FindObjectField:

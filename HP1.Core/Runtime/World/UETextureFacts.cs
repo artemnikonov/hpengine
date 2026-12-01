@@ -106,6 +106,7 @@ namespace HP1.UEScript
             _precache[key] = (path, had.Bits | bits);
             _precacheByPath.TryGetValue(path, out int byPath);
             _precacheByPath[path] = byPath | bits;
+            _precacheSnapshot = null;
             return true;
         }
 
@@ -119,6 +120,7 @@ namespace HP1.UEScript
                         (_precacheCarried.TryGetValue(kv.Key, out var c) ? c.Bits : 0) | kv.Value.Bits);
             _precache.Clear();
             _precacheByPath.Clear();
+            _precacheSnapshot = null;
         }
 
         // The new level's load: the carried bits of the texture objects in `survivors` (IdentityKey; null = all) go back
@@ -137,12 +139,19 @@ namespace HP1.UEScript
                 kept++;
             }
             _precacheCarried.Clear();
+            if (kept > 0) _precacheSnapshot = null;
             return kept;
         }
 
         internal IReadOnlyDictionary<string, int> PrecacheBitsByPath => _precacheByPath;   // the carry check (runtime_poc --precache-carry)
 
-        // The Precache bits of a texture by object path (the frontend's UETextureMetrics rows, canvas resources).
+        // The frame's copy of the bits by path (WorldFrame.PrecacheBits): taken when Core builds a frame, never changed after,
+        // so the frontend reads it while the Core thread runs the next tick. Rebuilt only after a write.
+        Dictionary<string, int> _precacheSnapshot;
+        public IReadOnlyDictionary<string, int> PrecacheSnapshot
+            => _precacheSnapshot ??= new Dictionary<string, int>(_precacheByPath, StringComparer.OrdinalIgnoreCase);
+
+        // The Precache bits of a texture by object path (canvas resources; Core side).
         public int PrecacheBitsOfPath(string path)
             => path is not null && _precacheByPath.TryGetValue(path, out int b) ? b : 0;
 

@@ -111,6 +111,7 @@ namespace HPEngine
         {
             get
             {
+                if (OperatingSystem.IsIOS()) return ModeList(Array.Empty<(int, int)>(), Pixels(), true);
                 if (_hostIndependentModes && !Fullscreen) return UEConsoleCommand.WindowedResolutions;
                 var modes = new List<(int, int)>();
                 int n;
@@ -140,6 +141,7 @@ namespace HPEngine
         // (WinDrv.dll.c:15366-15379). debugSize (--size) is a debug window outside the shipped chain: not saved.
         public static void OpenStartup(IViewportDevice vp, UEConfig config, string commandLine, (int W, int H)? debugSize)
         {
+            if (OperatingSystem.IsIOS()) return;   // UIKit has already sized the fullscreen drawable.
             if (debugSize is { } s) vp.Resize(s.W, s.H, 0, false);
             else UEViewportStartup.Process.Open(config, commandLine, vp);
         }
@@ -152,6 +154,8 @@ namespace HPEngine
         // above then reports it), Rejected only when SDL refuses the call.
         public ViewportResizeOutcome Resize(int sizeX, int sizeY, int colorBytes, bool fullscreen)
         {
+            if (OperatingSystem.IsIOS())
+                return fullscreen && (sizeX, sizeY) == Pixels() ? ViewportResizeOutcome.Applied : ViewportResizeOutcome.Rejected;
             Settle();
             var before = _target ?? (Pixels().W, Pixels().H, PlatformFullscreen());
             (int W, int H) size;

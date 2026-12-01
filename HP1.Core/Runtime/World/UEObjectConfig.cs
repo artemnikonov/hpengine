@@ -117,13 +117,6 @@ namespace HP1.UEScript
 
         static string OwnerName(UProperty p) => (p.Outer as UClass)?.Name ?? p.Outer?.Name.ToString();
 
-        // Config keys the port does not read (NOT ORIGINAL (D-77): no developer console):
-        // globalconfig baseConsole.bDebugMode would turn HPConsole's developer mode on from the settings file. The
-        // property keeps its default (false, as with the shipped ini, which has no such key); SaveConfig still writes it.
-        static bool IsNotHonoured(UProperty p)
-            => string.Equals(OwnerName(p), "baseConsole", StringComparison.OrdinalIgnoreCase)
-               && string.Equals(p.Name.ToString(), "bDebugMode", StringComparison.OrdinalIgnoreCase);
-
         static string Section(UEObject obj, UClass sectionClass, UProperty p, bool perObject)
         {
             if (perObject) return obj.GetProp(PK.Name)?.ToString() ?? "None";
@@ -252,7 +245,6 @@ namespace HP1.UEScript
             string scope = null;
             foreach (UProperty p in PropertiesWith(c, CPF_Config))
             {
-                if (IsNotHonoured(p)) continue;
                 RefuseMap(p, "LoadConfig");
                 scope ??= ScopeFor(file);
                 string section = Section(obj, c, p, perObject);

@@ -195,7 +195,7 @@ namespace HP1.UEScript
         static float MenuLookFraction => 8f / DefaultLookSpeed;
 
         // The console's UWindow (menu) is up; a test seam for the menu layout without running the menu script.
-        internal static Func<UEObject, bool> MenuActive = c => c is not null && UEInterpreter.ToBool(c.GetProp("bUWindowActive"));
+        internal static Func<UEObject, bool> MenuActive = c => c is not null && UEInterpreter.ToBool(c.GetProp(PK.bUWindowActive));
 
         GamepadRead _gamepad;
         bool _padRead;   // this poll's read; _padConnected follows it at the end of UpdateInput
@@ -332,7 +332,7 @@ namespace HP1.UEScript
             // Virtual keys in IK order (LeftMouse 1, Enter 13 — HP2's B in the game, Escape 27, Space 32): an edge of the pad state, not KeyDownTable (the
             // console consumes Escape, so the table would re-press it every poll); held -> slot handled, so the final loop
             // does not release it through the keyboard state.
-            Virtual(interp, console, pawn, "LeftMouse", 1, Latched("LeftMouse"));
+            Virtual(interp, console, pawn, "LeftMouse", 1, Latched("LeftMouse") | TapPoll());   // a menu tap (UEInput.MenuNav)
             Virtual(interp, console, pawn, "Enter", 13, Latched("Enter"));
             Virtual(interp, console, pawn, "Escape", 27, Latched("Escape"));
             Virtual(interp, console, pawn, "Space", 32, Latched("Space"));

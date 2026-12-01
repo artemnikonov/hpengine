@@ -137,9 +137,8 @@ namespace HP1.UEScript
             //   -> LevelAction = LEVACT_None (0).
             // So (1) LevelAction=2 does NOT reach the file: the field is CPF_Transient (0x2000, Engine.u),
             // the persistent archive skips it (TransientProps below); (2) the player is shown ONE frame
-            // with the saving caption (baseConsole.DrawLevelAction, Localize key
-            // `nearly_nick_40` — ABSENT from the shipped .int, shipped prints the Localize
-            // placeholder). Disasm 0x103a2379-0x103a2382: LevelAction = 2, then this->PaintProgress()
+            // with the saving caption (baseConsole.DrawLevelAction, Localize("all", "nearly_nick_40",
+            // "HPDialog") — present in every edition's hpdialog.<lang> [all]). Disasm 0x103a2379-0x103a2382: LevelAction = 2, then this->PaintProgress()
             // (vtbl+0xc0 = 0x10302419): a Core frame with its script and game RNG, BEFORE SavePackage;
             // the frontend only decides whether to show PendingProgressFrame.
             level.Props["LevelAction"] = (byte)2;

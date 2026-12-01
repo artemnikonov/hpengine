@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.1.0 — 2026-12-01
+
+New:
+
+- **Developer console, debug mode and cheat codes** work as the original enables them (issue #12): the key-string
+  cheats, `bDebugMode=True` in the settings file, and Shift+F7 in Chamber of Secrets. A console command the original
+  understands but HPEngine does not support yet prints "Not supported in HPEngine" instead of stopping the game.
+- **iOS** (Philosopher's Stone, contributed in pull request #9): the game builds for iPhone and iPad with Xcode from the
+  source; menus and lessons work by touch. There is no App Store build.
+- **Chamber of Secrets installs from every edition**, as Philosopher's Stone does (issue #11): localized copies and
+  releases nobody has tested yet install and play instead of being refused.
+
+Fixed (both games):
+
+- Characters and objects are lit from directional lights the way the original lights them (noticeable in Quidditch).
+- The launcher no longer fails when it changes the game language and `Default.ini` is read-only.
+- Chamber of Secrets installs from discs whose setup picks a language other than English, such as the Dutch and
+  French discs (issue #13); an unrelated cabinet on the disc no longer hides the reason when a disc cannot be read.
+
+Documentation: a shorter README; installation details and mods moved to [docs/install.md](docs/install.md) and
+[docs/mods.md](docs/mods.md).
+
 ## 1.0.1 — 2026-11-29
 
 Fixed (Chamber of Secrets):
@@ -124,7 +146,7 @@ New — Harry Potter and the Chamber of Secrets (first beta):
 - The launcher's **Harry Potter 2** tab is open: drop your copy of the second game (the installed game folder or the
   English retail CD) onto the window and click **Install**, then **New Game** or **Load Game** from the tab. Tested on
   the English retail release and the Russian EA "Hit-Parade" edition; re-releases with changed game scripts install
-  and run with a warning. See the README's [Requirements](README.md#harry-potter-2-tested-editions) and [Install](README.md#install).
+  and run with a warning. See the README's [Requirements](docs/editions.md) and [Install](docs/install.md).
 - It runs on the same engine as the first game: widescreen without stretching, smooth motion at high frame rates,
   gamepad support (Back opens the map, B skips a cut-scene, the d-pad picks the duel spell), and Difficulty shown on
   the options input page for every player (not original). See [differences](docs/differences.md).
