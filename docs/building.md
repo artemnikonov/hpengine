@@ -17,6 +17,8 @@ Tests that need no game files:
 
 ## iOS
 
+Experimental: not tested or supported yet; bug reports are welcome but may wait.
+
 Use .NET SDK 11.0.100 with iOS workload set 11.0.100.1 and Xcode 27.2. The `BuildForIos`
 property selects the iOS app target. The app uses the same engine and Metal shaders as the desktop builds.
 

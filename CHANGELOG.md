@@ -7,7 +7,7 @@ New:
 - **Developer console, debug mode and cheat codes** work as the original enables them (issue #12): the key-string
   cheats, `bDebugMode=True` in the settings file, and Shift+F7 in Chamber of Secrets. A console command the original
   understands but HPEngine does not support yet prints "Not supported in HPEngine" instead of stopping the game.
-- **iOS** (Philosopher's Stone, contributed in pull request #9): the game builds for iPhone and iPad with Xcode from the
+- **iOS, experimental** (Philosopher's Stone, contributed in pull request #9): the game builds for iPhone and iPad with Xcode from the
   source; menus and lessons work by touch. There is no App Store build.
 - **Chamber of Secrets installs from every edition**, as Philosopher's Stone does (issue #11): localized copies and
   releases nobody has tested yet install and play instead of being refused.
