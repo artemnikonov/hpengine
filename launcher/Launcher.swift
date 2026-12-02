@@ -253,13 +253,13 @@ final class LineReader: @unchecked Sendable {
   }
 
   // What the engine itself said when it stopped with an error: the last line of its console output that names the cause.
-  // Exit code 5 (mods): its "[Mods] ..." line; 4 (no game folder): the InstallRoot message; else the crash line (the run
+  // Exit code 5 (mods): its "[Mods] ..." line; 4 (no game folder: the InstallRoot message; or an edition refused: its "[Edition] ..." line); else the crash line (the run
   // log's "[Crash] ...", or the runtime's own "Unhandled exception. ..."); 6 (no such start map): its "[Map] ..." line.
   // Same rules as launcher/Desktop/Logic.cs EngineError.
   nonisolated static func errorLine(_ lines: [String], code: Int32) -> String? {
     if code == 6 { return lines.last { $0.hasPrefix("[Map] ") } }
     if code == 5 { return lines.last { $0.hasPrefix("[Mods] ") } }
-    if code == 4 { return lines.last { $0.contains("not a game install") || $0.hasPrefix("game install not found") } }
+    if code == 4 { return lines.last { $0.contains("not a game install") || $0.hasPrefix("game install not found") || $0.hasPrefix("[Edition] ") } }
     return lines.last { $0.hasPrefix("[Crash] ") } ?? lines.last { $0.hasPrefix("Unhandled exception. ") }
   }
   // Author 2026-11-20: the only thing the launcher warns about besides a missing file. The game logs "[Overrides] WARNING: <Class.Function>

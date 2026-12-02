@@ -237,7 +237,9 @@ public static class ModsIni
         var ini = IniPath(gameDir, dataDir);
         Directory.CreateDirectory(Path.GetDirectoryName(ini));
         var old = File.Exists(ini) ? File.ReadAllText(ini) : "";
-        File.WriteAllText(ini, WriteEnabled(old, mods.Where(m => m.Enabled).Select(m => m.Name).ToList()), new UTF8Encoding(false));
+        string tmp = ini + ".tmp";   // same directory: the move is atomic, a crash leaves the old Mods.ini whole
+        File.WriteAllText(tmp, WriteEnabled(old, mods.Where(m => m.Enabled).Select(m => m.Name).ToList()), new UTF8Encoding(false));
+        File.Move(tmp, ini, true);
     }
 
     // The Mods page's "Add": a mod folder or archive into <game>/Mods (hpengine/packaging/ModInstall.cs, the rule both
@@ -245,7 +247,7 @@ public static class ModsIni
     public static string Add(string gameDir, string source)
     {
         try { HPEngine.Packaging.ModInstall.Add(gameDir, source); return null; }
-        catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException) { return "Could not add the mod: " + e.Message; }
+        catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException) { return "Could not add the mod: " + e.Message; }
     }
 
     // The Mods page's "Remove": the mod is switched off in Mods.ini first, then its folder goes (dispose: the Recycle Bin on
@@ -300,7 +302,7 @@ public static class EngineError
         Func<string, bool> Is(string prefix) => l => l.StartsWith(prefix, StringComparison.Ordinal);
         if (code == 5) return lines.LastOrDefault(Is("[Mods] "));
         if (code == 6) return lines.LastOrDefault(Is("[Map] "));
-        if (code == 4) return lines.LastOrDefault(l => l.Contains("not a game install") || l.StartsWith("game install not found", StringComparison.Ordinal));
+        if (code == 4) return lines.LastOrDefault(l => l.Contains("not a game install") || l.StartsWith("game install not found", StringComparison.Ordinal) || l.StartsWith("[Edition] ", StringComparison.Ordinal));
         return lines.LastOrDefault(Is("[Crash] ")) ?? lines.LastOrDefault(Is("Unhandled exception. "));
     }
 

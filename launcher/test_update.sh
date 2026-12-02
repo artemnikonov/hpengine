@@ -191,6 +191,8 @@ banner mods 5 "The game stopped with an error (code 5).$NL$M"
 banner no_line 4 "The game stopped with an error (code 4)."
 printf '%s\n' '--root /g: this is not a game install (/g: no directory Maps/).' 'Hint: unpack HPEngine into the game install directory.' > "$T/said.txt"
 banner root_not_hint 4 "The game stopped with an error (code 4).$NL--root /g: this is not a game install (/g: no directory Maps/)."
+printf '%s\n' '[Edition] a warning' '[Edition] Harry Potter 2 is not ported yet.' > "$T/said.txt"
+banner edition_refusal 4 "The game stopped with an error (code 4).$NL[Edition] Harry Potter 2 is not ported yet."
 printf '%s\n' '[Mods] none' '[Crash] unhandled exception: System.InvalidDataException: bad package' '   at X()' 'Unhandled exception. System.InvalidDataException: bad package' '   at X()' > "$T/said.txt"
 banner crash 134 "The game stopped with an error (code 134).$NL[Crash] unhandled exception: System.InvalidDataException: bad package"
 

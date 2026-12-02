@@ -3,7 +3,8 @@
 // zone reverb (Galaxy UpdateReverb: struct words from the Core frame), device master volumes.
 //
 // Everything that changes voices goes under one Gate lock: the main thread mixes each Core frame under it (ApplyFrame), the SDL
-// device thread (AudioOutput -> Fill) takes it to drain the frame queue, and mixes on demand only before the first frame.
+// device thread (AudioOutput -> Fill) takes it to drain the frame queue, and mixes on demand before the first frame and when a
+// late frame (a long tick) leaves the queue short.
 using HP1.UEScript;
 
 namespace HPEngine.Audio
@@ -30,9 +31,10 @@ namespace HPEngine.Audio
         public int FramesMissed;
 
         public AudioSystem(ISoundSource sounds, IMusicSource music, int firstTick = int.MinValue,
-                           int outputRate = AudioMixer.GalaxyRate)
+                           int outputRate = AudioMixer.GalaxyRate, float prebufferSeconds = DefaultPrebufferSeconds)
         {
             Mixer = new AudioMixer(Channels, outputRate);
+            PrebufferSeconds = prebufferSeconds;
             _bank = new SoundBank(sounds);
             _sounds = sounds;
             _music = music ?? throw new ArgumentNullException(nameof(music));
@@ -81,16 +83,13 @@ namespace HPEngine.Audio
                 CallStopsApplied += callStops.Count;
                 if (mixDt > 0f) { _clock += (double)Mixer.Rate * mixDt; MixedSeconds += mixDt; }
                 int n = (int)((long)_clock - _clocked);
+                if (n > 0) _clocked += n;
+                // the span the device already mixed ahead while this frame was late (Fill) is not mixed again
+                int paid = (int)Math.Min(n, _ahead);
+                _ahead -= paid; n -= paid;
                 if (n > 0)
                 {
-                    _clocked += n;
-                    if (_frame.Length < 2 * n) _frame = new float[2 * n];
-                    Mixer.Mix(_frame, n);
-                    AL?.MixAdd(_frame, n);
-                    MixedFrames += n;
-                    for (int k = 0; k < 2 * n; k += 2)
-                        if (_frame[k] != 0f || _frame[k + 1] != 0f) SoundingFrames++;
-                    _queue.Push(_frame, 2 * n);
+                    MixToQueue(n);
                     // The queue holds a fixed lead, never a backlog (Galaxy mixes Latency ahead of the play cursor; OpenAL
                     // its device buffer): audio the frames deliver beyond MaxLeadSeconds while the device keeps playing (a
                     // frame clock running ahead of the device after a load, clock drift) is dropped from the head at once,
@@ -103,14 +102,34 @@ namespace HPEngine.Audio
                 UpdateReverb(reverb, world.UseReverb);
             }
         }
+        // n frames of the current voices into the frame queue.
+        void MixToQueue(int n)
+        {
+            if (_frame.Length < 2 * n) _frame = new float[2 * n];
+            Mixer.Mix(_frame, n);
+            AL?.MixAdd(_frame, n);
+            MixedFrames += n;
+            for (int k = 0; k < 2 * n; k += 2)
+                if (_frame[k] != 0f || _frame[k + 1] != 0f) SoundingFrames++;
+            _queue.Push(_frame, 2 * n);
+        }
+
         bool _frameClocked, _primed;
-        // ponytail: fixed 60 ms device lead over the frame clock (Galaxy mixes Latency = 40 ms ahead); tune if hitches
-        // longer than it are common
-        public const float PrebufferSeconds = 0.06f;
+        // The device lead over the frame clock. Galaxy: [Galaxy.GalaxyAudioSubsystem] Latency (Default.ini 40) -> glxStartOutput
+        // (0x106062f3, clamped to [5, 495] -> DAT_106460c8): its timer (timeSetEvent Latency/2 ms, 0x10611401-0x1061141e) mixes
+        // up to the play cursor + Latency (0x10611c35-0x10611c50). GameAudio passes it; the default (HP2's ALAudio, whose
+        // OpenAL32 lead is not established) keeps the earlier 60 ms.
+        public const float DefaultPrebufferSeconds = 0.06f;
+        public readonly float PrebufferSeconds;
         // ponytail: the steady-state ceiling = the prebuffer + 50 ms of engine-frame jitter (a 66.7 ms late frame after a
         // drained prebuffer stays under it); raise it if frame jitter on slow machines drops audio
-        public const float MaxLeadSeconds = PrebufferSeconds + 0.05f;
+        public const float JitterSeconds = 0.05f;
+        public float MaxLeadSeconds => PrebufferSeconds + JitterSeconds;
         double _clock; long _clocked;
+        // Frames the device mixed ahead of the frame clock (Fill, a late frame) that the frame clock has not reached yet.
+        long _ahead;
+        // Device pulls a late frame left short, and the frames mixed for them (Fill).
+        public int QueueTopUps; public long TopUpFrames;
         float[] _frame = new float[0];
         readonly SampleRing _queue = new();
         public int QueueDropped, QueueUnderruns;
@@ -197,10 +216,22 @@ namespace HPEngine.Audio
                         _queue.Drop(2 * d); QueueDropped += d;
                     }
                 }
+                // A late frame (a long tick: level load, save, GC) does not run the device dry: as Galaxy's timer thread mixes
+                // to the play cursor + Latency whatever the game thread is doing (0x10611bd0, under the critical section
+                // 0x106603c8), the device mixes the current voices itself, the shortfall plus the lead, and
+                // the frame clock skips that span when it gets there (_ahead, ApplyFrame). Without a viewport (Paused) Galaxy
+                // outputs nothing (glxStopOutput): silence, the device restarts with the lead.
+                if (_primed && _queue.Count < 2 * frames && !Mixer.Paused)
+                {
+                    int t = frames - _queue.Count / 2 + lead / 2;
+                    MixToQueue(t);
+                    _ahead += t; QueueTopUps++; TopUpFrames += t;
+                }
                 int k = _primed ? _queue.Pop(dst, 2 * frames) : 0;
                 if (k < 2 * frames)
                 {
-                    if (_primed) { QueueUnderruns++; _primed = false; }
+                    if (_primed && !Mixer.Paused) QueueUnderruns++;
+                    _primed = false;
                     System.Array.Clear(dst, k, 2 * frames - k);
                 }
             }

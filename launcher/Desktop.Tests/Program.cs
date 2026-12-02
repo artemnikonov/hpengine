@@ -261,6 +261,8 @@ static partial class T
         var root = new[] { "--root /g: this is not a game install (/g: no directory Maps/).", "Hint: the easy way is the HPEngine Launcher: it installs your copy of the game and starts it. Or unpack HPEngine into the game install directory." };
         Eq("code 4: the folder line, not the hint", root[0], EngineError.Pick(root, 4));
         Eq("code 4: not found", "game install not found: --root not set", EngineError.Pick(new[] { "x", "game install not found: --root not set", "Hint: h" }, 4));
+        var refused = new[] { "[Edition] a warning", "[Edition] Harry Potter 2 is not ported yet." };
+        Eq("code 4: the [Edition] refusal line", refused[1], EngineError.Pick(refused, 4));
         var crash = new[] { "[Mods] none", "[Crash] unhandled exception: System.InvalidDataException: bad package", "   at HP1.UEScript.Load()", "Unhandled exception. System.InvalidDataException: bad package", "   at HP1.UEScript.Load()" };
         Eq("crash: the run log's crash line", crash[1], EngineError.Pick(crash, 134));
         Eq("crash: the runtime's line when there is no run log", crash[3], EngineError.Pick(crash.Skip(2), 134));

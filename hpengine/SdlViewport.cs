@@ -57,7 +57,11 @@ namespace HPEngine
         {
             if (_target is not { } t) return;
             var now = (Pixels(), PlatformFullscreen());
-            bool reached = now.Item2 == t.Full && (t.Full || now.Item1 == (t.W, t.H));
+            // The request is whole logical units rounded to pixels; at a fractional scale (Windows 125%) the window manager's
+            // size is up to one logical unit (ceil(scale) pixels) from it, so that much is the same size. A whole scale is exact.
+            float d = SDL_GetWindowPixelDensity(_w);
+            int tol = d > 0 && d != MathF.Floor(d) ? (int)MathF.Ceiling(d) : 0;
+            bool reached = now.Item2 == t.Full && (t.Full || (Math.Abs(now.Item1.W - t.W) <= tol && Math.Abs(now.Item1.H - t.H) <= tol));
             if (!reached && Environment.TickCount64 - _targetAt < TargetMaxMs) return;
             _target = null;
             ModeApplied?.Invoke((now.Item1.Item1, now.Item1.Item2, now.Item2) != _before);

@@ -47,8 +47,8 @@
 // HPEngine user ini restores any value of the Galaxy list, 22050Hz — as shipped.
 //
 // Threading: Mix is called under the AudioSystem.Gate lock — on the main thread for every Core frame
-// (AudioSystem.ApplyFrame), and by the SDL device thread (AudioSystem.Fill) only before the first frame;
-// after it the device thread only drains the frame queue. Mix itself is a pure function of voice state:
+// (AudioSystem.ApplyFrame), and by the SDL device thread (AudioSystem.Fill) before the first frame and when a
+// late frame leaves the queue short; otherwise the device thread only drains the frame queue. Mix itself is a pure function of voice state:
 // tests run it without a device.
 using HP1.UEScript;
 

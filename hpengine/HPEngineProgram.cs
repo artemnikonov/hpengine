@@ -92,7 +92,7 @@ namespace HPEngine
                     case "--mods-in-judge-window": ModsInJudgeWindow = true; break;
                     // check only (audit/hp2_window_boot.sh): the player's windowed game (run log, mods, splash, saved settings),
                     // every window hidden, drawn offscreen, no audio device or OS input — so no window reaches the screen
-                    case "--disk-audio": DiskAudio = args[++i]; break;   // judge/bench window: a real-time paced audio device writing to this file (SDL disk driver), so underruns are counted silently (tools/stall_sweep.sh)
+                    case "--null-audio": NullAudio = true; break;   // judge/bench window: a silent real-time paced audio device (AudioOutput.OpenPacedNull), so underruns are counted (tools/stall_sweep.py)
                     case "--hidden-game": OffscreenWindow = HiddenGame = true; break;   // check only (audit/mod_window_boot.sh): the player's mod overlay under a judge window
                 }
 
@@ -482,9 +482,8 @@ namespace HPEngine
             sw.Restart();
             // Window audio comes up BEFORE warm-up and receives each of its frames, as Galaxy from the first engine frame
             // (sound commands live one frame; music fades over frames).
-            if (DiskAudio is not null) { SDL_SetHint("SDL_AUDIO_DRIVER", "disk"); SDL_SetHint("SDL_AUDIO_DISK_OUTPUT_FILE", DiskAudio); }
-            GameAudio audio = video is null && shot is null ? new GameAudio(host, root, device: !judgeWindow || DiskAudio is not null) : null;
-            FrameDigest.Hook(host, audio, drain: judgeWindow && DiskAudio is null);
+            GameAudio audio = video is null && shot is null ? new GameAudio(host, root, device: !judgeWindow || NullAudio, pacedNullDevice: NullAudio) : null;
+            FrameDigest.Hook(host, audio, drain: judgeWindow && !NullAudio);
             // --look-at <actor>: snapshot camera at LookDist from the actor (along its yaw, raised by a third), looking at
             // it; the same substitution as --cam.
             if (shot is not null && lookAt is not null)
@@ -1216,7 +1215,7 @@ namespace HPEngine
             }
         }
         static bool OffscreenWindow, ModsInJudgeWindow, HiddenGame;
-        static string DiskAudio;
+        static bool NullAudio;
 
         static int Window(UEGameEngine host, Renderer r, GameAudio audio)
         {

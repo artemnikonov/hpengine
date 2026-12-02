@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.1 — 2026-12-03
+
+Fixed (both games):
+
+- Sound no longer drops out during a level load or another long pause of the game: the sound device keeps mixing the
+  playing sounds, as the original's audio thread does. Philosopher's Stone keeps the original's 40 ms audio latency.
+- Launcher: a mod folder that contains the game itself is refused instead of being copied into the game until the disk
+  is full; an odd file name inside a mod archive shows an error instead of closing the launcher; the mod list is saved
+  safely on Windows and Linux.
+- Launcher: when the engine refuses a game edition, the message now says why.
+- Windows and Linux: a window at a fractional display scale (for example 125%) no longer waits three seconds at start.
+
 ## 1.1.0 — 2026-12-01
 
 New:

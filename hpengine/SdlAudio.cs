@@ -15,7 +15,7 @@ namespace HPEngine
         UELevelRuntime _rt;
         public bool Open;
 
-        public GameAudio(UEGameEngine host, string root, bool device = true)
+        public GameAudio(UEGameEngine host, string root, bool device = true, bool pacedNullDevice = false)
         {
             _host = host;
             UESoundCatalog.Shared.SetSource(root);
@@ -23,8 +23,11 @@ namespace HPEngine
             // The first frame that must reach audio is Core tick 0 (UEGameEngine.Tick): audio comes up BEFORE the
             // first tick, as Galaxy does before the first engine frame (AudioSystem.FramesMissed).
             // Mixer rate: [Galaxy.GalaxyAudioSubsystem] OutputRate from the user ini, otherwise 44100 (D-50).
+            // The device lead: HP1 Galaxy's Latency as glxStartOutput clamps it (FUN_10610c80 0x10610d25-0x10610d50: [5, 495] ms).
+            UEGalaxyConfig galaxy = host.Runtime?.FrameProducer?.Galaxy;
             System = new AudioSystem(new CoreSoundSource(), new CoreMusicSource(), firstTick: 0,
-                                     outputRate: AudioMixer.ConfiguredRate(host.Runtime?.Config));
+                                     outputRate: AudioMixer.ConfiguredRate(host.Runtime?.Config),
+                                     prebufferSeconds: galaxy is null ? AudioSystem.DefaultPrebufferSeconds : Math.Clamp(galaxy.Latency, 5, 495) / 1000f);
             Bind();
             // Every Core frame reaches the mixer when Core builds it, also the frames built inside one tick (LoadMap fade,
             // post-load, save progress): UELevelRuntime.PresentAudioFrameNow.
@@ -36,7 +39,7 @@ namespace HPEngine
             host.Runtime.PresentAudioNoDrawNow = System.NoteNoDrawTick;   // Core: a browsing tick has no audio frame
             _out = new AudioOutput(System);
             if (!device) return;   // probe without a device: the caller pulls the mixer (System.Fill)
-            Open = _out.Open(out string err);
+            Open = pacedNullDevice ? _out.OpenPacedNull(out string err) : _out.Open(out err);
             if (!Open) Console.Error.WriteLine("sound: " + err);
         }
 
@@ -68,7 +71,13 @@ namespace HPEngine
             System.SetPaused(!present);
         }
 
-        public void Dispose() { if (Open) _out.Dispose(); }
+        public void Dispose()
+        {
+            if (!Open) return;
+            _out.Dispose();
+            AudioSystem s = System;
+            Console.WriteLine($"[audio] session: underruns {s.QueueUnderruns}, dropped {s.QueueDropped}, late-frame top-ups {s.QueueTopUps} ({s.TopUpFrames} frames), device {_out.FramesMixed} frames, frame clock {s.MixedSeconds:F3} s");
+        }
 
         // Windowless probe (--audio-probe <ticks>): Core tick -> Update -> Fill without a device, report.
         public static int Probe(UEGameEngine host, string root, int ticks)

@@ -35,6 +35,13 @@ namespace HPEngine.Packaging
             if (!dir && !single && ext is not (".zip" or ".7z" or ".rar"))
                 throw new InvalidDataException($"{Path.GetFileName(source)} is not a mod folder, a game package or a .zip, .7z or .rar archive. "
                     + "HPEngine never runs a mod's installer: unpack the mod first, then add its folder.");
+            if (dir)
+            {   // a source that holds (or is) the install would be copied into its own Mods folder until the path is too long
+                string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(install)) + Path.DirectorySeparatorChar;
+                var cmp = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+                if (root.StartsWith(source + Path.DirectorySeparatorChar, cmp) || root.Equals(source + Path.DirectorySeparatorChar, cmp))
+                    throw new InvalidDataException($"{source} contains the game install, so it can't be added as a mod. Add the mod's own folder instead.");
+            }
             string name = dir ? Path.GetFileName(source) : Path.GetFileNameWithoutExtension(source);
             string mods = Path.Combine(install, "Mods");
             Directory.CreateDirectory(mods);

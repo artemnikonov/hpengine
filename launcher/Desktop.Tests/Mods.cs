@@ -53,6 +53,10 @@ static partial class T
             File.WriteAllText(Path.Combine(src, "bad.zip"), "not a zip");
             Check("add: a damaged zip is refused", Refused(Path.Combine(src, "bad.zip"))?.StartsWith("Could not read bad.zip") == true && !Directory.Exists(Path.Combine(game, "Mods", "bad")));
             Check("add: no temporary folder left", !Directory.EnumerateDirectories(Path.Combine(game, "Mods"), ".adding-*").Any());
+            Check("add: a folder holding the install is refused", Refused(tmp)?.Contains("contains the game install") == true && Refused(game)?.Contains("contains the game install") == true
+                && !Directory.Exists(Path.Combine(game, "Mods", "game")));
+            Check("add: an odd source path is an error text, not a crash", ModsIni.Add(game, Path.Combine(src, "a\0b.zip")) is string);
+            Check("add: Mods.ini leaves no temp file", !File.Exists(ModsIni.IniPath(game) + ".tmp"));
             // the Launcher's Remove: off in Mods.ini first, then the folder
             ModsIni.Save(game, new[] { new ModEntry("Flat Mod", true, true), new ModEntry("OnlySystem", true, true) });
             ModsIni.Remove(game, null, ModsIni.Load(game), "flat mod");

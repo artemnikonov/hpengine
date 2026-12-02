@@ -6,7 +6,7 @@
 // for a 16-bit device.
 //
 // The callback is called by the SDL device thread; it takes AudioSystem.Gate for the duration of Fill (drains the frame
-// queue; mixes on demand only before the first Core frame).
+// queue; mixes on demand before the first Core frame and when a late frame leaves it short).
 // An exception in the callback cannot cross the unmanaged boundary — it is stored
 // (Fault), the callback returns silence, and the main thread must check
 // ThrowIfFaulted() once per frame: no silent degradation.
@@ -44,6 +44,33 @@ namespace HPEngine.Audio
             return true;
         }
 
+        // --null-audio (judge/bench windows): no SDL device; a thread pulls Fill in 512-frame periods on an absolute real-time
+        // schedule and discards the samples, so underruns are counted silently. (The SDL disk driver did this ~5% slower than
+        // real time: a frame clock in step with the wall clock overran its queue, and the drops it measured were its own.)
+        public bool OpenPacedNull(out string error)
+        {
+            error = null;
+            _pacedRun = true;
+            _paced = new Thread(() =>
+            {
+                const int Period = 512;
+                var buf = new float[2 * Period];
+                var wall = System.Diagnostics.Stopwatch.StartNew();
+                for (long k = 1; _pacedRun; k++)
+                {
+                    try { if (Fault == null) _system.Fill(buf, Period); }
+                    catch (Exception e) { Fault = e; }
+                    FramesMixed += Period; Callbacks++;
+                    double due = (double)k * Period / _system.Mixer.Rate - wall.Elapsed.TotalSeconds;
+                    if (due > 0) Thread.Sleep(TimeSpan.FromSeconds(due));
+                }
+            })
+            { IsBackground = true, Name = "null audio device" };
+            _paced.Start();
+            return true;
+        }
+        Thread _paced; volatile bool _pacedRun;
+
         public void ThrowIfFaulted()
         {
             if (Fault != null) throw new InvalidOperationException("[audio] the device callback failed", Fault);
@@ -73,6 +100,7 @@ namespace HPEngine.Audio
 
         public void Dispose()
         {
+            _pacedRun = false; _paced?.Join();
             if (_stream != null) { SDL_DestroyAudioStream(_stream); _stream = null; }
             if (_self.IsAllocated) _self.Free();
         }
