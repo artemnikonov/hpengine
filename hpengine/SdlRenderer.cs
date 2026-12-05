@@ -634,11 +634,12 @@ namespace HPEngine
         // Collect vertices/indices of all actor batches into the shared buffer (upload happens in the frame).
         public void SetActors(List<ActorDraw> draws)
         {
-            _actorDraws.Clear(); _logSrc.Clear();
+            _actorDraws.Clear(); _logSrc.Clear(); _meshFirst.Clear();
             int nv = 0, ni = 0;
             foreach (var d in draws) { nv += d.Vertices.Count; ni += d.Indices.Count; }
             if (_dynV.Length < nv) _dynV = new Vertex[Math.Max(nv, _dynV.Length * 2)];
             if (_dynI.Length < ni) _dynI = new uint[Math.Max(ni, _dynI.Length * 2)];
+            if (_dynP.Length < _dynV.Length) _dynP = new UEVector[_dynV.Length];
             int ov = 0, oi = 0;
             foreach (var d in draws)
             {
@@ -654,6 +655,8 @@ namespace HPEngine
                 int frag = d.WorldMode >= 0 ? (d.Lightmapped ? 0 : 1) : RenderRules.ActorFrag(d.Blend == ActorBlend.Modulated);
                 bool fog = d.WorldMode < 0 && FogAllowed(d.Blend);
                 if (DrawLog.Path != null) _logSrc[(uint)oi] = d;
+                if (d.WorldMode < 0 && d.LogKind == null && d.Points.Count == d.Vertices.Count)   // actor mesh batch (SdlMeshClip)
+                { _meshFirst.Add((uint)oi); d.Points.CopyTo(_dynP, ov); }
                 _actorDraws.Add(((uint)oi, (uint)d.Indices.Count, t, mode, frag, d.MoverAtlas, d.UvOffU, d.UvOffV, !d.TwoSided && d.WorldMode < 0, fog, d.Group, d.NoSmooth, d.AlphaTest,
                     d.MirrorPlane >= 0 ? _levelMirrors + d.MirrorPlane : -1, d.PolyFlags, d.FrameView, d.WorldMode < 0 ? d.ActorId : -1));
                 ov += d.Vertices.Count; oi += d.Indices.Count;
@@ -714,7 +717,7 @@ namespace HPEngine
         void UploadActors(SDL_GPUCommandBuffer* cmd)
         {
             if (_dynICount == 0) return;
-            uint vb = (uint)(_dynVCount * sizeof(Vertex)), ib = (uint)(_dynICount * 4);
+            uint vb = (uint)((_dynVCount + _clipV) * sizeof(Vertex)), ib = (uint)((_dynICount + _clipI) * 4);
             EnsureDyn(ref _dvb, ref _dvbCap, vb, SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_VERTEX);
             EnsureDyn(ref _dib, ref _dibCap, ib, SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_INDEX);
             byte* map = MapUpload(ref _dynUp, ref _dynUpCap, vb + ib);
@@ -928,6 +931,14 @@ namespace HPEngine
         void DrawScene(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, int w, int h, Camera cam)
         {
             EnsureDepth(w, h);
+            _clipped.Clear(); _clipV = _clipI = 0;
+            if (!HideWorld)
+            {
+                cam.Rows(w, h, _rows);
+                _cam = cam;
+                BuildViews();
+                ClipMeshes();   // side-plane clip of actor mesh faces with this frame's rows (SdlMeshClip)
+            }
             UploadActors(cmd);
             UploadHud(cmd);
             if (HideWorld)   // loading screen / travel hold: black + 2D
@@ -939,14 +950,11 @@ namespace HPEngine
             }
             var fu = stackalloc float[16];
             var samplers = stackalloc SDL_GPUTextureSamplerBinding[3];
-            cam.Rows(w, h, _rows);
-            _cam = cam;
             // Child views (mirrors, warp portals, sky) before the parent, each into its own target: view camera (rows · M),
             // view NearClip clipping. The sky view is the sky-zone geometry (Render.dll.c:6047-6094); it reaches the parent
             // frame only through PF_FakeBackdrop windows (DrawWorld: the window takes the sky target colour in screen
             // coordinates, like a mirror). Everything else is the UGameEngine::Draw clear (ScreenClear FPlane(0,0,0,0),
             // Engine 0x1039fd44): BSP T-junction cracks are black, not sky.
-            BuildViews();
             EnsureViewRts(w, h);
             BuildWorldIndices();
             UploadWorldIndices(cmd);
@@ -1066,8 +1074,10 @@ namespace HPEngine
                 samplers[1] = new SDL_GPUTextureSamplerBinding { texture = _atlas2 != null ? _atlas2 : _atlas, sampler = _lmSampler };
                 samplers[2] = new SDL_GPUTextureSamplerBinding { texture = _fog, sampler = _lmSampler };
                 SDL_BindGPUFragmentSamplers(pass, 0, samplers, 3);
-                if (DrawLog.On && _logSrc.GetValueOrDefault(d.first) is { } ld) DrawLog.Draw(ld.LogKind ?? "MESH", d.group, pidx, d.alphaTest, d.polyFlags, ld.Texture, ld.LogOwner, null, d.count, DrawLog.Geom(_curView == 0 ? _rows : _viewRows, DynVerts(d.first, d.count), pidx / Modes));
-                SDL_DrawGPUIndexedPrimitives(pass, d.count, 1, d.first, 0, 0);
+                var (first, count) = _clipped.TryGetValue(d.first, out var cr) ? cr : (d.first, d.count);
+                if (count == 0) continue;   // every face clipped away (SdlMeshClip): the original sends no call
+                if (DrawLog.On && _logSrc.GetValueOrDefault(d.first) is { } ld) DrawLog.Draw(ld.LogKind ?? "MESH", d.group, pidx, d.alphaTest, d.polyFlags, ld.Texture, ld.LogOwner, null, count, DrawLog.Geom(_curView == 0 ? _rows : _viewRows, DynVerts(first, count), pidx / Modes));
+                SDL_DrawGPUIndexedPrimitives(pass, count, 1, first, 0, 0);
             }
         }
 

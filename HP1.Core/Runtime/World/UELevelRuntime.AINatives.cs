@@ -95,8 +95,9 @@ namespace HP1.UEScript
                 UEInterpreter.AsFloat(self.GetProp(PK.SightRadius)));
             float effectiveDistSq;
 
-            // fld distSq; fcomp rangeSq; on above: false (0x103da1d9, 0x103da58f).
-            if (X87(distSq).CompareTo(rangeSq) > 0) return false;
+            // fld distSq; fcomp rangeSq; test ah,0x41; jne goes on (0x103da1d9..0x103da1e4, 0x103da58f..0x103da599): false
+            // only when above; unordered (a NaN Location) goes on.
+            if ((Fcom(X87(distSq), rangeSq) & C0C3) == 0) return false;
             if (!checkFov) effectiveDistSq = distSq;
             else
             {
@@ -107,7 +108,8 @@ namespace HP1.UEScript
                 float stimulus = LosStimulus(ActorForward(self, "Rotation"), direction,
                     UEInterpreter.AsFloat(self.GetProp(PK.PeripheralVision)));
                 self.Props["Stimulus"] = stimulus;
-                if (stimulus <= 0f) return false;
+                // `fcomp 0.0f; test ah,0x41; je goes on` (0x103da2f1..0x103da2fc): only a Stimulus above 0 goes on; NaN is false.
+                if (!(stimulus > 0f)) return false;
 
                 // Height difference is divided by Skill (0x3b8), floored at 1,
                 // and the whole distance is divided by Stimulus^2: a
@@ -138,8 +140,9 @@ namespace HP1.UEScript
                 if (otherIsPawn)
                 {
                     // fmul qword 0.5 on the register rangeSq; fcompp (0x103da5fa..0x103da605).
+                    // `test ah,1; je` goes on: C0 (below or unordered) is false.
                     if (!PropBool(self, "bLOSflag")
-                        && (rangeSq * HP1.Core.X87Ext.From(0.5)).CompareTo(X87(effectiveDistSq)) < 0) return false;
+                        && (Fcom(rangeSq * HP1.Core.X87Ext.From(0.5), X87(effectiveDistSq)) & HP1.Core.X87Ext.C0) != 0) return false;
                     if (!selfIsPlayer)
                     {
                         // The ONLY appFrand in this body, and only on the far
@@ -223,6 +226,9 @@ namespace HP1.UEScript
         // shipped lets through (L = 1, previous loudness 0.9f: 0.9f < 0.9).
         static HP1.Core.X87Ext X87(float v) => HP1.Core.X87Ext.From(v);
         static HP1.Core.X87Ext R64(HP1.Core.X87Ext v) => HP1.Core.X87Ext.Round64(v);
+        // `fcom b` with st0 = a; the status-word bits the call site tests (unordered sets C0, C2 and C3).
+        static int Fcom(HP1.Core.X87Ext a, HP1.Core.X87Ext b) => HP1.Core.X87Ext.Fcom(a, b);
+        const int C0C3 = HP1.Core.X87Ext.C0 | HP1.Core.X87Ext.C3;
 
         // |a - b|² as one chain: d = a - b on the stack, sum (dx² + dy²) + dz²
         // (CanHear 0x103dacc9..0x103dacfd, CheckNoiseHearing 0x103db03c..0x103db06e).
@@ -248,11 +254,11 @@ namespace HP1.UEScript
                 return checkFov ? X87(sightRadius * sightRadius) : X87(selfIsPlayer ? 16000000f : 9000000f);
             HP1.Core.X87Ext one = X87(1f);
             HP1.Core.X87Ext s = checkFov ? X87(visibility) * X87(0.0078125f) : HP1.Core.X87Ext.From(visibility + 16) * X87(0.015f);
-            if (!(one.CompareTo(s) > 0)) s = one;
+            if ((Fcom(one, s) & C0C3) != 0) s = one;
             HP1.Core.X87Ext r = R64(s * X87(checkFov ? sightRadius : selfIsPlayer ? 5000f : 4000f));
             HP1.Core.X87Ext r2 = R64(r * r);
             float cap = checkFov ? (selfIsPlayer ? 16000000f : 12000000f) : (selfIsPlayer ? 25000000f : 16000000f);
-            if (!(X87(cap).CompareTo(r2) > 0)) return X87(cap);
+            if ((Fcom(X87(cap), r2) & C0C3) != 0) return X87(cap);   // also unordered (a NaN SightRadius)
             return checkFov ? X87(r2.ToFloat()) : r2;
         }
 
@@ -261,7 +267,8 @@ namespace HP1.UEScript
         internal static float LosStimulus(Vector3 f, Vector3 d, float peripheral)
         {
             HP1.Core.X87Ext s = R64(R64(R64(X87(f.x) * X87(d.x) + X87(f.y) * X87(d.y)) + X87(f.z) * X87(d.z)) - X87(peripheral));
-            return R64(R64(s * X87(s.Sign <= 0 ? 0.17f : 0.8f)) + X87(0.2f)).ToFloat();
+            // `fcom 0.0f; test ah,0x41; jne ·0.17f` (0x103da2be..0x103da2d9): s <= 0 or unordered takes 0.17f.
+            return R64(R64(s * X87((Fcom(s, X87(0f)) & C0C3) != 0 ? 0.17f : 0.8f)) + X87(0.2f)).ToFloat();
         }
 
         // 0x103da313..0x103da366: dz = |other.z − self.z|, skill = Skill + 1 (1 unless above it), q = dz / skill,
@@ -269,9 +276,11 @@ namespace HP1.UEScript
         internal static float LosEffectiveDistSq(float otherZ, float selfZ, float skill, float stimulus, float distSq)
         {
             HP1.Core.X87Ext dz = R64(X87(otherZ) - X87(selfZ));
-            if (dz.Sign < 0) dz = HP1.Core.X87Ext.From(0) - dz;
+            // `fcom 0.0f; test ah,1; je; fchs` (0x103da31f..0x103da32c): below 0 or unordered flips the sign.
+            if ((Fcom(dz, X87(0f)) & HP1.Core.X87Ext.C0) != 0) dz = -dz;
             HP1.Core.X87Ext k = R64(X87(skill) + X87(1f));
-            if (!(X87(1f).CompareTo(k) < 0)) k = X87(1f);
+            // `fld 1; fcomp k; test ah,1; jne keep` (0x103da33a..0x103da347): k stays when 1 < k or unordered.
+            if ((Fcom(X87(1f), k) & HP1.Core.X87Ext.C0) == 0) k = X87(1f);
             HP1.Core.X87Ext q = HP1.Core.X87Ext.Div64(dz, k);
             return HP1.Core.X87Ext.Div64(R64(R64(q * q) + X87(distSq)), X87(stimulus) * X87(stimulus)).ToFloat();
         }
@@ -289,8 +298,10 @@ namespace HP1.UEScript
             for (int i = 1; i < 4; i++)
             {
                 HP1.Core.X87Ext s = Sq(c[i]);
-                if (s.CompareTo(X87(max)) > 0) { max = s.ToFloat(); imax = i; }
-                else if (s.CompareTo(X87(min)) < 0) { min = s.ToFloat(); imin = i; }
+                // `fcom max; test ah,0x41; jne` then `fcom min; test ah,1; je` (0x103da8f4..0x103da90f): an unordered
+                // sum is not a new max but is a new min.
+                if ((Fcom(s, X87(max)) & C0C3) == 0) { max = s.ToFloat(); imax = i; }
+                else if ((Fcom(s, X87(min)) & HP1.Core.X87Ext.C0) != 0) { min = s.ToFloat(); imin = i; }
             }
             return (imin, imax);
         }
@@ -302,7 +313,8 @@ namespace HP1.UEScript
         {
             if (!float.IsFinite(loudness))
                 return !((double)loudness * loudness * k >= dist);
-            return R64(R64(X87(loudness) * X87(loudness)) * X87(k)).CompareTo(X87(dist)) < 0;
+            // 0x103dadc4..0x103dadcc, 0x103dadf3..0x103dadfb: a NaN dist (a NaN noise or listener Location) sets C0.
+            return (Fcom(R64(R64(X87(loudness) * X87(loudness)) * X87(k)), X87(dist)) & HP1.Core.X87Ext.C0) != 0;
         }
 
         // `fld loud; fld L; fmul qword 0.9; fcompp; test ah,0x41` — suppress
@@ -334,10 +346,12 @@ namespace HP1.UEScript
             // Freshness: `fsub dword 0.2f` on the stack, `fcom time; test ah,1` —
             // (now − 0.2f) < time; proximity: dist² < 2500f (0x10478e74).
             HP1.Core.X87Ext nowMinus02 = R64(nowX - X87(0.2f));
+            // Both `test ah,1; je skip` (0x103db02f..0x103db03a / 0x103db070..0x103db081, slot 2 0x103db0a7 / 0x103db0ec):
+            // unordered (a NaN spot or noise Location) counts as below.
             bool Suppresses(string time, string spot, string loud)
-                => nowMinus02.CompareTo(X87(UEInterpreter.AsFloat(noisePawn.GetProp(time)))) < 0
-                   && DistSq87(UEInterpreter.AsVector3(noisePawn.GetProp(spot)), noiseLoc)
-                        .CompareTo(X87(2500f)) < 0
+                => (Fcom(nowMinus02, X87(UEInterpreter.AsFloat(noisePawn.GetProp(time)))) & HP1.Core.X87Ext.C0) != 0
+                   && (Fcom(DistSq87(UEInterpreter.AsVector3(noisePawn.GetProp(spot)), noiseLoc), X87(2500f))
+                        & HP1.Core.X87Ext.C0) != 0
                    && LoudSuppresses(UEInterpreter.AsFloat(noisePawn.GetProp(loud)), loudness);
             if (Suppresses("noise1time", "noise1spot", "noise1loudness")) return;
             if (Suppresses("noise2time", "noise2spot", "noise2loudness")) return;
@@ -363,10 +377,12 @@ namespace HP1.UEScript
             // Loudness: `fld slot; fcomp L; test ah,0x41` — write when
             // slot ≤ L or the comparison is unordered (0x103db20e, 0x103db253).
             bool NotLouder(float slot) => !(slot > loudness);
-            if (nowMinus018.CompareTo(X87(noise1Time)) > 0) Record("noise1");
-            else if (nowMinus018.CompareTo(X87(noise2Time)) > 0) Record("noise2");
-            else if (DistSq87(UEInterpreter.AsVector3(noisePawn.GetProp(PK.noise1spot)), noiseLoc)
-                         .CompareTo(X87(2500f)) < 0
+            // Staleness `fcom time; test ah,0x41; jne` (0x103db14b..0x103db156, 0x103db18a..0x103db195): only ordered above;
+            // proximity `fcomp 2500; test ah,1; je` (0x103db1fb..0x103db20c): unordered counts as near.
+            if ((Fcom(nowMinus018, X87(noise1Time)) & C0C3) == 0) Record("noise1");
+            else if ((Fcom(nowMinus018, X87(noise2Time)) & C0C3) == 0) Record("noise2");
+            else if ((Fcom(DistSq87(UEInterpreter.AsVector3(noisePawn.GetProp(PK.noise1spot)), noiseLoc), X87(2500f))
+                         & HP1.Core.X87Ext.C0) != 0
                      && NotLouder(UEInterpreter.AsFloat(noisePawn.GetProp(PK.noise1loudness))))
                 Record("noise1");
             else if (NotLouder(UEInterpreter.AsFloat(noisePawn.GetProp(PK.noise2loudness))))
@@ -661,16 +677,17 @@ namespace HP1.UEScript
             HP1.Core.X87Ext dz = R64(X87(at.z) - X87(projStart.z));
             HP1.Core.X87Ext aimX = R64(R64(R64(X87(fireDir.z) * dz) + R64(X87(fireDir.y) * dy))
                                        + R64(X87(fireDir.x) * dx));
-            if (aimX.Sign <= 0) return false;
+            // `fcomp 0.0f; test ah,0x41; jne next` (0x103d672d..0x103d6738, 0x103d6a6e..0x103d6a79): unordered is rejected.
+            if ((Fcom(aimX, X87(0f)) & C0C3) != 0) return false;
             float aimF = aimX.ToFloat();
             HP1.Core.X87Ext distSq = R64(R64(R64(dz * dz) + R64(dy * dy)) + R64(dx * dx));
-            if (distSq.CompareTo(X87(4000000f)) >= 0) return false;     // 2000 uu
+            // 2000 uu: `fcom 4e6; test ah,1; je` (0x103d6772..0x103d677d, 0x103d6ab3..0x103d6abe): C0 (below, unordered) goes on.
+            if ((Fcom(distSq, X87(4000000f)) & HP1.Core.X87Ext.C0) == 0) return false;
             float dist = HP1.Core.X87Ext.Sqrt64(HP1.Core.X87Ext.From(distSq.ToDouble())).ToFloat();
             HP1.Core.X87Ext aim = HP1.Core.X87Ext.Div64(X87(aimF), X87(dist));
-            // `fcomp [bestAim]; test ah,0x41`: C0|C3 = not better (incl. a NaN threshold).
-            bool notBetter = float.IsFinite(bestAim)
-                ? aim.CompareTo(X87(bestAim)) <= 0
-                : !float.IsNegativeInfinity(bestAim);
+            // `fcomp [bestAim]; test ah,0x41; jne` (0x103d67a2..0x103d67a9, 0x103d6ae3..0x103d6aea): C0|C3 = not better
+            // (also unordered: a NaN aim or threshold).
+            bool notBetter = (Fcom(aim, X87(bestAim)) & C0C3) != 0;
             if (notBetter) return false;
             if (!PawnLineOfSightTo(self, candidate, checkFov: false)) return false;
             bestAim = aim.ToFloat();

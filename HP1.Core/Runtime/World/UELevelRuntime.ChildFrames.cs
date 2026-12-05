@@ -118,11 +118,11 @@ namespace HP1.UEScript
         // StaticConstructor (D3DDrv.dll.c:278: 0). Device = GameRenderDevice of the config.
         internal bool ReadSpanBased()
         {
-            string device = Config?.ResolveSection(UEConfig.ScopeSystem, RenderDeviceRef);
+            string device = ResolveRenderDevice(Config);
             return device switch
             {
-                "SoftDrv.SoftwareRenderDevice" => true,
-                "D3DDrv.D3DRenderDevice" => false,
+                SoftwareRenderDevice => true,
+                HardwareRenderDevice => false,
                 _ => throw new System.IO.InvalidDataException($"RenDev.SpanBased: device flags of '{device}' not read from its DLL"),
             };
         }
@@ -131,7 +131,7 @@ namespace HP1.UEScript
         // ReadHighDetailActors (overlay, then shipped ini). Missing key — loud failure.
         internal bool ReadShinySurfaces()
         {
-            string device = Config?.ResolveSection(UEConfig.ScopeSystem, RenderDeviceRef);
+            string device = ResolveRenderDevice(Config);
             if (string.IsNullOrEmpty(device) || device == RenderDeviceRef)
                 throw new System.IO.InvalidDataException("RenDev.ShinySurfaces: the configuration does not name GameRenderDevice");
             string raw = Config.Get(UEConfig.ScopeSystem, device, "ShinySurfaces");

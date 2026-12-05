@@ -270,9 +270,9 @@ namespace HP1.UEScript
 
         // ── physWalking x87 chains. Shipped keeps these on the x87 stack at PC64 and rounds to float
         // only at fstp/fst dword; each helper follows its disasm range (checked against exact fractions computed from
-        // the disasm). Helpers guarded by Fin use the plain
-        // float formula for non-finite inputs (their compares use CompareTo/Sign, which refuse NaN); WalkSlopeProbe
-        // and the P/Q/R ends run NaN through X87Ext. float·float and float+float are single roundings in C# and on x87
+        // the disasm). Every compare is X87Ext.Fcom with the status-word mask the instruction tests, so NaN and ±inf
+        // take the original's branch; helpers guarded by Fin (no compare) use the plain float formula for non-finite
+        // inputs. float·float and float+float are single roundings in C# and on x87
         // (the exact value fits 64 bits), so only chains through an unrounded register value need X87Ext. ──
         static bool Fin(Vector3 v) => float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
 
@@ -291,47 +291,42 @@ namespace HP1.UEScript
         }
 
         // B probe depth, 0x103e72dd..0x103e7326: A = ((CH + R) + moveSize) + 4 and B = (CH + MaxStep) + 4 in the
-        // register; B < A stores A, otherwise the float B (fst) — each rounded once.
+        // register; B < A stores A, otherwise the float B (fst) — each rounded once. `fcomp st(1); test ah,1; jne`
+        // (0x103e730a..0x103e7311): C0, also unordered, stores A.
         internal static float WalkProbeDepth(float ch, float r, float moveSize, float maxStep)
         {
-            if (!float.IsFinite(ch) || !float.IsFinite(r) || !float.IsFinite(moveSize) || !float.IsFinite(maxStep))
-                return Math.Max(ch + r + moveSize + 4f, ch + maxStep + 4f);
             X87Ext a = R64(R64(R64(X87(ch) + X87(r)) + X87(moveSize)) + X87(4f));
             X87Ext b = R64(R64(X87(ch) + X87(maxStep)) + X87(4f));
-            return b.CompareTo(a) < 0 ? a.ToFloat() : b.ToFloat();
+            return (X87Ext.Fcom(b, a) & X87Ext.C0) != 0 ? a.ToFloat() : b.ToFloat();
         }
 
         // HP2's probe depth [HP2 0x103f47c5..0x103f482d]: the moveSize root stays in the register (`fst dword` keeps it) and
         // A = ((moveSize + R) + CH) + 4; B = (MaxStep + CH) + 4. The sum under the root is (Z·Z + Y·Y) + X·X.
+        // `fcomp st(1); test ah,1; jne` [HP2 0x103f4817..0x103f481e]: C0, also unordered, stores A.
         // Original: Engine.dll ?physWalking@APawn@@QAEXMH@Z [HP2 0x103f4130] (the probe depth only; HP1's is WalkProbeDepth)
         internal static float Hp2WalkProbeDepth(float ch, float r, Vector3 d, float maxStep)
         {
-            if (!Fin(d) || !float.IsFinite(ch) || !float.IsFinite(r) || !float.IsFinite(maxStep))
-                return WalkProbeDepth(ch, r, WalkMoveSize(d), maxStep);
             X87Ext s = Vector3.Size64Ext(d.z, d.y, d.x);
             X87Ext a = R64(R64(R64(s + X87(r)) + X87(ch)) + X87(4f));
             X87Ext b = R64(R64(X87(maxStep) + X87(ch)) + X87(4f));
-            return b.CompareTo(a) < 0 ? a.ToFloat() : b.ToFloat();
+            return (X87Ext.Fcom(b, a) & X87Ext.C0) != 0 ? a.ToFloat() : b.ToFloat();
         }
 
         // The far-slope half of the C condition, 0x103e7437..0x103e74be: N.z > 0.7 (double 0x10479e48);
         // (CH + MaxStep) + 4 < depth·time in the register; s = appSqrt(1 − N.z²) stored as DOUBLE;
         // (CH + 4) + ((moveSize + R)·s)/N.z < depth·time in the register. A negative 1 − N.z² gives NaN: the
-        // compare is unordered (C0 set), the je is not taken and C runs.
+        // compare is unordered (C0 set), the je is not taken and C runs. Both `fcompp; test ah,1; je` (0x103e7466,
+        // 0x103e74b7) go on for any unordered operand; N.z `test ah,0x41; jne` (0x103e743a) stops on NaN.
         internal static bool WalkFarSlope(float nz, float bTime, float ch, float r, float maxStep, float moveSize, float depth)
         {
-            if (!float.IsFinite(nz) || !float.IsFinite(bTime) || !float.IsFinite(ch) || !float.IsFinite(r)
-                || !float.IsFinite(maxStep) || !float.IsFinite(moveSize) || !float.IsFinite(depth))
-                return nz > 0.7f && ch + maxStep + 4f < depth * bTime
-                    && ch + 4f + ((moveSize + r) * MathF.Sqrt(1f - nz * nz)) / nz < depth * bTime;
             if (!((double)nz > 0.7)) return false;
             X87Ext d = X87(depth) * X87(bTime);
-            if (!(R64(R64(X87(ch) + X87(maxStep)) + X87(4f)).CompareTo(d) < 0)) return false;
+            if ((X87Ext.Fcom(R64(R64(X87(ch) + X87(maxStep)) + X87(4f)), d) & X87Ext.C0) == 0) return false;
             X87Ext a = R64(X87(1f) - X87(nz) * X87(nz));
             if (a.Sign < 0) return true;
             X87Ext s = X87Ext.From(X87Ext.Sqrt64(X87Ext.From(a.ToDouble())).ToDouble());
             X87Ext q = X87Ext.Div64(R64(R64(X87(moveSize) + X87(r)) * s), X87(nz));
-            return R64(R64(X87(ch) + X87(4f)) + q).CompareTo(d) < 0;
+            return (X87Ext.Fcom(R64(R64(X87(ch) + X87(4f)) + q), d) & X87Ext.C0) != 0;
         }
 
         // C probe (135521-135527, 0x103e7423..0x103e75ac): a B miss (time == 1) leads to C JUST LIKE a far gently sloped
@@ -354,11 +349,10 @@ namespace HP1.UEScript
         }
 
         // D clear sidestep, 0x103e7b30..0x103e7be8: m = min(DesiredSpeed, 0.8f)·GroundSpeed·sub in the register;
-        // side = (m·deltaDir.y, (deltaDir.x·−1)·m, 0).
+        // side = (m·deltaDir.y, (deltaDir.x·−1)·m, 0). The min is `fld 0.8f; fcomp st(1); test ah,0x41; je`
+        // (0x103e7b6b): 0.8f unless 0.8f is above DesiredSpeed — a NaN DesiredSpeed takes 0.8f.
         internal static Vector3 WalkSidestep(Vector3 deltaDir, float desiredSpeed, float groundSpeed, float sub)
         {
-            if (!Fin(deltaDir) || !float.IsFinite(desiredSpeed) || !float.IsFinite(groundSpeed) || !float.IsFinite(sub))
-                return new Vector3(deltaDir.y, -deltaDir.x, 0f) * (Math.Min(desiredSpeed, 0.8f) * groundSpeed * sub);
             X87Ext m = R64(R64(X87(0.8f > desiredSpeed ? desiredSpeed : 0.8f) * X87(groundSpeed)) * X87(sub));
             return new Vector3(MulF87(deltaDir.y, m), MulF87(-deltaDir.x, m), 0f);
         }
@@ -367,25 +361,17 @@ namespace HP1.UEScript
         // (p.x·A.x + A.y·p.y) + A.z·p.z stays in the register (negative: p *= −1, recomputed); wall-ish below 0.5 or,
         // for bCanJump, below 0.7 (double constants); at ≥ 0.7 s = GroundSpeed·DesiredSpeed·sub, below it
         // min(DesiredSpeed, 0.8f)·GroundSpeed·sub, each rounded once; adjust = p·s per component.
+        // Every compare tests C0 (`test ah,1`), so an unordered dot takes the "below" side: the flip `fcomp 0.0f; je`
+        // (0x103e79af..0x103e79ba), wall-ish `fcom 0.5; jne` (0x103e7a17) and `fcom 0.7; jne` (0x103e7a2f), the
+        // min-speed branch `fcomp 0.7; je` (0x103e7a4e..0x103e7a59).
         internal static (Vector3 adjust, bool wallish) WalkAlongEdge(Vector3 n, Vector3 accelDir, float desiredSpeed,
             float groundSpeed, float sub, bool canJump)
         {
-            if (!Fin(n) || !Fin(accelDir) || !float.IsFinite(desiredSpeed) || !float.IsFinite(groundSpeed) || !float.IsFinite(sub))
-            {
-                Vector3 perp = new Vector3(n.y, -n.x, 0f);
-                float pm = perp.magnitude;
-                if (pm > 0f) perp /= pm;
-                if (Vector3.Dot(perp, accelDir) < 0f) perp = -perp;
-                float along = Vector3.Dot(perp, accelDir);
-                return (along >= 0.7f ? perp * (groundSpeed * desiredSpeed * sub)
-                        : perp * (groundSpeed * Math.Min(desiredSpeed, 0.8f) * sub),
-                    along < 0.5f || (canJump && along < 0.7f));
-            }
             Vector3 p = new Vector3(n.y, -n.x, 0f).normalized;
-            if (Dot87(p, accelDir).Sign < 0) p = -p;
+            if ((X87Ext.Fcom(Dot87(p, accelDir), X87(0f)) & X87Ext.C0) != 0) p = -p;
             X87Ext d = Dot87(p, accelDir);
-            bool below07 = d.CompareTo(X87Ext.From(0.7)) < 0;
-            bool wallish = d.CompareTo(X87Ext.From(0.5)) < 0 || (canJump && below07);
+            bool below07 = (X87Ext.Fcom(d, X87Ext.From(0.7)) & X87Ext.C0) != 0;
+            bool wallish = (X87Ext.Fcom(d, X87Ext.From(0.5)) & X87Ext.C0) != 0 || (canJump && below07);
             float s = !below07 ? R64(R64(X87(groundSpeed) * X87(desiredSpeed)) * X87(sub)).ToFloat()
                 : R64(R64(X87(0.8f > desiredSpeed ? desiredSpeed : 0.8f) * X87(groundSpeed)) * X87(sub)).ToFloat();
             return (p * s, wallish);
@@ -419,12 +405,10 @@ namespace HP1.UEScript
             return (iEnd, kStart, new Vector3(kStart.x + down.x, kStart.y + down.y, R64(zs + X87(down.z)).ToFloat()));
         }
 
-        // L normal against MinHitWall, 0x103e84b7..0x103e84e1: the dot product in the register < the float.
+        // L normal against MinHitWall, 0x103e84b7..0x103e84e1: the dot product in the register < the float
+        // (`test ah,1; je`: unordered is below).
         internal static bool WalkDotBelow(Vector3 a, Vector3 b, float limit)
-        {
-            if (!Fin(a) || !Fin(b) || !float.IsFinite(limit)) return Vector3.Dot(a, b) < limit;
-            return Dot87(a, b).CompareTo(X87(limit)) < 0;
-        }
+            => (X87Ext.Fcom(Dot87(a, b), X87(limit)) & X87Ext.C0) != 0;
 
         // O probe, 0x103e86c8..0x103e87b0: s = appSqrt((Y·Y + Z·Z) + X·X) is never rounded to float; r = 1/s
         // (fdiv st, st(1)); dir = float(c·r); L = max(s + 4, 30f) in the register (`fld 30; fcomp st(1); test ah,1;
@@ -490,16 +474,10 @@ namespace HP1.UEScript
         }
 
         // Slide along O's wall, 0x103e885a..0x103e88f3: n = SafeNormal(O.x, O.y, 0); the dot
-        // (n.x·a.x + a.y·n.y) + a.z·n.z stays in the register; a_i − float(dot·n_i).
+        // (n.x·a.x + a.y·n.y) + a.z·n.z stays in the register; a_i − float(dot·n_i). A NaN normal gives SafeNormal's
+        // zero vector (its unordered compare, see WalkPlayerReprobes).
         internal static Vector3 WalkSlopeProject(Vector3 adjust, Vector3 oNormal)
         {
-            if (!Fin(adjust) || !Fin(oNormal))
-            {
-                Vector3 flat = new(oNormal.x, oNormal.y, 0f);
-                float fm = flat.magnitude;
-                if (fm > 0f) flat /= fm;
-                return adjust - flat * Vector3.Dot(adjust, flat);
-            }
             Vector3 n = new Vector3(oNormal.x, oNormal.y, 0f).normalized;
             X87Ext d = Dot87(n, adjust);
             return new Vector3(adjust.x - MulF87(n.x, d), adjust.y - MulF87(n.y, d), adjust.z - MulF87(n.z, d));
@@ -508,13 +486,12 @@ namespace HP1.UEScript
         // Unused-time give-back of both falling tails, 0x103e90a5..0x103e9110 and 0x103ea0ca..0x103ea145:
         // moved2D = appSqrt(dx·dx + dy·dy) (two terms, order-free) in the register; remaining +
         // (1 − min(moved2D / intended, 1))·sub, one fstp. intended ≠ 0 (both callers branch on it first).
+        // The min is `fld 1.0f; fcomp st(1); test ah,0x41; je` (0x103e90e6, 0x103ea126): the ratio only when 1 is above
+        // it, an unordered ratio takes 1.
         internal static float WalkRemainingGiveBack(float intended, float dx, float dy, float sub, float remaining)
         {
-            if (!float.IsFinite(intended) || !float.IsFinite(dx) || !float.IsFinite(dy) || !float.IsFinite(sub)
-                || !float.IsFinite(remaining))
-                return remaining + (1f - Math.Min(new Vector3(dx, dy, 0f).magnitude / intended, 1f)) * sub;
             X87Ext ratio = X87Ext.Div64(Vector3.Size64Ext(dx, dy, 0f), X87(intended));
-            X87Ext m = X87(1f).CompareTo(ratio) > 0 ? ratio : X87(1f);
+            X87Ext m = (X87Ext.Fcom(X87(1f), ratio) & (X87Ext.C0 | X87Ext.C3)) == 0 ? ratio : X87(1f);
             return R64(R64(R64(X87(1f) - m) * X87(sub)) + X87(remaining)).ToFloat();
         }
 
@@ -540,23 +517,21 @@ namespace HP1.UEScript
         // Slope slip, 0x103e9c26..0x103e9e25: N.z < 1 and N.z·GroundFriction < 3.3f in the register; f =
         // max(GroundFriction, 0.5f); S = float(float(float(dt·G)·(1/(f+f)))·dt); dot = (S.z·N.z + S.x·N.x) + S.y·N.y
         // in the register; NN = S − float(dot·N); move when (NN.x·S.x + NN.z·S.z) + NN.y·S.y ≥ 0 (register).
+        // All four compares test C0 (`test ah,1`): N.z < 1 `je` stop (0x103e9c29), ·GroundFriction < 3.3f `je` stop
+        // (0x103e9c49), `fld 0.5f; fcomp st(1); jne` keeps GroundFriction (0x103e9c66), dot < 0 `jne` no move
+        // (0x103e9e1a). Unordered: slips, keeps a NaN GroundFriction, does not move.
         internal static (bool slip, bool move, Vector3 nonNormal) WalkSlopeSlip(Vector3 n, float groundFriction,
             Vector3 gravity, float dt)
         {
-            if (!Fin(n) || !float.IsFinite(groundFriction) || !Fin(gravity) || !float.IsFinite(dt))
-            {
-                if (!(n.z < 1f && n.z * groundFriction < 3.3f)) return (false, false, Vector3.zero);
-                Vector3 slide = gravity * (dt * dt / (2f * Math.Max(groundFriction, 0.5f)));
-                Vector3 nn0 = slide - n * Vector3.Dot(slide, n);
-                return (true, Vector3.Dot(nn0, slide) >= 0f, nn0);
-            }
-            if (!(n.z < 1f && R64(X87(n.z) * X87(groundFriction)).CompareTo(X87(3.3f)) < 0)) return (false, false, Vector3.zero);
-            float f = 0.5f < groundFriction ? groundFriction : 0.5f;
+            if ((X87Ext.Fcom(X87(n.z), X87(1f)) & X87Ext.C0) == 0
+                || (X87Ext.Fcom(R64(X87(n.z) * X87(groundFriction)), X87(3.3f)) & X87Ext.C0) == 0)
+                return (false, false, Vector3.zero);
+            float f = (X87Ext.Fcom(X87(0.5f), X87(groundFriction)) & X87Ext.C0) != 0 ? groundFriction : 0.5f;
             X87Ext inv = X87Ext.Div64(X87(1f), R64(X87(f) + X87(f)));
             Vector3 s = new(MulF87(dt * gravity.x, inv) * dt, MulF87(dt * gravity.y, inv) * dt, MulF87(dt * gravity.z, inv) * dt);
             X87Ext d = Dot87(new Vector3(s.z, s.x, s.y), new Vector3(n.z, n.x, n.y));
             Vector3 nn = new(s.x - MulF87(n.x, d), s.y - MulF87(n.y, d), s.z - MulF87(n.z, d));
-            return (true, Dot87(new Vector3(nn.x, nn.z, nn.y), new Vector3(s.x, s.z, s.y)).Sign >= 0, nn);
+            return (true, (X87Ext.Fcom(Dot87(new Vector3(nn.x, nn.z, nn.y), new Vector3(s.x, s.z, s.y)), X87(0f)) & X87Ext.C0) == 0, nn);
         }
 
         // Falling-exit velocity, 0x103ea1fb..0x103ea24d: 1/(dt − remaining) in the register, float(d·it) per component.

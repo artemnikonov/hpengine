@@ -702,8 +702,9 @@ namespace HP1.UEScript
             // C. Re-base the hit time to the unpadded span and refuse micro-moves:
             // t' = ((dist+pad)*T - pad)/dist, whole move refused at t' <= 0.0001
             // (Engine.dll.c:124021-124034). bNoFail skips the adjustment entirely
-            // (the move commits in full).
-            if (time < 1f && !bNoFail)
+            // (the move commits in full). `fld Time; fcomp 1.0f; test ah,1; je` skip [HP1 0x103aaae4..0x103aaaf5]
+            // [HP2 same masks]: an unordered Time (the NaN of a trace starting inside a mover) re-bases and is refused.
+            if ((X87Ext.Fcom(X87Ext.From(time), X87Ext.From(1f)) & X87Ext.C0) != 0 && !bNoFail)
             {
                 bool refused = !MoveActorRebase(pad, dist, time, delta, out time, out rebasedDelta);
                 if (refused)
@@ -1091,9 +1092,12 @@ namespace HP1.UEScript
             static X87Ext Sq(X87Ext v) => X87Ext.Round64(v * v);
             X87Ext dx = Sub(la.x, lb.x), dy = Sub(la.y, lb.y);
             X87Ext r = X87Ext.Round64(X87Ext.From(rb) + X87Ext.From(ra));
-            if (X87Ext.Round64(Sq(dy) + Sq(dx)).CompareTo(Sq(r)) >= 0) return false;
+            // `fld r²; fcompp (st1 = dy² + dx²); test ah,0x41; jne false` [HP1 0x10379e36..0x10379e43]: false when r² is
+            // not above the sum, also unordered (a NaN Location or radius).
+            if ((X87Ext.Fcom(Sq(r), X87Ext.Round64(Sq(dy) + Sq(dx))) & (X87Ext.C0 | X87Ext.C3)) != 0) return false;
             X87Ext dz = Sub(la.z, lb.z), h = X87Ext.Round64(X87Ext.From(hb) + X87Ext.From(ha));
-            return Sq(dz).CompareTo(Sq(h)) < 0;
+            // `fld h²; fcompp (st1 = dz²); test ah,0x41; jne false` [HP1 0x10379e65..0x10379e70]; unordered is false.
+            return (X87Ext.Fcom(Sq(h), Sq(dz)) & (X87Ext.C0 | X87Ext.C3)) == 0;
         }
     }
 }

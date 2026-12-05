@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.2 — 2026-12-05
+
+Fixed:
+
+- Chamber of Secrets no longer stops with "NaN (unordered)" on the Grand Staircase (issue #14): a comparison with an
+  undefined number takes the same branch as in the original, in collision, movement, AI senses and animation (both games).
+- Both games: a model that crosses the camera plane is clipped as the original clips it; a wide tilted blade with the
+  wrong texture no longer appears next to the camera.
+- Chamber of Secrets: in the sepia scene with a field of view above 180 degrees, sprites with a non-positive size are
+  not drawn, as in the original.
+- Philosopher's Stone: sound no longer drops out for half a second after the level reloads on death.
+- An unknown `GameRenderDevice` in the settings file no longer stops the start: the game runs as with D3DDrv and
+  writes a warning.
+
 ## 1.1.1 — 2026-12-03
 
 Fixed (both games):

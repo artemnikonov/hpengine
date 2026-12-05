@@ -47,6 +47,9 @@ namespace HPEngine
         public bool AlphaTest;  // mask alpha test (RenderRules.AlphaTest): Masked, Masked+Modulated, mover batch by BSP flags
         public bool NoSmooth;   // actor PF_NoSmooth (bNoSmooth): point sampling (ActorSnapshot.NoSmooth)   // frame group (RenderRules: actor ActorGroup, mover/decal WorldGroup)
         public readonly List<Vertex> Vertices = new();
+        // Actor mesh: per vertex the frame point WITHOUT the two-sided depth bias (MakeVertex's p): the mesh face clip
+        // (SdlMeshClip) runs on it, as the original clips the frame point and leaves the biased RZ to the kept vertices.
+        public readonly List<UEVector> Points = new();
         public readonly List<uint> Indices = new();
     }
 
@@ -136,7 +139,7 @@ namespace HPEngine
             foreach (var kv in _byKey) if (kv.Value.Indices.Count == 0) _stale.Add(kv.Key);
             foreach (var k in _stale) _byKey.Remove(k);
             if (_stale.Count > 0) Draws.RemoveAll(d => d.Indices.Count == 0);
-            foreach (var d in Draws) { d.Vertices.Clear(); d.Indices.Clear(); d.LogOwner = null; }
+            foreach (var d in Draws) { d.Vertices.Clear(); d.Points.Clear(); d.Indices.Clear(); d.LogOwner = null; }
             Stats = new ActorStats();
             _framePoses.Clear();
             foreach (MeshPose mp in frame.MeshPoses) if (!mp.Weapon) _framePoses[mp.ObjectId] = mp;
@@ -207,7 +210,7 @@ namespace HPEngine
         public void Reemit(float alpha)
         {
             Alpha = alpha;
-            foreach (var d in Draws) { d.Vertices.Clear(); d.Indices.Clear(); d.LogOwner = null; }
+            foreach (var d in Draws) { d.Vertices.Clear(); d.Points.Clear(); d.Indices.Clear(); d.LogOwner = null; }
             foreach (Job j in _jobs) { j.Pts = j.Own ?? _poses.Get(j.A.ObjectId, alpha); Fatten(j); Emit(j); }
         }
 
@@ -375,7 +378,7 @@ namespace HPEngine
                 ActorDraw d = MaterialDraw(j, o, part.MatIdx, part.TexIdx, part.Flags, shared: true);
                 if (d is null) continue;
                 uint baseV = (uint)d.Vertices.Count;
-                foreach (int w in part.Wedges) d.Vertices.Add(MakeVertex(j, o, w, alpha));
+                foreach (int w in part.Wedges) { d.Vertices.Add(MakeVertex(j, o, w, alpha, out UEVector p)); d.Points.Add(p); }
                 foreach (int li in part.Indices) d.Indices.Add(baseV + (uint)li);
             }
         }
@@ -404,12 +407,12 @@ namespace HPEngine
             return d;
         }
 
-        Vertex MakeVertex(Job j, ViewOut o, int w, float alpha)
+        Vertex MakeVertex(Job j, ViewOut o, int w, float alpha, out UEVector p)
         {
             ActorSnapshot a = j.A; UERawSkeletalMesh raw = j.Raw; UEVector[] pts = j.Draw; float[] light = o.Light;
             float[] fog = o.Fogged ? o.Fog : null;
             int pi = raw.wedgeVertex[w];
-            UEVector p = pts[pi], q = p;
+            p = pts[pi]; UEVector q = p;
             if (o.DepthScale is { } ds && ds[w] != 1f)
             {
                 // Core's biased depth: the point moved along its ray from the frame origin keeps the screen position.
@@ -458,7 +461,7 @@ namespace HPEngine
                     if (d is null) continue;
                 }
                 uint baseV = (uint)d.Vertices.Count;
-                for (int k = 0; k < 3; k++) d.Vertices.Add(MakeVertex(j, o, raw.triWedge[t * 3 + k], alpha));
+                for (int k = 0; k < 3; k++) { d.Vertices.Add(MakeVertex(j, o, raw.triWedge[t * 3 + k], alpha, out UEVector p)); d.Points.Add(p); }
                 d.Indices.Add(baseV); d.Indices.Add(baseV + 1); d.Indices.Add(baseV + 2);
             }
         }

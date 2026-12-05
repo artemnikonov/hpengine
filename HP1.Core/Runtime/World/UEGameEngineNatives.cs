@@ -1551,7 +1551,7 @@ namespace HP1.UEScript
                 if (Runtime.EngineFrameOwedAfterLoad && Runtime.FrameProducer is not null)
                     Runtime.RunEngineFrame(interp, Runtime.NextInsideTickFrameNumber(), "load", deltaSeconds);
                 // HP2: the top of UGameEngine::Tick, the device's appSeconds (UEWorldFrameProducer.AdvanceAudioClock).
-                if (Runtime.FrameProducer?.ALAudio is not null) Runtime.FrameProducer.AdvanceAudioClockForTick(deltaSeconds);
+                if (Runtime.FrameProducer?.ALAudio is not null) Runtime.FrameProducer.AdvanceAudioClockForTick(Runtime.FrameProducer.TakePostFadeDelta(deltaSeconds));
                 float levelDelta = AdvanceLevelClock(interp, deltaSeconds);
                 _journal.Add($"tick {tick} begin dt={levelDelta:R} actors={_actors.Count}");
                 // Input — hook point (harness: HP1_TRACE_SETLOC and the fixture input

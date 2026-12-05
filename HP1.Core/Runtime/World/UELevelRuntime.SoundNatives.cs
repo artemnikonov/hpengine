@@ -213,7 +213,9 @@ namespace HP1.UEScript
             HP1.Core.X87Ext distSq = HP1.Core.X87Ext.Round64(
                 HP1.Core.X87Ext.Round64(Sq(dz) + Sq(dy)) + Sq(dx));
             float distSqF = distSq.ToFloat();
-            if (!(distSq.CompareTo(HP1.Core.X87Ext.From(thr)) < 0)) { HearCulledByRadius++; return; }
+            // `fcomp; test ah,1; je return`: returns when C0 is clear. Unordered (a NaN location or radius) sets C0, so the
+            // original goes on [HP1 0x1040ac35-0x1040ac3e] [HP2 0x10418a75-0x10418a7e].
+            if ((HP1.Core.X87Ext.Fcom(distSq, HP1.Core.X87Ext.From(thr)) & HP1.Core.X87Ext.C0) == 0) { HearCulledByRadius++; return; }
 
             if (Bsp is null && !(hp2 && (id & 0xe) == 10))
                 throw new InvalidOperationException(
@@ -225,7 +227,9 @@ namespace HP1.UEScript
                 if (!ReferenceEquals(self.GetProp(PK.Instigator) as UEObject, hearer))
                     t = HP1.Core.X87Ext.Round64(t * HP1.Core.X87Ext.From(0.6f));   // 0x1047b598
                 parameters = new Vector3(parameters.x * 0.35f, parameters.y, parameters.z); // 0x10473808
-                if (HP1.Core.X87Ext.From(distSqF).CompareTo(t) > 0) { HearOccludedCulled++; return; }
+                // `fcomp; test ah,0x41; je return`: returns when C0 and C3 are clear; unordered does not return
+                // [HP1 0x1040aca7-0x1040acb4] [HP2 0x10418af6-0x10418afd].
+                if ((HP1.Core.X87Ext.Fcom(HP1.Core.X87Ext.From(distSqF), t) & (HP1.Core.X87Ext.C0 | HP1.Core.X87Ext.C3)) == 0) { HearOccludedCulled++; return; }
             }
             HearDelivered++;
             // FindFunctionChecked + ProcessEvent: the ProcessEvent gate (probe,

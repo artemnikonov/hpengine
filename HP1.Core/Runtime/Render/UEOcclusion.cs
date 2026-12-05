@@ -39,6 +39,7 @@ namespace HP1.UEScript
         public UEObject Actor;                           // +0x98
         public float Z, Zc;                              // +8 (MinZ), +0xc (MaxZ) — from FScreenBounds Setup
         public int X1, Y1, X2, Y2;                       // +0x9c..+0xa8
+        public float Persp;                              // +0xb4 — the sprite branch's URender::Project persp (else 0)
         // Inline four-element buffers (not arrays): one object per sprite instead of four (allocation only).
         public Four<Vector3> P;                          // rectangle corners in world: +0x18 + k·0x20
         public Four<float> SX, SY;                       // corner screen position: +0x28/+0x2c + k·0x20
@@ -410,7 +411,7 @@ namespace HP1.UEScript
             UESprite s = NewSprite();
             s.Actor = actor;
             s.X1 = RoundEven(sb.X1); s.Y1 = RoundEven(sb.Y1); s.X2 = RoundEven(sb.X2); s.Y2 = RoundEven(sb.Y2);
-            s.Z = sb.Z1; s.Zc = sb.Z2;
+            s.Z = sb.Z1; s.Zc = sb.Z2; s.Persp = sb.Persp;
             float x1 = s.X1, y1 = s.Y1, x2 = s.X2, y2 = s.Y2;
             float k = f.RProjZ * s.Z;
             float ax = (x1 - f.FX2) * k, bx = (x2 - f.FX2) * k;

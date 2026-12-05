@@ -143,6 +143,7 @@ namespace HP1.UEScript
             int frames = 0;
             float step = deltaSeconds;
             double prev = wallSeconds();
+            double deviceWall = prev;   // the wall instant the fade's device-clock advances reached (TakePostFadeDelta)
             // HP2: ALAudio reads appSeconds itself (UEWorldFrameProducer.ALAudio.cs), so the device clock of a Draw in this
             // loop advances by the real time since the previous Draw, the step — not by the travel tick's deltaSeconds, which
             // the frame keeps as its ViewportDelta (Console.Tick). The first Draw follows the tick's own advance. With fade
@@ -156,6 +157,7 @@ namespace HP1.UEScript
             void AdvanceDeviceClockByStep()
             {
                 if (frames == 0 || FrameProducer is null) return;
+                deviceWall += step;
                 if (UEGameProfile.Current.Game != UEEdition.Game.HP2) FrameProducer.GalaxyStep = step;
                 else if (FrameProducer.ALAudio is not null) FrameProducer.AdvanceAudioClockForTick(step);
             }
@@ -198,6 +200,7 @@ namespace HP1.UEScript
                     + " hud=" + string.Join("|", (LatestFrame?.Hud ?? Array.Empty<HudCommand>())
                         .Select(h => h.Kind == HudKind.Text ? "text:" + h.Text : h.TexturePath)));
             }
+            if (PresentFadeFrameNow is not null && frames > 0 && FrameProducer is not null) FrameProducer.SetPostFadeClock(wallSeconds, deviceWall);
             // 3a: after the final Draw, before BeginLoad (0x1039c8af-0x1039c8c7).
             // HP2 [HP2 0x103a58f5..0x103a590a]: the same call, Engine+0x5c, vtable +0x8c GetViewport / +0x60 SetViewport of
             // UALAudioSubsystem, when there is an Audio: every started source stops before the old level is collected, so

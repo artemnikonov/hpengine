@@ -36,9 +36,9 @@ namespace HP1.UEScript
         // Original: D3DDrv.dll ?Flush@UD3DRenderDevice@@UAEXH@Z [HP1 0x10002e00] [HP2 0x10002e00] (PrecacheOnFlip line only)
         internal void FlushRenderDeviceAllowPrecache()
         {
-            string device = Config?.ResolveSection(UEConfig.ScopeSystem, RenderDeviceRef);
-            if (device == "SoftDrv.SoftwareRenderDevice") return;
-            if (device != "D3DDrv.D3DRenderDevice")
+            string device = ResolveRenderDevice(Config);
+            if (device == SoftwareRenderDevice) return;
+            if (device != HardwareRenderDevice)
                 throw new NotSupportedException($"RenDev->Flush(1): PrecacheOnFlip of '{device}' not read from its DLL");
             string raw = Config.Get(UEConfig.ScopeSystem, device, "UsePrecache");
             if (string.IsNullOrEmpty(raw))

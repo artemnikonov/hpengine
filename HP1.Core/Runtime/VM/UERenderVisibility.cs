@@ -424,7 +424,9 @@ namespace HP1.UEScript
         }
 
         // Shipped FScreenBounds: +0 MinX, +4 MinY, +8 MaxX, +0xc MaxY (integers, written by fild/fstp), +0x10 MinZ, +0x14 MaxZ.
-        public struct ScreenBounds { public float X1, Y1, X2, Y2, Z1, Z2; }
+        // Persp: not FScreenBounds — SpriteSetup's URender::Project persp, which Setup stores in FDynamicSprite +0xb4
+        // [HP1 0x10b30f09] [HP2 0x10b315a4] for DrawActorSprite's tile size.
+        public struct ScreenBounds { public float X1, Y1, X2, Y2, Z1, Z2, Persp; }
 
         // ── URender::Project (Render.dll 0x10b2b200, export ?Project@URender@@UAEHPAUFSceneNode@@ABVFVector@@AAM2PAM@Z) ──
         // Render window (PC24): d = V − Coords.Origin (each difference is float); x/y/z = ((d.x·A.x + d.y·A.y) + d.z·A.z)
@@ -482,6 +484,7 @@ namespace HP1.UEScript
             sb.Z1 = sb.Z2 = z;
             if (!(z >= spriteProjForward * -2f) && rendMap is not (13 or 14 or 15)) return false;
             if (!Project(f, loc, rendMap, out float sx, out float sy, out float persp)) return false;
+            sb.Persp = persp;
             bool hp2 = UEGameProfile.Current.Game == UEEdition.Game.HP2;
             float hx = hp2 ? (((float)uSize * drawScale) * persp) * 0.5f : (((float)uSize * persp) * drawScale) * 0.5f;
             int x1 = ViaFloat(AppCeil(sx - hx)), x2 = ViaFloat(AppCeil(hx + sx));

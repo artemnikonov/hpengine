@@ -104,6 +104,18 @@ namespace HP1.UEScript
         // HP1: the wall time since the previous Galaxy Update when it is not ViewportDelta (a LoadMap fade Draw:
         // UELevelRuntime.RunLoadMapFade sets it for one Draw); NaN otherwise.
         public float GalaxyStep = float.NaN;
+        // After a presented LoadMap fade (UELevelRuntime.RunLoadMapFade): the fade's Draws advanced the device clock by
+        // wall steps up to the instant _postFadeFrom; the next tick's delta is measured from the tick before the fade and
+        // holds the fade again. Galaxy's timer and OpenAL's mix in real time (Galaxy 0x10611bd0, OpenAL32 0x10010a20), so
+        // the first device advance after the fade is the wall time since that instant, read on the fade's own clock.
+        Func<double> _postFadeWall; double _postFadeFrom;
+        public void SetPostFadeClock(Func<double> wall, double from) { _postFadeWall = wall; _postFadeFrom = from; }
+        public float TakePostFadeDelta(float delta)
+        {
+            if (_postFadeWall is not { } wall) return delta;
+            _postFadeWall = null;
+            return (float)Math.Max(0.0, wall() - _postFadeFrom);
+        }
         public int ConsoleTickCount, ConsolePostRenderCount;
         // How many times the HUD BYTECODE actually ran. Counted HERE, because this is
         // where it runs: a frontend counter would measure redraws, and would
@@ -1028,7 +1040,7 @@ namespace HP1.UEScript
             MusicState music = default;   // HP2: music is the ALAudio device's (PlayMusic), not a frame request
             if (!hp2)
             {
-                float galaxyDt = float.IsNaN(GalaxyStep) ? ViewportDelta : GalaxyStep;
+                float galaxyDt = float.IsNaN(GalaxyStep) ? TakePostFadeDelta(ViewportDelta) : GalaxyStep;
                 UEGalaxyAudio.JudgeTap?.Invoke(Audio, "update-begin", (actors, player, new GalaxyWorld(this).Listener, galaxyDt, AudioRuntime));
                 AmbientPass(actors, player);
                 // Rest of UGalaxyAudioSubsystem::Update — channel loop, bSongFinished, music block (UEGalaxyAudio).

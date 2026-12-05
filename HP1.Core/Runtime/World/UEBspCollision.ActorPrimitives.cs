@@ -30,7 +30,10 @@ namespace HP1.UEScript
     public static class ActorCylinderTrace
     {
         static HP1.Core.X87Ext X(float v) => HP1.Core.X87Ext.From(v);
-        static bool Lt(HP1.Core.X87Ext a, HP1.Core.X87Ext b) => a.CompareTo(b) < 0;
+        // The body's two status-word tests with st0 = a, src = b [HP1 0x103fa79c..0x103fad4d] [HP2 0x10406a60..0x1040703f,
+        // the same masks and jumps]: `test ah,1` (C0: below or unordered) and `test ah,0x41` clear (above, ordered only).
+        static bool Below(HP1.Core.X87Ext a, HP1.Core.X87Ext b) => (HP1.Core.X87Ext.Fcom(a, b) & HP1.Core.X87Ext.C0) != 0;
+        static bool Above(HP1.Core.X87Ext a, HP1.Core.X87Ext b) => (HP1.Core.X87Ext.Fcom(a, b) & (HP1.Core.X87Ext.C0 | HP1.Core.X87Ext.C3)) == 0;
 
         // .rdata constants: 0x1047a77c (9.99999905e-09f), 0x10475a78 (1e-8f); 0x10473814 0.001f, 0x1047a780 -0.1f.
         static readonly float VerticalA = BitConverter.Int32BitsToSingle(0x322bcc76);
@@ -55,27 +58,27 @@ namespace HP1.UEScript
                                                                     // AABB reject (returns miss). 0x103fa7b6: rpReg + Loc.X stays in the register; the other three bounds
                                                                     // read the stored floats.
             HP1.Core.X87Ext bound = R(rpReg + X(cx));
-            if (!Lt(sx, bound) && !Lt(ex, bound)) return default;
+            if (!Below(sx, bound) && !Below(ex, bound)) return default;
             bound = R(X(cx) - X(rp));
-            if (!Lt(bound, sx) && !Lt(bound, ex)) return default;
+            if (!Above(sx, bound) && !Above(ex, bound)) return default;
             bound = R(X(ry) + X(cy));
-            if (!Lt(sy, bound) && !Lt(ey, bound)) return default;
+            if (!Below(sy, bound) && !Below(ey, bound)) return default;
             bound = R(X(cy) - X(ry));
-            if (!Lt(bound, sy) && !Lt(bound, ey)) return default;
+            if (!Above(sy, bound) && !Above(ey, bound)) return default;
             HP1.Core.X87Ext zc = R(X(zoff) + X(cz));                // 0x103fa8a7: zoff + Loc.Z in the register
             float top = R(zc + X(hp)).ToFloat();
-            if (!(start.z < top) && !(end.z < top)) return default;
+            if (!Below(sz, X(top)) && !Below(ez, X(top))) return default;
             float bottom = R(zc - X(hp)).ToFloat();
-            if (!(bottom < start.z || bottom < end.z)) return default; // fully below → miss
+            if (!Above(sz, X(bottom)) && !Above(ez, X(bottom))) return default; // fully below → miss
 
             float tmin = 0f, tmax = 1f;   // [ebp-0x14] / [ebp-0x18]
             var normal = Vector3.zero;
             // Z slab: (plane − S.z) / (E.z − S.z) in the register, one fstp.
             float Slab(float plane) => HP1.Core.X87Ext.Div64(R(X(plane) - sz), R(ez - sz)).ToFloat();
-            if (start.z < top) { if (top < end.z) tmax = Slab(top); }
-            else if (end.z < top) { tmin = Slab(top); normal = new Vector3(0f, 0f, 1f); }
-            if (bottom < start.z) { if (end.z < bottom) tmax = Slab(bottom); }
-            else if (bottom < end.z) { tmin = Slab(bottom); normal = new Vector3(0f, 0f, -1f); }
+            if (Below(sz, X(top))) { if (Above(ez, X(top))) tmax = Slab(top); }
+            else if (Below(ez, X(top))) { tmin = Slab(top); normal = new Vector3(0f, 0f, 1f); }
+            if (Above(sz, X(bottom))) { if (Below(ez, X(bottom))) tmax = Slab(bottom); }
+            else if (Above(ez, X(bottom))) { tmin = Slab(bottom); normal = new Vector3(0f, 0f, -1f); }
 
             // XY quadratic 0x103fa9ff..0x103faa6a: rel and dir stay in the register (dir is also stored, fst);
             // a, b, c and disc are each stored once as float, and everything after reads those floats.
@@ -88,19 +91,19 @@ namespace HP1.UEScript
             float c = R(R(R(rely * rely) + R(relx * relx)) - R(X(rp) * X(rp))).ToFloat();
             float disc = R(R(X(b) * X(b)) - R(R(X(c) * X(a)) * X(4f))).ToFloat();
 
-            if (!(c < 1f) || !(bottom < start.z) || !(start.z < top))   // 0x103faa6d reads the float c
+            if (!Below(X(c), X(1f)) || !Above(sz, X(bottom)) || !Below(sz, X(top)))   // 0x103faa6d reads the float c
             {
-                if (disc < 0f) return default;
+                if (Below(X(disc), X(0f))) return default;
                 bool blocked;
-                if (!(a < VerticalA))
+                if (!Below(X(a), X(VerticalA)))
                 {
                     // sq = appSqrt(disc) (fst qword keeps the register); half = 0.5f / a; both times in the register.
                     HP1.Core.X87Ext sq = R(HP1.Core.X87Ext.Sqrt64(HP1.Core.X87Ext.From((double)disc)));
                     HP1.Core.X87Ext half = R(HP1.Core.X87Ext.Div64(X(0.5f), X(a)));
                     HP1.Core.X87Ext texit = R(R(sq - X(b)) * half);
-                    if (Lt(texit, X(tmax))) tmax = texit.ToFloat();
+                    if (Above(X(tmax), texit)) tmax = texit.ToFloat();   // `fld tmax; fcomp texit; test ah,0x41`
                     HP1.Core.X87Ext tenter = HP1.Core.X87Ext.From(0) - R(R(sq + X(b)) * half);
-                    if (!Lt(tenter, X(tmin)))
+                    if (!Below(tenter, X(tmin)))
                     {
                         tmin = tenter.ToFloat();   // fst: the register keeps tenter
                                                    // 0x103fac20..0x103facf0: hit point x/y = float(float(dir·t) + S); the normal is the point minus
@@ -109,7 +112,7 @@ namespace HP1.UEScript
                         float py = R(X(R(X(diry) * tenter).ToFloat()) + sy).ToFloat();
                         float nx = R(X(px) - X(cx)).ToFloat(), ny = R(X(py) - X(cy)).ToFloat();
                         HP1.Core.X87Ext m = R(R(X(nx) * X(nx)) + R(X(ny) * X(ny)));
-                        if (!Lt(m, X(NormalMin)))
+                        if (!Below(m, X(NormalMin)))
                         {
                             double s = R(HP1.Core.X87Ext.Sqrt64(HP1.Core.X87Ext.From(m.ToDouble()))).ToDouble();
                             HP1.Core.X87Ext inv = R(HP1.Core.X87Ext.Div64(HP1.Core.X87Ext.From(1.0), HP1.Core.X87Ext.From(s)));
@@ -117,17 +120,17 @@ namespace HP1.UEScript
                         }
                         normal = new Vector3(nx, ny, 0f);
                     }
-                    blocked = tmin < tmax;
+                    blocked = Below(X(tmin), X(tmax));
                 }
                 else
                 {
-                    blocked = c < 0f; // vertical sweep, start inside the radius
+                    blocked = Below(X(c), X(0f)); // vertical sweep, start inside the radius
                 }
                 if (!blocked) return default;
                 // 0x103fad22..0x103fadae: t = tmin − 0.001f clamped to [0, 1] in the register; Time is an fst of it,
                 // the location reads the register t.
                 HP1.Core.X87Ext t = R(X(tmin) - X(0.001f));
-                if (t.Sign < 0) t = X(0f); else if (!Lt(t, X(1f))) t = X(1f);
+                if (Below(t, X(0f))) t = X(0f); else if (!Below(t, X(1f))) t = X(1f);
                 float dyf = R(ey - sy).ToFloat(), dzf = R(ez - sz).ToFloat();
                 var loc = new Vector3(R(X(R(X(dirx) * t).ToFloat()) + sx).ToFloat(),
                     R(X(R(X(dyf) * t).ToFloat()) + sy).ToFloat(),
@@ -136,7 +139,7 @@ namespace HP1.UEScript
             }
             // Start already inside and moving toward the centre → penetration push-out (0x103faaa3..0x103fab7d):
             // (dir.x·rel.x + dir.y·rel.y) + 0·rel.z with the float dir and the register rel, against -0.1f.
-            if (Lt(R(R(X(diry) * rely) + R(X(dirx) * relx)), X(-0.1f)))
+            if (Below(R(R(X(diry) * rely) + R(X(dirx) * relx)), X(-0.1f)))
                 return new ActorHit(true, 0f, start, new Vector3(relx.ToFloat(), rely.ToFloat(), 0f).normalized);
             return default;
         }
@@ -467,8 +470,11 @@ namespace HP1.UEScript
         public static int CellIndex(float v)
         {
             // fadd/fmul -> fstp dword -> fistp (disasm 0x10364036-0x1036404b): the quotient is first
-            // rounded to float and only then to an integer.
-            int i = (int)Math.Round((float)(((double)v + 32768.0) * 0.00390625), MidpointRounding.ToEven);
+            // rounded to float and only then to an integer. fistp of NaN, ±inf or a value outside int32 stores the integer
+            // indefinite 0x80000000, which the signed `jge` (0x10364053) clamps to 0 (.NET's cast would saturate +inf to
+            // int.MaxValue -> 0x3fff).
+            double r = Math.Round((float)(((double)v + 32768.0) * 0.00390625), MidpointRounding.ToEven);
+            int i = r >= -2147483648.0 && r < 2147483648.0 ? (int)r : int.MinValue;
             return i < 0 ? 0 : i > 0x3fff ? 0x3fff : i;
         }
 
@@ -914,7 +920,9 @@ namespace HP1.UEScript
             float dist2 = (float)(((double)dx * dx + (double)dy * dy) + (double)dz * dz);
             float ext2 = (float)(((double)extent.x * extent.x + (double)extent.y * extent.y)
                 + (double)extent.z * extent.z);
-            if ((double)ext2 * 1.5 < dist2)
+            // `fcompp; test ah,1; je` go on (0x103a9ba0..0x103a9ba7) [HP2 0x103b3615, same mask]: below or unordered
+            // (a NaN location) returns 0.
+            if (!((double)ext2 * 1.5 >= dist2))
                 return false;
             if (pointFree(spot))
             {

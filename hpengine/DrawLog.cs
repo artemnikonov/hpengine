@@ -114,11 +114,14 @@ namespace HPEngine
         // The box counts only triangles the rasterizer keeps (the RZ range: every vertex in front of the eye): pipeline face culling (cull: 0 none, 1 back, 2 front;
         // front face is clockwise in NDC, SdlRenderer.FrontFace) and intersection with the screen.
         // None left: box=none, a call without pixels (the original mesh renderer never sends such triangles to the device).
+        // vis: the triangles the rasterizer keeps (those that widen the box) — against the original's TRI nidx/3 (its post-clip
+        // fan count over the faces DrawLodMesh accepts, back faces rejected), drawlog_compare.py OTHER_TRIS.
         public static string Geom(float[] rows, IReadOnlyList<(float X, float Y, float Z, float R, float G, float B)> verts, int cull)
         {
             if (verts.Count == 0) return "";
             float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue, r0 = float.MaxValue, r1 = float.MinValue;
             Span<float> nx = stackalloc float[3], ny = stackalloc float[3], cw = stackalloc float[3];
+            int vis = 0;
             for (int t = 0; t + 2 < verts.Count; t += 3)
             {
                 bool front = true;
@@ -138,7 +141,7 @@ namespace HPEngine
                         if (Clip(rows, verts[t + k]).Z < 0f) continue;
                         float rz = _projZ / cw[k]; r0 = MathF.Min(r0, rz); r1 = MathF.Max(r1, rz);
                     }
-                    ClipEye(rows, verts, t, cull, ref x0, ref y0, ref x1, ref y1, ref r0, ref r1);
+                    if (ClipEye(rows, verts, t, cull, ref x0, ref y0, ref x1, ref y1, ref r0, ref r1)) vis++;
                     continue;
                 }
                 // RZ over every vertex of the batch in front of the eye, culled or off screen too: the original's TRI rz is
@@ -150,6 +153,7 @@ namespace HPEngine
                 float tx0 = MathF.Min(nx[0], MathF.Min(nx[1], nx[2])), tx1 = MathF.Max(nx[0], MathF.Max(nx[1], nx[2]));
                 float ty0 = MathF.Min(ny[0], MathF.Min(ny[1], ny[2])), ty1 = MathF.Max(ny[0], MathF.Max(ny[1], ny[2]));
                 if (tx1 < -1f || tx0 > 1f || ty1 < -1f || ty0 > 1f) continue;
+                vis++;
                 x0 = MathF.Min(x0, (tx0 + 1f) * 0.5f * _w0); x1 = MathF.Max(x1, (tx1 + 1f) * 0.5f * _w0);
                 y0 = MathF.Min(y0, (1f - ty1) * 0.5f * _h0); y1 = MathF.Max(y1, (1f - ty0) * 0.5f * _h0);
             }
@@ -170,7 +174,7 @@ namespace HPEngine
                 }
                 pv = sb.ToString();
             }
-            return $"\tbox={F(x0)},{F(y0)},{F(x1)},{F(y1)}\trz={R(r0)},{R(r1)}\tcol={F(c.R)},{F(c.G)},{F(c.B)}{pv}";
+            return $"\tbox={F(x0)},{F(y0)},{F(x1)},{F(y1)}\trz={R(r0)},{R(r1)}\tcol={F(c.R)},{F(c.G)},{F(c.B)}\tvis={vis}{pv}";
         }
 
         // Clip coordinates of a vertex: Camera.Rows rows act on the camera-relative point (eye at rows[16..18]).
@@ -184,7 +188,7 @@ namespace HPEngine
         // Sutherland-Hodgman in homogeneous clip space against the volume the rasterizer keeps (no far plane:
         // z >= 0, w + x >= 0, w - x >= 0, w + y >= 0, w - y >= 0). Nothing survives or the
         // remaining polygon is culled (leaves the box untouched); otherwise widens the box and RZ range by the clipped vertices.
-        static void ClipEye(float[] rows, IReadOnlyList<(float X, float Y, float Z, float R, float G, float B)> verts, int t, int cull,
+        static bool ClipEye(float[] rows, IReadOnlyList<(float X, float Y, float Z, float R, float G, float B)> verts, int t, int cull,
             ref float x0, ref float y0, ref float x1, ref float y1, ref float r0, ref float r1)
         {
             var poly = new List<System.Numerics.Vector4>(9);
@@ -202,14 +206,14 @@ namespace HPEngine
                 }
                 poly = o;
             }
-            if (poly.Count < 3) return;
+            if (poly.Count < 3) return false;
             float area = 0f;
             for (int i = 0; i < poly.Count; i++)
             {
                 var a = poly[i]; var b = poly[(i + 1) % poly.Count];
                 area += a.X / a.W * (b.Y / b.W) - b.X / b.W * (a.Y / a.W);
             }
-            if (cull == 1 && area >= 0f || cull == 2 && area <= 0f) return;
+            if (cull == 1 && area >= 0f || cull == 2 && area <= 0f) return false;
             foreach (var q in poly)
             {
                 float nx = q.X / q.W, ny = q.Y / q.W, rz = _projZ / q.W;
@@ -217,6 +221,7 @@ namespace HPEngine
                 y0 = MathF.Min(y0, (1f - ny) * 0.5f * _h0); y1 = MathF.Max(y1, (1f - ny) * 0.5f * _h0);
                 r0 = MathF.Min(r0, rz); r1 = MathF.Max(r1, rz);
             }
+            return true;
         }
 
         // Core view plane: NearClip n·p + d ≥ 0 -> FPlane n·p = −d.

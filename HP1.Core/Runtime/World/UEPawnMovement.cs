@@ -327,28 +327,23 @@ namespace HP1.UEScript
         }
 
         // 0x103d9890..0x103d98f7 (Inventory MoveTarget): the differences Location − target Location stay in the register;
-        // |dZ| < CollisionHeight, then dY·dY + dX·dX < CollisionRadius² (both in the register).
+        // |dZ| < CollisionHeight, then dY·dY + dX·dX < CollisionRadius² (both in the register). `fcom 0.0f; test ah,1;
+        // je` then fchs (0x103d98a2), `fcomp height; test ah,1; je` miss (0x103d98b1): unordered goes on; `fld r²;
+        // fcompp (sum); test ah,0x41; jne` miss (0x103d98ea..0x103d98f7): unordered misses.
         internal static bool MoveTowardTouchesInventory(Vector3 loc, Vector3 tl, float height, float radius)
         {
-            if (!Finite(loc) || !Finite(tl) || !float.IsFinite(height) || !float.IsFinite(radius))
-            {
-                double ex = (double)loc.x - tl.x, ey = (double)loc.y - tl.y;
-                return Math.Abs((double)loc.z - tl.z) < height && ey * ey + ex * ex < (double)radius * radius;
-            }
+            const int C0 = HP1.Core.X87Ext.C0, C3 = HP1.Core.X87Ext.C3;
             var dz = R64(X(loc.z) - X(tl.z));
-            if (dz.Sign < 0) dz = X(0f) - dz;
-            if (!(dz.CompareTo(X(height)) < 0)) return false;
+            if ((HP1.Core.X87Ext.Fcom(dz, X(0f)) & C0) != 0) dz = -dz;
+            if ((HP1.Core.X87Ext.Fcom(dz, X(height)) & C0) == 0) return false;
             var dx = R64(X(loc.x) - X(tl.x));
             var dy = R64(X(loc.y) - X(tl.y));
-            return R64(R64(dy * dy) + R64(dx * dx)).CompareTo(X(radius) * X(radius)) < 0;
+            return (HP1.Core.X87Ext.Fcom(X(radius) * X(radius), R64(R64(dy * dy) + R64(dx * dx))) & (C0 | C3)) == 0;
         }
 
-        // 0x103d9970..0x103d9989: (dY·dY + dX·dX) in the register against 256f.
+        // 0x103d9970..0x103d9989: (dY·dY + dX·dX) in the register against 256f; `test ah,1; je` far: unordered is near.
         internal static bool MoveTowardNear2D(float dx, float dy)
-        {
-            if (!float.IsFinite(dx) || !float.IsFinite(dy)) return dx * dx + dy * dy < 256f;
-            return R64(X(dy) * X(dy) + X(dx) * X(dx)).CompareTo(X(256f)) < 0;
-        }
+            => (HP1.Core.X87Ext.Fcom(R64(X(dy) * X(dy) + X(dx) * X(dx)), X(256f)) & HP1.Core.X87Ext.C0) != 0;
 
         // HP2's arrival test [HP2 0x103e7181..0x103e7292]: m = Location − OldLocation (fsub, stored as float). `moved` unless
         // every m component compares equal to 0 (`test ah, 0x40`: C3, unordered too) while the speed does not. A moved
@@ -395,13 +390,12 @@ namespace HP1.UEScript
         }
 
         // 0x103d9b02..0x103d9b2c (Pawn MoveTarget): (target.CollisionRadius + CollisionRadius) + MeleeRange·0.8 (qword
-        // 0x10479df0) in the register against the float dist; reach <= dist keeps going (0).
+        // 0x10479df0) in the register against the float dist; reach <= dist keeps going (0). `fcompp; test ah,0x41;
+        // jne` keep going (0x103d9b25..0x103d9b2c): unordered keeps going.
         internal static bool MoveTowardPawnReached(float dist, float melee, float targetRadius, float radius)
         {
-            if (!float.IsFinite(dist) || !float.IsFinite(melee) || !float.IsFinite(targetRadius) || !float.IsFinite(radius))
-                return !((double)targetRadius + radius + melee * 0.8 <= dist);
             var reach = R64(R64(X(targetRadius) + X(radius)) + R64(X(melee) * HP1.Core.X87Ext.From(0.8)));
-            return !(reach.CompareTo(X(dist)) <= 0);
+            return (HP1.Core.X87Ext.Fcom(reach, X(dist)) & (HP1.Core.X87Ext.C0 | HP1.Core.X87Ext.C3)) == 0;
         }
 
         // 0x103d9b90..0x103d9c32 (!fly3d, speed > 100): r = 1.0f/speed in the register; vn.X, vn.Y stored as float,
@@ -497,17 +491,14 @@ namespace HP1.UEScript
 
         // calcVelocity 0x103eb919..0x103eba1e: (Ax·Ax + Ay·Ay) + Az·Az against AccelRate² (walking player:
         // AccelRate²·0.09f), both in the register; over it Acceleration = AccelDir·AccelRate per component, stored as
-        // float (walking player: then ·0.3f, stored again).
+        // float (walking player: then ·0.3f, stored again). `fcompp; test ah,1; je` keep (0x103eb95c, 0x103eb9da):
+        // unordered clamps.
         internal static Vector3 CalcVelAccelLimit(Vector3 accel, Vector3 accelDir, float accelRate, bool walkingPlayer)
         {
-            if (!Finite(accel) || !Finite(accelDir) || !float.IsFinite(accelRate))
-            {
-                float l = walkingPlayer ? accelRate * 0.3f : accelRate;
-                return l * l < accel.sqrMagnitude ? accelDir * l : accel;
-            }
             HP1.Core.X87Ext lim = X(accelRate) * X(accelRate);
             if (walkingPlayer) lim = R64(lim * X(0.09f));
-            if (!(lim.CompareTo(Vector3.SizeSquared64(accel.x, accel.y, accel.z)) < 0)) return accel;
+            if ((HP1.Core.X87Ext.Fcom(lim, Vector3.SizeSquared64(accel.x, accel.y, accel.z)) & HP1.Core.X87Ext.C0) == 0)
+                return accel;
             var c = new Vector3(accelDir.x * accelRate, accelDir.y * accelRate, accelDir.z * accelRate);
             return walkingPlayer ? new Vector3(c.x * 0.3f, c.y * 0.3f, c.z * 0.3f) : c;
         }
@@ -516,28 +507,23 @@ namespace HP1.UEScript
         // Not a walking player, or not above 0.3·MaxSpeed: over MaxSpeed² -> SafeNormal · MaxSpeed. Walking player above
         // it: speed = Size (float); V = V / speed (1/speed in the register, float per component); walk speed =
         // (1 − (F·dt + F·dt))·speed in the register, the larger of it and MaxSpeed·0.3f stored as float; V *= it.
+        // Every compare tests C0 (`test ah,1`), unordered on the "below" side: walking branch `fcomp; je` simple
+        // (0x103ebc43), clamp `fcomp; je` keep (0x103ebcea), max `fcomp st(1); jne` takes the walk speed (0x103ebca0).
+        // A zero speed reaches the walking branch only with a NaN MaxSpeed; 1/0 = inf then gives indefinites as on x87.
         internal static Vector3 CalcVelSpeedLimit(Vector3 vel, float maxSpeed, bool walkingPlayer, float friction, float dt)
         {
-            if (!Finite(vel) || !float.IsFinite(maxSpeed) || !float.IsFinite(friction) || !float.IsFinite(dt))
-            {
-                if (!walkingPlayer || vel.sqrMagnitude <= maxSpeed * maxSpeed * 0.09f)
-                    return vel.sqrMagnitude > maxSpeed * maxSpeed ? vel.normalized * maxSpeed : vel;
-                float sp = vel.magnitude;
-                float ws0 = Math.Max((1f - 2f * friction * dt) * sp, maxSpeed * 0.3f);
-                return sp > 0f ? vel * (ws0 / sp) : Vector3.zero;
-            }
+            const int C0 = HP1.Core.X87Ext.C0;
             HP1.Core.X87Ext ms2 = X(maxSpeed) * X(maxSpeed);
             HP1.Core.X87Ext sq = X(Vector3.SizeSquared64(vel.x, vel.y, vel.z).ToFloat());
-            if (!walkingPlayer || !(R64(ms2 * X(0.09f)).CompareTo(sq) < 0))
-                return ms2.CompareTo(sq) < 0 ? vel.normalized * maxSpeed : vel;
+            if (!walkingPlayer || (HP1.Core.X87Ext.Fcom(R64(ms2 * X(0.09f)), sq) & C0) == 0)
+                return (HP1.Core.X87Ext.Fcom(ms2, sq) & C0) != 0 ? vel.normalized * maxSpeed : vel;
             float speed = vel.magnitude;
-            if (speed == 0f) return Vector3.zero;   // unreachable: SizeSquared > 0 here
             HP1.Core.X87Ext r = HP1.Core.X87Ext.Div64(HP1.Core.X87Ext.From(1.0), X(speed));
             var u = new Vector3(R64(r * X(vel.x)).ToFloat(), R64(r * X(vel.y)).ToFloat(), R64(r * X(vel.z)).ToFloat());
             HP1.Core.X87Ext fd = X(friction) * X(dt);
             HP1.Core.X87Ext w = R64(R64(X(1f) - R64(fd + fd)) * X(speed));
             HP1.Core.X87Ext m3 = X(maxSpeed) * X(0.3f);
-            float ws = m3.CompareTo(w) < 0 ? w.ToFloat() : m3.ToFloat();
+            float ws = (HP1.Core.X87Ext.Fcom(m3, w) & C0) != 0 ? w.ToFloat() : m3.ToFloat();
             return new Vector3(u.x * ws, u.y * ws, u.z * ws);
         }
 

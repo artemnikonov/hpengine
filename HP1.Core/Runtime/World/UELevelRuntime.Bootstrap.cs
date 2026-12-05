@@ -151,6 +151,26 @@ namespace HP1.UEScript
         // ini key Engine.Engine.GameRenderDevice, and the value lives in that device's
         // section. Selection details are in the method body.
         public const string RenderDeviceRef = "Engine.Engine.GameRenderDevice";
+        public const string SoftwareRenderDevice = "SoftDrv.SoftwareRenderDevice";
+
+        // The device every RenDev reader uses. NOT ORIGINAL (review N14, DECISIONS 2026-12-02 "GameRenderDevice other than
+        // D3DDrv/SoftDrv"): the port has one renderer, so a GameRenderDevice it has no device flags for (OpenGLDrv,
+        // GlideDrv, MetalDrv, SglDrv, a fan renderer) runs as D3DDrv.D3DRenderDevice, with one warning per value, instead
+        // of stopping the game. D3DDrv and SoftDrv (the two whose flags are read from their DLLs) are kept as named; the
+        // config itself is not changed. A missing key returns as resolved, for the callers' loud failure.
+        static string _ignoredRenderDevice;
+        public static string ResolveRenderDevice(UEConfig config)
+        {
+            string device = config?.ResolveSection(UEConfig.ScopeSystem, RenderDeviceRef);
+            if (string.IsNullOrEmpty(device) || device == RenderDeviceRef) return device;
+            if (string.Equals(device, SoftwareRenderDevice, StringComparison.OrdinalIgnoreCase)) return SoftwareRenderDevice;
+            if (!string.Equals(device, HardwareRenderDevice, StringComparison.OrdinalIgnoreCase) && _ignoredRenderDevice != device)
+            {
+                _ignoredRenderDevice = device;
+                HP1.Core.UETrace.Warn($"[config] GameRenderDevice={device} ignored: HPEngine renders with its own renderer, read as {HardwareRenderDevice} (not original)");
+            }
+            return HardwareRenderDevice;
+        }
 
         public static bool ReadHighDetailActors(UEConfig config, out string note)
             => ReadRenderDeviceFlag(config, "HighDetailActors", "high_detail_actors", out note);
@@ -184,7 +204,7 @@ namespace HP1.UEScript
             //
             // Section indirection is the same as for AudioDevice: the key's value IS the
             // device section name.
-            string device = config?.ResolveSection(UEConfig.ScopeSystem, RenderDeviceRef);
+            string device = ResolveRenderDevice(config);
             if (string.IsNullOrEmpty(device) || device == RenderDeviceRef)
                 throw new System.IO.InvalidDataException(
                     "the configuration names GameRenderDevice neither in the overlay nor "

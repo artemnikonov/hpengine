@@ -559,12 +559,18 @@ namespace HP1.UEScript
                     else if (dt is 1 or 7)
                     {
                         // Sprite DrawActorSprite (texture tile): the frontend draws it; the frame names what to draw.
-                        _spriteActors.Add(a.ObjectId);
                         DirectSprites++;
-                        // HP2 DrawActorSprite draws the tile through UCanvas::DrawTile, which calls the device only when
-                        // XL = (USize·Scale)·DrawScale > 0 and YL > 0 and the tile meets the frame [HP2 Engine 0x1038f86f..];
-                        // Setup already kept only sprites whose tile meets the frame and that have a Texture.
-                        if (UEInterpreter.AsFloat(a.GetProp(PK.DrawScale)) > 0f) Hp2RenderSlotGameWrite();
+                        // DrawActorSprite passes UCanvas::DrawIcon XL = (USize·Persp)·DrawScale, YL by VSize (fild/fmul/fmul/
+                        // fstp, Persp = FDynamicSprite +0xb4: HP1 Render 0x10b32b5d..0x10b32b7a, HP2 0x10b331eb..0x10b3320b);
+                        // UCanvas::DrawTile returns before the device unless XL > 0 and YL > 0 (fcomp 0.0, test ah 0x41: HP1
+                        // Engine 0x10387679..0x103876a7, HP2 0x1038f859..0x1038f887) and the tile meets the frame. A negative
+                        // Proj.Z (FovAngle in (180, 360)) or DrawScale <= 0 draws nothing. Setup already kept only sprites with
+                        // a Texture whose rectangle meets the frame; Setup's texture size is used (DT_SpriteAnimOnce draws a
+                        // chain frame, whose size changes XL's magnitude, not its sign).
+                        (int us, int vs) = SpriteTextureSize(WorldFrameProjector.AssetPath(a.GetProp(PK.Texture))).Value;
+                        float ds = UEInterpreter.AsFloat(a.GetProp(PK.DrawScale));
+                        float xl = ((float)us * sp.Persp) * ds, yl = ((float)vs * sp.Persp) * ds;
+                        if (xl > 0f && yl > 0f) { _spriteActors.Add(a.ObjectId); Hp2RenderSlotGameWrite(); }
                     }
                     else
                     {

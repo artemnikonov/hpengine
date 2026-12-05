@@ -51,6 +51,9 @@ not have.
 - *HP1 only:* the music level does not follow the Sound Volume slider down to silence (HP2's never did).
 
 **Input and platform**
+- One renderer: a `GameRenderDevice` in the game's ini other than D3DDrv or SoftDrv (OpenGLDrv, GlideDrv, a fan renderer)
+  does not stop the game; HPEngine draws as with D3DDrv and its log names the ignored value. The ini is left as it is.
+  SoftDrv keeps its own settings (no high-detail actors, as in the original's software mode).
 - Gamepad (the original has no gamepad bindings): the left stick moves and turns like the arrow keys, the right stick moves the
   camera and the menu cursor, the buttons have default actions (layout in [settings](settings.md)); B, Start and the
   right stick are fixed, the other buttons, the triggers, the d-pad and the left stick can be rebound, and a binding
