@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.3 — 2026-12-06
+
+Fixed:
+
+- Debug mode (issue #12): the System Console and Chamber of Secrets' Shortcut Window (F4) now draw their contents — text,
+  edit line, lists and background — instead of an empty frame. A script struct built field by field lost its last field,
+  so every framed debug window got a client area of zero height. Affects both games.
+- Debug mode: copying and pasting in the System Console (Ctrl+C, Ctrl+X, Ctrl+V) works and uses the system clipboard;
+  pasting no longer stops Chamber of Secrets with "PasteFromClipboard ... is not ported".
+- HP1Setup finds a game's language files in the numbered language folders of a multi-language CD (for example Sounds/0
+  and Textures/0 on the EU disc, issue #15). Previously such a disc was refused with "game files missing" for
+  AllDialog.eng_uax and MenuArt.eng_utx.
+
+Checked: every console command and typed cheat of both games was entered through the console; none stops the game on
+its own. Cheat commands such as God, Fly and Ghost need `set PlayerPawn bCheatsEnabled True` first, as in the original.
+Engine statistics, screenshots from the console and editor windows answer "Not supported in HPEngine".
+
 ## 1.1.2 — 2026-12-05
 
 Fixed:

@@ -40,6 +40,11 @@ namespace HP1.UEScript
         // while Entry code runs, the resident Entry (UELevelRuntime.Entry.cs).
         internal readonly UELevelRuntime MainRuntime = new();
         internal UELevelRuntime Runtime => MainRuntime.CurrentWorld;
+        // The OS clipboard (Core's appClipboardCopy / appClipboardPaste) is the frontend's: Core never calls the OS. Without
+        // a frontend that owns one (headless runs) both natives take the original's OpenClipboard-failed branch: the copy
+        // writes nothing, the paste answers "".
+        public static Action<string> ClipboardCopy;
+        public static Func<string> ClipboardPaste;
 
         // UGameEngine::Init -> LoadMap(FURL("Entry")) before the first game map.
         internal void EnsureEntryWorld(UEInterpreter interp) => MainRuntime.EnsureEntryWorld(interp, _systemDir);
@@ -1145,6 +1150,16 @@ namespace HP1.UEScript
             // P_FINISH; Player IsA UNetConnection ? Player->LowLevelGetRemoteAddress() (vtable +0x5c) : "". The port's
             // Player is the viewport or none, never a connection: "".
             Pair(0, "GetPlayerNetworkAddress", (interp, frame, args) => "");
+            // Original: Engine.dll ?execCopyToClipboard@APlayerPawn@@QAEXAAUFFrame@@QAX@Z [HP1 0x104076F0] [HP2 0x10414DE0]
+            // Original: Core.dll ?appClipboardCopy@@YAXPBG@Z [HP1 0x10173740] [HP2 0x10176BE0]
+            // P_GET_STR(Text), P_FINISH; appClipboardCopy(*Text): the OS clipboard holds Text (UWindowEditBox Ctrl+C / Ctrl+X).
+            Pair(0, "CopyToClipboard", (interp, frame, args) => { ClipboardCopy?.Invoke(StrArg(args, 0)); return null; });
+            // Original: Engine.dll ?execPasteFromClipboard@APlayerPawn@@QAEXAAUFFrame@@QAX@Z [HP1 0x104078D0] [HP2 0x10414FF0]
+            // Original: Core.dll ?appClipboardPaste@@YA?AVFString@@XZ [HP1 0x101738D0] [HP2 0x10176D70]
+            // P_FINISH; Result = appClipboardPaste(): CF_UNICODETEXT (else CF_TEXT widened) up to its first NUL (appStrlen);
+            // OpenClipboard failed or no text -> "" (UWindowEditBox Ctrl+V inserts it).
+            Pair(0, "PasteFromClipboard", (interp, frame, args) =>
+                ClipboardPaste?.Invoke() is string t ? (t.IndexOf('\0') is int z and >= 0 ? t[..z] : t) : "");
             // Original: Engine.dll ?execParseKillMessage@AGameInfo@@QAEXAAUFFrame@@QAX@Z [HP1 0x10410160] [HP2 0x1041e970]
             Pair(0, "ParseKillMessage", (interp, frame, args) =>
                 ParseKillMessage(StrArg(args, 0), StrArg(args, 1), StrArg(args, 2), StrArg(args, 3)));

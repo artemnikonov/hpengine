@@ -1374,6 +1374,14 @@ namespace HPEngine
             // after the frame (flag, checked when the tick is taken).
             bool exitRequested = false;
             UEConsoleCommand.ExitHandler = () => exitRequested = true;
+            // The OS clipboard for PlayerPawn.CopyToClipboard / PasteFromClipboard (UWindowEditBox Ctrl+C/X/V, the System
+            // Console): Core asks, the window thread calls SDL (its clipboard functions belong to the main thread). A judge
+            // window keeps the headless answer (no clipboard), so it never reads or writes the player's clipboard.
+            if (!isolated)
+            {
+                UEGameEngineNatives.ClipboardCopy = text => MainThread.Post(() => SDL_SetClipboardText(text));
+                UEGameEngineNatives.ClipboardPaste = () => MainThread.Invoke(() => SDL_HasClipboardText() ? SDL_GetClipboardText() ?? "" : "");
+            }
             var sw = Stopwatch.StartNew();
             double last = 0, lastRender = 0, acc = 0, core = 0, rend = 0; int frames = 0, ticks = 0; bool tickedSinceDraw = false;
             string pendingShot = null; int shotScan = 0;   // window script `shot`

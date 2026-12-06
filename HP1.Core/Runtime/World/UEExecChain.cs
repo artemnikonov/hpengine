@@ -165,6 +165,15 @@ namespace HP1.UEScript
             return null;
         }
 
+        // Every listed word with its stage, in chain order, for the console census (runtime_poc --console-census).
+        internal static IEnumerable<(string Word, string Stage)> ListedWords()
+        {
+            foreach (var (words, stage) in new[] { (InputWords, "UInput"), (RenDevWords, "RenDev"), (ViewportStage, "UViewport"),
+                (LevelWords, "ULevel"), (EngineStage, "UGameEngine/UEngine"), (SubExecutorStage, "UEngine sub-executor"),
+                (WinDrvStage, "UWindowsViewport") })
+                foreach (string w in words) yield return (w, stage);
+        }
+
         // A word of one of the listed native executors (the tables above), or null.
         public static string KnownNativeWord(string command)
             => WordOf(command, RenDevWords) ?? WordOf(command, ViewportStage) ?? WordOf(command, LevelWords)

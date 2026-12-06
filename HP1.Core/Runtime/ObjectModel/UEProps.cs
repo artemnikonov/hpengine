@@ -179,6 +179,12 @@ namespace HP1.UEScript
         // declaration. UE1 zeroes the whole frame memory, which for an array means ArrayDim
         // elements; UEProps.MaterializeStaticArrays creates them.
         public (int Slot, UProperty Prop)[] StaticArrays = Array.Empty<(int, UProperty)>();
+        // Struct locals other than Vector/Rotator (`local Region R`): slot and the (resolved) struct. UE1 zeroes the
+        // frame, so the first member write lands in a zero struct of the DECLARED type; a null local made
+        // UEValue.SetStructMember guess the type from the member name (R.X -> Vector, R.W -> Plane, R.H lost: every
+        // UWindowFramedWindow client area got height 0). Vector/Rotator stay null: a read coerces to zero and the
+        // member-name guess is exact for them. UEProps.MaterializeStaticArrays creates the zero structs.
+        public (int Slot, UStruct Struct)[] StructLocals = Array.Empty<(int, UStruct)>();
 
         // Shadowed-name map of the class (UEObject.ShadowMap); null if nothing is shadowed.
         public readonly System.Collections.Generic.Dictionary<string, string> Shadow;
@@ -326,6 +332,8 @@ namespace HP1.UEScript
             var chain = new List<UStruct>();
             for (UStruct s = st; s != null; s = s.Super as UStruct) chain.Add(s);
             var arrays = new List<(int, UProperty)>();
+            var structs = new List<(int, UStruct)>();
+            bool isFunc = st is UFunction;
             for (int i = chain.Count - 1; i >= 0; i--)
                 foreach (var p in chain[i].EnumerateFields<UProperty>())
                     if (p?.Name != null)
@@ -333,8 +341,14 @@ namespace HP1.UEScript
                         int slot = l.SlotForProp(UEPropKeys.PropId(p));
                         if (p.ArrayDim > 1 && !p.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.Parm))
                             arrays.Add((slot, p));
+                        else if (isFunc && p.ArrayDim == 1 && !p.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.Parm)
+                                 && p is UStructProperty { Struct: UStruct ps }
+                                 && !string.Equals(ps.Name, "Vector", StringComparison.OrdinalIgnoreCase)
+                                 && !string.Equals(ps.Name, "Rotator", StringComparison.OrdinalIgnoreCase))
+                            structs.Add((slot, HP1.UEScript.Render.ShippedLayout.ResolveStruct(ps).Struct ?? ps));
                     }
             if (arrays.Count > 0) l.StaticArrays = arrays.ToArray();
+            if (structs.Count > 0) l.StructLocals = structs.ToArray();
             _byStruct[st] = l;
             return l;
         }
@@ -380,6 +394,9 @@ namespace HP1.UEScript
             var arrays = _layout.StaticArrays;
             for (int i = 0; i < arrays.Length; i++)
                 SetSlot(arrays[i].Slot, UEObject.ZeroStaticArray(arrays[i].Prop));
+            var structs = _layout.StructLocals;
+            for (int i = 0; i < structs.Length; i++)
+                SetSlot(structs[i].Slot, UEObject.ZeroStructValue(structs[i].Struct));
         }
         public int Count => _n;
         // Bumped by every write that changes a value (SetSlot unless it stores the same value, see SameValue; Remove,

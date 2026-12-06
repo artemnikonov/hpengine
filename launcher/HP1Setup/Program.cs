@@ -539,10 +539,22 @@ static class Program
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string dir in new[] { "System", "Maps", "Textures", "Sounds", "Music" })
             if (DirCI(root, dir) is string d)
+            {
                 foreach (string f in Directory.EnumerateFiles(d))
                     if (!MacMetadata(f)) files.TryAdd(dir + "/" + Path.GetFileName(f), f);
+                // A multi-language CD (EU) keeps each language's files in numbered folders (Sounds/0/AllDialog.eng_uax,
+                // Textures/0/MenuArt.eng_utx, like the US CD's System/0). The names carry the language, so a file is
+                // found by its own name wherever it lies; a flat file wins, then the lower number.
+                foreach (string sub in Directory.EnumerateDirectories(d).Where(x => Path.GetFileName(x).All(char.IsAsciiDigit))
+                             .OrderBy(x => Path.GetFileName(x).Length).ThenBy(x => Path.GetFileName(x), StringComparer.Ordinal))
+                    foreach (string f in Directory.EnumerateFiles(sub))
+                        if (!MacMetadata(f) && files.TryAdd(dir + "/" + Path.GetFileName(f), f)) _inFolder.Add(f);
+            }
         return files;
     }
+
+    // Files Index took from a numbered language folder: a checked one is installed flat, where Core opens it (Copy).
+    static readonly HashSet<string> _inFolder = new();
 
     static List<Entry> Check(string root)
     {
@@ -699,6 +711,7 @@ static class Program
             {
                 if (Ext(f) == ".exe" || MacMetadata(f)) continue;
                 string rel = dir + "/" + Path.GetRelativePath(s, f).Replace('\\', '/');
+                if (_inFolder.Contains(f) && canon.ContainsKey(dir + "/" + Path.GetFileName(f))) rel = dir + "/" + Path.GetFileName(f);
                 plan.Add((f, canon.TryGetValue(rel, out string c) ? c : rel));
             }
         }
