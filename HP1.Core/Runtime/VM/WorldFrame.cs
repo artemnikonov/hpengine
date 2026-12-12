@@ -1369,11 +1369,11 @@ namespace HP1.UEScript
         public static string AssetPath(object refVal)
         {
             if (refVal is null) return null;
+            // A UEResourceRef's path is two readonly fields: read, not cached (the weak table's lookup cost more).
+            if (refVal is UEResourceRef rr) return string.IsNullOrEmpty(rr.ObjectPath) ? rr.Name : rr.ObjectPath;
             if (_assetPaths.TryGetValue(refVal, out string cached)) return cached;
             string path = null;
-            if (refVal is UEResourceRef rr)
-                path = string.IsNullOrEmpty(rr.ObjectPath) ? rr.Name : rr.ObjectPath;
-            else if (refVal is UELib.Core.UObject uo) path = uo.GetPath();
+            if (refVal is UELib.Core.UObject uo) path = uo.GetPath();
             else return null;              // not a resource - not cached
             _assetPaths.AddOrUpdate(refVal, path);
             return path;

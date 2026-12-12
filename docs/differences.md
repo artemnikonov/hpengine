@@ -41,10 +41,16 @@ not have.
 - Chamber of Secrets, menu: Options → Sound/Video lists every display resolution (the original offered 640x480,
   800x600 and 1024x768, and never the last mode it found) and has Display Mode (Fullscreen or Windowed) in place of
   Color Depth; the launcher has no Video or Sound page — these settings are in the game's own menu.
+- Chamber of Secrets, menu: Options → Sound/Video has HP1's Interface Size (Smaller, Standard, Larger; only the sizes
+  that differ on the screen) under Sound Volume.
 
 **Sound**
 - Chamber of Secrets, menu: the options input page shows Difficulty (Easy, Medium, Hard) for every player; the original
   showed it only in its debug mode.
+- Chamber of Secrets, menu: the options input page has a "Move While Casting" box, ticked by default; untick it for the original. When it
+  is ticked, Harry moves while aiming a spell with every cast button (Alt and the gamepad too); the original moves only
+  when a mouse button casts and turns the forward keys into aiming otherwise. The box is in the original's scripts and text
+  files but the original never shows it.
 - 44.1 kHz mixer (the original HP1 mixes at 22 kHz).
 - Music resumes where it was after Alt-Tab (both games) or pausing in the menu; songs play to their end instead of being
   cut (HP1: HP2's music loops and pauses with the menu in the original).
@@ -66,6 +72,8 @@ not have.
   as in the original. The Launcher's More menu has "Reset Gamepad Bindings". In menus the
   d-pad moves the cursor between controls, changes sliders with Left/Right and steps through open drop-down lists
   (A picks, B closes).
+- HP2 shops (not original, UI improvement): on a vendor's Yes/No bar the cursor starts on Yes, and the d-pad or the
+  left stick moves it between Yes (up) and No (down); A presses the button. The right stick still moves the cursor freely.
 - iOS (not original, D-91): on-screen touch controls act as a gamepad (movement and camera sticks, Jump, Cast, Menu)
   when no gamepad is in use and only while the player controls Harry; a gamepad is therefore always reported as
   connected, so the Controls page and prompts follow the gamepad profile. Menus take taps where the finger is (a tap is a

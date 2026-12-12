@@ -286,7 +286,8 @@ namespace HP1.UEScript
             PublishWorldStatic(null);
             CollisionHash = null;
             _hashHandle.Clear();
-            _hashActor.Clear();
+            _coll = new CollDense[64];
+            _collCold = new CollDenseCold[64];
             _nextHashHandle = 0;
             BrushBoundsByExport = new Dictionary<int, BrushBounds>();
             _brushMapPath = null;

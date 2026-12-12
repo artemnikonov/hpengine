@@ -39,6 +39,44 @@ namespace HP1.UEScript
         static readonly float VerticalA = BitConverter.Int32BitsToSingle(0x322bcc76);
         static readonly float NormalMin = BitConverter.Int32BitsToSingle(0x322bcc77);
 
+        // The six AABB rejects below (PC64) on doubles, taken only when every sum is exact (TwoSum error zero) and every
+        // input finite: an exact sum fits 53 bits, so Round64 leaves it, ToFloat is the one rounding (float)d, and the
+        // ordered compares are the Fcom answers. True = one of the shipped rejects fires (the body returns the miss);
+        // false = not decided here, the register body runs from the top.
+        static bool ExactBoxMiss(Vector3 s, Vector3 e, Vector3 ext, float cx, float cy, float cz, float zoff, float radius, float height)
+        {
+            if (!float.IsFinite(s.x) || !float.IsFinite(s.y) || !float.IsFinite(s.z) || !float.IsFinite(e.x) || !float.IsFinite(e.y)
+                || !float.IsFinite(e.z) || !float.IsFinite(ext.x) || !float.IsFinite(ext.y) || !float.IsFinite(ext.z) || !float.IsFinite(cx)
+                || !float.IsFinite(cy) || !float.IsFinite(cz) || !float.IsFinite(zoff) || !float.IsFinite(radius) || !float.IsFinite(height))
+                return false;
+            static bool Sum(double a, double b, out double r)
+            {
+                r = a + b;
+                double bb = r - a;
+                return (a - (r - bb)) + (b - bb) == 0;
+            }
+            if (!Sum(ext.x, radius, out double rpReg)) return false;
+            float rp = (float)rpReg;
+            if (!Sum(rpReg, cx, out double b)) return false;
+            if (!(s.x < b) && !(e.x < b)) return true;
+            if (!Sum(cx, -(double)rp, out b)) return false;
+            if (!(s.x > b) && !(e.x > b)) return true;
+            if (!Sum(ext.y, radius, out double ryd)) return false;
+            float ry = (float)ryd;
+            if (!Sum(ry, cy, out b)) return false;
+            if (!(s.y < b) && !(e.y < b)) return true;
+            if (!Sum(cy, -(double)ry, out b)) return false;
+            if (!(s.y > b) && !(e.y > b)) return true;
+            if (!Sum(ext.z, height, out double hpd) || !Sum(zoff, cz, out double zc)) return false;
+            float hp = (float)hpd;
+            if (!Sum(zc, hp, out b)) return false;
+            float top = (float)b;
+            if (!(s.z < top) && !(e.z < top)) return true;
+            if (!Sum(zc, -(double)hp, out b)) return false;
+            float bottom = (float)b;
+            return !(s.z > bottom) && !(e.z > bottom);
+        }
+
         // start/end = the tracer sweep, extent = its half-extents; cx/cy/cz = the
         // target actor's Location, zoff = its collision Z-offset (field 0x1d0, zero
         // for stock cylinders), radius/height = its CollisionRadius/CollisionHeight.
@@ -48,6 +86,7 @@ namespace HP1.UEScript
             // One register rounding: 64 bits, or 24 in the render window (sums and products of floats, quotients and roots
             // of floats never sit within 2^-64 of a 24-bit midpoint, so rounding at 64 first is innocuous there).
             bool pc24 = UEWorldFrameProducer.FastMathWindow;
+            if (!pc24 && ExactBoxMiss(start, end, extent, cx, cy, cz, zoff, radius, height)) return default;
             HP1.Core.X87Ext R(HP1.Core.X87Ext v) => pc24 ? X(HP1.Core.X87Ext.Round64(v).ToFloat()) : HP1.Core.X87Ext.Round64(v);
             // GetCylinderExtent(Owner) → (radius, radius, height) for a stock cylinder.
             HP1.Core.X87Ext sx = X(start.x), sy = X(start.y), sz = X(start.z), ex = X(end.x), ey = X(end.y), ez = X(end.z);
@@ -231,8 +270,20 @@ namespace HP1.UEScript
         // Original: not exported: FUN_103fc980 [HP1 0x103FC980] [HP2 0x1040A170] (UBox::LineCheck's worker: its only call, HP1 0x103fe68b via thunk 0x10303166, HP2 0x1040bd4b via 0x10303152)
         public static ActorHit LineCheck(Vector3 start, Vector3 end, Vector3 extent,
             Vector3 centre, Vector3 boxLo, Vector3 boxHi, UERotator rotation)
+            => LineCheck(start, end, extent, ToLocal(centre, rotation), boxLo, boxHi);
+
+        // The same with C given: rotCoords = Identity.DivRotator(Rotation) (any Origin), the Origin set to the centre here.
+        internal static ActorHit LineCheck(Vector3 start, Vector3 end, Vector3 extent,
+            Vector3 centre, in BrushCoords rotCoords, Vector3 boxLo, Vector3 boxHi)
         {
-            BrushCoords local = ToLocal(centre, rotation);
+            BrushCoords local = rotCoords;
+            local.Origin = centre;
+            return LineCheck(start, end, extent, local, boxLo, boxHi);
+        }
+
+        static ActorHit LineCheck(Vector3 start, Vector3 end, Vector3 extent,
+            in BrushCoords local, Vector3 boxLo, Vector3 boxHi)
+        {
             Vector3 localExtent = LocalExtent(extent, local);
             Vector3 localEnd = PointBy64(end, local);
             Vector3 localStart = PointBy64(start, local);
@@ -420,19 +471,13 @@ namespace HP1.UEScript
         }
 
         // PC64 register chains of TransformPointBy / TransformVectorBy (game logic: appEnableFastMath(0)): each difference,
-        // product and sum rounds at 64 bits, ((x·A.x + y·A.y) + z·A.z), one fstp dword per component.
-        static float Dot64(X87Ext x, X87Ext y, X87Ext z, Vector3 a)
-            => R(R(R(x * F(a.x)) + R(y * F(a.y))) + R(z * F(a.z))).ToFloat();
+        // product and sum rounds at 64 bits, ((x·A.x + y·A.y) + z·A.z), one fstp dword per component — the PC64 rows of
+        // BrushCoords (same chain; exact double paths first, the register otherwise).
         static Vector3 PointBy64(Vector3 p, in BrushCoords c)
-        {
-            var dx = R(F(p.x) - F(c.Origin.x));
-            var dy = R(F(p.y) - F(c.Origin.y));
-            var dz = R(F(p.z) - F(c.Origin.z));
-            return new Vector3(Dot64(dx, dy, dz, c.X), Dot64(dx, dy, dz, c.Y), Dot64(dx, dy, dz, c.Z));
-        }
+            => new(BrushCoords.PointRow64(p, c.Origin, c.X), BrushCoords.PointRow64(p, c.Origin, c.Y),
+                   BrushCoords.PointRow64(p, c.Origin, c.Z));
         static Vector3 VectorBy64(Vector3 v, in BrushCoords c)
-            => new(Dot64(F(v.x), F(v.y), F(v.z), c.X), Dot64(F(v.x), F(v.y), F(v.z), c.Y),
-                   Dot64(F(v.x), F(v.y), F(v.z), c.Z));
+            => new(BrushCoords.VectorRow64(v, c.X), BrushCoords.VectorRow64(v, c.Y), BrushCoords.VectorRow64(v, c.Z));
     }
 
     // FCollisionHash replica (Engine.dll FCollisionHash, UnActCol.cpp): the exact
@@ -463,7 +508,7 @@ namespace HP1.UEScript
         }
 
         private readonly Dictionary<long, Link> _cells = new();
-        private readonly Dictionary<int, int> _visit = new();
+        private int[] _visit = new int[64];   // handle -> tag of its last sight (CollisionTag)
         private readonly Dictionary<int, int> _linkCount = new();
         private int _tag;
 
@@ -567,8 +612,11 @@ namespace HP1.UEScript
                         if (!_cells.TryGetValue(Key(ix, iy, iz), out Link head)) continue;
                         for (Link link = head; link is not null; link = link.Next)
                         {
-                            if (_visit.TryGetValue(link.Handle, out int seen) && seen == _tag) continue;
-                            _visit[link.Handle] = _tag;
+                            int h = link.Handle;
+                            if ((uint)h >= (uint)_visit.Length)
+                                Array.Resize(ref _visit, Math.Max(h + 1, _visit.Length * 2));
+                            if (_visit[h] == _tag) continue;
+                            _visit[h] = _tag;
                             ordered.Add(link.Handle);
                         }
                     }

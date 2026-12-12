@@ -76,6 +76,10 @@ namespace HPEngine
         public static (bool mipLinear, int anisotropy) WorldSampling(bool enhanced, int anisotropy)
             => enhanced ? (true, anisotropy) : (false, 0);
 
+        // Samples per pixel of the 3D-world passes: Original = D3DDrv's single-sampled target; Enhanced (NOT ORIGINAL, author
+        // 2026-12-10) = [HPEngine] Msaa (the device's highest supported count not above it, Renderer.Create).
+        public static int WorldSamples(bool enhanced, int msaa) => enhanced ? msaa : 1;
+
         // BSP node side (OccludeBsp, Render.dll.c:5875-5879: camera in front, OR dist >= -1.0, OR surface PF_TwoSided|PF_Portal)
         // is Core's: a node seen from its hidden side is absent from WorldFrame.Drawn. D3DDrv uses CULLMODE NONE, and so do
         // world and mover batches here.

@@ -1390,6 +1390,8 @@ namespace HP1.UEScript
             out float rx, out float ry, out float rz, out float rw)
         {
             bool pc24 = UEWorldFrameProducer.FastMathWindow;
+            if (pc24 && UEX87Transcendental.UlpNudge == 0 && !UEX87Transcendental.NoFastPath
+                && Slerp24(ax, ay, az, aw, bx, by, bz, bw, t, out rx, out ry, out rz, out rw)) return;
             static X87Ext X(float v) => X87Ext.From(v);
             X87Ext R(X87Ext v) => pc24 ? X87Ext.Round24(v) : X87Ext.Round64(v);
             X87Ext cos = R(R(R(R(X(ax) * X(bx)) + R(X(az) * X(bz))) + R(X(ay) * X(by))) + R(X(bw) * X(aw)));
@@ -1397,23 +1399,7 @@ namespace HP1.UEScript
             X87Ext zero = X(0f), one = X(1f);
             X87Ext acos = (X87Ext.Fcom(cos, zero) & X87Ext.C0) != 0 ? -cos : cos;   // fchs 0x1014f5da
             if ((X87Ext.Fcom(acos, one) & X87Ext.C0) == 0) { rx = ax; ry = ay; rz = az; rw = aw; return; }
-            // θf and inv depend only on the double _CIacos reads and the window: memoised per thread on its bits (a key
-            // pair keeps its cos while the sample time moves between the keys). The arbitrary-precision reference
-            // (NoFastPath) bypasses the memo.
-            double cosD = acos.ToDouble();
-            ulong key = (ulong)BitConverter.DoubleToInt64Bits(cosD) | (pc24 ? 1UL << 63 : 0);   // cosD >= 0: bit 63 free
-            SlerpThetaMemo[] memo = _slerpThetaMemo ??= new SlerpThetaMemo[1 << 10];
-            ref SlerpThetaMemo slot = ref memo[(int)((key * 0x9E3779B97F4A7C15UL) >> 54)];
-            float thetaF, inv;
-            if (slot.Set && slot.Key == key && !UEX87Transcendental.NoFastPath) { thetaF = slot.ThetaF; inv = slot.Inv; SlerpMemoHits++; }
-            else
-            {
-                X87Ext theta = UEX87Transcendental.CIacos(X87Ext.From(cosD), pc24);
-                thetaF = theta.ToFloat();
-                X87Ext sinT = UEX87Transcendental.Fsin(X87Ext.From(theta.ToDouble()));
-                inv = R(X87Ext.Div64(one, sinT)).ToFloat();
-                if (!UEX87Transcendental.NoFastPath) slot = new SlerpThetaMemo { Key = key, Set = true, ThetaF = thetaF, Inv = inv };
-            }
+            SlerpTheta(acos.ToDouble(), pc24, out float thetaF, out float inv);
             X87Ext a0 = R(R(one - X(t)) * X(thetaF));
             float wa = R(UEX87Transcendental.Fsin(X87Ext.From(a0.ToDouble())) * X(inv)).ToFloat();
             X87Ext a1 = R(X(thetaF) * X(t));
@@ -1434,6 +1420,73 @@ namespace HP1.UEScript
             rx = R(k * X(rx)).ToFloat(); ry = R(k * X(ry)).ToFloat();
             rz = R(k * X(rz)).ToFloat(); rw = R(k * X(rw)).ToFloat();
         }
+        // θf = (float)_CIacos(qword |cos|) and inv = 1/appSin(θ) (fstp dword) depend only on that double and the window:
+        // memoised per thread on its bits (a key pair keeps its cos while the sample time moves between the keys). The
+        // arbitrary-precision reference (NoFastPath) bypasses the memo.
+        static void SlerpTheta(double cosD, bool pc24, out float thetaF, out float inv)
+        {
+            ulong key = (ulong)BitConverter.DoubleToInt64Bits(cosD) | (pc24 ? 1UL << 63 : 0);   // cosD >= 0: bit 63 free
+            SlerpThetaMemo[] memo = _slerpThetaMemo ??= new SlerpThetaMemo[1 << 10];
+            ref SlerpThetaMemo slot = ref memo[(int)((key * 0x9E3779B97F4A7C15UL) >> 54)];
+            if (slot.Set && slot.Key == key && !UEX87Transcendental.NoFastPath) { thetaF = slot.ThetaF; inv = slot.Inv; SlerpMemoHits++; return; }
+            X87Ext theta = UEX87Transcendental.CIacos(X87Ext.From(cosD), pc24);
+            thetaF = theta.ToFloat();
+            X87Ext sinT = UEX87Transcendental.Fsin(X87Ext.From(theta.ToDouble()));
+            X87Ext q = X87Ext.Div64(X87Ext.From(1f), sinT);
+            inv = (pc24 ? X87Ext.Round24(q) : X87Ext.Round64(q)).ToFloat();
+            if (!UEX87Transcendental.NoFastPath) slot = new SlerpThetaMemo { Key = key, Set = true, ThetaF = thetaF, Inv = inv };
+        }
+
+        // SlerpQuat in the PC24 window (the render poses) on floats. At PC24 every fadd/fsub/fmul rounds the exact result
+        // of two 24-bit operands to 24 bits: that is the IEEE single operation as long as the result stays in the normal
+        // float range (the register keeps a 15-bit exponent; a float sum of floats that falls below it is exact on both).
+        // So every product goes through a range check (Mul) and every sum's result is checked finite; any miss -> false,
+        // and the X87Ext body runs. fsin is not shortened by the control word: wa/wb = R24(fsin(x)·inv) with the 64-bit
+        // correctly rounded fsin (D-71). The host sin is within a few double ulps of sin(x) (CRT/libm bound, < 2^-50
+        // relative); widened to ±2^-40 relative the interval is decided only when both ends round to the same normal float,
+        // which is then R24 of any value inside it, fsin's included (rounding is monotonic). Undecided -> false.
+        const float MinNormal = 1.17549435e-38f;   // 2^-126, the smallest normal float
+        static bool Slerp24(float ax, float ay, float az, float aw, float bx, float by, float bz, float bw, float t,
+            out float rx, out float ry, out float rz, out float rw)
+        {
+            rx = ry = rz = rw = 0f;
+            bool off = false;
+            float Mul(float a, float b)
+            {
+                double p = (double)a * b;   // exact: 24 × 24 bits
+                double m = Math.Abs(p);
+                if (p != 0 && !(m >= MinNormal && m <= float.MaxValue)) off = true;
+                return (float)p;
+            }
+            static bool SinMul(float x, float inv, out float f)
+            {
+                double v = Math.Sin(x) * inv, e = Math.Abs(v) * (1.0 / (1L << 40)), m;
+                f = (float)(v - e);
+                return f == (float)(v + e) && (m = Math.Abs(f)) >= MinNormal && m <= float.MaxValue;
+            }
+            float c = ((Mul(ax, bx) + Mul(az, bz)) + Mul(ay, by)) + Mul(bw, aw);
+            if (off || !float.IsFinite(c) || !float.IsFinite(t)) return false;
+            float ac = c < 0f ? -c : c;   // fchs 0x1014f5da
+            if (!(ac < 1f)) { rx = ax; ry = ay; rz = az; rw = aw; return true; }
+            SlerpTheta(ac, true, out float thetaF, out float inv);
+            if (!SinMul(Mul(1f - t, thetaF), inv, out float wa) || !SinMul(Mul(thetaF, t), inv, out float wb) || off) return false;
+            if (c < 0f) wb = -wb;   // fchs 0x1014f654
+            rx = Mul(wa, ax) + Mul(wb, bx);
+            ry = Mul(wa, ay) + Mul(wb, by);
+            rz = Mul(wa, az) + Mul(wb, bz);
+            rw = Mul(wb, bw) + Mul(wa, aw);
+            float n2 = ((Mul(rw, rw) + Mul(rz, rz)) + Mul(ry, ry)) + Mul(rx, rx);
+            if (off || !float.IsFinite(rx) || !float.IsFinite(ry) || !float.IsFinite(rz) || !float.IsFinite(rw) || !float.IsFinite(n2))
+                return false;
+            float d = n2 - 1f;
+            if (d < 0f) d = -d;   // fchs 0x1014f6d3
+            if (d <= SlerpNormTolerance) return true;
+            if (!(n2 >= SlerpNormTolerance)) { rx = 0f; ry = 0f; rz = 0.1f; rw = 0f; return true; }
+            float k = 1.5f - Mul(n2, 0.5f);
+            rx = Mul(k, rx); ry = Mul(k, ry); rz = Mul(k, rz); rw = Mul(k, rw);
+            return !off;
+        }
+
         // SlerpQuat constants READ FROM THE Core.dll IMAGE (ImageBase 0x10100000):
         // 0x1017d71c = 0.0 (sign of cos), 0x1017d714 = 1.0 (|cos| threshold),
         // 0x1017d764 = 9.9999997e-06 (normalisation threshold), 0x1017d760 = 1.5,

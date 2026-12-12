@@ -145,7 +145,31 @@ namespace HP1.Core
             if (_sp == 1 && other._sp == 1) return _neg == other._neg ? 0 : _neg ? -1 : 1;
             if (_sp == 1) return _neg ? -1 : 1;
             if (other._sp == 1) return other._neg ? 1 : -1;
+            if (!IsBig && !other.IsBig) return CompareSmall(this, other);
             return (this - other).Sign;
+        }
+
+        // The sign of a − b for two finite 128-bit forms without building the difference: by sign, then by the top
+        // bit's exponent, then by the mantissas aligned to the smaller exponent (both stay within 128 bits: equal top
+        // bits put the gap at most 127). Same answer as (a − b).Sign, including −0 == +0.
+        static int CompareSmall(in X87Ext a, in X87Ext b)
+        {
+            int sa = (a._hi | a._lo) == 0 ? 0 : a._neg ? -1 : 1;
+            int sb = (b._hi | b._lo) == 0 ? 0 : b._neg ? -1 : 1;
+            if (sa != sb) return sa < sb ? -1 : 1;
+            if (sa == 0) return 0;
+            int la = BitLen(a._hi, a._lo), lb = BitLen(b._hi, b._lo);
+            int ta = a._e + la, tb = b._e + lb;
+            int mag;
+            if (ta != tb) mag = ta < tb ? -1 : 1;
+            else
+            {
+                ulong ah = a._hi, al = a._lo, bh = b._hi, bl = b._lo;
+                if (a._e > b._e) Shl(ref ah, ref al, a._e - b._e);
+                else Shl(ref bh, ref bl, b._e - a._e);
+                mag = ah != bh ? (ah < bh ? -1 : 1) : al != bl ? (al < bl ? -1 : 1) : 0;
+            }
+            return sa < 0 ? -mag : mag;
         }
 
         // C0 / C2 / C3 bits of AH after `fcom src; fnstsw ax` with st0 = a, src = b: a < b -> 0x01, a == b -> 0x40,

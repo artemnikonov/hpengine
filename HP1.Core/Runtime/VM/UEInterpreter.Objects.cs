@@ -247,7 +247,7 @@ namespace HP1.UEScript
         internal void ForgetReleasedClasses(HashSet<UClass> released)
         {
             foreach (UClass cls in released) { _classDefaults.Remove(cls); ClassUnique.Remove(cls); }
-            _eventFnCache.Clear(); _globalFnCache.Clear(); _stubDecl.Clear();
+            _eventFnCache.Clear(); Array.Clear(_eventFnMemo); _globalFnCache.Clear(); _stubDecl.Clear();
         }
 
         // Tail of UObject::SaveConfig (Core.dll.c:63720-63760): for each loaded

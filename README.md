@@ -20,7 +20,7 @@ HPEngine is an unofficial, open-source replacement for the engine behind the fir
 (KnowWonder / Electronic Arts, Unreal Engine 1). It contains nothing of the games: it reads the maps, scripts, textures,
 sounds and music from **a copy you own** and runs them on new code.
 
-Version **1.1.3** · [Changelog](CHANGELOG.md)
+Version **1.2.0** · [Changelog](CHANGELOG.md)
 
 ## Quick start
 

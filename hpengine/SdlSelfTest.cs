@@ -56,6 +56,8 @@
 // Scene 1 again (<out>.gamma.png), Brightness 0.7: the same frame through the gamma pass (D3DDrv Flush ramp).
 // Scene 1 again (<out>.hud.png), HUD tile sampling: a Smooth quad (coronas: D3DDrv DrawTile MAG/MINFILTER LINEAR,
 //   HudQuad.Smooth) and a nearest one (UI) over the same 2×1 texture, consecutive with the same blend and texture.
+// MSAA (<out>.msaa*.png, Enhanced, NOT ORIGINAL): scenes 1, mirror, warp-inside and canvas at [HPEngine] Msaa=4, and a
+//   partially covered edge column (SceneMsaa).
 // Scenes 2–4, gamma and HUD sampling run only without HP1_DBG.
 //
 // Tolerance TOL = 1 byte, for float -> UNORM8 rounding in the target and float32 shader arithmetic vs double
@@ -249,7 +251,7 @@ namespace HPEngine
 
             public Renderer Load(byte[] atlas, byte[] fog, List<(UEVector, UEVector)> mirrors, List<WarpPortal> portals = null)
             {
-                var r = new Renderer { Anisotropy = Anisotropy };
+                var r = new Renderer { Anisotropy = Anisotropy, Msaa = SelfMsaa };
                 if (!r.Create(false, Panels * N, N)) return null;
                 r.LoadSynthetic(V.ToArray(), I.ToArray(), (AtlasW, AtlasH, atlas), (AtlasW, AtlasH, fog), Draws, ActorTex, mirrors ?? new(), portals);
                 foreach (var (path, d) in P8) r.LoadSyntheticP8(path, d);
@@ -354,9 +356,52 @@ namespace HPEngine
                 rc = Worst(rc, SceneCull(stem + ".cull.png"));
                 rc = Worst(rc, SceneUploads(stem + ".uploads.png"));
                 rc = Worst(rc, SceneCanvasActor(stem + ".canvas.png"));
+                rc = Worst(rc, SceneMsaa(stem));
             }
             Console.WriteLine(rc == 0 ? "selftest-gpu PASS" : rc == 3 ? "selftest-gpu REFUSED" : rc == 2 ? "selftest-gpu NO GPU" : "selftest-gpu FAIL");
             return rc;
+        }
+
+        // ---- MSAA (Enhanced, NOT ORIGINAL, author 2026-12-10) ----
+        //
+        // Scenes 1, mirror, warp-inside (the camera-in-warp pair: _msKeep stored, then loaded) and canvas (single-sampled
+        // pass over the resolved frame) again with [HPEngine] Msaa=4: away from polygon edges every pixel must be what the
+        // single-sampled scenes expect (the resolve of a fully covered pixel). Then the edge itself: quad G over the clear,
+        // left edge at x = 25.6 px — single-sampled, column 25 is clear (centre 25.5 outside); 4x must give it a partial
+        // value strictly between clear and G (two of four samples), and Original visuals with Msaa=4 must not.
+        static int SelfMsaa = 1;
+        static int SceneMsaa(string stem)
+        {
+            SelfMsaa = 4;
+            try
+            {
+                int rc = Scene1(stem + ".msaa.png", null);
+                rc = Worst(rc, SceneMirror(stem + ".msaa-mirror.png", mover: false));
+                rc = Worst(rc, SceneWarpInside(stem + ".msaa-warp-inside.png"));
+                rc = Worst(rc, SceneCanvasActor(stem + ".msaa-canvas.png"));
+                var s = new Scene(1);
+                s.World(new Batch { Blend = Blend.Opaque, NoSmooth = true, Unlit = true }, 0, RMirror, 300, 1, 0, 0, 0, 0, new[] { (1, 1, Fill(1, 1, G)) });
+                Renderer r = s.Load(Atlas(LA, LB, LRest), Atlas(new byte[] { 0, 0, 0, 0 }, new byte[] { 0, 0, 0, 0 }, new byte[] { 0, 0, 0, 0 }), null);
+                if (r is null) return 2;
+                if (r.Samples != 4) { Console.WriteLine($"selftest-gpu REFUSED: msaa: device {r.Driver} gives {r.Samples} samples for 4"); return 3; }
+                int Partial(bool enhanced)
+                {
+                    r.EnhancedVisuals = enhanced;
+                    r.RenderOffscreen(new Camera { Fov = 90f }, out byte[] px);
+                    if (enhanced) Png.Write(stem + ".msaa-edge.png", r.Width, r.Height, px);
+                    int n = 0, x = (int)((RMirror[0] + 1f) * N / 2f);   // column 25
+                    for (int y = N / 2 - 10; y < N / 2 + 10; y++)
+                    {
+                        int o = (y * N + x) * 4;
+                        if (px[o + 2] > 0 && px[o + 2] < G[2]) n++;
+                    }
+                    return n;
+                }
+                int pe = Partial(true), po = Partial(false);
+                Console.WriteLine($"selftest-gpu msaa {r.Driver}: edge column partial pixels Enhanced {pe}/20 (want 20), Original {po}/20 (want 0)");
+                return Worst(rc, pe == 20 && po == 0 ? 0 : 1);
+            }
+            finally { SelfMsaa = 1; }
         }
 
         // Result priority: no GPU (2) > refusal (3) > failure (1) > success (0).

@@ -409,7 +409,7 @@ namespace HPEngine
             // 2026-11-18). A physical keyboard still types; on the Deck Steam+X opens the keyboard when it is wanted.
             SDL_SetHint("SDL_ENABLE_SCREEN_KEYBOARD", "0");
             if (!SDL_Init(SDL_InitFlags.SDL_INIT_VIDEO)) return NoGpu("video: " + SDL_GetError(), dialog);
-            var r = new Renderer { Anisotropy = host.Runtime.Config?.Anisotropy ?? 16 };
+            var r = new Renderer { Anisotropy = host.Runtime.Config?.Anisotropy ?? 16, Msaa = host.Runtime.Config?.Msaa ?? 8 };
             if (!r.Create(shot is null, w, h, OffscreenWindow)) return NoGpu("GPU: " + SDL_GetError(), dialog);
             if (shot is null)
             {

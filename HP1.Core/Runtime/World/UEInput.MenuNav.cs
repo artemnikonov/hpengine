@@ -122,8 +122,53 @@ namespace HP1.UEScript
             return true;
         }
 
+        // HP2 SHOP — NOT ORIGINAL (DECISIONS 2026-12-11, UI improvement). The vendor bar's Yes/No are canvas buttons
+        // (VendorManager.DrawVendorBar), hit-tested by VendorManager.IsMouseOverVendorButton against HPConsole.MouseX/MouseY x
+        // Root.GUIScale, not UWindow controls. While harry.CurrVendorManager is in state VendorTransaction the d-pad / left
+        // stick up puts the cursor on the Yes centre, down on the No centre; on entering the state (pad last used) it goes
+        // onto Yes, the first button PlayerInput tests (the script has no default). Geometry as the script computes it:
+        // bar origin by its GetVendorBarX/Y(VendorCanvas), scale VendorCanvas.GetHudScaleFactor(), button rectangles from
+        // VendorManager's consts. Only the cursor moves (MoveCursor); A stays LeftMouse -> bVendorReply, the script decides.
+        (float X, float Y)[] VendorButtons(UEInterpreter interp, UEObject console, UEObject pawn)
+        {
+            if (pawn?.GetProp("CurrVendorManager") is not UEObject vm
+                || !string.Equals(vm.CurrentStateName, "VendorTransaction", StringComparison.OrdinalIgnoreCase)
+                || vm.GetProp("VendorCanvas") is not UEObject canvas || console?.GetProp("Root") is not UEObject root) return null;
+            float gui = UEInterpreter.AsFloat(root.GetProp("GUIScale"));
+            if (!(gui > 0f)) return null;   // no Root scale yet (RenderUWindow not run)
+            float s = UEInterpreter.AsFloat(Call(interp, canvas, "GetHudScaleFactor"));
+            float barX = UEInterpreter.AsFloat(Call(interp, vm, "GetVendorBarX", canvas)), barY = UEInterpreter.AsFloat(Call(interp, vm, "GetVendorBarY", canvas));
+            float w = VendorConst(vm.Class, "fVENDORBAR_BUTTON_W"), h = VendorConst(vm.Class, "fVENDORBAR_BUTTON_H");
+            (float, float) Centre(string b) => ((barX + (VendorConst(vm.Class, $"fVENDORBAR_{b}BUTTON_X") + w / 2f) * s) / gui,
+                (barY + (VendorConst(vm.Class, $"fVENDORBAR_{b}BUTTON_Y") + h / 2f) * s) / gui);
+            return new[] { Centre("YES"), Centre("NO") };
+        }
+
+        static float VendorConst(UClass c, string name)
+        {
+            for (; c is not null; c = UEInterpreter.CanonicalSuper(c))
+                foreach (UConst k in c.EnumerateFields<UConst>())
+                    if (string.Equals(k.Name?.ToString(), name, StringComparison.OrdinalIgnoreCase))
+                        return float.Parse(k.Value.Trim(), System.Globalization.CultureInfo.InvariantCulture);
+            throw new InvalidOperationException($"vendor navigation: {name} not found");
+        }
+
+        bool _vendorShown;
+        // Once per pad poll, before the d-pad: the snap onto Yes when the bar appears.
+        void VendorSnapPoll(UEInterpreter interp, UEObject console, UEObject pawn, bool menu)
+        {
+            (float X, float Y)[] b = menu ? VendorButtons(interp, console, pawn) : null;
+            if (b is not null && !_vendorShown && PadView) MoveCursor(interp, console, pawn, b[0].X, b[0].Y);
+            _vendorShown = b is not null;
+        }
+
         void NavStep(UEInterpreter interp, UEObject console, UEObject pawn, int dir)
         {
+            if (VendorButtons(interp, console, pawn) is { } vendor)
+            {
+                if (dir == 0 || dir == 2) MoveCursor(interp, console, pawn, vendor[dir / 2].X, vendor[dir / 2].Y);
+                return;
+            }
             if (console?.GetProp("Root") is not UEObject root) return;
             if (OpenComboList(root) is UEObject list) { ListStep(interp, console, pawn, list, dir); return; }
             if ((dir == 1 || dir == 3) && _navTarget is UEObject t && UEInterpreter.ClassIsA(t.Class, "UWindowHSliderControl")

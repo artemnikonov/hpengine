@@ -61,15 +61,22 @@ namespace HP1.UEScript
         // f32 of the PC64 register row (v.x·A.x + v.y·A.y) + v.z·A.z. A double chain is not that register: under
         // cancellation its 53-bit sums leave the float one bit off (a brush hit's near-zero world normal component; the
         // LineCheck tail 0x10429eed..0x10429f41 is this row inline).
-        static float VectorRow64(Vector3 v, Vector3 a)
-            => Decides((double)v.x * a.x, (double)v.y * a.y, (double)v.z * a.z, out float f) ? f
+        internal static float VectorRow64(Vector3 v, Vector3 a)
+        {
+            double p0 = (double)v.x * a.x, p1 = (double)v.y * a.y, p2 = (double)v.z * a.z;   // float·float: exact
+            return Decides(p0, p1, p2, out float f) || ExactRow(p0, p1, p2, out f) ? f
                 : Dot87(v.x, a.x, v.y, a.y, v.z, a.z).ToFloat();
+        }
 
         // TransformPointBy row: the differences v − Origin stay in the register (0x1011c63a..0x1011c64d), then the row.
-        static float PointRow64(Vector3 v, Vector3 o, Vector3 a)
+        internal static float PointRow64(Vector3 v, Vector3 o, Vector3 a)
         {
             double dx = (double)v.x - o.x, dy = (double)v.y - o.y, dz = (double)v.z - o.z;
-            if (Decides(dx * a.x, dy * a.y, dz * a.z, out float f)) return f;
+            double p0 = dx * a.x, p1 = dy * a.y, p2 = dz * a.z;
+            if (Decides(p0, p1, p2, out float f)) return f;
+            if (ExactSum(v.x, -(double)o.x, dx) && ExactSum(v.y, -(double)o.y, dy) && ExactSum(v.z, -(double)o.z, dz)
+                && Math.FusedMultiplyAdd(dx, a.x, -p0) == 0 && Math.FusedMultiplyAdd(dy, a.y, -p1) == 0
+                && Math.FusedMultiplyAdd(dz, a.z, -p2) == 0 && ExactRow(p0, p1, p2, out f)) return f;
             static HP1.Core.X87Ext F(float s) => HP1.Core.X87Ext.From(s);
             static HP1.Core.X87Ext R(HP1.Core.X87Ext s) => HP1.Core.X87Ext.Round64(s);
             return R(R(R(R(F(v.x) - F(o.x)) * F(a.x)) + R(R(F(v.y) - F(o.y)) * F(a.y))) + R(R(F(v.z) - F(o.z)) * F(a.z)))
@@ -84,6 +91,24 @@ namespace HP1.UEScript
             double d = (p0 + p1) + p2, e = (Math.Abs(p0) + Math.Abs(p1) + Math.Abs(p2)) * 1e-15;
             f = (float)(d - e);
             return f == (float)(d + e) && f != 0f;
+        }
+
+        // When every double step of the chain is exact (each product, and both sums: Knuth's TwoSum error is zero),
+        // the double holds the exact value, so the 64-bit register holds it too (no Round64 changes it) and fstp dword
+        // is the one rounding of that value — zeros and their signs included (IEEE: x + (−x) = +0, (−0) + (−0) = −0,
+        // a product's zero has the xor sign, the same rules X87Ext keeps). This is the case Decides leaves alone:
+        // exact zeros of the rotation axes (DivRotator/MulRotator, a zero Origin). A non-finite step fails the test.
+        static bool ExactRow(double p0, double p1, double p2, out float f)
+        {
+            double s = p0 + p1, d = s + p2;
+            f = (float)d;
+            return ExactSum(p0, p1, s) && ExactSum(s, p2, d);
+        }
+
+        static bool ExactSum(double a, double b, double s)
+        {
+            double bb = s - a;
+            return (a - (s - bb)) + (b - bb) == 0;
         }
 
         static float Dot24(double x, double y, double z, Vector3 a)

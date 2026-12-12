@@ -397,7 +397,7 @@ namespace HP1.Core
         // (call sites pass literals). Both caches are invalidated only by ReleaseLevelPackage (a class's ancestry does not
         // change while the catalogue does not); single-threaded like _isACache.
         struct IsAHit { public UClass C; public string T; public bool R; }
-        const int IsAMemoSize = 1024;
+        const int IsAMemoSize = 8192;
         readonly IsAHit[] _isAMemo = new IsAHit[IsAMemoSize];
 
         bool ClassIsASlow(UClass cls, string targetName)
@@ -703,9 +703,28 @@ namespace HP1.Core
             return c.ObjectName.ToString();
         }
 
+        // The answer (a miss too) per name, case-insensitive like every comparison below: it is a function of the
+        // catalogue (_packages in order, their export tables and the objects UELib constructed at registration), which
+        // only RegisterPackage / ReleaseLevelPackage change, and both move Generation. The HUD asks it every tick
+        // (DrawTile -> PolyFlagsOfResource -> ExistingTextureProxy -> TextureExportOf): each ask walked every export.
+        readonly Dictionary<string, UObject> _exportByName = new(StringComparer.OrdinalIgnoreCase);
+        int _exportByNameGen = -1;
+
         public UObject FindExport(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
+            lock (_exportByName)
+            {
+                if (_exportByNameGen != Generation) { _exportByName.Clear(); _exportByNameGen = Generation; }
+                if (_exportByName.TryGetValue(name, out UObject known)) return known;
+            }
+            UObject found = FindExportUncached(name);
+            lock (_exportByName) if (_exportByNameGen == Generation) _exportByName[name] = found;
+            return found;
+        }
+
+        UObject FindExportUncached(string name)
+        {
             int lastDot = name.LastIndexOf('.');
             string leaf = lastDot >= 0 ? name.Substring(lastDot + 1) : name;
             foreach (var pkg in _packages)

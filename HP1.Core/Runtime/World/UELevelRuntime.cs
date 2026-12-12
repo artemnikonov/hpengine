@@ -1005,7 +1005,7 @@ namespace HP1.UEScript
         // maps are the replica's actor↔handle identity — they belong to the
         // same owner as the replica itself.
         readonly Dictionary<UEObject, int> _hashHandle = new Dictionary<UEObject, int>();
-        readonly Dictionary<int, UEObject> _hashActor = new Dictionary<int, UEObject>();
+        // handle -> actor: _coll[handle].Actor (UELevelRuntime.CollisionHash.cs, the dense collision data)
         int _nextHashHandle;
 
         // Serialized UPrimitive bounds (FBox + FSphere) per Model export, read

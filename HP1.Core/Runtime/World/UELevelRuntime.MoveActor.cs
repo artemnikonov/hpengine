@@ -168,20 +168,41 @@ namespace HP1.UEScript
             float width = UEInterpreter.AsFloat(candidate.GetProp(PK.CollisionWidth));
             float height = UEInterpreter.AsFloat(candidate.GetProp(PK.CollisionHeight));
             UERotator rotation = UEInterpreter.AsRotator(candidate.GetProp(PK.Rotation));
+            return TraceNonBrushBody(candidate, -1, UEPrimitive.Resolve(candidate), location, radius, width, height,
+                rotation, start, end, extent);
+        }
+
+        // The same body on a hash candidate's dense entry (UELevelRuntime.CollisionHash.cs: Dense), valid at this read.
+        ActorHit TraceNonBrushActor(int handle, Vector3 start, Vector3 end, Vector3 extent)
+        {
+            CollDense d = _coll[handle];
+            return TraceNonBrushBody(d.Actor, handle, DensePrim(handle), d.Loc, d.R, d.W, d.H, d.Rot, start, end, extent);
+        }
+
+        // handle >= 0: the mesh box and the rotation coords come from the dense entry (the same functions of the same
+        // properties); -1: computed here.
+        ActorHit TraceNonBrushBody(UEObject candidate, int handle, UEPrimitiveKind prim, Vector3 location, float radius,
+            float width, float height, UERotator rotation, Vector3 start, Vector3 end, Vector3 extent)
+        {
             // The body is chosen by the PRIMITIVE (AActor::GetPrimitive -> vtable +0x5c), not
             // the raw CollideType: CT 3 with a mesh is a UMesh, whose vtable LineCheck is the
             // body UBox::LineCheck 0x103fe620 (see PointCheck in ActorEncroachmentOverlaps);
             // CT 3 without mesh or brush is a cylinder.
-            UEPrimitiveKind prim = UEPrimitive.Resolve(candidate);
             if (prim == UEPrimitiveKind.Mesh)
             {
                 // UBox body, box from the mesh (its slot +0x60), not (R, W, H).
-                (Vector3 lo, Vector3 hi) = MeshPrimitiveLocalBox(candidate);
-                return ActorBoxTrace.LineCheck(start, end, extent, location, lo, hi, rotation);
+                (Vector3 lo, Vector3 hi) = handle >= 0 ? DenseMeshBox(handle) : MeshPrimitiveLocalBox(candidate);
+                return handle >= 0
+                    ? ActorBoxTrace.LineCheck(start, end, extent, location, DenseRotCoords(handle), lo, hi)
+                    : ActorBoxTrace.LineCheck(start, end, extent, location, lo, hi, rotation);
             }
             if (prim == UEPrimitiveKind.Box)
-                return ActorBoxTrace.LineCheck(start, end, extent, location,
-                    radius, width, height, rotation);
+            {
+                if (handle < 0)
+                    return ActorBoxTrace.LineCheck(start, end, extent, location, radius, width, height, rotation);
+                Vector3 half = new(radius, width != 0f ? width : radius, height);
+                return ActorBoxTrace.LineCheck(start, end, extent, location, DenseRotCoords(handle), -half, half);
+            }
             if (prim == UEPrimitiveKind.OrientedCylinder)
             {
                 // UOrientedCylinder::LineCheck (Engine.dll.c:18845-18930, thunk
@@ -193,8 +214,9 @@ namespace HP1.UEScript
                 // via FCoords::Transpose (origin −Origin·M, axes as columns). Both tilted
                 // (Pitch/Roll ≠ 0) and yaw-only go through this shipped body. Live carrier of a
                 // tilt: the BlockPlayer rings on the Quidditch maps (Pitch 16288, CT1, R 60..88, H 5).
-                BrushCoords local = BrushCoords.Identity;
-                local.DivRotator(rotation.Pitch, rotation.Yaw, rotation.Roll);
+                BrushCoords local;
+                if (handle >= 0) local = DenseRotCoords(handle);
+                else { local = BrushCoords.Identity; local.DivRotator(rotation.Pitch, rotation.Yaw, rotation.Roll); }
                 Vector3 s0 = local.TransformVector(start - location);
                 Vector3 e0 = local.TransformVector(end - location);
                 Vector3 ls = new(s0.x + location.x, s0.y + location.y, s0.z + location.z);

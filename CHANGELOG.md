@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.0 — 2026-12-12
+
+New:
+
+- Anti-aliasing (MSAA) of the 3D world in Improved graphics: smooth edges at the device's highest supported level
+  (up to 8x, `[HPEngine] Msaa` in the ini; 1 turns it off). Original graphics stay single-sampled, as in the original.
+  Not original.
+- Chamber of Secrets: Move While Casting (Options → Controls, on by default): Harry keeps walking while he casts. Not
+  original.
+- Chamber of Secrets: Interface Size (Options, under Sound Volume), the same setting as in Philosopher's Stone. Not
+  original.
+
+Fixed:
+
+- Chamber of Secrets: in Fred and George's shop, the d-pad and left stick now move between Yes and No.
+
+Faster: the Chamber of Secrets game tick takes less time (collision, name lookups and math paths), with the same
+results as before.
+
 ## 1.1.3 — 2026-12-06
 
 Fixed:

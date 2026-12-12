@@ -403,8 +403,17 @@ namespace HP1.UEScript
             if (obj?.Class == null || string.IsNullOrEmpty(name)) return null;
 
             string stateName = obj.CurrentStateName;
+            int h = (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj.Class) * 31
+                     + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(stateName ?? "")) * 31
+                    + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(name);
+            ref EventFnHit m = ref _eventFnMemo[h & (EventFnMemoSize - 1)];
+            if (ReferenceEquals(m.Cls, obj.Class) && ReferenceEquals(m.State, stateName) && ReferenceEquals(m.Name, name)) return m.Fn;
             var key = new EventFnKey(obj.Class, stateName, name);
-            if (_eventFnCache.TryGetValue(key, out UFunction cached)) return cached;
+            if (_eventFnCache.TryGetValue(key, out UFunction cached))
+            {
+                m = new EventFnHit { Cls = obj.Class, State = stateName, Name = name, Fn = cached };
+                return cached;
+            }
             UFunction result = null;
 
             // Shipped UObject::FindObjectField (Core.dll.c:64356) searches the
@@ -432,8 +441,16 @@ namespace HP1.UEScript
                                           StringComparison.OrdinalIgnoreCase))
                         { result = fn; break; }
             _eventFnCache[key] = result;
+            m = new EventFnHit { Cls = obj.Class, State = stateName, Name = name, Fn = result };
             return result;
         }
+
+        // Port (CPU only): direct-mapped memo in front of _eventFnCache by reference identity of the class and the two
+        // strings (the state name an object holds, the event name literal): equal references are equal keys, so a hit is
+        // the dictionary's answer without hashing the strings. Cleared with _eventFnCache (ForgetReleasedClasses).
+        struct EventFnHit { public UClass Cls; public string State, Name; public UFunction Fn; }
+        const int EventFnMemoSize = 4096;
+        readonly EventFnHit[] _eventFnMemo = new EventFnHit[EventFnMemoSize];
 
         // FindObjectField(name, Global=1) (Core.dll.c:64356): only the class
         // VfHash (`global.Foo()`). Like FindEventFunction but SKIPS state functions:

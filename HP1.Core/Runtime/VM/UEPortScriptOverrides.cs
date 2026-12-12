@@ -131,6 +131,10 @@ namespace HP1.UEScript
             ("FEInputPage", "ProcessKey", OptionsProcessKey),
             ("FEInputPage", "BeforePaint", OptionsBeforePaint),
             ("FEInputPage", "ShowWindow", Hp2InputShowsDifficulty),
+            ("FEInputPage", "Created", Hp2InputCreatesMoveWhileCasting),
+            ("FEInputPage", "MoveWhileCastingChanged", Hp2MoveWhileCastingChanged),
+            ("harry", "PlayerInput", Hp2MoveWhileCastingInput),
+            ("FESoundVideoPage", "Notify", Hp2InterfaceSizeNotify),
         };
 
         static (string Class, string Function, Handler Body)[] Table => UEGameProfile.Current.Overrides;
@@ -148,6 +152,54 @@ namespace HP1.UEScript
             return r;
         }
 
+        // HP2 "Move While Casting" (author 2026-12-11, NOT ORIGINAL, UI improvement). hgame.u FEInputPage declares
+        // MoveWhileCastingCheck, its localized label (MoveWhileCastingText = Options_0043, in every HPMenu language file) and
+        // Notify -> MoveWhileCastingChanged, but Created never creates the box. harry.bMoveWhileCasting (globalconfig,
+        // DefUser True) is read by harry.MoveWhileCasting() in PlayerPawn.PlayerInput while aiming (False: the forward axis
+        // pitches the aim and strafing turns); harry.PlayerInput rewrites it after super.PlayerInput on every tick with
+        // bAltFire held outside duels and cut scenes: True iff mouse button 1/2/4 is down (GetCurrentKeyState), so a cast
+        // with Alt or the pad (AltFire) aims instead of moving, and SaveConfig keeps the last cast's value. Port: the box
+        // after the shipped Created, one row (24) below Auto-drink potion, the left column's rows below move down 24;
+        // checked = [HPEngine] MoveWhileCasting True, and then bMoveWhileCasting is held True around harry.PlayerInput (the
+        // shipped reader decides the movement); unchecked (default) = the original's rule, untouched.
+        static readonly string[] Hp2InputRowsBelowMisc = { "DifficultyLabel", "DifficultyCombo", "InQuidditch_Label",
+            "InvertBroomCheck", "InQuidditch_KeyNames", "InQuidditch_KeyButtons", "InWizardDuel_Label", "InWizardDuel_KeyNames",
+            "InWizardDuel_KeyButtons" };
+        static object Hp2InputCreatesMoveWhileCasting(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            object r = original();
+            UEObject above = self.GetProp("AutoDrinkPotionCheck") as UEObject ?? throw new InvalidOperationException("FEInputPage: no AutoDrinkPotionCheck");
+            float x = UEInterpreter.AsFloat(above.GetProp("WinLeft")), y = UEInterpreter.AsFloat(above.GetProp("WinTop")) + 24f;
+            foreach (string name in Hp2InputRowsBelowMisc)
+                foreach (object o in self.GetProp(name) is System.Collections.IList list ? list : new[] { self.GetProp(name) })
+                    if (o is UEObject w) w.Props["WinTop"] = UEInterpreter.AsFloat(w.GetProp("WinTop")) + 24f;
+            UEObject box = Call(interp, self, "CreateControl", above.Class, x, y, 160f, 1f) as UEObject
+                ?? throw new InvalidOperationException("FEInputPage: CreateControl returned none");
+            self.Props["MoveWhileCastingCheck"] = box;
+            box.Props["bChecked"] = UEConfig.Global?.MoveWhileCasting ?? true;
+            Call(interp, box, "SetText", self.GetProp("MoveWhileCastingText"));
+            Call(interp, box, "SetFont", 0);
+            box.Props["TextColor"] = self.GetProp("LabelTextColor");
+            return r;
+        }
+        // The box's pick (shipped Notify): the setting is saved; the shipped body (bMoveWhileCasting = bChecked, a `set ini:`
+        // that answers "Unrecognized class") is not run, so unchecking leaves the original's own value.
+        static object Hp2MoveWhileCastingChanged(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            UEConfig cfg = UEConfig.Global ?? throw new InvalidOperationException("FEInputPage: config not initialized");
+            bool on = UEInterpreter.ToBool((self.GetProp("MoveWhileCastingCheck") as UEObject)?.GetProp("bChecked"));
+            cfg.Set(UEConfig.ScopeSystem, UEConfig.HPEngineSection, UEConfig.MoveWhileCastingKey, on ? "True" : "False");
+            if (on && Call(interp, self, "GetPlayerOwner") is UEObject p) p.Props["bMoveWhileCasting"] = true;
+            return null;
+        }
+        static object Hp2MoveWhileCastingInput(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            if (UEConfig.Global?.MoveWhileCasting == false) return original();
+            self.Props["bMoveWhileCasting"] = true;   // read by super.PlayerInput (harry.MoveWhileCasting)
+            object r = original();
+            self.Props["bMoveWhileCasting"] = true;   // the cast-button rewrite after it
+            return r;
+        }
 
         // The replaced functions by name (owner class or state, function), for the binding census of a mod's scripts
         // (HP1_PROBE_OVERRIDES, audit/mods_saves_e2e.sh).
@@ -412,6 +464,10 @@ namespace HP1.UEScript
             ("HP2_EN", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
             ("HP2_EN", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
             ("HP2_EN", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_EN", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_EN", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_EN", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_EN", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
             ("HP2_RU_EA", "FEInputPage.BeforePaint", "355070a3b24bc824"),
             ("HP2_RU_EA", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
             ("HP2_RU_EA", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
@@ -424,6 +480,10 @@ namespace HP1.UEScript
             ("HP2_RU_EA", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
             ("HP2_RU_EA", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
             ("HP2_RU_EA", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_RU_EA", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_RU_EA", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_RU_EA", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_RU_EA", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
             ("HP2_MODIFIED", "FEInputPage.BeforePaint", "355070a3b24bc824"),
             ("HP2_MODIFIED", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
             ("HP2_MODIFIED", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
@@ -436,6 +496,10 @@ namespace HP1.UEScript
             ("HP2_MODIFIED", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
             ("HP2_MODIFIED", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
             ("HP2_MODIFIED", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_MODIFIED", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_MODIFIED", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_MODIFIED", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_MODIFIED", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
         };
 
         // systemDir: the scripts to read; null = the directory of the loaded scripts (the game). A package that cannot be
@@ -656,11 +720,27 @@ namespace HP1.UEScript
         static void SelectVideo(UEInterpreter interp, UEObject self)
         {
             SelectDisplayMode(interp, self, DisplayModeText);
-            UEObject size = Combo(self, "ObjectDetailCombo");
+            FillInterfaceSize(interp, Combo(self, "ObjectDetailCombo"), InterfaceSizeText);
+        }
+
+        // The Interface Size combo of both games (HP1: the Object Detail frame; HP2: the port's combo, Hp2InterfaceSize):
+        // the steps offered at this screen height, the saved one selected. text null: the page labels it with its own control.
+        static void FillInterfaceSize(UEInterpreter interp, UEObject size, string text)
+        {
             int[] steps = InterfaceSizeSteps(ViewportOf(interp).SizeY);
-            Fill(interp, size, InterfaceSizeText, Array.ConvertAll(steps, st => (InterfaceSizes[st + 1], InterfaceSizes[st + 1])));
+            Fill(interp, size, text, Array.ConvertAll(steps, st => (InterfaceSizes[st + 1], InterfaceSizes[st + 1])));
             int at = Array.IndexOf(steps, UEConfig.Global?.UIScaleStep ?? 0);   // a saved step not offered here = Standard
             Call(interp, size, "SetSelectedIndex", at >= 0 ? at : Array.IndexOf(steps, 0));
+        }
+
+        // A player's pick in that combo saves the step; the frontend's next frame reads the new scale.
+        static void SaveInterfaceSize(UEInterpreter interp, UEObject size)
+        {
+            UEConfig cfg = UEConfig.Global ?? throw new InvalidOperationException("Options page: config not initialized");
+            int[] steps = InterfaceSizeSteps(ViewportOf(interp).SizeY);
+            int step = steps[UEInterpreter.ToInt(Call(interp, size, "GetSelectedIndex"))];
+            cfg.Set(UEConfig.ScopeSystem, UEConfig.HPEngineSection, UEConfig.UIScaleStepKey,
+                step.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
 
         static void SelectDisplayMode(UEInterpreter interp, UEObject self, string comboText)
@@ -688,9 +768,51 @@ namespace HP1.UEScript
                     Call(interp, res, "AddItem", mode, "", 0);
                 Call(interp, res, "SetValue", Call(interp, owner, "ConsoleCommand", "GetCurrentRes") as string, "");
                 SelectDisplayMode(interp, self, null);
+                FillInterfaceSize(interp, Hp2InterfaceSize(interp, self), null);
             });
             Call(interp, self.GetProp("ColorDepthLabel") as UEObject ?? throw new InvalidOperationException("FESoundVideoPage: no ColorDepthLabel"),
                 "SetText", DisplayModeText);
+            return r;
+        }
+
+        // HP2 "Interface Size" (author 2026-12-11: «настройки шрифта ... как в HP1, прям так же перенесешь»; NOT ORIGINAL,
+        // D-44): HP1's item and [HPEngine] UIScaleStep. HP2's Video page has no free item (Object Detail is a working MLOD
+        // slider), so the port adds a label and combo under Sound Volume, where the shipped right column is empty (its last
+        // controls, the volume Low/High labels, end at y 298 of 640x480); styled as the page's Resolution label and combo.
+        // Made the first time LoadAvailableSettings runs (the shipped Created calls it last); a pick is saved by Notify.
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UEObject, UEObject> _hp2InterfaceSize = new();
+        public static UEObject Hp2InterfaceSizeComboOf(UEObject page) => _hp2InterfaceSize.TryGetValue(page, out UEObject c) ? c : null;
+
+        static UEObject Hp2InterfaceSize(UEInterpreter interp, UEObject page)
+        {
+            if (_hp2InterfaceSize.TryGetValue(page, out UEObject combo)) return combo;
+            UEObject resLabel = page.GetProp("ResolutionLabel") as UEObject ?? throw new InvalidOperationException("FESoundVideoPage: no ResolutionLabel");
+            UEObject res = Combo(page, "ResolutionCombo");
+            float x = UEInterpreter.AsFloat(page.GetProp("fRightMargin"));
+            UEObject label = Call(interp, page, "CreateControl", resLabel.Class, x, 312f, 150f, 24f) as UEObject
+                ?? throw new InvalidOperationException("FESoundVideoPage: CreateControl gave no label");
+            Call(interp, label, "SetText", InterfaceSizeText);
+            Call(interp, label, "SetFont", 1);   // F_Bold, as the page's labels
+            label.Props["TextColor"] = UEValue.CopyValue(page.GetProp("LabelTextColor"));
+            combo = Call(interp, page, "CreateControl", res.Class, x, 342f, 180f, 24f) as UEObject
+                ?? throw new InvalidOperationException("FESoundVideoPage: CreateControl gave no combo");
+            Call(interp, combo, "SetFont", 1);
+            Call(interp, combo, "SetEditable", false);
+            combo.Props["EditBoxWidth"] = 180f;
+            combo.Props["TextColor"] = UEValue.CopyValue(page.GetProp("LabelTextColor"));
+            Call(interp, combo, "SetEditTextColor", UEValue.CopyValue(page.GetProp("ButtonTextColor")));
+            _hp2InterfaceSize.Add(page, combo);
+            return combo;
+        }
+
+        // FESoundVideoPage.Notify: the shipped body (its switch has no case for the added combo), then a player's pick of
+        // Interface Size (bInitialized; the page's refills run Quiet) is saved as HP1's.
+        static object Hp2InterfaceSizeNotify(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            object r = original();
+            if (args is { Length: > 1 } && UEInterpreter.ToInt(args[1]) == 1 /* DE_Change */ && _hp2InterfaceSize.TryGetValue(self, out UEObject combo)
+                && ReferenceEquals(args[0], combo) && UEInterpreter.ToBool(self.GetProp("bInitialized")))
+                SaveInterfaceSize(interp, combo);
             return r;
         }
 
@@ -744,11 +866,7 @@ namespace HP1.UEScript
         static object OptionsInterfaceSizeChanged(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
             if (!UEInterpreter.ToBool(self.GetProp("bInitialized"))) return null;
-            UEConfig cfg = UEConfig.Global ?? throw new InvalidOperationException("FEOptionsPage: config not initialized");
-            int[] steps = InterfaceSizeSteps(ViewportOf(interp).SizeY);
-            int step = steps[UEInterpreter.ToInt(Call(interp, Combo(self, "ObjectDetailCombo"), "GetSelectedIndex"))];
-            cfg.Set(UEConfig.ScopeSystem, UEConfig.HPEngineSection, UEConfig.UIScaleStepKey,
-                step.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            SaveInterfaceSize(interp, Combo(self, "ObjectDetailCombo"));
             return null;
         }
 

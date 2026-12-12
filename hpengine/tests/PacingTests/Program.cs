@@ -153,7 +153,8 @@ static class Program
         Check("display frame carries Reverb and Views", fm.Reverb.Valid && fm.Reverb.CutoffHz == 4000f && ReferenceEquals(fm.Views, f1.Views),
             $"Reverb.Valid={fm.Reverb.Valid}");
         // The same sky view in both ticks: M is interpolated between ticks together with the camera (sky shifts with the camera), NearClip too;
-        // the same sky zone seen through other windows — still interpolated; another sky zone — the current tick.
+        // the same sky zone seen through other windows — still interpolated; another sky zone — the current tick's view moved
+        // with the display camera (its eye follows the camera: M's translation shifts by display − tick camera).
         static ViewFrame Sky(float tx, float cd, int surf, int zone = 7) => new(-1, ViewFrame.KindSky, 1, new Affine { M00 = 1, M11 = 1, M22 = 1, M03 = tx },
             new UEVector(0, 0, 1), cd, false, new[] { new ViewSource(surf, 0, 0) },
             new BrushCoords { Origin = new UEVector(tx, 0, 0), X = new UEVector(0, 1, 0), Y = new UEVector(0, 0, -1), Z = new UEVector(1, 0, 0) }, zone);
@@ -167,7 +168,8 @@ static class Program
         var vw = Interp.Frame(Fv(f0, Sky(10, 2, 4)), Fv(f1, Sky(20, 6, 5)), 0.5f, 1 / 60f);
         Check("sky frame: other sky windows, same sky zone — between ticks", vw.Views[0].M.M03 == 15f, $"M03={vw.Views[0].M.M03}");
         var vc = Interp.Frame(Fv(f0, Sky(10, 2, 4, 7)), Fv(f1, Sky(20, 6, 4, 8)), 0.5f, 1 / 60f);
-        Check("another sky zone — the current tick", vc.Views[0].M.M03 == 20f, $"M03={vc.Views[0].M.M03}");
+        Check("another sky zone — the current tick moved with the camera", vc.Views[0].M.M03 == 20f + (vc.Camera.Location.x - c1.Location.x)
+            && vc.Views[0].Coords.Origin.x == 20f, $"M03={vc.Views[0].M.M03}");
         static ViewFrame Mirror(float tx, int surf) => new(-1, ViewFrame.KindMirror, 1, new Affine { M00 = 1, M11 = 1, M22 = 1, M03 = tx },
             new UEVector(0, 0, 1), 1, true, new[] { new ViewSource(surf, 0, 0) }, default, 7);
         var vx = Interp.Frame(Fv(f0, Mirror(10, 4)), Fv(f1, Mirror(20, 5)), 0.5f, 1 / 60f);

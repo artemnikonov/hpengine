@@ -408,7 +408,32 @@ namespace HP1.UEScript
         // ("Bad Button command") rather than creating a dynamic property.
         static bool IsButtonProp(UClass cls, string name) => FindInputProp(cls, name) is UByteProperty;
         static bool IsAxisProp(UClass cls, string name) => FindInputProp(cls, name) is UFloatProperty;
+        // The answer per (class, name): a function of the class chain (CanonicalSuper through the catalogue) and the
+        // declarations, which change only with the catalogue (UEClassRegistry.Generation). The bindings run their
+        // commands every tick (UEInput.Exec), and each walked the chain's fields.
+        static readonly Dictionary<(UClass, string), UProperty> _inputPropOf = new(InputPropKeyComparer.Instance);
+        static int _inputPropGen = -1;
+        sealed class InputPropKeyComparer : IEqualityComparer<(UClass, string)>
+        {
+            public static readonly InputPropKeyComparer Instance = new();
+            public bool Equals((UClass, string) a, (UClass, string) b)
+                => ReferenceEquals(a.Item1, b.Item1) && string.Equals(a.Item2, b.Item2, StringComparison.OrdinalIgnoreCase);
+            public int GetHashCode((UClass, string) k)
+                => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(k.Item1) * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(k.Item2 ?? "");
+        }
         static UProperty FindInputProp(UClass cls, string name)
+        {
+            int gen = HP1.Core.UEClassRegistry.Shared?.Generation ?? 0;
+            lock (_inputPropOf)
+            {
+                if (_inputPropGen != gen) { _inputPropOf.Clear(); _inputPropGen = gen; }
+                if (_inputPropOf.TryGetValue((cls, name), out UProperty known)) return known;
+            }
+            UProperty found = FindInputPropUncached(cls, name);
+            lock (_inputPropOf) if (_inputPropGen == gen) _inputPropOf[(cls, name)] = found;
+            return found;
+        }
+        static UProperty FindInputPropUncached(UClass cls, string name)
         {
             for (UClass c = cls; c is not null; c = UEInterpreter.CanonicalSuper(c))
                 foreach (UProperty p in c.EnumerateFields<UProperty>())

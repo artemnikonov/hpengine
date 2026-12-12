@@ -543,6 +543,14 @@ namespace HP1.UEScript
             }
         }
 
+        // NOT ORIGINAL (author 2026-12-10): multisample anti-aliasing of the 3D world in Enhanced visuals (D3DDrv draws
+        // single-sampled). 1, 2, 4 or 8 samples (1 — off); missing key or any other value — 8, the renderer lowers it to the
+        // device's maximum on every device (author 2026-12-10: no per-device default). No menu item.
+        public const string MsaaKey = "Msaa";
+        public int Msaa
+            => int.TryParse(Get(ScopeSystem, HPEngineSection, MsaaKey), out int v) && v is 1 or 2 or 4 or 8 ? v
+                : 8;
+
         // NOT ORIGINAL (D-44): the interface scale. Standard = the
         // integer max(1, H/480) (640x480 proportions); the Options item "Interface Size" (the Object Detail frame,
         // UEPortScriptOverrides) saves a step: Smaller -1 / Standard 0 / Larger +1, never below 1 — integer only, pixels
@@ -551,6 +559,13 @@ namespace HP1.UEScript
         public int UIScaleStep
             => Get(ScopeSystem, HPEngineSection, UIScaleStepKey) switch { "-1" => -1, "1" => 1, _ => 0 };
         public static int UIScaleFor(int screenHeight, int step) => Math.Max(1, Math.Max(1, screenHeight / 480) + step);
+
+        // NOT ORIGINAL (author 2026-12-11): HP2 "Move While Casting" on the Controls page (UEPortScriptOverrides
+        // Hp2MoveWhileCasting*). On by default (author 2026-12-11): missing or any value but "False" = harry.bMoveWhileCasting
+        // held True for every cast button; "False" = the original's rule (harry.PlayerInput: True only while a mouse button casts).
+        public const string MoveWhileCastingKey = "MoveWhileCasting";
+        public bool MoveWhileCasting
+            => !string.Equals(Get(ScopeSystem, HPEngineSection, MoveWhileCastingKey), "False", StringComparison.OrdinalIgnoreCase);
 
         // NOT ORIGINAL: the one source of the Original / Enhanced presentation
         // (UEWorldFrameProducer.EnhancedVisuals). No menu item: the player always gets Enhanced; only "Original" in

@@ -170,10 +170,155 @@ namespace HP1.UEScript
         // maintenance defect, so this throws rather than skipping silently.
         public UEObject HashActor(int handle)
         {
-            if (!_hashActor.TryGetValue(handle, out UEObject actor))
+            if ((uint)handle >= (uint)_coll.Length || _coll[handle].Actor is not { } actor)
                 throw new KeyNotFoundException(
                     $"collision hash: handle {handle} has no actor (a hash maintenance point is missing)");
             return actor;
+        }
+
+        // ── Dense collision data (perf, 2026-12-11) ─────────────────────────
+        // The original keeps an actor as one struct, so the fields a candidate walk reads sit together; the port's
+        // properties are scattered (object -> bag -> slot array -> boxed value). _coll holds, per hash handle, exactly
+        // what the candidate walk and the actor LineCheck bodies read, contiguous. It is a CACHE of Core state, never an
+        // owner: an entry is used only while the actor's class and its bag's value Version (UEProps.Version — moved by
+        // every write that changes a value; Rebind, Remove, Clear always) equal those at fill time; otherwise the read
+        // refills from the properties, at the moment of the read. None of the cached keys is version-blind or written
+        // unversioned (UEProps.VersionBlindKeys, SetUnversioned: bTicked). Stages fill lazily in the order the old
+        // readers read, so nothing is evaluated that they did not evaluate: the primitive (UEPrimitive.Resolve can STOP
+        // for HP2 CollideType 4/5), the mesh's local box (opens the mesh packages), the rotation coords (DivRotator — keyed
+        // by the PC24 render window, whose rounding it follows). HP1_COLL_DENSE_VERIFY=1 recomputes every hit from the
+        // properties and throws on any bit of difference.
+        struct CollDense
+        {
+            public UEObject Actor;      // handle -> actor (the identity map)
+            public UClass Class;        // validity: class and bag Version at fill
+            public int Version;
+            public byte Have;           // HaveBase | HavePrim | HaveMeshBox | HaveRot64 | HaveRot24
+            public bool CollideActors;
+            public UEPrimitiveKind Prim;
+            public Vector3 Loc;
+            public float R, W, H;
+            public UERotator Rot;
+        }
+        // Derived, colder data of the same entry (valid under the hot entry's Have bits).
+        struct CollDenseCold
+        {
+            public Vector3 BoxLo, BoxHi;    // MeshPrimitiveLocalBox
+            public BrushCoords Rot;         // BrushCoords.Identity.DivRotator(Rot) under the recorded math window
+        }
+        const byte HaveBase = 1, HavePrim = 2, HaveMeshBox = 4, HaveRot64 = 8, HaveRot24 = 16;
+        CollDense[] _coll = new CollDense[64];
+        CollDenseCold[] _collCold = new CollDenseCold[64];
+        static readonly bool CollDenseVerify = Environment.GetEnvironmentVariable("HP1_COLL_DENSE_VERIFY") == "1";
+        public static long CollDenseVerified, CollDenseFilled;   // under HP1_COLL_DENSE_VERIFY: hits compared, refills
+
+        void SetHashActor(int handle, UEObject actor)
+        {
+            if (handle >= _coll.Length)
+            {
+                int n = Math.Max(handle + 1, _coll.Length * 2);
+                Array.Resize(ref _coll, n);
+                Array.Resize(ref _collCold, n);
+            }
+            _coll[handle] = new CollDense { Actor = actor };
+        }
+
+        // The entry of a candidate handle, valid for its actor's current properties (HashActor's throw for an unknown one).
+        ref CollDense Dense(int handle)
+        {
+            UEObject actor = HashActor(handle);
+            ref CollDense d = ref _coll[handle];
+            UEProps p = actor.Props;
+            if ((d.Have & HaveBase) == 0 || d.Version != p.Version || !ReferenceEquals(d.Class, actor.Class))
+            {
+                d.Class = actor.Class;
+                d.Version = p.Version;
+                d.Have = 0;
+                ReadBase(actor, out d.CollideActors, out d.Loc, out d.R, out d.W, out d.H, out d.Rot);
+                d.Have = HaveBase;
+                if (CollDenseVerify) CollDenseFilled++;
+            }
+            else if (CollDenseVerify)
+            {
+                ReadBase(actor, out bool ca, out Vector3 loc, out float r, out float w, out float h, out UERotator rot);
+                if (ca != d.CollideActors || !SameBits(loc, d.Loc) || !SameBits(r, d.R) || !SameBits(w, d.W)
+                    || !SameBits(h, d.H) || rot.Pitch != d.Rot.Pitch || rot.Yaw != d.Rot.Yaw || rot.Roll != d.Rot.Roll)
+                    throw new InvalidOperationException($"collision dense: stale base of {actor.GetProp(PK.Name)} "
+                        + $"cached ({d.CollideActors} {d.Loc} {d.R} {d.W} {d.H} {d.Rot}) props ({ca} {loc} {r} {w} {h} {rot})");
+                CollDenseVerified++;
+            }
+            return ref d;
+        }
+
+        static void ReadBase(UEObject a, out bool collideActors, out Vector3 loc, out float r, out float w, out float h,
+            out UERotator rot)
+        {
+            collideActors = UEInterpreter.ToBool(a.GetProp(PK.bCollideActors));
+            loc = UEInterpreter.AsVector3(a.GetProp(PK.Location));
+            r = UEInterpreter.AsFloat(a.GetProp(PK.CollisionRadius));
+            w = UEInterpreter.AsFloat(a.GetProp(PK.CollisionWidth));
+            h = UEInterpreter.AsFloat(a.GetProp(PK.CollisionHeight));
+            rot = UEInterpreter.AsRotator(a.GetProp(PK.Rotation));
+        }
+
+        static bool SameBits(float a, float b) => BitConverter.SingleToInt32Bits(a) == BitConverter.SingleToInt32Bits(b);
+        static bool SameBits(Vector3 a, Vector3 b) => SameBits(a.x, b.x) && SameBits(a.y, b.y) && SameBits(a.z, b.z);
+        static bool SameBits(in BrushCoords a, in BrushCoords b)
+            => SameBits(a.Origin, b.Origin) && SameBits(a.X, b.X) && SameBits(a.Y, b.Y) && SameBits(a.Z, b.Z);
+
+        // UEPrimitive.Resolve of a valid entry's actor.
+        UEPrimitiveKind DensePrim(int handle)
+        {
+            ref CollDense d = ref _coll[handle];
+            if ((d.Have & HavePrim) == 0)
+            {
+                d.Prim = UEPrimitive.Resolve(d.Actor);
+                d.Have |= HavePrim;
+            }
+            else if (CollDenseVerify && UEPrimitive.Resolve(d.Actor) != d.Prim)
+                throw new InvalidOperationException($"collision dense: stale primitive of {d.Actor.GetProp(PK.Name)}");
+            return d.Prim;
+        }
+
+        // MeshPrimitiveLocalBox of a valid entry's actor.
+        (Vector3 Lo, Vector3 Hi) DenseMeshBox(int handle)
+        {
+            ref CollDenseCold c = ref _collCold[handle];
+            if ((_coll[handle].Have & HaveMeshBox) == 0)
+            {
+                (c.BoxLo, c.BoxHi) = MeshPrimitiveLocalBox(_coll[handle].Actor);
+                _coll[handle].Have |= HaveMeshBox;
+            }
+            else if (CollDenseVerify)
+            {
+                (Vector3 lo, Vector3 hi) = MeshPrimitiveLocalBox(_coll[handle].Actor);
+                if (!SameBits(lo, c.BoxLo) || !SameBits(hi, c.BoxHi))
+                    throw new InvalidOperationException($"collision dense: stale mesh box of {_coll[handle].Actor.GetProp(PK.Name)}");
+            }
+            return (c.BoxLo, c.BoxHi);
+        }
+
+        // BrushCoords.Identity.DivRotator(Rot) of a valid entry, under the current math window (its rounding differs).
+        BrushCoords DenseRotCoords(int handle)
+        {
+            byte bit = UEWorldFrameProducer.FastMathWindow ? HaveRot24 : HaveRot64;
+            ref CollDense d = ref _coll[handle];
+            ref CollDenseCold c = ref _collCold[handle];
+            if ((d.Have & bit) == 0)
+            {
+                c.Rot = RotCoords(d.Rot);
+                d.Have = (byte)((d.Have & ~(HaveRot24 | HaveRot64)) | bit);
+            }
+            else if (CollDenseVerify && !SameBits(RotCoords(d.Rot), c.Rot))
+                throw new InvalidOperationException($"collision dense: stale rotation coords of {d.Actor.GetProp(PK.Name)}");
+            return c.Rot;
+        }
+
+        static BrushCoords RotCoords(UERotator rot)
+        {
+            BrushCoords local = BrushCoords.Identity;
+            local.DivRotator(rot.Pitch, rot.Yaw, rot.Roll);
+            return local;
         }
 
         public int HashLinkCount(UEObject actor)
@@ -210,7 +355,8 @@ namespace HP1.UEScript
                 if (actor is not null && !actor.Destroyed)
                     ValidateActorCollision(actor, postLoad: true);
             var handleSnapshot = new Dictionary<UEObject, int>(_hashHandle);
-            var actorSnapshot = new Dictionary<int, UEObject>(_hashActor);
+            var actorSnapshot = (CollDense[])_coll.Clone();
+            var coldSnapshot = (CollDenseCold[])_collCold.Clone();
             int handleCounter = _nextHashHandle;
             CollisionHash = new CollisionHashReplica();
             try
@@ -225,8 +371,8 @@ namespace HP1.UEScript
                 CollisionHash = null;
                 _hashHandle.Clear();
                 foreach (KeyValuePair<UEObject, int> e in handleSnapshot) _hashHandle[e.Key] = e.Value;
-                _hashActor.Clear();
-                foreach (KeyValuePair<int, UEObject> e in actorSnapshot) _hashActor[e.Key] = e.Value;
+                _coll = actorSnapshot;
+                _collCold = coldSnapshot;
                 _nextHashHandle = handleCounter;
                 throw;
             }
@@ -449,7 +595,7 @@ namespace HP1.UEScript
             {
                 handle = ++_nextHashHandle;
                 _hashHandle[actor] = handle;
-                _hashActor[handle] = actor;
+                SetHashActor(handle, actor);
             }
             (Vector3 min, Vector3 max) = HashBoxOf(actor);
             CollisionHash.Add(handle, min, max);

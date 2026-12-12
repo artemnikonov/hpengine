@@ -12,7 +12,8 @@
 //     cursor with them), through the WinDrv dead zone, scale [HPEngine] GamepadLookSpeed = pixels per 1/60 s at full tilt
 //     (times 60 x the poll's delta, so the turn rate does not follow the frame rate; author decision 2026-11-18). In a menu
 //     8/default of it (MenuLookFraction), times MouseSensitivity / its shipped default (MenuCursorSensitivity; 2026-11-13);
-//   * in a menu the d-pad snaps the cursor to controls, steps sliders and open lists; B closes an open list (UEInput.MenuNav.cs).
+//   * in a menu the d-pad snaps the cursor to controls, steps sliders and open lists; B closes an open list (UEInput.MenuNav.cs);
+//     on HP2's vendor bar the d-pad and the left stick step the cursor between Yes and No (UEInput.MenuNav.cs).
 //
 // ONE BINDING MODEL (author decision 2026-11-13). Every rebindable pad control is a key with one effective binding:
 //   * the left stick is four keys Joy13 (up), Joy14 (down), Joy15 (left), Joy16 (right) — slots no pad button uses — and
@@ -345,7 +346,14 @@ namespace HP1.UEScript
             if (my != 0f) InputEvent(interp, console, pawn, names[0xe5], InputAction.Axis, my);
             // D-pad in a menu: snap the cursor to a control (UEInput.MenuNav.cs); the POV below is reported unchanged.
             MenuListPoll(interp, console, pawn, menu);
+            VendorSnapPoll(interp, console, pawn, menu);
+            // Left stick: the values the WinDrv block gives a joystick's X/Y axes (ScaleXYZ, DeadZoneXYZ, InvertVertical); a
+            // direction key is down while its value is past zero.
+            float stickX = JoystickAxis((uint)(g.LeftX + 32768), _scaleXYZ, _deadZoneXYZ);
+            float stickY = JoystickAxis((uint)(g.LeftY + 32768), _invertVertical ? _scaleXYZ : -_scaleXYZ, _deadZoneXYZ);
             int dpad = Has(PadDPadUp) ? 0 : Has(PadDPadRight) ? 1 : Has(PadDPadDown) ? 2 : Has(PadDPadLeft) ? 3 : -1;
+            // On the HP2 vendor bar the left stick's up/down step the cursor like the d-pad (UEInput.MenuNav.cs, NOT ORIGINAL).
+            if (dpad < 0 && _vendorShown) dpad = stickY > 0f ? 0 : stickY < 0f ? 2 : -1;
             // A d-pad press the Controls page takes as a key does not also move the cursor, until it is released.
             if (dpad < 0) _dpadCaptured = false; else if (capture) _dpadCaptured = true;
             MenuNavPoll(interp, console, pawn, menu, _dpadCaptured ? -1 : dpad);
@@ -355,10 +363,6 @@ namespace HP1.UEScript
                 if (Has(button) && (button != PadSouth || _padLatch[PadSouth] == "")) joy |= 1u << (slot - 1);
             if (g.LeftTrigger > TriggerPressed) joy |= 1u << (JoyLeftTrigger - 1);
             if (g.RightTrigger > TriggerPressed) joy |= 1u << (JoyRightTrigger - 1);
-            // Left stick: the values the WinDrv block gives a joystick's X/Y axes (ScaleXYZ, DeadZoneXYZ, InvertVertical); a
-            // direction key is down while its value is past zero.
-            float stickX = JoystickAxis((uint)(g.LeftX + 32768), _scaleXYZ, _deadZoneXYZ);
-            float stickY = JoystickAxis((uint)(g.LeftY + 32768), _invertVertical ? _scaleXYZ : -_scaleXYZ, _deadZoneXYZ);
             if (stickY > 0f) joy |= 1u << (JoyStickUp - 1);
             if (stickY < 0f) joy |= 1u << (JoyStickDown - 1);
             if (stickX < 0f) joy |= 1u << (JoyStickLeft - 1);

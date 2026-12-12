@@ -314,14 +314,23 @@ namespace HPEngine
         // the same camera as the interpolated frame camera. A sky view whose visible sky windows changed between the ticks
         // is still the same camera: taking the current tick's M there shifted the sky against the lerped world for one
         // frame (seen in Lev2_Quid1).
-        public static IReadOnlyList<ViewFrame> Views(IReadOnlyList<ViewFrame> prev, IReadOnlyList<ViewFrame> cur, float t)
+        // A sky view of the master frame with no counterpart (the sky came into view this tick, or the tree changed) is the
+        // current tick's view moved with the display camera: its M is [R | eye − R·SkyZone.Location] with R = the sky
+        // zone's rotation alone (Σ r⊗(T·r) over the camera axes r = Tᵀ, SkyCoords), so only the translation follows the
+        // camera — shifted by camShift = display camera − tick camera. Taking the tick's M unshifted put the sky eye up to
+        // one camera step off the drawn eye for a display frame (Lev_Tut3 jump: 3.75 uu ≈ 16 px at 1920 on its 222 uu sky
+        // dome; author report 2026-12-10, "the clouds jump").
+        public static IReadOnlyList<ViewFrame> Views(IReadOnlyList<ViewFrame> prev, IReadOnlyList<ViewFrame> cur, float t, UEVector camShift = default)
         {
-            if (t >= 1f || cur.Count == 0 || prev is null || prev.Count != cur.Count) return cur;
+            if (t >= 1f || cur.Count == 0) return cur;
+            bool paired = prev is not null && prev.Count == cur.Count;
+            if (!paired && !cur.Any(v => v.Kind == ViewFrame.KindSky && v.Parent == -1)) return cur;
             var r = new ViewFrame[cur.Count];
             for (int i = 0; i < r.Length; i++)
             {
-                ViewFrame a = prev[i], b = cur[i];
-                if (!SameCamera(a, b)) { r[i] = b; continue; }
+                ViewFrame b = cur[i];
+                if (!paired || !SameCamera(prev[i], b)) { r[i] = b.Kind == ViewFrame.KindSky && b.Parent == -1 ? Shifted(b, camShift) : b; continue; }
+                ViewFrame a = prev[i];
                 Affine m = new()
                 {
                     M00 = Lerp(a.M.M00, b.M.M00, t),
@@ -347,6 +356,14 @@ namespace HPEngine
                 r[i] = new ViewFrame(b.Parent, b.Kind, b.Recursion, m, Lerp(a.ClipN, b.ClipN, t), Lerp(a.ClipD, b.ClipD, t), b.Flip, b.Sources, c, b.Zone);
             }
             return r;
+        }
+
+        // A master sky view moved by d (its eye follows the master camera; SkyCoords): only M's translation changes.
+        static ViewFrame Shifted(in ViewFrame v, UEVector d)
+        {
+            Affine m = v.M;
+            m.M03 += d.x; m.M13 += d.y; m.M23 += d.z;
+            return new ViewFrame(v.Parent, v.Kind, v.Recursion, m, v.ClipN, v.ClipD, v.Flip, v.Sources, v.Coords, v.Zone);
         }
 
         // The camera of a view is the same function of the parent camera in both ticks: sky — the same sky zone (its sources
@@ -393,15 +410,32 @@ namespace HPEngine
         {
             if (t >= 1f || prev is null || cur is null) return cur;
             bool lerps = CameraLerps(prev.Camera, cur.Camera, t);
-            IReadOnlyList<ViewFrame> views = lerps ? Views(prev.Views, cur.Views, t) : cur.Views;
+            CameraSnapshot cam = Lerp(prev.Camera, cur.Camera, t);
+            IReadOnlyList<ViewFrame> views = lerps ? Views(prev.Views, cur.Views, t, cam.Location - cur.Camera.Location) : cur.Views;
             bool sameTree = lerps && SameTree(prev.Views, cur.Views);
             PairUnion u = lerps ? UnionOf(prev, cur, sameTree) : null;
-            return new WorldFrame(cur.Tick, cur.Label, cur.Actors, Lerp(prev.Camera, cur.Camera, t), cur.Audio, cur.Music,
+            IReadOnlyList<DrawnWorld> drawn = lerps ? u.Drawn : cur.Drawn;
+            // The sky left the view this tick: the union still draws the previous tick's sky windows (Drawn), and with no sky
+            // view the renderer draws them depth only — the screen clear (black) showed through them for the display frames
+            // between the ticks (Lev_Tut3 jump, author report 2026-12-10). The previous tick's master sky view, moved with
+            // the display camera, is drawn through them instead; its world polygons are the previous tick's.
+            // ponytail: actors / particles drawn in that sky view are not carried (the lists are the current tick's; no
+            // shipped sky view seen with actors: Lev_Tut3, Lev2_Quid1) — carry them if a sky zone with actors shows up.
+            if (lerps && prev.Drawn is not null && drawn is not null && drawn.Count == views.Count + 1
+                && !cur.Views.Any(v => v.Kind == ViewFrame.KindSky && v.Parent == -1))
+                for (int i = 0; i < prev.Views.Count; i++)
+                    if (prev.Views[i].Kind == ViewFrame.KindSky && prev.Views[i].Parent == -1 && i + 1 < prev.Drawn.Count)
+                    {
+                        views = views.Append(Shifted(prev.Views[i], cam.Location - prev.Camera.Location)).ToArray();
+                        drawn = drawn.Append(prev.Drawn[i + 1]).ToArray();
+                        break;
+                    }
+            return new WorldFrame(cur.Tick, cur.Label, cur.Actors, cam, cur.Audio, cur.Music,
                 Hud(prev.Hud, cur.Hud, t), Particles(prev.Particles, cur.Particles, t, dt), cur.LocalPlayerId, cur.LevelAmbient, cur.HighDetailActors,
                 Decals(prev.Decals, cur.Decals, t), cur.Paused, cur.ViewFlash, cur.DrawWorld, cur.Reverb,
                 views, cur.MeshPoses, cur.SpriteActors,
                 cur.AudioChannels, cur.AudioResumeSerial, cur.ActorViews, cur.Coronas, cur.EnhancedVisuals,
-                lerps ? u.Drawn : cur.Drawn,
+                drawn,
                 lerps ? u.Textures : cur.DrawnTextures,
                 cur.AudioCallStops, cur.AudioMixDt, cur.DrawOrder, cur.CanvasScale, cur.TextureFrames, cur.ScriptedTexels,
                 cur.PointerTracing, cur.PlayerControl, cur.PrecacheBits);

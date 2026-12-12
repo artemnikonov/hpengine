@@ -330,17 +330,19 @@ namespace HP1.UEScript
             (Vector3 qmin, Vector3 qmax) = ActorLineCheckBox(start, end, extent);
             foreach (int handle in CollisionHash.EncroachmentCandidates(qmin, qmax))
             {
-                UEObject candidate = HashActor(handle);
-                if (candidate is null || candidate.Destroyed) continue;
-                if (!UEInterpreter.ToBool(candidate.GetProp(PK.bCollideActors))) continue;
-                if (UEPrimitive.Resolve(candidate) == UEPrimitiveKind.Brush)
+                // The candidate's fields from the dense collision data (UELevelRuntime.CollisionHash.cs: Dense).
+                ref CollDense d = ref Dense(handle);
+                UEObject candidate = d.Actor;
+                if (candidate.Destroyed) continue;
+                if (!d.CollideActors) continue;
+                if (DensePrim(handle) == UEPrimitiveKind.Brush)
                 {
                     BspHit b = TraceBrushActor(candidate, start, end, extent);
                     if (!b.Blocked) continue;
                     found.Insert(0, new MoveHit(b.Fraction, b.Normal, candidate, false, b.Node, b.Location));
                     continue;
                 }
-                ActorHit a = TraceNonBrushActor(candidate, start, end, extent);
+                ActorHit a = TraceNonBrushActor(handle, start, end, extent);
                 if (!a.Blocked) continue;
                 found.Insert(0, new MoveHit(a.Time, a.Normal, candidate, false, -1, a.Location));
             }

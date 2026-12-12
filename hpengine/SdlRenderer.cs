@@ -23,7 +23,7 @@ namespace HPEngine
         public bool HideWorld;
         const SDL_GPUFrontFace FrontFace = SDL_GPUFrontFace.SDL_GPU_FRONTFACE_CLOCKWISE;
         const int Modes = 10;   // pipeline modes (see header): 4 actor translucent, 5 depth only, 6 AlphaBlend, 7 fog map pass, 8/9 Lumos
-        SDL_GPUGraphicsPipeline*[] _pipe = new SDL_GPUGraphicsPipeline*[3 * Modes];   // [cull·Modes + mode]: 0 none, 1 back, 2 front (reflected pass)
+        SDL_GPUGraphicsPipeline*[] _pipe;   // [cull·Modes + mode]: 0 none, 1 back, 2 front (reflected pass)
         SDL_GPUBuffer* _vb;
         uint[] _idx = Array.Empty<uint>();   // world indices (Batch.First/Runs), copied per view into _wib by Core's drawn set
         int _nodeCount;
@@ -36,6 +36,19 @@ namespace HPEngine
         SDL_GPUSampler* World => EnhancedVisuals ? _linear : _linearOriginal;
         // [HPEngine] Anisotropy (UEConfig.Anisotropy; 0 = off), before Create. NOT ORIGINAL (D-53).
         public int Anisotropy = 16;
+        // MSAA of the world passes in Enhanced visuals, NOT ORIGINAL (author 2026-12-10): [HPEngine] Msaa (UEConfig.Msaa:
+        // default 8), before Create; Create lowers it to what the device supports for the colour and depth formats (Samples). Each world
+        // pass draws into a multisampled colour + depth and resolves into its single-sampled target (BeginPass), so mirror,
+        // warp and sky targets, the gamma source, --shot and the F12 capture all receive resolved pixels; HUD and the canvas
+        // actor pass (drawn after the resolve) stay single-sampled. Masked (alpha-tested) texels: no alpha-to-coverage — the
+        // shader's discard cuts per pixel as in Original, the classic.hlsl alpha is the texel/lightmap alpha, not a coverage,
+        // and only polygon edges get the extra samples. Original visuals: one sample, the 1.1.3 path unchanged.
+        public int Msaa = 1;
+        public int Samples { get; private set; } = 1;
+        SDL_GPUGraphicsPipeline*[] _pipe1, _pipeMs;   // _pipe: the set of the current pass's sample count
+        SDL_GPUTexture* _msColor, _msKeep, _msDepth;   // _msKeep: a pass loaded by a later pass (camera-in-warp, FullScreenChild)
+        int _msW, _msH;
+        bool _ms;   // this frame's world passes are multisampled
         SDL_GPUTransferBuffer* _download;
         int _depthW, _depthH;
         public int Width, Height;
@@ -86,7 +99,14 @@ namespace HPEngine
                 _download = SDL_CreateGPUTransferBuffer(_dev, &tb);
             }
             EnsureDepth(w, h);
-            CreatePipelines();
+            for (Samples = Msaa; Samples > 1; Samples /= 2)
+                if (SDL_GPUTextureSupportsSampleCount(_dev, _colorFmt, SampleCount(Samples))
+                    && SDL_GPUTextureSupportsSampleCount(_dev, SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SampleCount(Samples))) break;
+            if (Msaa > 1) Console.WriteLine($"GPU: MSAA {Samples}x in Enhanced (requested {Msaa}: [HPEngine] Msaa, default 8)");
+            _pipe = _pipe1 = CreatePipelines(1);
+            if (Samples > 1) _pipeMs = CreatePipelines(Samples);
+            for (int i = 0; Samples > 1 && i < _pipeMs.Length; i++)
+                if (_pipeMs[i] == null) { Console.Error.WriteLine($"GPU {Driver}: MSAA {Samples}x pipelines not created — no MSAA"); Samples = 1; }
             // World sampler, Enhanced (_linear) and Original (_linearOriginal) — RenderRules.WorldSampling: trilinear (D-48)
             // and anisotropy (D-53) are NOT ORIGINAL, Enhanced only; Original is D3DDrv (MIPFILTER POINT, no
             // MAXANISOTROPY). Only for 3D-world textures (BSP, movers, meshes, sprites, particles, decals, sky, fire). Not for _point
@@ -102,7 +122,31 @@ namespace HPEngine
             return _pipe[0] != null;
         }
 
-        SDL_GPUTexture* Tex(SDL_GPUTextureFormat f, int w, int h, int levels, SDL_GPUTextureUsageFlags usage)
+        static SDL_GPUSampleCount SampleCount(int n) => n switch
+        {
+            8 => SDL_GPUSampleCount.SDL_GPU_SAMPLECOUNT_8,
+            4 => SDL_GPUSampleCount.SDL_GPU_SAMPLECOUNT_4,
+            2 => SDL_GPUSampleCount.SDL_GPU_SAMPLECOUNT_2,
+            _ => SDL_GPUSampleCount.SDL_GPU_SAMPLECOUNT_1,
+        };
+
+        // Multisampled colour and depth of the world passes (Samples), w×h; _msKeep only once a pass needs it.
+        void EnsureMs(int w, int h, bool keep)
+        {
+            if (_msW != w || _msH != h)
+            {
+                if (_msColor != null) SDL_ReleaseGPUTexture(_dev, _msColor);
+                if (_msKeep != null) SDL_ReleaseGPUTexture(_dev, _msKeep);
+                if (_msDepth != null) SDL_ReleaseGPUTexture(_dev, _msDepth);
+                _msColor = _msKeep = _msDepth = null;
+                _msW = w; _msH = h;
+            }
+            if (_msColor == null) _msColor = Tex(_colorFmt, w, h, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, Samples);
+            if (_msDepth == null) _msDepth = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_D32_FLOAT, w, h, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, Samples);
+            if (keep && _msKeep == null) _msKeep = Tex(_colorFmt, w, h, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, Samples);
+        }
+
+        SDL_GPUTexture* Tex(SDL_GPUTextureFormat f, int w, int h, int levels, SDL_GPUTextureUsageFlags usage, int samples = 1)
         {
             var ci = new SDL_GPUTextureCreateInfo
             {
@@ -113,7 +157,7 @@ namespace HPEngine
                 height = (uint)h,
                 layer_count_or_depth = 1,
                 num_levels = (uint)levels,
-                sample_count = SDL_GPUSampleCount.SDL_GPU_SAMPLECOUNT_1,
+                sample_count = SampleCount(samples),
             };
             return SDL_CreateGPUTexture(_dev, &ci);
         }
@@ -202,11 +246,12 @@ namespace HPEngine
         const SDL_GPUCompareOp DepthCompare = SDL_GPUCompareOp.SDL_GPU_COMPAREOP_GREATER_OR_EQUAL;
         const float ClearDepth = 0f;
 
-        void CreatePipelines()
+        SDL_GPUGraphicsPipeline*[] CreatePipelines(int samples)
         {
+            var pipe = new SDL_GPUGraphicsPipeline*[3 * Modes];
             var vs = Shader("vs_main", SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
             var fs = Shader("fs_main", SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1);
-            if (vs == null || fs == null) return;
+            if (vs == null || fs == null) return pipe;
             // Layout: Vertex (SdlWorldMesh.cs) and VIn (classic.hlsl): location = TEXCOORDn, offsets in bytes.
             var attrs = stackalloc SDL_GPUVertexAttribute[7];
             attrs[0] = new SDL_GPUVertexAttribute { location = 0, buffer_slot = 0, format = SDL_GPUVertexElementFormat.SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offset = 0 };
@@ -257,12 +302,14 @@ namespace HPEngine
                         depth_stencil_format = SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
                         has_depth_stencil_target = true,
                     },
+                    multisample_state = new SDL_GPUMultisampleState { sample_count = SampleCount(samples) },
                 };
-                _pipe[pi] = SDL_CreateGPUGraphicsPipeline(_dev, &ci);
+                pipe[pi] = SDL_CreateGPUGraphicsPipeline(_dev, &ci);
                 DrawLog.Pipe(pi, blend.enable_blend, D3DName(blend.src_color_blendfactor), D3DName(blend.dst_color_blendfactor),
                     ci.depth_stencil_state.enable_depth_write, !(blend.enable_color_write_mask && blend.color_write_mask == 0));
-                if (_pipe[pi] == null) Console.Error.WriteLine($"pipeline {pi}: {SDL_GetError()}");
+                if (pipe[pi] == null) Console.Error.WriteLine($"pipeline {pi} ({samples} samples): {SDL_GetError()}");
             }
+            return pipe;
         }
 
         static SDL_GPUBlendFactor Factor(int d3d) => d3d switch
@@ -931,6 +978,7 @@ namespace HPEngine
         void DrawScene(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, int w, int h, Camera cam)
         {
             EnsureDepth(w, h);
+            UseSamples(false);
             _clipped.Clear(); _clipV = _clipI = 0;
             if (!HideWorld)
             {
@@ -956,6 +1004,20 @@ namespace HPEngine
             // coordinates, like a mirror). Everything else is the UGameEngine::Draw clear (ScreenClear FPlane(0,0,0,0),
             // Engine 0x1039fd44): BSP T-junction cracks are black, not sky.
             EnsureViewRts(w, h);
+            // MSAA (Enhanced, NOT ORIGINAL): one shared multisampled target, plus _msKeep for a camera-in-warp pair; a frame
+            // with two such pairs would share _msKeep, so it is drawn single-sampled.
+            int fullPairs = 0;
+            for (int vi = 0; vi < _views.Count; vi++) if (_tree.FullScreenChild(vi) >= 0) fullPairs++;
+            if (RenderRules.WorldSamples(EnhancedVisuals, Samples) > 1 && fullPairs <= 1)
+            {
+                EnsureMs(w, h, fullPairs > 0);
+                if (_msColor == null || _msDepth == null || fullPairs > 0 && _msKeep == null)
+                {
+                    Console.Error.WriteLine($"GPU {Driver}: MSAA {Samples}x {w}x{h} targets not created ({SDL_GetError()}) — no MSAA from now on");
+                    Samples = 1;
+                }
+                else UseSamples(true);
+            }
             BuildWorldIndices();
             UploadWorldIndices(cmd);
             for (int vi = 0; vi < _views.Count; vi++) FogTex(_frameOfView[vi] + 1);   // every view's atlas exists before the passes
@@ -973,7 +1035,8 @@ namespace HPEngine
                 // A camera-in-warp child is drawn into its parent's target (the parent draws nothing of its own and keeps
                 // it: its pass loads instead of clearing); every other view into its own.
                 bool full = _tree.FullScreenChild(v.Parent) == vi;
-                var mp = BeginPass(cmd, full ? (v.Parent == 0 ? target : _viewRt[v.Parent]) : _viewRt[vi], clearColor: _tree.FullScreenChild(vi) < 0);
+                var mp = BeginPass(cmd, full ? (v.Parent == 0 ? target : _viewRt[v.Parent]) : _viewRt[vi], clearColor: _tree.FullScreenChild(vi) < 0,
+                    keep: full || _tree.FullScreenChild(vi) >= 0, storeOnly: full);
                 DrawGroups(cmd, mp, fu, samplers);
                 SDL_EndGPURenderPass(mp);
                 if (v.Kind == KindMirror) MirrorPasses++; else if (v.Kind == KindWarp) WarpPasses++; else SkyPasses++;
@@ -983,7 +1046,7 @@ namespace HPEngine
             // Level: sky windows, mirrors, portals from their child views.
             fixed (float* rows = _rows) SDL_PushGPUVertexUniformData(cmd, 0, (nint)rows, 80);
             DrawLog.Pass = "main";
-            var main = BeginPass(cmd, target, clearColor: _tree.FullScreenChild(0) < 0);
+            var main = BeginPass(cmd, target, clearColor: _tree.FullScreenChild(0) < 0, keep: _tree.FullScreenChild(0) >= 0);
             _screenW = w; _screenH = h;
             DrawGroups(cmd, main, fu, samplers);
             SDL_EndGPURenderPass(main);
@@ -1108,6 +1171,7 @@ namespace HPEngine
             _curView = 0;
             _clip[0] = _clip[1] = _clip[2] = _clip[3] = 0;
             DrawLog.Pass = "canvas";
+            UseSamples(false);   // drawn over the resolved frame, between HUD runs: single-sampled
             var pass = BeginPass(cmd, target, clearColor: false);   // depth load_op CLEAR (ClearDepth): ClearZ
             _canvasActor = actorId;
             for (int g = 0; g < RenderRules.Groups; g++) DrawActors(cmd, pass, fu, samplers, g);
@@ -1115,7 +1179,11 @@ namespace HPEngine
             SDL_EndGPURenderPass(pass);
         }
 
-        SDL_GPURenderPass* BeginPass(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, bool clearColor)
+        void UseSamples(bool ms) { _ms = ms; _pipe = ms ? _pipeMs : _pipe1; }
+
+        // keep (multisampled passes only): the pass's samples are loaded by a later pass (the camera-in-warp child and its
+        // parent, ViewTree.FullScreenChild), so it draws into _msKeep; storeOnly: the later pass resolves, this one stores.
+        SDL_GPURenderPass* BeginPass(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, bool clearColor, bool keep = false, bool storeOnly = false)
         {
             var color = new SDL_GPUColorTargetInfo
             {
@@ -1124,9 +1192,16 @@ namespace HPEngine
                 load_op = clearColor ? SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR : SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD,
                 store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE,
             };
+            if (_ms)
+            {
+                // NOT ORIGINAL (author 2026-12-10): MSAA, resolved into target at the end of the pass.
+                color.texture = keep ? _msKeep : _msColor;
+                color.store_op = storeOnly ? SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE : SDL_GPUStoreOp.SDL_GPU_STOREOP_RESOLVE;
+                if (!storeOnly) color.resolve_texture = target;
+            }
             var depth = new SDL_GPUDepthStencilTargetInfo
             {
-                texture = _depth,
+                texture = _ms ? _msDepth : _depth,
                 clear_depth = ClearDepth,
                 load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR,
                 store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_DONT_CARE,
