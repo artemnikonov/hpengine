@@ -138,6 +138,7 @@ final class LineReader: @unchecked Sendable {
   }
 
   func add(_ urls: [URL]) {
+    if hp3Tab { return }   // HP3: nothing is installed
     for u in urls where !inputs.contains(u) { inputs.append(u) }
     setupError(nil); step = -1
   }
@@ -1071,6 +1072,7 @@ final class LineReader: @unchecked Sendable {
   @Published var updating = false
   // The HP2 tab (extension below): the selected tab, the dialog page (Main | NewGame | LoadGame), the scanned slots.
   @Published var hp2Tab = false
+  @Published var hp3Tab = false   // the HP3 tab (Hp3Release; off: a teaser)
   @Published var hp2Page = "Main"
   @Published var hp2Slots: [Hp2FrontEnd.Slot] = []
   @Published var hp2RootPath: String?
@@ -1264,6 +1266,15 @@ extension Launcher {
   }
 }
 
+// ── HP3 in the launcher (author 2026-12-13), the release switch: a MIRROR of launcher/Desktop/Logic.cs Hp3Release. Off (the
+// release build, 1.2.2): the HP3 tab as a teaser (its gold palette, its title, "Coming soon"; no setup, Play, Remove or Menu
+// items); on (1.3.0, Info.plist HPEngineHp3 = true): the working tab.
+enum Hp3Release {
+  nonisolated(unsafe) static var available = Bundle.main.infoDictionary?["HPEngineHp3"] as? Bool == true
+  static let title = "Harry Potter and the Prisoner of Azkaban"
+  static let soon = "Coming soon", soonText = "Harry Potter and the Prisoner of Azkaban is coming to HPEngine. Wait for updates."
+}
+
 // ── HP2 in the launcher, the release switch (author 2026-11-16, release 0.4.0): a MIRROR of launcher/Desktop/Logic.cs
 // Hp2Release (compared through --game-scope). Off: the HP2 tab shown but disabled ("Coming soon", a tooltip; no click, Cmd+2
 // or pad RB), its saved state ignored. Build-time: Info.plist HPEngineHp2 = true (make_launcher.sh with HPENGINE_HP2=1, a
@@ -1451,7 +1462,9 @@ extension Launcher {
     padUsed = true
     let modal = NSApp?.modalWindow
     keepFocus()
-    switch PadMap.action(button, popup: popup != nil || modal != nil, hp2: hp2Tab) {
+    // HP3: RB on HP2 selects it, LB on it goes back to HP2; otherwise the HP2 tab's answers
+    if popup == nil && modal == nil && ((button == PadMap.rb && hp2Tab) || (button == PadMap.lb && hp3Tab)) { target(hp3Tab ? "tab2" : "tab3")?.run(); return }
+    switch PadMap.action(button, popup: popup != nil || modal != nil, hp2: hp2Tab || hp3Tab) {
     case .activate: if modal != nil { postKey(36, "\r") } else { target(padFocus ?? "")?.run() }
     case .escape: if modal != nil { postKey(53, "\u{1b}") } else { closePopup() }
     case .back: _ = goBack()
@@ -1522,16 +1535,17 @@ extension Launcher {
 
   // The Menu (proposal §2): "This game" per tab (Remove Game its last item, in red), "Launcher" — the items of launcher/Desktop.
   // The setup state (chosen files, steps, warning, edition) is the selected tab's game: a switch starts the other's afresh.
-  func switchTo(hp2: Bool) {
-    guard hp2Tab != hp2 else { return }
-    hp2Tab = hp2; inputs = []; step = -1; warning = nil
+  func switchTo(hp2: Bool, hp3: Bool = false) {
+    guard hp2Tab != hp2 || hp3Tab != hp3 else { return }
+    hp2Tab = hp2; hp3Tab = hp3; inputs = []; step = -1; warning = nil
     edition = Launcher.installedEdition(hp2 ? Launcher.hp2GameURL : Launcher.gameURL)
     loadMods()   // the selected tab's mods
   }
 
   func menuItems() -> [PopItem] {
-    var m = [PopItem(title: "This game", header: true)]
-    if hp2Tab {
+    var m = hp3Tab ? [] : [PopItem(title: "This game", header: true)]   // the HP3 teaser (Hp3Release off): no items of its own
+    if hp3Tab {
+    } else if hp2Tab {
       m += [PopItem(title: "Open Saved Games Folder", enabled: hp2RootPath != nil) { self.open(URL(fileURLWithPath: Launcher.hp2SaveDir)) },
             PopItem(title: "Open Logs Folder") { self.open(Launcher.logsDir(hp2: true)) },
             PopItem(title: "Install Again from Other Files…", enabled: !running && !playing) { self.choose() }]
@@ -1746,7 +1760,7 @@ enum Hp2FrontEnd {
   }
 }
 
-// ── Look (2026-11-16, design approved by the author; the maintainer's notes): a fixed 600×560 window; the
+// ── Look (2026-11-16, design approved by the author; the maintainer's notes): a fixed 960×600 (16:10) window (2026-12-13; 600×560 before); the
 // selected game owns the whole window — its palette, its title, its one primary button; everything rare is in the Menu.
 // The Windows/Linux Launcher (launcher/Desktop) has the same functions (author 2026-11-16). Gamepad A/B/LB/RB/Start/Y
 // (PadMap); Return = the primary button, Escape = Back, Cmd+1 / Cmd+2 = the game, Cmd+, = Menu; every target at least 44 pt.
@@ -1758,17 +1772,24 @@ func hex(_ v: UInt32, _ a: Double = 1) -> Color {
 struct Palette {
   let top, mid, bottom, glow, glow2, text, dim, title, accent, accentHover, accentPress, onAccent, surface, surface2, stroke, ok, warn, err, popup: Color
   let stripe: [(Color, CGFloat)], diagonal: Bool
-  // HP1 "Stone" in warm gold (author 2026-11-16): text >= 4.5:1 on the lightest point (#8C6224), the title (large) >= 3:1.
-  static let hp1 = Palette(top: hex(0x8C6224), mid: hex(0x5A3A17), bottom: hex(0x2B1D0E), glow: hex(0xF2C14E, 0), glow2: hex(0xC8323C, 0.10),
-    text: hex(0xFFF6E6), dim: hex(0xFAF0DD), title: hex(0xF2C14E), accent: hex(0xFFE7A3), accentHover: hex(0xFFF0C4), accentPress: hex(0xF2D27F),
+  // Per game (author 2026-12-13): HP1 purple, HP2 emerald, HP3 gold, dark tones; the values of launcher/Desktop MainWindow.cs
+  // Th.Use. Contrast (WCAG AA) on the lightest point (top under the full glow; with surface2 over it): text, dim, ok, warn,
+  // err >= 4.5:1, the title (large) >= 3:1, onAccent on accent >= 4.5:1.
+  static let hp1 = Palette(top: hex(0x3A2159), mid: hex(0x25143B), bottom: hex(0x0F0819), glow: hex(0x7B4FB0, 0.30), glow2: hex(0xC8323C, 0.10),
+    text: hex(0xF7F2FD), dim: hex(0xDED3EE), title: hex(0xF2C14E), accent: hex(0xE9CF8A), accentHover: hex(0xF3DDA3), accentPress: hex(0xD4B66C),
+    onAccent: hex(0x1C1028), surface: .white.opacity(0.06), surface2: .white.opacity(0.11), stroke: hex(0xE9CF8A, 0.30),
+    ok: hex(0xC2F0BD), warn: hex(0xF5CD6A), err: hex(0xFBC4C0), popup: hex(0x1E1230),
+    stripe: [(hex(0xC8323C), 8), (hex(0x2B4FA3), 8), (hex(0xE2AE4A), 2)], diagonal: true)
+  static let hp2 = Palette(top: hex(0x0C3D2C), mid: hex(0x082A1F), bottom: hex(0x03120C), glow: hex(0x1F8A5E, 0.28), glow2: hex(0xC0C6CC, 0.08),
+    text: hex(0xF0F8F3), dim: hex(0xCFE3D8), title: hex(0xE8C766), accent: hex(0xD8C07A), accentHover: hex(0xE6D194), accentPress: hex(0xBFA660),
+    onAccent: hex(0x0B1F17), surface: .white.opacity(0.06), surface2: .white.opacity(0.11), stroke: hex(0xD8C07A, 0.30),
+    ok: hex(0xC8F5CB), warn: hex(0xF0D27E), err: hex(0xFDD0CC), popup: hex(0x0A2218),
+    stripe: [(hex(0x3F6B3B), 10), (hex(0x2C4E29), 2)], diagonal: false)
+  static let hp3 = Palette(top: hex(0x573A0F), mid: hex(0x3A270B), bottom: hex(0x1A1206), glow: hex(0xF2C14E, 0.18), glow2: hex(0x6B2E1F, 0.14),
+    text: hex(0xFFF6E6), dim: hex(0xF2E4C8), title: hex(0xF7CF63), accent: hex(0xFFE7A3), accentHover: hex(0xFFF0C4), accentPress: hex(0xF2D27F),
     onAccent: hex(0x2A1A08), surface: .black.opacity(0.20), surface2: .black.opacity(0.30), stroke: hex(0xFFE7A3, 0.35),
     ok: hex(0xDBFAD6), warn: hex(0xFFEDBD), err: hex(0xFFDDD8), popup: hex(0x2A1C0D),
     stripe: [(hex(0xC8323C), 8), (hex(0x2B4FA3), 8), (hex(0xE2AE4A), 2)], diagonal: true)
-  static let hp2 = Palette(top: hex(0x4A1216), mid: hex(0x2F0C10), bottom: hex(0x14050A), glow: hex(0x8E1A1F, 0.45), glow2: hex(0x3F6B3B, 0.16),
-    text: hex(0xF3EAE2), dim: hex(0xC9B29A), title: hex(0xE8C066), accent: hex(0xD4AE62), accentHover: hex(0xE0BE78), accentPress: hex(0xB8956A),
-    onAccent: hex(0x1E0A06), surface: hex(0xFFF0DC, 0.06), surface2: hex(0xFFF0DC, 0.11), stroke: hex(0xB8956A, 0.28),
-    ok: hex(0x86B97F), warn: hex(0xE8C066), err: hex(0xF0A3A0), popup: hex(0x22100F),
-    stripe: [(hex(0x3F6B3B), 10), (hex(0x2C4E29), 2)], diagonal: false)
 }
 struct PaletteKey: EnvironmentKey { static let defaultValue = Palette.hp1 }
 extension EnvironmentValues { var palette: Palette { get { self[PaletteKey.self] } set { self[PaletteKey.self] = newValue } } }
@@ -1801,6 +1822,21 @@ struct ScrollProbe: NSViewRepresentable {
   }
   func makeNSView(context: Context) -> Probe { let v = Probe(); v.b = b; return v }
   func updateNSView(_ v: Probe, context: Context) {}
+}
+// The window is a fixed 16:10 (author 2026-12-13: «на маке на весь экран лаунчер как будто нет смысла растягивать»): no full
+// screen, no zoom, centred once. As launcher/Desktop (CanResize false); DECISIONS 2026-12-13 "Launcher looks".
+struct FixedWindow: NSViewRepresentable {
+  final class V: NSView {
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      guard let w = window, !w.collectionBehavior.contains(.fullScreenNone) else { return }
+      w.collectionBehavior.remove(.fullScreenPrimary); w.collectionBehavior.insert(.fullScreenNone)
+      w.styleMask.remove(.resizable); w.standardWindowButton(.zoomButton)?.isEnabled = false
+      w.center()
+    }
+  }
+  func makeNSView(context: Context) -> V { V() }
+  func updateNSView(_ v: V, context: Context) {}
 }
 // The frames of the controls that open a list (Menu, Language, Start map): the list opens anchored to its control.
 struct PopupAnchors: PreferenceKey {
@@ -2000,7 +2036,8 @@ struct MainView: View {
   var live = true                  // false: an offscreen state picture (--render-states), no disk reads on appear
   @State var dropping = false
   @Environment(\.accessibilityReduceMotion) var still
-  var p: Palette { b.hp2Tab ? .hp2 : .hp1 }
+  var p: Palette { b.hp3Tab ? .hp3 : b.hp2Tab ? .hp2 : .hp1 }
+  var shownError: String? { b.hp3Tab ? b.launcherError : GameScope.error(hp2Tab: b.hp2Tab, hp1: b.error, hp2: b.hp2Error, launcher: b.launcherError) }   // HP3: the launcher's own only
   var setup: Bool { !b.installed || b.running || !b.inputs.isEmpty }
   var hp2Setup: Bool { b.hp2RootPath == nil || b.running || !b.inputs.isEmpty }   // the HP2 tab: HP1's setup view, installing HP2
   var setupInstalled: Bool { b.hp2Tab ? Launcher.isInstalled(Launcher.hp2GameURL) : b.installed }
@@ -2012,17 +2049,17 @@ struct MainView: View {
       if let n = b.newer { updateBar(n) }
       ScrollView {   // the window's height is fixed: a crowded state (update + error + every row) scrolls, never clips
         VStack(alignment: .leading, spacing: 0) {
-          if b.hp2Tab { if hp2Setup { setupView } else if b.modsOpen { modsView } else { hp2View } } else if setup { setupView } else if b.modsOpen { modsView } else { installedView }
+          if b.hp3Tab { hp3View } else if b.hp2Tab { if hp2Setup { setupView } else if b.modsOpen { modsView } else { hp2View } } else if setup { setupView } else if b.modsOpen { modsView } else { installedView }
           VStack(spacing: 8) {
             if let w = b.warning { Banner(icon: "exclamationmark.triangle.fill", color: p.warn, text: w).transition(banner) }   // HP1Setup's: the selected tab's (reset on a switch)
-            if let e = GameScope.error(hp2Tab: b.hp2Tab, hp1: b.error, hp2: b.hp2Error, launcher: b.launcherError) {
+            if let e = shownError {
               let hp2 = b.hp2Tab
               Banner(icon: "xmark.octagon.fill", color: p.err, text: e, openLog: e == (hp2 ? b.hp2RunError : b.runError) ? { b.openRunLog(hp2: hp2) } : nil,
                      dismiss: { b.dismissError() }).transition(banner)
             }
           }.padding(.horizontal, 24).padding(.top, 16)
           // a new warning or error slides in (the failure's micro-feedback); with Reduce Motion it fades
-          .animation(live ? .easeOut(duration: 0.2) : nil, value: [b.warning ?? "", GameScope.error(hp2Tab: b.hp2Tab, hp1: b.error, hp2: b.hp2Error, launcher: b.launcherError) ?? ""])
+          .animation(live ? .easeOut(duration: 0.2) : nil, value: [b.warning ?? "", shownError ?? ""])
         }.padding(.bottom, 12)
       }
       Stripe()
@@ -2045,8 +2082,9 @@ struct MainView: View {
       }
       .font(.system(size: 12)).padding(.horizontal, 24).padding(.vertical, 10).frame(minHeight: 44)
     }
-    .frame(width: 600, height: 560)
+    .frame(width: 960, height: 600)
     .background(background)
+    .background(FixedWindow())
     .overlayPreferenceValue(PopupAnchors.self) { popupLayer($0) }
     .environment(\.palette, p)
     .environment(\.padFocus, b.padUsed ? b.padFocus : nil)
@@ -2163,16 +2201,19 @@ struct MainView: View {
     let on = Hp2Release.available, hp2Set = on && (b.hp2Tab ? b.hp2RootPath != nil : Launcher.hp2Root != nil)
     // a setup runs on the selected tab only: the tabs do not switch while it runs
     let hp1 = { guard !b.running else { return }; b.switchTo(hp2: false); b.modsOpen = false },
-        hp2 = { guard Hp2Release.available, !b.running else { return }; b.switchTo(hp2: true); b.modsOpen = false; b.hp2Page = "Main"; b.hp2Scan() }
+        hp2 = { guard Hp2Release.available, !b.running else { return }; b.switchTo(hp2: true); b.modsOpen = false; b.hp2Page = "Main"; b.hp2Scan() },
+        hp3 = { guard !b.running else { return }; b.switchTo(hp2: false, hp3: true); b.modsOpen = false }
     return HStack(spacing: 8) {
       HStack(spacing: 4) {
-        gameTab("Harry Potter 1", on: !b.hp2Tab, dot: b.installed ? p.ok : (b.running && !b.hp2Tab ? p.warn : nil),
+        gameTab("Harry Potter 1", on: !b.hp2Tab && !b.hp3Tab, dot: b.installed ? p.ok : (b.running && !b.hp2Tab ? p.warn : nil),
                 note: b.running && !b.hp2Tab ? "installing" : (b.installed ? nil : "not set up"), hp1)
           .padTarget("tab1", radius: 9, hp1).keyboardShortcut("1", modifiers: .command)
         gameTab("Harry Potter 2", on: b.hp2Tab, dot: hp2Set ? p.ok : (b.running && b.hp2Tab ? p.warn : nil),
                 note: b.running && b.hp2Tab ? "installing" : Hp2Release.caption(on, folderSet: hp2Set), hp2)
           .padTarget("tab2", radius: 9, hp2).keyboardShortcut("2", modifiers: .command).disabled(!on).opacity(on ? 1 : 0.45)
           .help(Hp2Release.tip(on) ?? "")
+        gameTab("Harry Potter 3", on: b.hp3Tab, dot: nil, note: Hp3Release.soon, hp3)
+          .padTarget("tab3", radius: 9, hp3).keyboardShortcut("3", modifiers: .command)
       }
       .padding(4).background(RoundedRectangle(cornerRadius: 12).fill(.black.opacity(0.28)))
       Button { b.openPopup(b.menuItems(), from: "menu") } label: { Label("Menu", systemImage: "line.3.horizontal") }
@@ -2466,6 +2507,11 @@ struct MainView: View {
   }
 
   // ── HP2: HP2's own front end (Main Menu, New Game, Load Game; its Options are the game's own menu, author 2026-11-16), its page flow from Hp2FrontEnd.
+  // ── HP3: the teaser (Hp3Release off; as launcher/Desktop/MainWindow.Hp3.cs RefreshHp3): the title and "Coming soon"
+  var hp3View: some View {
+    hero(Hp3Release.title, sub: Hp3Release.soonText) { status(Hp3Release.soon, "circle", p.dim) }
+  }
+
   var hp2View: some View {
     VStack(alignment: .leading, spacing: 0) {
       if let root = b.hp2RootPath {
@@ -2562,7 +2608,7 @@ struct MainView: View {
 @MainActor func offscreen(_ b: Launcher) -> NSHostingView<MainView> {
   let v = NSHostingView(rootView: MainView(b: b, live: false))
   v.appearance = NSAppearance(named: .darkAqua)
-  v.frame = NSRect(x: 0, y: 0, width: 600, height: 560)
+  v.frame = NSRect(x: 0, y: 0, width: 960, height: 600)
   // In a borderless window that is never ordered on screen: a ScrollView scrolls (ScrollViewReader) only inside a window.
   let w = NSWindow(contentRect: v.frame, styleMask: [.borderless], backing: .buffered, defer: true)
   w.isReleasedWhenClosed = false; w.contentView = v; offscreenWindows.append(w)
@@ -2630,7 +2676,7 @@ struct MainView: View {
     set(b)
     let v = offscreen(b)
     if let then { then(b); settle(v) }
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 1120, bitsPerSample: 8, samplesPerPixel: 4,
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1920, pixelsHigh: 1200, bitsPerSample: 8, samplesPerPixel: 4,
                                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     rep.size = v.bounds.size
     v.cacheDisplay(in: v.bounds, to: rep)
@@ -2687,6 +2733,7 @@ struct MainView: View {
     b.hp2Tab = true; b.hp2Error = Launcher.errorBanner(["[Map] there is no map \"nosuch\": no Maps/nosuch.unr in the game or in an enabled mod"], code: 6); b.hp2RunError = b.hp2Error
   }
   shot("hp2_main") { b in b.hp2Tab = true }
+  shot("hp3_teaser") { b in b.hp3Tab = true }
   shot("hp2_main_no_saves") { b in b.hp2Tab = true; b.hp2Slots = b.hp2Slots.map { Hp2FrontEnd.Slot(n: $0.n, dir: $0.dir, used: false, thumb: nil) } }
   shot("hp2_load_game") { b in b.hp2Tab = true; b.hp2Page = "LoadGame" }
   shot("hp2_no_folder") { b in b.hp2Tab = true; b.hp2RootPath = nil; b.edition = nil }

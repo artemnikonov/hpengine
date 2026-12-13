@@ -1,5 +1,5 @@
 // The launcher window (code only, no XAML): install flow, Play, Mods, Menu. Behaviour as launcher/Launcher.swift; the look
-// is the approved redesign (the maintainer's notes, 2026-11-16): a fixed 600x560 window that each game paints
+// is the approved redesign (the maintainer's notes, 2026-11-16): a fixed window (960x600, 16:10 since 2026-12-13; 600x560 before) that each game paints
 // whole (its palette, its serif title, one gold primary button); rare actions in the Menu; gamepad A/B/LB/RB/Start/Y.
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -36,22 +36,25 @@ static class Th
     public static readonly GradientStop Top = new(), Mid = new() { Offset = 0.5 }, Bottom = new() { Offset = 1 }, Glow = new(), GlowEnd = new() { Offset = 0.6 }, Glow2 = new(), Glow2End = new() { Offset = 0.7 };
     public static readonly FontFamily Serif = LoadSerif();
 
-    public static void Use(bool hp2)
+    // Per game (author 2026-12-13): HP1 purple, HP2 emerald, HP3 gold, dark tones. Contrast (WCAG AA) checked on the lightest
+    // point (Top under the full Glow; with Surface2 over it): body text, Dim, Ok, Warn, Err >= 4.5:1, the title (large) >= 3:1,
+    // OnAccent on Accent >= 4.5:1. MIRROR: launcher/Launcher.swift Palette.hp1 / hp2 / hp3 (the same values).
+    public static void Use(int game)
     {
         static Color C(string hex, double a = 1) { var c = Color.Parse(hex); return Color.FromArgb((byte)Math.Round(a * 255), c.R, c.G, c.B); }
-        // HP1 "Stone" in warm gold (author 2026-11-16; proposal §4): text >= 4.5:1 on the lightest point (#8C6224), the title (large) >= 3:1.
-        Text.Color = C(hp2 ? "#F3EAE2" : "#FFF6E6"); Dim.Color = C(hp2 ? "#C9B29A" : "#FAF0DD"); Title.Color = C(hp2 ? "#E8C066" : "#F2C14E");
-        Accent.Color = C(hp2 ? "#D4AE62" : "#FFE7A3"); AccentHover.Color = C(hp2 ? "#E0BE78" : "#FFF0C4"); AccentPress.Color = C(hp2 ? "#B8956A" : "#F2D27F");
-        OnAccent.Color = C(hp2 ? "#1E0A06" : "#2A1A08");
-        Surface.Color = hp2 ? C("#FFF0DC", 0.06) : C("#000000", 0.20); Surface2.Color = hp2 ? C("#FFF0DC", 0.11) : C("#000000", 0.30);
-        Stroke.Color = hp2 ? C("#B8956A", 0.28) : C("#FFE7A3", 0.35);
+        string P(string hp1, string hp2, string hp3) => game == 3 ? hp3 : game == 2 ? hp2 : hp1;
+        Text.Color = C(P("#F7F2FD", "#F0F8F3", "#FFF6E6")); Dim.Color = C(P("#DED3EE", "#CFE3D8", "#F2E4C8")); Title.Color = C(P("#F2C14E", "#E8C766", "#F7CF63"));
+        Accent.Color = C(P("#E9CF8A", "#D8C07A", "#FFE7A3")); AccentHover.Color = C(P("#F3DDA3", "#E6D194", "#FFF0C4")); AccentPress.Color = C(P("#D4B66C", "#BFA660", "#F2D27F"));
+        OnAccent.Color = C(P("#1C1028", "#0B1F17", "#2A1A08"));
+        Surface.Color = game == 3 ? C("#000000", 0.20) : C("#FFFFFF", 0.06); Surface2.Color = game == 3 ? C("#000000", 0.30) : C("#FFFFFF", 0.11);
+        Stroke.Color = C(P("#E9CF8A", "#D8C07A", "#FFE7A3"), game == 3 ? 0.35 : 0.30);
         Hot.Color = Accent.Color.WithA(153);   // a hovered / focused button's border: the accent at 60 %
         ItemHover.Color = Title.Color.WithA(41); ItemPress.Color = Title.Color.WithA(71);   // a list item under the pointer / pressed: the title gold 16 / 28 %
-        Ok.Color = C(hp2 ? "#86B97F" : "#DBFAD6"); Warn.Color = C(hp2 ? "#E8C066" : "#FFEDBD"); Err.Color = C(hp2 ? "#F0A3A0" : "#FFDDD8");
-        Popup.Color = C(hp2 ? "#22100F" : "#2A1C0D");
-        Top.Color = C(hp2 ? "#4A1216" : "#8C6224"); Mid.Color = C(hp2 ? "#2F0C10" : "#5A3A17"); Bottom.Color = C(hp2 ? "#14050A" : "#2B1D0E");
-        Glow.Color = hp2 ? C("#8E1A1F", 0.45) : C("#F2C14E", 0); GlowEnd.Color = Glow.Color.WithA(0) ;
-        Glow2.Color = hp2 ? C("#3F6B3B", 0.16) : C("#C8323C", 0.10); Glow2End.Color = Glow2.Color.WithA(0);
+        Ok.Color = C(P("#C2F0BD", "#C8F5CB", "#DBFAD6")); Warn.Color = C(P("#F5CD6A", "#F0D27E", "#FFEDBD")); Err.Color = C(P("#FBC4C0", "#FDD0CC", "#FFDDD8"));
+        Popup.Color = C(P("#1E1230", "#0A2218", "#2A1C0D"));
+        Top.Color = C(P("#3A2159", "#0C3D2C", "#573A0F")); Mid.Color = C(P("#25143B", "#082A1F", "#3A270B")); Bottom.Color = C(P("#0F0819", "#03120C", "#1A1206"));
+        Glow.Color = game == 3 ? C("#F2C14E", 0.18) : game == 2 ? C("#1F8A5E", 0.28) : C("#7B4FB0", 0.30); GlowEnd.Color = Glow.Color.WithA(0);
+        Glow2.Color = game == 3 ? C("#6B2E1F", 0.14) : game == 2 ? C("#C0C6CC", 0.08) : C("#C8323C", 0.10); Glow2End.Color = Glow2.Color.WithA(0);
     }
     static Color WithA(this Color c, byte a) => Color.FromArgb(a, c.R, c.G, c.B);
 
@@ -166,8 +169,8 @@ public sealed partial class MainWindow : Window
     {
         _own = DataDir.OwnGame(appDir, gameDir);   // the Launcher was unpacked into the player's own game folder: that game, not the data directory
         _home = _own ? appDir : gameDir; _game = _own ? appDir : DataDir.Hp1(gameDir); _appDir = appDir; _version = version;
-        Title = "HPEngine Launcher"; Width = 600; Height = 560; CanResize = false;
-        Th.Use(false);
+        Title = "HPEngine Launcher"; Width = 960; Height = 600; CanResize = false;   // a fixed 16:10 (author 2026-12-13); gamescope shows it full screen at 1280x800
+        Th.Use(1);
         Background = new SolidColorBrush(Color.Parse("#14050A")); Foreground = Th.Text; FontSize = 14;
         AddStyles(Styles);
         _edition = Edition();
@@ -234,8 +237,9 @@ public sealed partial class MainWindow : Window
         // pressed while its Menu is open, as Launcher.swift
         _menuButton.Flyout.Opened += (_, _) => _menuButton.Classes.Set("held", true);
         _menuButton.Flyout.Closed += (_, _) => _menuButton.Classes.Set("held", false);
-        var switcher = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 4 };
+        var switcher = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*"), ColumnSpacing = 4 };
         var tabs = BuildTabs(); Grid.SetColumn(tabs[1], 1); switcher.Children.Add(tabs[0]); switcher.Children.Add(tabs[1]);
+        { var t3 = BuildHp3Tab(); Grid.SetColumn(t3, 2); switcher.Children.Add(t3); }   // HP3 (MainWindow.Hp3.cs)
         var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Margin = new Thickness(16, 12, 16, 0) };
         top.Children.Add(new Border { Background = new SolidColorBrush(Colors.Black, 0.28), CornerRadius = new CornerRadius(12), Padding = new Thickness(4), Child = switcher });
         Grid.SetColumn(_menuButton, 1); top.Children.Add(_menuButton);
@@ -250,7 +254,7 @@ public sealed partial class MainWindow : Window
         }
         var footer = new DockPanel { Margin = new Thickness(24, 10, 24, 12), Children = { Dock(_padHints, Avalonia.Controls.Dock.Right), _versionText } };
 
-        var page = new StackPanel { Children = { _hero, _setupPanel, _actions, _resumeNote, _readyPanel, _modsPage, _hp2Panel, _warningBanner, _errorBanner }, Margin = new Thickness(0, 0, 0, 16) };
+        var page = new StackPanel { Children = { _hero, _setupPanel, _actions, _resumeNote, _readyPanel, _modsPage, _hp2Panel, _hp3Panel, _warningBanner, _errorBanner }, Margin = new Thickness(0, 0, 0, 16) };
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto") };
         Grid.SetRow(_updateBanner, 1); var scroll = new ScrollViewer { Content = page }; Grid.SetRow(scroll, 2);
         Grid.SetRow(_stripe1, 3); Grid.SetRow(_stripe2, 3); Grid.SetRow(footer, 4);
@@ -288,7 +292,7 @@ public sealed partial class MainWindow : Window
     string ModsGame => _hp2Tab ? Hp2Root : _game;
     string ModsData => GameScope.DataDir(Scope, _hp2Tab);
     string Scope => _hp2Tab ? _home : _game;   // what GameScope takes: HP1's game, or the anchor of HP2's data
-    bool ModsReady => _hp2Tab ? Hp2Root != null : Installed;
+    bool ModsReady => !_hp3Tab && (_hp2Tab ? Hp2Root != null : Installed);   // HP3: no mods
     string Edition() => EditionOf(_hp2Tab ? Hp2Game : _game);   // the selected tab's game
     static string EditionOf(string root) => !File.Exists(Path.Combine(root, ".hp1-installed")) ? null : File.ReadLines(Path.Combine(root, ".hp1-installed")).FirstOrDefault(l => l.StartsWith("edition="))?[8..];
     void SetupError(string e) { if (_hp2Tab) _hp2Error = e; else _error = e; }   // the setup's errors: the selected tab's game
@@ -467,7 +471,7 @@ public sealed partial class MainWindow : Window
         var icon = Glyph24(Disc, Th.Accent, 30); icon.HorizontalAlignment = HorizontalAlignment.Center;
         _dropIdle.Children.Add(icon);
         _dropIdle.Children.Add(new TextBlock { Text = "Drop your copy of the game here", FontSize = 16, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
-        _dropIdle.Children.Add(new TextBlock { Text = "Installed game folder, CD folder, installer (Setup.exe) or .zip (mount a disc image first)", FontSize = 13, Foreground = Th.Dim, MaxWidth = 400,
+        _dropIdle.Children.Add(new TextBlock { Text = "Installed game folder, game CD, disc image (.iso, .bin/.cue, .mdf), installer (Setup.exe) or .zip", FontSize = 13, Foreground = Th.Dim, MaxWidth = 400,
             HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap });
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0), Children = { _choose, _chooseDir, _clear } };
         var zone = new Grid { MinHeight = 208 };
@@ -494,7 +498,7 @@ public sealed partial class MainWindow : Window
 
     async Task PickFiles()
     {
-        foreach (var f in await StorageProvider.OpenFilePickerAsync(new() { AllowMultiple = true, Title = "Game installer (Setup.exe, data1.hdr) or .zip" })) if (f.TryGetLocalPath() is { } p) Add(p);
+        foreach (var f in await StorageProvider.OpenFilePickerAsync(new() { AllowMultiple = true, Title = "Disc image (.iso, .bin/.cue, .mdf), game installer (Setup.exe, data1.hdr) or .zip" })) if (f.TryGetLocalPath() is { } p) Add(p);
     }
 
     // The main page's secondary rows (Language only while there is a choice; Mods: a summary that opens the Mods page).
@@ -563,7 +567,8 @@ public sealed partial class MainWindow : Window
     FlyoutBase BuildMenu()
     {
         var fly = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
-        bool hp1() => !_hp2Tab;
+        bool hp1() => !_hp2Tab && !_hp3Tab;
+        bool game() => !_hp3Tab;   // the HP3 teaser (Hp3Release off) has no items of its own
         void Group(string text, Func<bool> visible)
         {
             var mi = new MenuItem { Header = new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeight.SemiBold, LetterSpacing = 0.6, Foreground = Th.Dim }, Focusable = false, IsHitTestVisible = false, MinHeight = 28 };
@@ -575,14 +580,14 @@ public sealed partial class MainWindow : Window
             _menuItems.Add((mi, visible, en)); fly.Items.Add(mi);
             return mi;
         }
-        Group("THIS GAME", null);
-        M("OpenSaves", "Open saved games folder", () => OpenFolder(_hp2Tab ? Hp2FrontEnd.SaveDir(_home) : Path.Combine(_game, "Save")), null, () => _hp2Tab ? Hp2Root != null : Installed);
-        M("OpenLogs", "Open logs folder", () => OpenFolder(GameScope.LogsDir(Scope, _hp2Tab)));
-        M("InstallAgain", "Install again from other files…", () => _ = PickFiles(), () => _hp2Tab || !_own, () => !_running && !_playing);
+        Group("THIS GAME", game);
+        M("OpenSaves", "Open saved games folder", () => OpenFolder(_hp2Tab ? Hp2FrontEnd.SaveDir(_home) : Path.Combine(_game, "Save")), game, () => _hp2Tab ? Hp2Root != null : Installed);
+        M("OpenLogs", "Open logs folder", () => OpenFolder(GameScope.LogsDir(Scope, _hp2Tab)), game);
+        M("InstallAgain", "Install again from other files…", () => _ = PickFiles(), () => !_hp3Tab && (_hp2Tab || !_own), () => !_running && !_playing);
         M("Hp2Folder", "Change game folder…", () => _ = Hp2ChooseFolder(), () => _hp2Tab && !Hp2Installed, () => !_playing && !_running);
         M("ResetSettings", "Reset settings…", () => _ = ResetSettings(), hp1, () => Installed);
         M("ResetPad", "Reset gamepad buttons…", () => _ = ResetPad(), hp1, () => Installed && !_playing);
-        var rm = M("RemoveGame", "Remove game…", () => _ = RemoveGame(), null, () => (_hp2Tab ? Hp2Root != null : !_own && Installed) && !_running && !_playing);
+        var rm = M("RemoveGame", "Remove game…", () => _ = RemoveGame(), game, () => (_hp2Tab ? Hp2Root != null && !OwnHp2 : !_own && Installed) && !_running && !_playing);
         rm.Foreground = Th.Err;
         fly.Items.Add(new Separator());
         Group("LAUNCHER", null);
@@ -600,11 +605,13 @@ public sealed partial class MainWindow : Window
     // ---- state -> view ----
     void Refresh()
     {
-        Th.Use(_hp2Tab); _stripe1.IsVisible = !_hp2Tab; _stripe2.IsVisible = _hp2Tab;
+        Th.Use(_hp3Tab ? 3 : _hp2Tab ? 2 : 1); _stripe1.IsVisible = !_hp2Tab; _stripe2.IsVisible = _hp2Tab;
         // a setup runs on the selected tab only (the tabs do not switch while it runs)
-        Tab(_tabHp1, !_hp2Tab, Installed ? Th.Ok : _running && !_hp2Tab ? Th.Warn : null, _running && !_hp2Tab ? "installing" : Installed ? null : "not set up");
+        Tab(_tabHp1, !_hp2Tab && !_hp3Tab, Installed ? Th.Ok : _running && !_hp2Tab ? Th.Warn : null, _running && !_hp2Tab ? "installing" : Installed ? null : "not set up");
         Tab(_tabHp2, _hp2Tab, Hp2Root != null ? Th.Ok : _running && _hp2Tab ? Th.Warn : null, _running && _hp2Tab ? "installing" : Hp2Release.Caption(Hp2Release.Available, Hp2Root != null));
         _tabHp2.IsEnabled = Hp2Release.Available; ToolTip.SetTip(_tabHp2, Hp2Release.Tip(Hp2Release.Available)); ToolTip.SetShowOnDisabled(_tabHp2, true);
+        Tab(_tabHp3, _hp3Tab, null, Hp3Release.Soon);
+        if (_hp3Tab) { RefreshHp3(); KeepFocus(); return; }   // the HP3 tab (MainWindow.Hp3.cs)
         if (_hp2Tab) { RefreshHp2(); KeepFocus(); return; }   // the HP2 tab (MainWindow.Hp2.cs); below, the HP1 tab
         _hp2Panel.IsVisible = false; _actions.IsVisible = !_modsOpen;
         var (st, col, icon) = _running ? ("Installing…", Th.Accent, Spark) : _playing ? ("Playing", Th.Ok, Check) : Installed ? ("Ready to play", Th.Ok, Check) : ("Not installed", Th.Dim, Ring);
@@ -699,10 +706,11 @@ public sealed partial class MainWindow : Window
     {
         _warningText.Text = _warning; _warningBanner.IsVisible = _warning != null;   // a run's override miss or an unreadable setup line: the selected tab's (reset on a tab switch)
         // An unfinished rollback of an earlier update stays on screen while its marker exists (SelfUpdate.IncompleteNotice).
-        var error = GameScope.Error(_hp2Tab, _error, _hp2Error, _launcherError) ?? SelfUpdate.IncompleteNotice(_appDir);
+        var shown = _hp3Tab ? _launcherError : GameScope.Error(_hp2Tab, _error, _hp2Error, _launcherError);   // HP3: the launcher's own only
+        var error = shown ?? SelfUpdate.IncompleteNotice(_appDir);
         _errorText.Text = error; _errorBanner.IsVisible = error != null;
         _openLog.IsVisible = error != null && ReferenceEquals(error, _hp2Tab ? _hp2RunError : _runError);   // a failed run of this game: its log
-        _dismiss.IsVisible = GameScope.Error(_hp2Tab, _error, _hp2Error, _launcherError) != null;   // an unfinished rollback's notice stays
+        _dismiss.IsVisible = shown != null;   // an unfinished rollback's notice stays
     }
 
     // Public for the headless check: what the error banner's "Open log" opens for the selected tab's last run (GameScope.LogToOpen).
@@ -711,6 +719,7 @@ public sealed partial class MainWindow : Window
     // The error banner's × (and pad B / Escape on its buttons): clears the shown error only (GameScope.Dismiss).
     void DismissError()
     {
+        if (_hp3Tab) { _launcherError = null; UpdateBanners(); return; }
         (_error, _hp2Error, _launcherError) = GameScope.Dismiss(_hp2Tab, _error, _hp2Error, _launcherError);
         if (_error == null) _runError = null;
         if (_hp2Error == null) _hp2RunError = null;
@@ -826,7 +835,9 @@ public sealed partial class MainWindow : Window
         if (f == null || (!popup && !f.IsEffectivelyVisible)) { KeepFocus(); f = FocusManager?.GetFocusedElement() as Control; }
         else if (!popup) f.Focus(NavigationMethod.Directional);   // the ring shows from the first press
         void Key(Key k) => f?.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = k, Source = f });
-        var act = PadMap.For(button, popup, _hp2Tab);
+        // HP3: RB on HP2 selects it, LB on it goes back to HP2; otherwise the HP2 tab's answers
+        if (!popup && ((button == PadMap.RB && _hp2Tab) || (button == PadMap.LB && _hp3Tab))) { Click(_hp3Tab ? _tabHp2 : _tabHp3); return; }
+        var act = PadMap.For(button, popup, _hp2Tab || _hp3Tab);
         switch (act)
         {
             case PadAction.Activate: Key(Avalonia.Input.Key.Enter); break;
@@ -861,6 +872,7 @@ public sealed partial class MainWindow : Window
         if (e.Handled) return;
         bool ctrl = e.KeyModifiers == KeyModifiers.Control;
         if (ctrl && e.Key is Avalonia.Input.Key.D1 or Avalonia.Input.Key.D2) Click(e.Key == Avalonia.Input.Key.D2 ? _tabHp2 : _tabHp1);
+        else if (ctrl && e.Key == Avalonia.Input.Key.D3) Click(_tabHp3);
         else if (ctrl && e.Key == Avalonia.Input.Key.OemComma) _menuButton.Flyout?.ShowAt(_menuButton);
         else if (e.Key == Avalonia.Input.Key.Escape && e.KeyModifiers == KeyModifiers.None) GoBack();
         else return;
@@ -889,7 +901,7 @@ public sealed partial class MainWindow : Window
     // Public for the headless check: a dropped or chosen path.
     public void Add(string path)
     {
-        if (_own && !_hp2Tab) return;   // the HP1 game next to the Launcher is used: nothing to install
+        if (_hp3Tab || (_own && !_hp2Tab)) return;   // the HP1 game next to the Launcher is used: nothing to install; HP3: nothing is installed
         if (!_inputs.Contains(path)) _inputs.Add(path);
         SetupError(null); _step = -1; _modsOpen = false; Refresh();
     }
@@ -1023,7 +1035,7 @@ public sealed partial class MainWindow : Window
     async Task RemoveGame()
     {
         bool hp2 = _hp2Tab;
-        if ((hp2 ? Hp2Root == null : _own || !Installed) || _running || _playing) return;
+        if ((hp2 ? Hp2Root == null || OwnHp2 : _own || !Installed) || _running || _playing) return;
         if (hp2 && !Hp2Installed)
         {
             // HP2 played from a folder the player chose (no installed copy): forget the folder, its files untouched

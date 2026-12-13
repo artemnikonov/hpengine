@@ -106,8 +106,8 @@ Of the project's assemblies, `dotnet publish -r linux-x64 --self-contained` outp
 looks". It finds the game in what the player gives it, checks it, and copies the data into an install root:
 
 - **Accepted sources:** the installed game folder; the game CD (drive or mount point) or a folder copy of it; a
-  `.zip` of either; on macOS also a disc image (`.iso`, `.bin`+`.cue`, `.mdf`+`.mds`; raw 2352-byte sectors are
-  converted, then `hdiutil attach -readonly`); a game **installer**: Inno Setup (`Setup.exe` + `Setup-1.bin`, unpacked
+  `.zip` of either; a disc image (`.iso`, `.bin`+`.cue`, `.mdf`+`.mds`, `.img`; read by `DiscImage.cs` on every
+  system, ISO 9660 + Joliet, plain or raw sectors); a game **installer**: Inno Setup (`Setup.exe` + `Setup-1.bin`, unpacked
   by the bundled `tools/innoextract`) or InstallShield cabinets (`data1.hdr` + `data1.cab`..., read by
   `InstallShield.cs`, a port of unshield's reader; layout `<group>/<directory>/<file>` as `unshield x`); `.7z`/`.rar`
   through the system's bsdtar (macOS `/usr/bin/tar`, Windows 10+ `tar.exe`, Linux `bsdtar` if installed; otherwise
@@ -246,7 +246,7 @@ settings and logs go to `HPEngineData/` (`InstallRoot.DataDir`) and `ModOverlay`
 - Windows: double-click `HP1Setup.exe`, drag the game folder or the CD drive into the window, Enter. Then run
   `HPEngine.exe`.
 - Steam Deck (desktop mode) / Linux: `./HP1Setup /run/media/deck/<CD or USB>/...` or `./HP1Setup <folder>/HP1.zip`
-  (a CD image: mount it first, Dolphin → right-click → Mount, or `udisksctl loop-setup -r -f HP1.iso`). Then
+  or `./HP1Setup <folder>/HP1.iso` (a disc image as it is). Then
   `./HPEngine`. For game mode: Steam → Add a Non-Steam Game → `HPEngine` in that folder.
 
 HP1Setup copies the data into `game/` next to itself (`HPEngine/game/`), which HPEngine checks last (`InstallRoot.cs`), so no `--root`

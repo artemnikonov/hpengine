@@ -391,6 +391,17 @@ public static class Hp2Release
     public static string Tip(bool available) => available ? null : SoonTip;
 }
 
+// HP3 in the launcher (author 2026-12-13), the release switch as Hp2Release: off (the release build, 1.2.2) = the HP3 tab as a
+// teaser: its gold palette, its title and "Coming soon"; nothing to set up, play or remove, no Menu items of its own, a
+// neutral status; on (1.3.0: make_launcher.sh -p:HPEngineHp3=true, assembly metadata HPEngineHp3) = the working HP3 tab.
+// MIRROR: launcher/Launcher.swift Hp3Release (Info.plist HPEngineHp3).
+public static class Hp3Release
+{
+    public static bool Available = typeof(Hp3Release).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Any(m => m.Key == "HPEngineHp3" && m.Value == "true");
+    public const string Title = "Harry Potter and the Prisoner of Azkaban";
+    public const string Soon = "Coming soon", SoonText = "Harry Potter and the Prisoner of Azkaban is coming to HPEngine. Wait for updates.";
+}
+
 // Per game (author 2026-11-16): what one game's run writes and shows belongs to that game's tab. MIRROR: launcher/Launcher.swift
 // GameScope; launcher/test_update.sh compares the answers (--game-scope).
 public static class GameScope
@@ -518,10 +529,22 @@ public static class DataDir
     // game is the one to run (the engine beside it picks the same folder: InstallRoot.Resolve, the executable's parent).
     // A game by the engine's own rule (InstallRoot.Missing). Not when that folder is the Launcher's data directory
     // itself: that copy is the Launcher's, installed and removed by it.
+    // ...and only an HP1 install (System/HPBase.u): an HP2 folder is HP2's own game (OwnHp2), never HP1's (issue #17, 2026-12-13:
+    // the Launcher unpacked into an HP2 folder made the HP1 tab start HP2).
     public static bool OwnGame(string launcherDir, string dataGame) =>
-        HPEngine.Packaging.InstallRoot.Missing(launcherDir) is null
+        HPEngine.Packaging.InstallRoot.Missing(launcherDir) is null && HasSystemFile(launcherDir, "HPBase.u")
         && !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(launcherDir)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataGame)),
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    // The Launcher was unpacked into the player's own HP2 folder (System/hgame.u): the HP2 tab plays that copy in place.
+    public static bool OwnHp2(string launcherDir) =>
+        HPEngine.Packaging.InstallRoot.Missing(launcherDir) is null && HasSystemFile(launcherDir, "hgame.u");
+
+    // A file of the game's System folder, any case (some HP2 copies ship system/hgame.u in lower case).
+    static bool HasSystemFile(string dir, string file)
+    {
+        string sys = Path.Combine(dir, "System");
+        return Directory.Exists(sys) && Directory.EnumerateFiles(sys).Any(f => string.Equals(Path.GetFileName(f), file, StringComparison.OrdinalIgnoreCase));
+    }
 }
 
 // Archive/Sig: download URLs of this platform's release archive and its signature (null: the release has none, the page opens).

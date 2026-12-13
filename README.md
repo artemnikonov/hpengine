@@ -40,6 +40,7 @@ launcher: [docs/install.md](docs/install.md).
 |---|---|
 | Harry Potter 1 (Philosopher's / Sorcerer's Stone) | **playable** |
 | Harry Potter 2 (Chamber of Secrets) | **playable** |
+| Harry Potter 3 (Prisoner of Azkaban) | coming soon |
 
 | system | status |
 |---|---|

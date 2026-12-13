@@ -3,13 +3,14 @@
 //   HP1Setup [--game hp2] [--dest <dir>] <source> [<source> ...]
 //   HP1Setup                        (in a terminal: asks for the source)
 //   HP1Setup --unpack-cab <data1.hdr> <dir>   (test: only unpacks an InstallShield cabinet)
+//   HP1Setup --unpack-image <image> <dir>    (test: only writes a disc image's files, DiscImage.cs)
 //   HP1Setup --check-manifests               (test: the manifests agree with UEEdition)
 //   HP1Setup --add-mod <install> <source>    (a mod folder or archive into <install>/Mods: MOD <name> | ERROR add_mod <why>)
 //
 // <source>: the installed game folder, the game CD (its drive or mount point), a folder copy of the CD, a .zip of
-// those, (macOS only) a disc image .iso / .bin+.cue / .mdf+.mds, or a game installer: Inno Setup (Setup.exe with its
-// Setup-1.bin, unpacked by the bundled innoextract), InstallShield cabinets (data1.hdr + data1.cab ..., read by
-// InstallShield.cs), or a .7z / .rar (by the system's bsdtar where there is one: macOS, Windows 10+). A folder with
+// those, a disc image .iso / .bin+.cue / .mdf+.mds / .img (DiscImage.cs, every system), or a game installer: Inno
+// Setup (Setup.exe with its Setup-1.bin, unpacked by the bundled innoextract), InstallShield cabinets (data1.hdr +
+// data1.cab ..., read by InstallShield.cs), or a .7z / .rar (by the system's bsdtar where there is one: macOS, Windows 10+). A folder with
 // System/ and Maps/ up to 3 levels down is found; without one, archives and installers up to 3 levels down are
 // unpacked (into temporary folders, removed at the end), also inside each other up to 3 deep. Nothing from the source
 // is ever executed and the source is never written.
@@ -85,7 +86,7 @@ static class Program
         + "(.iso, .bin/.cue, .mdf), its installer (Setup.exe with its .bin files, or the setup folder with data1.cab), "
         + "or a copy of the CD (a folder or .zip with System and Maps inside).";
 
-    static readonly List<string> Mounts = new(), Temps = new();
+    static readonly List<string> Temps = new();
     static Process _child;   // a running unpacker, stopped on SIGTERM before its output folder is removed
     const int MaxNest = 3;   // archives or installers inside each other
     static Reject _hint;   // why a source gave nothing (archive, image), reported if no source is usable
@@ -96,6 +97,11 @@ static class Program
         if (args.Length == 3 && args[0] == "--unpack-cab")   // launcher/test_setup.sh: InstallShield.cs against unshield
         {
             Console.WriteLine($"{InstallShield.Extract(args[1], args[2])} files");
+            return 0;
+        }
+        if (args.Length == 3 && args[0] == "--unpack-image")   // launcher/test_setup.sh: DiscImage.cs against hdiutil
+        {
+            Console.WriteLine($"{DiscImage.Extract(args[1], args[2])} files");
             return 0;
         }
         if (args.Length == 1 && args[0] == "--check-manifests") return CheckManifests();   // launcher/test_setup.sh
@@ -143,7 +149,7 @@ static class Program
             string line = Console.ReadLine();
             if (!string.IsNullOrWhiteSpace(line)) sources.Add(line);
         }
-        // The launcher stops a running setup with SIGTERM: detach images and remove temporary copies first.
+        // The launcher stops a running setup with SIGTERM: stop the unpacker and remove temporary copies first.
         using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ => Cleanup());
         int code;
         try { code = Run(Path.GetFullPath(dest), sources); }
@@ -249,7 +255,7 @@ static class Program
         switch (Ext(p))
         {
             case ".zip": o = Extract(p); break;
-            case ".iso": case ".bin": case ".img": case ".mdf": case ".cue": case ".mds": o = Mount(p); break;
+            case ".iso": case ".bin": case ".img": case ".mdf": case ".cue": case ".mds": o = Image(p); break;
             case ".rar": case ".7z": o = Untar(p); break;
             default:   // a file inside the copy (Setup.exe, AutoRun.exe, System/HP.exe): its folder or one above
                 string d = Path.GetDirectoryName(p);
@@ -446,86 +452,35 @@ static class Program
         var psi = new ProcessStartInfo(tool) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
         foreach (string a in args) psi.ArgumentList.Add(a);
         Process p;
-        lock (Mounts) p = _child = Process.Start(psi)!;
+        lock (Temps) p = _child = Process.Start(psi)!;
         p.StandardInput.Close();
         var err = p.StandardError.ReadToEndAsync();
         p.StandardOutput.ReadToEnd();
         p.WaitForExit();
-        lock (Mounts) _child = null;
+        lock (Temps) _child = null;
         return (p.ExitCode, err.Result);
     }
 
-    // macOS: hdiutil, read-only. A raw 2352-byte-sector image (.bin/.mdf/.img) is first converted to plain 2048-byte
-    // sectors (mode 1: data at byte 16; mode 2 form 1: at byte 24).
-    static string Mount(string img)
+    // Disc images: DiscImage.cs, the same reader on every system; the files are written into a temporary folder.
+    static string Image(string img)
     {
-        string name = Path.GetFileName(img);
-        if (!OperatingSystem.IsMacOS())
+        Console.WriteLine("STEP unpack");
+        string o = NewTemp();
+        try { DiscImage.Extract(img, o); return o; }
+        catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
         {
-            _hint ??= new Reject("mount_first", $"Disc images can't be opened here: {name}. Mount it first (Windows: "
-                + "double-click it; Steam Deck: right-click it in Dolphin and choose Mount), then add the mounted disc.");
+            _hint ??= new Reject("unpack_failed", $"Could not read the disc image {Path.GetFileName(img)}: {e.Message}");
             return null;
         }
-        if (Ext(img) == ".cue")
-        {
-            string bin = File.ReadLines(img).Select(l => l.Trim())
-                .Where(l => l.StartsWith("FILE ", StringComparison.OrdinalIgnoreCase) && l.Contains('"'))
-                .Select(l => l.Split('"')[1]).FirstOrDefault();
-            img = bin is null ? null : Path.Combine(Path.GetDirectoryName(img)!, bin);
-        }
-        else if (Ext(img) == ".mds") img = Path.ChangeExtension(img, ".mdf");
-        if (img is null || !File.Exists(img)) { _hint ??= new Reject("unpack_failed", $"The image file for {name} is missing."); return null; }
-        string mnt = NewTemp(), iso = mnt + ".iso";
-        Temps.Add(iso);
-        if (IsRaw(img)) ConvertRaw(img, iso);
-        else File.CreateSymbolicLink(iso, img);   // hdiutil goes by the file name extension
-        var p = Process.Start(new ProcessStartInfo("/usr/bin/hdiutil",
-            new[] { "attach", "-readonly", "-nobrowse", "-noverify", "-mountpoint", mnt, iso })
-            { RedirectStandardOutput = true, RedirectStandardError = true })!;
-        p.StandardOutput.ReadToEnd(); p.StandardError.ReadToEnd(); p.WaitForExit();
-        if (p.ExitCode != 0) { _hint ??= new Reject("unpack_failed", $"Could not open the disc image {name}."); return null; }
-        Mounts.Add(mnt);
-        return mnt;
-    }
-
-    static readonly byte[] SyncPattern = { 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0 };
-
-    static bool IsRaw(string img)
-    {
-        var head = new byte[12];
-        using var f = File.OpenRead(img);
-        return f.Read(head, 0, 12) == 12 && head.AsSpan().SequenceEqual(SyncPattern);
-    }
-
-    static void ConvertRaw(string img, string iso)
-    {
-        using var i = File.OpenRead(img);
-        using var o = File.Create(iso);
-        var sector = new byte[2352];
-        while (i.ReadAtLeast(sector, 2352, throwOnEndOfStream: false) == 2352)
-            o.Write(sector, sector[15] == 2 ? 24 : 16, 2048);
     }
 
     static void Cleanup()
     {
-        lock (Mounts)
+        lock (Temps)
         {
             try { _child?.Kill(true); _child?.WaitForExit(); } catch (InvalidOperationException) { }
-            var failed = new HashSet<string>();
-            foreach (string m in Mounts)
-            {
-                var p = Process.Start(new ProcessStartInfo("/usr/bin/hdiutil", new[] { "detach", m, "-force", "-quiet" }));
-                p!.WaitForExit();
-                if (p.ExitCode != 0) failed.Add(m);   // still mounted: never delete through it
-            }
-            Mounts.Clear();
             foreach (string t in Temps)
-                try
-                {
-                    if (failed.Contains(t)) continue;
-                    if (File.Exists(t) || new FileInfo(t).LinkTarget is not null) File.Delete(t);
-                    else if (Directory.Exists(t)) Directory.Delete(t, true);
-                }
+                try { if (Directory.Exists(t)) Directory.Delete(t, true); }
                 catch (IOException) { }
             Temps.Clear();
         }

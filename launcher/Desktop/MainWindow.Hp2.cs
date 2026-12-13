@@ -35,9 +35,11 @@ public sealed partial class MainWindow
     string Hp2Root
     {
         get { if (!Hp2Release.Available) return null;   // the release switch off: the saved folder is ignored
+              if (OwnHp2) return _appDir;   // unpacked into the player's HP2 folder: that copy, as HP1's _own
               if (Hp2Installed) return Hp2Game;
               try { var r = File.Exists(Hp2RootFile) ? File.ReadAllText(Hp2RootFile).Trim() : null; return Hp2Valid(r) ? r : null; } catch (IOException) { return null; } }
     }
+    bool OwnHp2 => DataDir.OwnHp2(_appDir) && Hp2Valid(_appDir);
     static bool Hp2Valid(string r) => r != null && File.Exists(Path.Combine(r, "System", "Engine.dll")) && File.Exists(Path.Combine(r, "System", "Startup.int"));
 
     // The game switcher's two segments: status dot, name, caption (MainWindow.Tab fills them).
@@ -57,10 +59,11 @@ public sealed partial class MainWindow
     }
 
     // The setup state (chosen files, steps, warning, edition) is the selected tab's game: a switch starts the other's afresh.
-    void SwitchTo(bool hp2)
+    // hp3: the HP3 tab (MainWindow.Hp3.cs; _hp2Tab false there).
+    void SwitchTo(bool hp2, bool hp3 = false)
     {
-        if (_hp2Tab == hp2) return;
-        _hp2Tab = hp2; _inputs.Clear(); _step = -1; _warning = null; _edition = Edition();
+        if (_hp2Tab == hp2 && _hp3Tab == hp3) return;
+        _hp2Tab = hp2; _hp3Tab = hp3; _inputs.Clear(); _step = -1; _warning = null; _edition = Edition();
     }
 
     // The dialog's OnInitDialog: the slot scan (MakeDirectory, used/unused, an unused slot cleared) — each time the menu

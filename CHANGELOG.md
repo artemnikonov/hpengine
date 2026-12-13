@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.2 — 2026-12-13
+
+New:
+
+- Install from a disc image on every system (issue #17): `.iso`, `.bin`+`.cue`, `.mdf`+`.mds` or `.img` can be added
+  as they are on Windows, Linux and the Steam Deck too, no mounting needed.
+- Launcher: a Prisoner of Azkaban tab, coming soon. Each game has its own colour (purple, emerald, gold), and the
+  window has a fixed 16:10 size (no full screen on macOS; the Steam Deck stays full screen).
+
+Fixed:
+
+- Launcher (Windows/Linux, issue #17): unpacked into a Chamber of Secrets folder, the Launcher plays that game on its
+  own tab instead of starting it from the Philosopher's Stone tab, where the engine refused it.
+
 ## 1.2.1 — 2026-12-13
 
 New:

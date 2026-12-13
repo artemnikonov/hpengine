@@ -86,7 +86,7 @@ static partial class T
         }
         // The checks below run the preview build's HP2 tab; Hp2Off checks the release switch off.
         bool releaseDefault = Hp2Release.Available; Hp2Release.Available = true;
-        Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); InstallDirCases();
+        Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); InstallDirCases(); Hp3Teaser();
         Console.WriteLine("branches: " + string.Join(" ", fired.OrderBy(x => x)));
         if (fails > 0) return 1;
         foreach (var b in new[] { "language:overlay", "language:window", "language:missing", "language:stale", "language:default", "language:readonly", "language:edition" })
@@ -102,6 +102,8 @@ static partial class T
             if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         foreach (var b in new[] { "banner:run-log", "banner:console", "banner:dismiss" })
             if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
+        foreach (var b in new[] { "hp3:teaser", "looks:tabs", "hp3:not-own" })
+            if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         if (!fired.Contains("dir:rule")) { Console.WriteLine("NOVERDICT: branch did not execute: dir:rule"); return 3; }
         foreach (var b in new[] { "dir:window", "dir:moved", "dir2:window", "dir2:moved" })
             if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
@@ -500,7 +502,13 @@ static partial class T
         {
             string D(string name, params string[] sub) { var d = Path.Combine(tmp, name); Directory.CreateDirectory(d); foreach (var s in sub) Directory.CreateDirectory(Path.Combine(d, s)); return d; }
             var data = D("data"); var own = D("own", "System", "Maps"); var bare = D("bare", "HPEngine"); var half = D("half", "System");
+            File.WriteAllText(Path.Combine(own, "System", "HPBase.u"), "");
+            var hp2 = D("hp2", "system", "Maps"); Directory.Move(Path.Combine(hp2, "system"), Path.Combine(hp2, "System"));
+            File.WriteAllText(Path.Combine(hp2, "System", "HGame.u"), "");
             Check("rule: a game next to the Launcher", DataDir.OwnGame(own, data));
+            // issue #17 (2026-12-13): an HP2 folder is not HP1's own game; it is HP2's (any case of hgame.u)
+            Check("rule: an HP2 folder is not HP1's own game", !DataDir.OwnGame(hp2, data));
+            Check("rule: an HP2 folder is HP2's own game", DataDir.OwnHp2(hp2) && !DataDir.OwnHp2(own));
             Check("rule: no game next to the Launcher", !DataDir.OwnGame(bare, data));
             Check("rule: System/ alone is not a game (the engine's rule)", !DataDir.OwnGame(half, data));
             Check("rule: the Launcher's folder is the data directory itself", !DataDir.OwnGame(own, own + Path.DirectorySeparatorChar));
@@ -1002,6 +1010,9 @@ static partial class T
             Click(w, "Hp2LoadGame");
             w.Pad(PadMap.Right); Frame();
             Save(w, "desktop_hp2_load_pad.png");
+            w = Show(new MainWindow(game, tmp, "0.4.0", false));
+            Click(w, "TabHp3");
+            Save(w, "desktop_hp3_teaser.png");   // Hp3Release off: the teaser
             // Interaction states (headless pointer on the real controls): hover, press, keyboard focus, and each list open at
             // its control with an item under the pointer. Each shot waits out the 150-200 ms transitions and entrances.
             Hp2Release.Available = false;

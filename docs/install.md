@@ -44,8 +44,7 @@ The launcher keeps itself up to date and only installs updates signed by HPEngin
 2. Run `HPEngine-Launcher` (double-click; if the file manager asks, choose **Execute**, or allow running it in the
    file's properties). Needs a Vulkan driver.
 3. Pick the game's tab and add your game with **Choose folder…** or **Choose files…** (or drop it onto the window),
-   click **Install**, then **Play**. A disc image: mount it first (Steam Deck: right-click in Dolphin → **Mount**),
-   then add the mounted folder.
+   click **Install**, then **Play**. A disc image (`.iso`, `.bin`+`.cue`, `.mdf`+`.mds`) can be added as it is.
 
 Steam Deck: in Desktop Mode, close Steam and choose **Menu → Add to Steam…** in the launcher (it keeps a backup of
 Steam's shortcut list), or in Steam → **Add a Game → Add a Non-Steam Game…** → browse to `HPEngine-Launcher`. Then
