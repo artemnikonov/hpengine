@@ -2,7 +2,7 @@
   <!-- 60 Hz logic, drawing at the monitor rate (capped at 120) (hpengine/FramePacing.cs): schedule, display fraction,
        interpolation and cuts. No SDL and no game files. -->
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>Exe</OutputType><AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TargetFramework>net9.0</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -11,6 +11,7 @@
   <ItemGroup>
     <Compile Include="*.cs" />
     <Compile Include="../../FramePacing.cs" Link="FramePacing.cs" />
+    <Compile Include="../../GamescopeRate.cs" Link="GamescopeRate.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../../HP1.Core/HP1.Core.csproj" />

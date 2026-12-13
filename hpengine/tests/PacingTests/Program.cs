@@ -70,6 +70,29 @@ static class Program
         var n = new FramePacer(60, 60); n.LogicDone(0); n.RenderDone(0);
         Check("not interpolating: a tick draws its frame", n.DrawNow(1 / 60.0, true));
 
+        // ── present rate (PresentClock): Steam Deck Game Mode, mode 90 Hz, gamescope presents 60 (author 2026-12-12) ──
+        // Held acquires return on each 60 Hz refresh (±0.2 ms jitter): the rate is measured and replaces the mode's.
+        static PresentClock Feed(double asked, Func<int, double> gapAt, Func<int, double> waitAt, int count = 40)
+        {
+            var c = new PresentClock { Asked = asked };
+            double t = 1.0;
+            for (int i = 0; i < count; i++) { t += gapAt(i); c.Acquired(t - waitAt(i), t); }
+            return c;
+        }
+        var deck = Feed(90, i => 1 / 60.0 + (i % 3 - 1) * 0.0002, _ => 0.005);
+        Check("present rate: held at 60 Hz under a 90 Hz mode -> 60", Math.Abs(deck.Hz - 60) < 0.5, $"{deck.Hz}");
+        Check("present rate: not before Samples gaps", Feed(90, _ => 1 / 60.0, _ => 0.005, PresentClock.Samples).Hz == 0);
+        Check("present rate: acquires that do not wait are no measure", Feed(90, _ => 1 / 60.0, _ => 0.0001).Hz == 0);
+        Check("present rate: the pacer's own cadence near the asked rate is no limit (macOS 1 ms waits)",
+            Feed(144, _ => 1 / 142.0, _ => 0.00114).Hz == 0);
+        Check("present rate: irregular gaps (GPU-bound, refreshes missed) are no rate",
+            Feed(90, i => (i % 2 == 0 ? 1 : 2) / 60.0, _ => 0.005).Hz == 0);
+        Check("gamescope: 60 limit on a 90 Hz panel -> 60", GamescopeRate.Hz(60, 90) == 60);
+        Check("gamescope: no limit -> the panel's refresh", GamescopeRate.Hz(0, 90) == 90);
+        Check("gamescope: nothing published -> 0 (other sources)", GamescopeRate.Hz(0, 0) == 0);
+        deck.Reset();
+        Check("present rate: a display event drops the measure", deck.Hz == 0);
+
         // ── angles and vectors ──
         Check("angle along the shortest arc through 0 (65000 -> 536: +1072, midpoint 65536)", Interp.LerpAngle(65000, 536, 0.5f) == 65536,
             $"{Interp.LerpAngle(65000, 536, 0.5f)}");

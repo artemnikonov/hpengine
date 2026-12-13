@@ -479,6 +479,7 @@ namespace HP1.UEScript
         public void SetConsoleRegion(int width) => _consoleRegionX = width;
         public bool ConsoleRegionActive => _consoleRegionX > 0 && _consoleRegionX < _viewportX;
         public int ConsoleRegionOffsetX => ConsoleRegionActive ? (_viewportX - _consoleRegionX) / 2 : 0;
+        public int ConsoleRegionWidth => ConsoleRegionActive ? _consoleRegionX : 0;   // canvas units (frontend letterbox)
 
         void ShiftHud(int first, int dx)
         {

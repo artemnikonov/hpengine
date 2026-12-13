@@ -342,6 +342,23 @@ namespace HP1.UEScript
             Func<UEObject> premadeFactory = null, UEObject instigator = null,
             bool noCollisionFail = false, string name = null)
         {
+            // Wall time of the outermost spawns (nested spawns inside their events are part of it) and their count, for the
+            // window's hitch record and --frame-trace. Measurement only.
+            if (_spawnDepth++ > 0)
+                try { SpawnCalls++; return SpawnActorBody(interp, self, cls, owner, tag, location, rotation, premadeFactory, instigator, noCollisionFail, name); }
+                finally { _spawnDepth--; }
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            try { SpawnCalls++; return SpawnActorBody(interp, self, cls, owner, tag, location, rotation, premadeFactory, instigator, noCollisionFail, name); }
+            finally { _spawnDepth--; SpawnTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; }
+        }
+        int _spawnDepth;
+        public long SpawnTicks; public int SpawnCalls;
+
+        UEObject SpawnActorBody(UEInterpreter interp, UEObject self, UClass cls, UEObject owner,
+            string tag, Vector3 location, UERotator rotation,
+            Func<UEObject> premadeFactory, UEObject instigator,
+            bool noCollisionFail, string name)
+        {
             // ── CLASS CANONICALISATION ───────────────────────────────────────
             //
             // A cross-package class literal arrives as an IMPORT STUB: same name, no body.

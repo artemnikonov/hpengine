@@ -599,12 +599,17 @@ namespace HP1.UEScript
         // caller applies the shipped per-candidate filters (brush/static skip,
         // self skip, geometry) IN this order — they drop entries, never reorder.
         public List<int> EncroachmentCandidates(Vector3 boxMin, Vector3 boxMax)
+            => EncroachmentCandidates(boxMin, boxMax, new List<int>());
+
+        // The same walk into the caller's list (cleared first): a caller that finishes with the list before the next
+        // walk reuses one list instead of a new one per call.
+        public List<int> EncroachmentCandidates(Vector3 boxMin, Vector3 boxMax, List<int> ordered)
         {
+            ordered.Clear();
             int x0 = CellIndex(boxMin.x), x1 = CellIndex(boxMax.x);
             int y0 = CellIndex(boxMin.y), y1 = CellIndex(boxMax.y);
             int z0 = CellIndex(boxMin.z), z1 = CellIndex(boxMax.z);
             _tag++;
-            var ordered = new List<int>();
             for (int ix = x0; ix <= x1; ix++)
                 for (int iy = y0; iy <= y1; iy++)
                     for (int iz = z0; iz <= z1; iz++)

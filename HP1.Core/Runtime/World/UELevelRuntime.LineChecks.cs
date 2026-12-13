@@ -201,13 +201,28 @@ namespace HP1.UEScript
 
         public List<MoveHit> MultiLineCheck(Vector3 start, Vector3 end, Vector3 extent,
             bool checkActors, UEObject levelInfo)
+            => MultiLineCheck(start, end, extent, checkActors, levelInfo, new List<MoveHit>());
+
+        // Per-thread result list of MultiLineCheckScratch. Its callers read the hits before anything can run another
+        // MultiLineCheck (no script, no event in their loops); a nested use would Clear the list under the outer
+        // foreach, which throws (List version check) instead of going wrong silently.
+        [ThreadStatic] static List<MoveHit> t_multiLineScratch;
+        [ThreadStatic] static List<MoveHit> t_actorLineScratch;
+        [ThreadStatic] static List<int> t_candidateScratch;
+
+        internal List<MoveHit> MultiLineCheckScratch(Vector3 start, Vector3 end, Vector3 extent,
+            bool checkActors, UEObject levelInfo)
+            => MultiLineCheck(start, end, extent, checkActors, levelInfo, t_multiLineScratch ??= new List<MoveHit>());
+
+        List<MoveHit> MultiLineCheck(Vector3 start, Vector3 end, Vector3 extent,
+            bool checkActors, UEObject levelInfo, List<MoveHit> results)
         {
             // HP2 (tools/hp2/physics_judge.py, tools/hp2/bsp_body_judge.py): ULevel::MultiLineCheck [HP1 0x103ac620]
             // [HP2 0x103b67a0], FCollisionHash::ActorLineCheck [HP1 0x10365cc0] [HP2 0x1036c8c0] and the actor primitives'
             // LineCheck (UPrimitive, UBox, UOrientedCylinder) behave as HP1's under unicorn; UModel::LineCheck's one worker
             // call is HP1's two calls merged (Owner ? ToWorld coords : NULL), the world bodies agree with the port; with an
             // owner HP2 keeps the node plane's W in the register (BrushCoords.KeepsPlaneW, judged against the HP2 body).
-            var results = new List<MoveHit>();
+            results.Clear();
             bool haveWorld = false;
             Vector3 worldNormal = Vector3.zero, worldLoc = Vector3.zero;
             // Disasm (MultiLineCheck 0x103ac620): factor is [ebp-0x18] (1.0 at 0x103ac666,
@@ -326,9 +341,12 @@ namespace HP1.UEScript
         // MultiLineCheck sorts afterwards; kept in that shape.
         List<MoveHit> ActorLineCheck(Vector3 start, Vector3 end, Vector3 extent)
         {
-            var found = new List<MoveHit>();
+            // Per-thread lists: both callers (MultiLineCheck, CoronaPawnClear) read the hits before the next ActorLineCheck and
+            // run no script in their loops; the candidate walk calls none either.
+            var found = t_actorLineScratch ??= new List<MoveHit>();
+            found.Clear();
             (Vector3 qmin, Vector3 qmax) = ActorLineCheckBox(start, end, extent);
-            foreach (int handle in CollisionHash.EncroachmentCandidates(qmin, qmax))
+            foreach (int handle in CollisionHash.EncroachmentCandidates(qmin, qmax, t_candidateScratch ??= new List<int>()))
             {
                 // The candidate's fields from the dense collision data (UELevelRuntime.CollisionHash.cs: Dense).
                 ref CollDense d = ref Dense(handle);
@@ -422,7 +440,7 @@ namespace HP1.UEScript
             // lazily fabricates a stand-in LevelInfo when none was registered
             // and so is a DIFFERENT object once a map is loaded.
             UEObject levelInfo = LevelSentinel ?? interp.GetLevelInfo();
-            List<MoveHit> hits = MultiLineCheck(start, end, extent,
+            List<MoveHit> hits = MultiLineCheckScratch(start, end, extent,
                 (traceFlags & 0x17) != 0, (traceFlags & 4) != 0 ? levelInfo : null);
 
             // The list is time-sorted, so the first hit that passes the filter

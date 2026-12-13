@@ -96,7 +96,8 @@ static class Motion
 
 public sealed partial class MainWindow : Window
 {
-    readonly string _game, _appDir, _version;
+    readonly string _home, _appDir, _version;   // _home: the data directory's game/ (HP2's data and the console log are beside it)
+    string _game;   // HP1's game: the data directory's game/, the folder the player chose (DataDir.Hp1) or the player's own (_own)
     readonly bool _own;   // _game is the player's own game folder (DataDir.OwnGame): nothing to install, never removed
     readonly List<string> _inputs = new();
     List<ModEntry> _mods = new();
@@ -130,7 +131,10 @@ public sealed partial class MainWindow : Window
     readonly StackPanel _dropIdle = new() { Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center };
     readonly Border _warningBanner, _errorBanner;
     readonly Button _play2 = new() { Name = "PlayButton" }, _install = new() { Name = "InstallButton" },
-        _choose = new() { Name = "ChooseButton" }, _chooseDir = new() { Name = "ChooseFolderButton", Content = "Choose folder…" }, _clear = new() { Name = "ClearButton", Content = "Clear" };
+        _choose = new() { Name = "ChooseButton" }, _chooseDir = new() { Name = "ChooseFolderButton", Content = "Choose folder…" }, _clear = new() { Name = "ClearButton", Content = "Clear" },
+        _installDir = new() { Name = "InstallDirButton", Content = "Install location…" };
+    readonly TextBlock _installDirText = new() { Name = "InstallDirText", FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    readonly DockPanel _installDirRow = new() { Name = "InstallDirRow" };
     // "Start map" (Logic.cs StartMap): shown only while an enabled mod adds a map; never saved.
     readonly ComboBox _startMap = new() { Name = "StartMap", MinWidth = 160, MaxWidth = 260, MaxDropDownHeight = 320, VerticalAlignment = VerticalAlignment.Center };
     readonly ComboBox _language = new() { Name = "GameLanguage", MinWidth = 180, MaxDropDownHeight = 240, VerticalAlignment = VerticalAlignment.Center };
@@ -161,7 +165,7 @@ public sealed partial class MainWindow : Window
     public MainWindow(string gameDir, string appDir, string version, bool checkUpdates)
     {
         _own = DataDir.OwnGame(appDir, gameDir);   // the Launcher was unpacked into the player's own game folder: that game, not the data directory
-        _game = _own ? appDir : gameDir; _appDir = appDir; _version = version;
+        _home = _own ? appDir : gameDir; _game = _own ? appDir : DataDir.Hp1(gameDir); _appDir = appDir; _version = version;
         Title = "HPEngine Launcher"; Width = 600; Height = 560; CanResize = false;
         Th.Use(false);
         Background = new SolidColorBrush(Color.Parse("#14050A")); Foreground = Th.Text; FontSize = 14;
@@ -189,7 +193,7 @@ public sealed partial class MainWindow : Window
 
         _stepsCard = Well(_stepsList, _bar, _percent);
         _openLog.Classes.Add("quiet");
-        _openLog.Click += (_, _) => { var f = LogToOpen(); if (f == GameScope.LogsDir(_game, _hp2Tab)) OpenFolder(f); else Open(f); };
+        _openLog.Click += (_, _) => { var f = LogToOpen(); if (f == GameScope.LogsDir(Scope, _hp2Tab)) OpenFolder(f); else Open(f); };
         _dismiss.Classes.Add("flat"); _dismiss.Width = 32; _dismiss.Height = 32; _dismiss.Padding = new Thickness(0); _dismiss.VerticalAlignment = VerticalAlignment.Top;
         var cross = Glyph24(Cross, Th.Dim, 14); cross.HorizontalAlignment = HorizontalAlignment.Center; _dismiss.Content = cross;
         Avalonia.Automation.AutomationProperties.SetName(_dismiss, "Dismiss"); ToolTip.SetTip(_dismiss, "Dismiss");
@@ -282,14 +286,15 @@ public sealed partial class MainWindow : Window
     // The selected tab's mods (ModOverlay): HP1 <game>/Mods with <game>/HPEngineData/Mods.ini; HP2 <its game folder>/Mods
     // with <HP2Data>/HPEngineData/Mods.ini, the data dir the engine runs HP2 with (InstallRoot.Hp2DataDir).
     string ModsGame => _hp2Tab ? Hp2Root : _game;
-    string ModsData => GameScope.DataDir(_game, _hp2Tab);
+    string ModsData => GameScope.DataDir(Scope, _hp2Tab);
+    string Scope => _hp2Tab ? _home : _game;   // what GameScope takes: HP1's game, or the anchor of HP2's data
     bool ModsReady => _hp2Tab ? Hp2Root != null : Installed;
     string Edition() => EditionOf(_hp2Tab ? Hp2Game : _game);   // the selected tab's game
     static string EditionOf(string root) => !File.Exists(Path.Combine(root, ".hp1-installed")) ? null : File.ReadLines(Path.Combine(root, ".hp1-installed")).FirstOrDefault(l => l.StartsWith("edition="))?[8..];
     void SetupError(string e) { if (_hp2Tab) _hp2Error = e; else _error = e; }   // the setup's errors: the selected tab's game
     // The engine and HP1Setup live in the HPEngine/ folder of the archive, beside the Launcher (make_launcher.sh); no other layout is built.
     string Exe(string n) => Path.Combine(_appDir, "HPEngine", OperatingSystem.IsWindows() ? n + ".exe" : n);
-    string LogFile(bool hp2) => GameScope.ConsoleLog(_own ? Path.Combine(_game, "HPEngineData", "HPEngine.log") : Path.Combine(Path.GetDirectoryName(_game), "HPEngine.log"), hp2);
+    string LogFile(bool hp2) => GameScope.ConsoleLog(_own ? Path.Combine(_game, "HPEngineData", "HPEngine.log") : Path.Combine(Path.GetDirectoryName(_home), "HPEngine.log"), hp2);
 
     // ---- look ----
     // 24-unit stroke icons (mockup.html symbols)
@@ -467,9 +472,24 @@ public sealed partial class MainWindow : Window
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0), Children = { _choose, _chooseDir, _clear } };
         var zone = new Grid { MinHeight = 208 };
         zone.Children.Add(_dropRect);
-        zone.Children.Add(new StackPanel { Margin = new Thickness(16), Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { _dropIdle, _inputsList, buttons } });
+        // Before the selected tab's game is installed: where it goes (issue #17; HP1 the data directory's game/, HP2 <HP2Data>/game
+        // by default), inside the drop zone with the file buttons so the Install button below stays in view
+        _installDir.Classes.Add("quiet"); _installDirText.Foreground = Th.Text; _installDirRow.Margin = new Thickness(0, 6, 0, 0);
+        _installDir.Click += async (_, _) => { foreach (var f in await StorageProvider.OpenFolderPickerAsync(new() { Title = "Where to install the game (an empty folder)" })) if (f.TryGetLocalPath() is { } p) InstallDir(p); };
+        _installDirRow.Children.Add(Dock(_installDir, Avalonia.Controls.Dock.Right)); _installDirRow.Children.Add(_installDirText);
+        zone.Children.Add(new StackPanel { Margin = new Thickness(16), Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { _dropIdle, _inputsList, buttons, _installDirRow } });
         _setupPanel.Children.Add(zone);
         _setupPanel.Children.Add(_stepsCard);
+    }
+
+    // Public for the headless check: the selected tab's install folder chosen (kept in the launcher's settings, DataDir.SetHp1 /
+    // SetHp2). A folder with an installed game is that game (moved by the player: used where it is now, nothing is moved).
+    public void InstallDir(string path)
+    {
+        if ((_own && !_hp2Tab) || _running || _playing) return;
+        try { if (_hp2Tab) DataDir.SetHp2(_home, path); else { DataDir.SetHp1(_home, path); _game = path; } SetupError(null); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { SetupError("Could not save the install location: " + e.Message); }
+        _edition = Edition(); if (_hp2Tab) Hp2Scan(); Refresh();
     }
 
     async Task PickFiles()
@@ -556,13 +576,13 @@ public sealed partial class MainWindow : Window
             return mi;
         }
         Group("THIS GAME", null);
-        M("OpenSaves", "Open saved games folder", () => OpenFolder(_hp2Tab ? Hp2FrontEnd.SaveDir(_game) : Path.Combine(_game, "Save")), null, () => _hp2Tab ? Hp2Root != null : Installed);
-        M("OpenLogs", "Open logs folder", () => OpenFolder(GameScope.LogsDir(_game, _hp2Tab)));
+        M("OpenSaves", "Open saved games folder", () => OpenFolder(_hp2Tab ? Hp2FrontEnd.SaveDir(_home) : Path.Combine(_game, "Save")), null, () => _hp2Tab ? Hp2Root != null : Installed);
+        M("OpenLogs", "Open logs folder", () => OpenFolder(GameScope.LogsDir(Scope, _hp2Tab)));
         M("InstallAgain", "Install again from other files…", () => _ = PickFiles(), () => _hp2Tab || !_own, () => !_running && !_playing);
         M("Hp2Folder", "Change game folder…", () => _ = Hp2ChooseFolder(), () => _hp2Tab && !Hp2Installed, () => !_playing && !_running);
         M("ResetSettings", "Reset settings…", () => _ = ResetSettings(), hp1, () => Installed);
         M("ResetPad", "Reset gamepad buttons…", () => _ = ResetPad(), hp1, () => Installed && !_playing);
-        var rm = M("RemoveGame", "Remove game…", () => _ = RemoveGame(), null, () => (_hp2Tab ? Hp2Installed : !_own && Installed) && !_running && !_playing);
+        var rm = M("RemoveGame", "Remove game…", () => _ = RemoveGame(), null, () => (_hp2Tab ? Hp2Root != null : !_own && Installed) && !_running && !_playing);
         rm.Foreground = Th.Err;
         fly.Items.Add(new Separator());
         Group("LAUNCHER", null);
@@ -637,6 +657,7 @@ public sealed partial class MainWindow : Window
         _dropIdle.IsVisible = _inputs.Count == 0;
         _dropRect.Stroke = Th.Stroke;
         _stepsCard.IsVisible = steps; ((Control)_dropRect.Parent).IsVisible = !_running;
+        ((Control)_dropRect.Parent).MinHeight = _inputs.Count == 0 ? 208 : 0;   // files chosen: as tall as its list, Install stays in view
         _stepsList.Children.Clear();
         for (int i = 0; i < SetupProtocol.Steps.Length; i++)
         {
@@ -656,6 +677,7 @@ public sealed partial class MainWindow : Window
         // one gold button per screen: "Choose files…" while nothing is chosen, then Install
         _choose.Classes.Set("gold", _inputs.Count == 0); _choose.Classes.Set("quiet", _inputs.Count > 0); _choose.Content = _inputs.Count == 0 ? "Choose files…" : "Add files…";
         _clear.IsVisible = _inputs.Count > 0;
+        _installDirRow.IsVisible = !own && !installed && !_running; _installDirText.Text = "Install to: " + (_hp2Tab ? Hp2Game : _game);
         _primary = _modsOpen ? _modsBack : ready ? _play2 : _install.IsVisible ? _install : _choose;
     }
 
@@ -684,7 +706,7 @@ public sealed partial class MainWindow : Window
     }
 
     // Public for the headless check: what the error banner's "Open log" opens for the selected tab's last run (GameScope.LogToOpen).
-    public string LogToOpen() => GameScope.LogToOpen(GameScope.LogsDir(_game, _hp2Tab), LogFile(_hp2Tab), _hp2Tab ? _hp2RunLogsBefore : _runLogsBefore);
+    public string LogToOpen() => GameScope.LogToOpen(GameScope.LogsDir(Scope, _hp2Tab), LogFile(_hp2Tab), _hp2Tab ? _hp2RunLogsBefore : _runLogsBefore);
 
     // The error banner's × (and pad B / Escape on its buttons): clears the shown error only (GameScope.Dismiss).
     void DismissError()
@@ -845,7 +867,7 @@ public sealed partial class MainWindow : Window
         e.Handled = true;
     }
 
-    // Polls the pad (the SDL3 library in HPEngine/, Gamepad.cs) while this window is in front and no game runs.
+    // Polls the pad (the SDL3 library in HPEngine/, Gamepad.cs) while this window is in front (under gamescope: always) and no game runs.
     public void StartGamepad()
     {
         if (!Gamepad.Load(Path.Combine(_appDir, "HPEngine"))) return;
@@ -854,7 +876,9 @@ public sealed partial class MainWindow : Window
         {
             var now = Gamepad.Read();
             _padHints.IsVisible = now != null;
-            if (now is uint bits && IsActive && !_playing)
+            // Under gamescope (Steam Deck Game Mode) the window may never become "active" (no X focus event reaches it) while it
+            // is the only window shown: the pad acts whenever no game runs (author 2026-12-12: the Launcher ignored the pad).
+            if (now is uint bits && (IsActive || GameModeWindow.Active()) && !_playing)
                 foreach (var b in PadMap.Pressed(bits, last)) Pad(b);
             last = now ?? 0;
             return true;
@@ -942,7 +966,7 @@ public sealed partial class MainWindow : Window
             var said = new List<string>();   // the engine's console output, for the error banner
             _runLogsBefore = GameScope.RunLogs(GameScope.LogsDir(_game, false));
             var p = Process.Start(psi); _play = p; p.StandardInput.Close();
-            p.OutputDataReceived += (_, e) => { lock (log) if (e.Data != null) { log.WriteLine(e.Data); said.Add(e.Data); } };
+            p.OutputDataReceived += (_, e) => { lock (log) if (e.Data != null) { log.WriteLine(e.Data); said.Add(e.Data); } HideForGame(e.Data); };
             p.ErrorDataReceived += (_, e) => { lock (log) if (e.Data != null) { log.WriteLine(e.Data); said.Add(e.Data); } };
             p.BeginOutputReadLine(); p.BeginErrorReadLine();
             _playing = true; _error = null;
@@ -951,7 +975,7 @@ public sealed partial class MainWindow : Window
                 await p.WaitForExitAsync(); lock (log) log.Dispose();
                 Dispatcher.UIThread.Post(() =>
                 {
-                    _playing = false;
+                    _playing = false; ShowAfterGame();
                     lock (log) _warning = EngineError.OverrideWarning(said);
                     if (p.ExitCode != 0) lock (log) _error = _runError = EngineError.Banner(said, p.ExitCode);
                     Refresh();
@@ -960,6 +984,19 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception e) { _error = e.Message; }
         Refresh();
+    }
+
+    // Steam Deck Game Mode (GameModeWindow): the window unmaps once the engine's window is on screen, maps again when it exits.
+    bool _hiddenForGame;
+    void HideForGame(string line)
+    {
+        if (GameModeWindow.GameWindowShown(line) && GameModeWindow.Active())
+            Dispatcher.UIThread.Post(() => { if (_playing && !_hiddenForGame) { _hiddenForGame = true; Hide(); } });
+    }
+    void ShowAfterGame()
+    {
+        if (!_hiddenForGame) return;
+        _hiddenForGame = false; Show(); Activate();
     }
 
     // ---- Menu ----
@@ -986,7 +1023,14 @@ public sealed partial class MainWindow : Window
     async Task RemoveGame()
     {
         bool hp2 = _hp2Tab;
-        if ((hp2 ? !Hp2Installed : _own || !Installed) || _running || _playing) return;
+        if ((hp2 ? Hp2Root == null : _own || !Installed) || _running || _playing) return;
+        if (hp2 && !Hp2Installed)
+        {
+            // HP2 played from a folder the player chose (no installed copy): forget the folder, its files untouched
+            if (!await Confirm("Remove game?", $"HPEngine forgets the game folder {Hp2Root}. Its files are not touched; saved games and settings are kept.", "Remove")) return;
+            try { File.Delete(Hp2RootFile); SetupError(null); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { SetupError("Could not remove the game: " + e.Message); }
+            _hp2Page = "Main"; Hp2Scan(); Refresh(); return;
+        }
         string root = hp2 ? Hp2Game : _game;
         var fate = OperatingSystem.IsWindows() ? "It is moved to the Recycle Bin." : "It is deleted permanently (there is no portable trash on Linux).";
         var all = new CheckBox { Name = "AlsoDelete", Content = "Also delete saved games, settings and mods" };
@@ -1001,9 +1045,12 @@ public sealed partial class MainWindow : Window
         try
         {
             GameRemoval.Remove(root, all.IsChecked == true, OperatingSystem.IsWindows() ? Recycle : null);
+            // a chosen HP2 folder (Change Game Folder…) is forgotten too, its files untouched: otherwise the tab falls back to
+            // it and the removed game still shows as playable (author 2026-12-13)
+            if (hp2 && File.Exists(Hp2RootFile)) File.Delete(Hp2RootFile);
             // HP2's saved games and settings live beside its install root (Hp2FrontEnd.SaveDir, InstallRoot.Hp2DataDir)
             if (hp2 && all.IsChecked == true)
-                foreach (var dir in new[] { Hp2FrontEnd.SaveDir(_game), GameScope.DataDir(_game, true) }.Where(Directory.Exists))
+                foreach (var dir in new[] { Hp2FrontEnd.SaveDir(_home), GameScope.DataDir(_home, true) }.Where(Directory.Exists))
                     if (OperatingSystem.IsWindows()) Recycle(dir); else GameRemoval.Walk(dir, false);
             SetupError(null); _warning = null; _step = -1; _edition = null;
         }

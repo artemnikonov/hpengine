@@ -79,14 +79,24 @@ final class LineReader: @unchecked Sendable {
 
   static let home = NSHomeDirectory()
   static let dataURL = URL(fileURLWithPath: home + "/Library/Application Support/HPEngine")
-  static let gameURL = dataURL.appendingPathComponent("game")  // the install root: game data, Save/, HPEngineData/ (settings, logs)
-  static let savesURL = gameURL.appendingPathComponent("Save")
-  static let settingsURL = gameURL.appendingPathComponent("HPEngineData")
-  static let logsURL = settingsURL.appendingPathComponent("logs")
+  static let defaultGameURL = dataURL.appendingPathComponent("game")  // HP2's data and its install root are beside it
+  // HP1's install root (game data, Save/, HPEngineData/: settings, logs): the folder the player chose ("Install location…",
+  // issue #17) kept in hp1-dir.txt beside hp2-root.txt, else defaultGameURL. As launcher/Desktop/Logic.cs DataDir.Hp1.
+  static let hp1DirFile = dataURL.appendingPathComponent("hp1-dir.txt")
+  static let hp2DirFile = dataURL.appendingPathComponent("hp2-dir.txt")   // HP2's the same way: hp2GameURL
+  static var gameURL = chosenGameURL()
+  static func chosenGameURL() -> URL { chosenDir(hp1DirFile, else: defaultGameURL) }
+  static func chosenDir(_ file: URL, else d: URL) -> URL {
+    let p = (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+    return p.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : d } ?? d
+  }
+  static var savesURL: URL { gameURL.appendingPathComponent("Save") }
+  static var settingsURL: URL { gameURL.appendingPathComponent("HPEngineData") }
+  static var logsURL: URL { settingsURL.appendingPathComponent("logs") }
   static let launchLogURL = URL(fileURLWithPath: home + "/Library/Logs/HPEngine.log")
   // Per game: the capture of a run's console output (HPEngine.log, HPEngine-HP2.log) and the run logs HPEngine writes.
   static func launchLog(hp2: Bool) -> URL { URL(fileURLWithPath: GameScope.consoleLog(launchLogURL.path, hp2: hp2)) }
-  static func logsDir(hp2: Bool) -> URL { URL(fileURLWithPath: GameScope.logsDir(gameURL.path, hp2: hp2)) }
+  static func logsDir(hp2: Bool) -> URL { URL(fileURLWithPath: GameScope.logsDir((hp2 ? defaultGameURL : gameURL).path, hp2: hp2)) }
   // The app is universal: each slice of this binary runs the engine of its own architecture (make_launcher.sh puts
   // osx-arm64 in Resources/HPEngine and osx-x64 in Resources/HPEngine-x64; Launcher --runtime-path prints the choice).
   #if arch(x86_64)
@@ -109,6 +119,22 @@ final class LineReader: @unchecked Sendable {
     p.canChooseDirectories = true; p.canChooseFiles = true; p.allowsMultipleSelection = true
     p.message = "The installed game folder, the game CD or its image (.iso, .bin/.cue, .mdf), its installer, or a .zip of the game"
     if p.runModal() == .OK { add(p.urls) }
+  }
+
+  // The selected tab's game before its install: where it goes (Desktop MainWindow.InstallDir). A folder with an installed
+  // game is that game (moved by the player: used where it is now, nothing is moved); HP1Setup refuses one holding other files.
+  func chooseInstallDir() {
+    let p = NSOpenPanel()
+    p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
+    p.message = "Where to install the game (an empty folder)"
+    guard !running, !playing, p.runModal() == .OK, let u = p.url else { return }
+    let hp2 = hp2Tab
+    do { try FileManager.default.createDirectory(at: Launcher.dataURL, withIntermediateDirectories: true)
+         try u.path.write(to: hp2 ? Launcher.hp2DirFile : Launcher.hp1DirFile, atomically: true, encoding: .utf8)
+         if !hp2 { Launcher.gameURL = u }; setupError(nil) }
+    catch { setupError("Could not save the install location: \(error.localizedDescription)") }
+    if hp2 { edition = Launcher.installedEdition(Launcher.hp2GameURL); hp2Scan() }
+    else { installed = Launcher.isInstalled(); edition = Launcher.installedEdition(); loadMods() }
   }
 
   func add(_ urls: [URL]) {
@@ -366,7 +392,17 @@ final class LineReader: @unchecked Sendable {
 
   func removeGame() {
     let hp2 = hp2Tab, root = hp2 ? Launcher.hp2GameURL : Launcher.gameURL
-    guard hp2 ? Launcher.isInstalled(root) : installed, !running, !playing else { return }
+    guard hp2 ? hp2RootPath != nil : installed, !running, !playing else { return }
+    if hp2 && !Launcher.isInstalled(root) {
+      // HP2 played from a folder the player chose (no installed copy): forget the folder, its files untouched
+      let a = NSAlert()
+      a.messageText = "Remove game?"
+      a.informativeText = "HPEngine forgets the game folder \(hp2RootPath ?? ""). Its files are not touched; saved games and settings are kept."
+      a.addButton(withTitle: "Remove"); a.addButton(withTitle: "Cancel")
+      guard a.runModal() == .alertFirstButtonReturn else { return }
+      try? FileManager.default.removeItem(at: Launcher.hp2RootFile)
+      hp2Page = "Main"; hp2Scan(); return
+    }
     let a = NSAlert()
     a.messageText = "Remove game?"
     a.informativeText = "The installed game copy in \(root.path) is moved to the Trash. Saved games, settings and mods are kept. Your own game files are not touched."
@@ -376,9 +412,12 @@ final class LineReader: @unchecked Sendable {
     guard a.runModal() == .alertFirstButtonReturn else { return }
     do {
       try Launcher.removeGame(root: root, all: cb.state == .on) { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+      // a chosen HP2 folder (Change Game Folder…) is forgotten too, its files untouched: otherwise the tab falls back to it and
+      // the removed game still shows as playable (author 2026-12-13)
+      if hp2 { try? FileManager.default.removeItem(at: Launcher.hp2RootFile) }
       // HP2's saved games and settings live beside its install root (Hp2FrontEnd.saveDir, GameScope.dataDir)
       if hp2 && cb.state == .on {
-        for d in [Hp2FrontEnd.saveDir(Launcher.gameURL.path), GameScope.dataDir(Launcher.gameURL.path, hp2: true)] where FileManager.default.fileExists(atPath: d) {
+        for d in [Hp2FrontEnd.saveDir(Launcher.defaultGameURL.path), GameScope.dataDir(Launcher.defaultGameURL.path, hp2: true)] where FileManager.default.fileExists(atPath: d) {
           try FileManager.default.trashItem(at: URL(fileURLWithPath: d), resultingItemURL: nil)
         }
       }
@@ -398,13 +437,13 @@ final class LineReader: @unchecked Sendable {
   // ── Mods (hpengine/packaging/ModOverlay.cs): folders in game/Mods; game/HPEngineData/Mods.ini [Mods] Enabled=<name>
   // lines in order (a later mod wins). The list: enabled mods in that order, then the other folders by name.
   struct Mod: Identifiable, Equatable { let name: String; var enabled: Bool; var missing: Bool; var id: String { name } }
-  static let modsIniURL = settingsURL.appendingPathComponent("Mods.ini")
+  static var modsIniURL: URL { settingsURL.appendingPathComponent("Mods.ini") }
   nonisolated static func modsIniURL(_ game: URL) -> URL { game.appendingPathComponent("HPEngineData/Mods.ini") }
   @Published var mods: [Mod] = []
   // The selected tab's mods, as launcher/Desktop/MainWindow.cs ModsGame / ModsData: HP1 game/Mods with
   // game/HPEngineData/Mods.ini; HP2 <its game folder>/Mods with <HP2Data>/HPEngineData/Mods.ini (the engine's InstallRoot.Hp2DataDir).
   var modsGame: URL? { hp2Tab ? Launcher.hp2Root.map { URL(fileURLWithPath: $0) } : Launcher.gameURL }
-  var modsIni: URL { hp2Tab ? URL(fileURLWithPath: GameScope.dataDir(Launcher.gameURL.path, hp2: true)).appendingPathComponent("Mods.ini") : Launcher.modsIniURL }
+  var modsIni: URL { hp2Tab ? URL(fileURLWithPath: GameScope.dataDir(Launcher.defaultGameURL.path, hp2: true)).appendingPathComponent("Mods.ini") : Launcher.modsIniURL }
 
   nonisolated static func subfolders(_ dir: URL) -> [String] {
     ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey])) ?? [])
@@ -1133,11 +1172,11 @@ final class LineReader: @unchecked Sendable {
 extension Launcher {
   static let hp2Title = "Harry Potter and the Chamber of Secrets"
   static let hp2RootFile = dataURL.appendingPathComponent("hp2-root.txt")   // beside the HP1 data directory
-  static var hp2SaveDir: String { renderSaveDir ?? Hp2FrontEnd.saveDir(gameURL.path) }
+  static var hp2SaveDir: String { renderSaveDir ?? Hp2FrontEnd.saveDir(defaultGameURL.path) }
   static var renderSaveDir: String?   // --render-states only: a temporary folder with synthetic thumbnails
-  // HP2's install root: HP1Setup --game hp2 installs here (<HP2Data>/game, beside HP2's saves and settings), as
-  // launcher/Desktop/MainWindow.Hp2.cs Hp2Game.
-  static var hp2GameURL: URL { URL(fileURLWithPath: (Hp2FrontEnd.saveDir(gameURL.path) as NSString).deletingLastPathComponent).appendingPathComponent("game") }
+  // HP2's install root: HP1Setup --game hp2 installs here (the folder chosen with "Install location…", hp2-dir.txt, else
+  // <HP2Data>/game beside HP2's saves and settings, which stay there), as launcher/Desktop/Logic.cs DataDir.Hp2.
+  static var hp2GameURL: URL { chosenDir(hp2DirFile, else: URL(fileURLWithPath: (Hp2FrontEnd.saveDir(defaultGameURL.path) as NSString).deletingLastPathComponent).appendingPathComponent("game")) }
   // Without an installed copy: an HP2 folder the player chose (Menu "Change Game Folder…").
   static func hp2Valid(_ r: String?) -> Bool {
     guard let r else { return false }
@@ -1497,7 +1536,7 @@ extension Launcher {
             PopItem(title: "Open Logs Folder") { self.open(Launcher.logsDir(hp2: true)) },
             PopItem(title: "Install Again from Other Files…", enabled: !running && !playing) { self.choose() }]
       if !Launcher.isInstalled(Launcher.hp2GameURL) { m.append(PopItem(title: "Change Game Folder…", enabled: !playing && !running) { self.chooseHp2() }) }
-      m.append(PopItem(title: "Remove Game…", enabled: Launcher.isInstalled(Launcher.hp2GameURL) && !running && !playing, destructive: true) { self.removeGame() })
+      m.append(PopItem(title: "Remove Game…", enabled: hp2RootPath != nil && !running && !playing, destructive: true) { self.removeGame() })
     } else {
       m += [PopItem(title: "Open Saved Games Folder", enabled: installed) { self.open(Launcher.savesURL) },
             PopItem(title: "Open Logs Folder") { self.open(Launcher.logsURL) },
@@ -2344,7 +2383,10 @@ struct MainView: View {
         else if setupInstalled { status("Ready to play", "checkmark", p.ok) }
         else { status("Not installed", "circle", p.dim) }
       }
-      if b.running || b.step >= 0 { stepsPanel } else { dropZone }
+      if b.running || b.step >= 0 {
+        stepsPanel
+        if showInstallDir { installDirRow.padding(.horizontal, 24).padding(.top, 12) }   // a refused folder (dest_not_ours): choose another
+      } else { dropZone }
       HStack(spacing: 12) {
         if b.running {
           Button("Installing…") {}.buttonStyle(PrimaryButtonStyle(busy: true)).disabled(true)
@@ -2366,6 +2408,16 @@ struct MainView: View {
     }
   }
 
+  // Before the selected tab's game is installed: where it goes (issue #17; HP1 the data directory's game/, HP2 <HP2Data>/game by default).
+  var showInstallDir: Bool { !setupInstalled && !b.running }
+  var installDirRow: some View {
+    HStack(spacing: 12) {
+      Text("Install to: " + (b.hp2Tab ? Launcher.hp2GameURL : Launcher.gameURL).path).font(.system(size: 13)).foregroundStyle(p.text).lineLimit(1).truncationMode(.middle)
+      Spacer()
+      Button("Install location…") { b.chooseInstallDir() }.buttonStyle(SecondaryButtonStyle()).padTarget("installdir") { b.chooseInstallDir() }
+    }
+  }
+
   var dropZone: some View {
     VStack(spacing: 8) {
       if b.inputs.isEmpty {
@@ -2384,8 +2436,9 @@ struct MainView: View {
           }.frame(maxWidth: .infinity, alignment: .leading)
         }.frame(maxHeight: 140)
       }
+      if showInstallDir { installDirRow.padding(.top, 6) }   // inside the zone: the Install buttons below stay in view
     }
-    .frame(maxWidth: .infinity, minHeight: 208).padding(16)
+    .frame(maxWidth: .infinity, minHeight: b.inputs.isEmpty ? 208 : nil).padding(16)   // files chosen: as tall as its list, Install stays in view
     .background(RoundedRectangle(cornerRadius: 14).fill(dropping ? p.accent.opacity(0.10) : .black.opacity(0.18)))
     .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(dropping ? p.accent : p.stroke, style: StrokeStyle(lineWidth: 2, dash: [7, 5])))
     .padding(.horizontal, 24).padding(.top, 20)
@@ -2637,6 +2690,7 @@ struct MainView: View {
   shot("hp2_main_no_saves") { b in b.hp2Tab = true; b.hp2Slots = b.hp2Slots.map { Hp2FrontEnd.Slot(n: $0.n, dir: $0.dir, used: false, thumb: nil) } }
   shot("hp2_load_game") { b in b.hp2Tab = true; b.hp2Page = "LoadGame" }
   shot("hp2_no_folder") { b in b.hp2Tab = true; b.hp2RootPath = nil; b.edition = nil }
+  shot("hp2_files_chosen") { b in b.hp2Tab = true; b.hp2RootPath = nil; b.edition = nil; b.inputs = [URL(fileURLWithPath: "/Volumes/HP2")] }
   shot("hp2_installing") { b in b.hp2Tab = true; b.hp2RootPath = nil; b.running = true; b.step = 3; b.progress = 0.64; b.edition = "EN: supported"; b.inputs = [URL(fileURLWithPath: "/Volumes/HP2")] }
   shot("hp2_main_edition") { b in b.hp2Tab = true; b.edition = "RU EA: supported" }
   // the Menu open by the pad's Start (a pad connected: the hints in the footer); HP2 Load Game, focus moved by the d-pad

@@ -22,27 +22,42 @@ namespace HP1.UEScript
             private const float ParallelEps = 1e-5f;      // 0x1047c674/78
             private const float IntersectEps = 1e-6f;     // 0x1047c6a8, FIntersectPlanes2
 
-            private readonly HeadlessBspModel _m;
-            private readonly float _extX, _extY, _extZ;   // +0x3c extent
-            private readonly float _sx, _sy, _sz;         // +0x590 start
-            private readonly float _ex, _ey, _ez;         // +0x584 end
-            private readonly float[] _px, _py, _pz, _pw;  // +0x80 leaf planes
-            private readonly int[] _flags;                // +0x480 axis sign classes
-            private readonly int[] _hullItem;
+            // Reused per thread (TraceWorldBox: Acquire .. Release; the sweep never re-enters): Init sets EVERY field to
+            // the value a fresh instance had, so a reused sweep is the same object state as a new one.
+            private HeadlessBspModel _m;
+            private float _extX, _extY, _extZ;   // +0x3c extent
+            private float _sx, _sy, _sz;         // +0x590 start
+            private float _ex, _ey, _ez;         // +0x584 end
+            private float[] _px, _py, _pz, _pw;  // +0x80 leaf planes
+            private int[] _flags;                // +0x480 axis sign classes
+            private int[] _hullItem;
             private int _numPlanes;                       // +0x4c
             private float _bnX, _bnY, _bnZ;               // +0x50 leaf best normal
             private float _t0, _t1;                       // +0x78 entry / +0x7c exit
             private int _leafItem;                        // +0x5b0
 
-            public float ResultTime = 2f;                 // FCheckResult.Time seed
+            public float ResultTime;                      // FCheckResult.Time seed (2, Init)
             public float NormalX, NormalY, NormalZ;
-            public int Item = -1;
+            public int Item;                              // -1, Init
             public bool DidHit;                           // +0x5ac
 
-            private readonly bool _hasCoords;                 // +0x8 Actor != null
-            private readonly BrushCoords _coords;             // +0xc ToWorld coords
+            private bool _hasCoords;                          // +0x8 Actor != null
+            private BrushCoords _coords;                      // +0xc ToWorld coords
 
-            public BoxSweep(HeadlessBspModel m, Vector3 from, Vector3 to, Vector3 extent,
+            [ThreadStatic] private static BoxSweep t_free;
+
+            public static BoxSweep Acquire(HeadlessBspModel m, Vector3 from, Vector3 to, Vector3 extent,
+                BrushCoords? coords, SweepBuffers buffers)
+            {
+                BoxSweep s = t_free ?? new BoxSweep();
+                t_free = null;
+                s.Init(m, from, to, extent, coords, buffers);
+                return s;
+            }
+
+            public static void Release(BoxSweep s) => t_free = s;
+
+            private void Init(HeadlessBspModel m, Vector3 from, Vector3 to, Vector3 extent,
                 BrushCoords? coords, SweepBuffers buffers)
             {
                 _m = m;
@@ -51,6 +66,14 @@ namespace HP1.UEScript
                 _extX = extent.x; _extY = extent.y; _extZ = extent.z;
                 _sx = from.x; _sy = from.y; _sz = from.z;
                 _ex = to.x; _ey = to.y; _ez = to.z;
+                _numPlanes = 0;
+                _bnX = 0f; _bnY = 0f; _bnZ = 0f;
+                _t0 = 0f; _t1 = 0f;
+                _leafItem = 0;
+                ResultTime = 2f;
+                NormalX = 0f; NormalY = 0f; NormalZ = 0f;
+                Item = -1;
+                DidHit = false;
                 _hasCoords = coords.HasValue;
                 _coords = coords ?? default;
             }

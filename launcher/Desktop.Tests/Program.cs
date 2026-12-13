@@ -86,7 +86,7 @@ static partial class T
         }
         // The checks below run the preview build's HP2 tab; Hp2Off checks the release switch off.
         bool releaseDefault = Hp2Release.Available; Hp2Release.Available = true;
-        Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods();
+        Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); InstallDirCases();
         Console.WriteLine("branches: " + string.Join(" ", fired.OrderBy(x => x)));
         if (fails > 0) return 1;
         foreach (var b in new[] { "language:overlay", "language:window", "language:missing", "language:stale", "language:default", "language:readonly", "language:edition" })
@@ -102,8 +102,12 @@ static partial class T
             if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         foreach (var b in new[] { "banner:run-log", "banner:console", "banner:dismiss" })
             if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
+        if (!fired.Contains("dir:rule")) { Console.WriteLine("NOVERDICT: branch did not execute: dir:rule"); return 3; }
+        foreach (var b in new[] { "dir:window", "dir:moved", "dir2:window", "dir2:moved" })
+            if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         if (!fired.Contains("banner:open-log-rule")) { Console.WriteLine("NOVERDICT: branch did not execute: banner:open-log-rule"); return 3; }
         if (!OperatingSystem.IsWindows() && !fired.Contains("map:play-args")) { Console.WriteLine("NOVERDICT: branch did not execute: map:play-args"); return 3; }
+        if (!OperatingSystem.IsWindows() && !fired.Contains("map:gamemode-hide")) { Console.WriteLine("NOVERDICT: branch did not execute: map:gamemode-hide"); return 3; }
         Console.WriteLine("all passed");
         return 0;
     }
@@ -390,6 +394,10 @@ static partial class T
             Seq("Play arguments: normal start", new[] { "--root", g, "--launched-by-launcher" }, StartMap.PlayArgs(g, null));
             Seq("Play arguments: a map", new[] { "--root", g, "--launched-by-launcher", "--map", "Early_Potions" }, StartMap.PlayArgs(g, "Early_Potions"));
             fired.Add("map:list");
+            Check("gamemode: gamescope on Linux only", GameModeWindow.Under(true, n => n == "GAMESCOPE_WAYLAND_DISPLAY" ? "gamescope-0" : null)
+                && !GameModeWindow.Under(false, n => n == "GAMESCOPE_WAYLAND_DISPLAY" ? "gamescope-0" : null) && !GameModeWindow.Under(true, _ => null) && !GameModeWindow.Under(true, _ => ""));
+            Check("gamemode: the engine's window line", GameModeWindow.GameWindowShown("[Viewport] 1280x800 fullscreen") && !GameModeWindow.GameWindowShown("GPU: vulkan")
+                && !GameModeWindow.GameWindowShown(null) && !GameModeWindow.GameWindowShown(" [Viewport] 1x1"));
 
             List("Replace");
             var w = new MainWindow(g, tmp, "0.1.0-beta", false); w.Show(); Dispatcher.UIThread.RunJobs();
@@ -457,6 +465,27 @@ static partial class T
                 Eq("window: the chosen map gone at Play, normal start", $"--root {g} --launched-by-launcher", Played());
                 Check("window: and the choice is gone", !box.IsVisible);
                 fired.Add("map:play-args");
+
+                // Steam Deck Game Mode (GameModeWindow): unmapped once the engine says its window is on screen, mapped again
+                // at its exit. The stand-in engine prints the line, then waits for a file before it exits.
+                var go = exe + ".go"; var said = exe + ".said";
+                File.WriteAllText(exe, $"#!/bin/sh\necho 'GPU: x'\nsleep 0.3\necho > '{said}'\necho '[Viewport] 1280x800 fullscreen'\nwhile [ ! -f '{go}' ]; do sleep 0.05; done\n");
+                bool Wait(Func<bool> c) { for (int i = 0; i < 300 && !c(); i++) { Thread.Sleep(20); Dispatcher.UIThread.RunJobs(); } return c(); }
+                var playB = Find<Button>(w, "PlayButton");
+                foreach (var gm in new[] { false, true })
+                {
+                    GameModeWindow.Active = () => gm;
+                    File.Delete(go); File.Delete(said);
+                    playB.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
+                    Check($"gamemode={gm}: shown until the engine's window line", w.IsVisible && !playB.IsEnabled);
+                    Wait(() => File.Exists(said)); Wait(() => !w.IsVisible); Thread.Sleep(200); Dispatcher.UIThread.RunJobs();
+                    Check($"gamemode={gm}: {(gm ? "unmapped" : "stays shown")} while the game runs", w.IsVisible != gm && !playB.IsEnabled, $"visible {w.IsVisible}");
+                    File.WriteAllText(go, "");
+                    Check($"gamemode={gm}: shown again, Play back after the exit", Wait(() => playB.IsEnabled) && w.IsVisible, $"visible {w.IsVisible}");
+                }
+                GameModeWindow.Active = () => GameModeWindow.Under(OperatingSystem.IsLinux(), Environment.GetEnvironmentVariable);
+                File.Delete(go);
+                fired.Add("map:gamemode-hide");
             }
             w.Close();
         }
@@ -950,7 +979,9 @@ static partial class T
             // HP2: no folder; then a folder with two used slots (synthetic thumbnails: plain gradients, no game image)
             w = Show(new MainWindow(game, tmp, "0.4.0", false));
             Click(w, "TabHp2");
-            Save(w, "desktop_hp2_no_folder.png");
+            Save(w, "desktop_hp2_no_folder.png", false);
+            w.Add(Path.Combine(tmp, "HP2 CD"));
+            Save(w, "desktop_hp2_files_chosen.png");
             var h2 = Path.Combine(tmp, "hp2"); Directory.CreateDirectory(Path.Combine(h2, "System"));
             File.WriteAllText(Path.Combine(h2, "System", "Engine.dll"), "x");
             File.WriteAllText(Path.Combine(h2, "System", "Startup.int"), "[IDDIALOG_FrontEndPageMainMenu]\nIDC_Title=Main Menu\nIDC_NewGame=New Game\nIDC_LoadGame=Load Game\nIDC_Options=Options\n"

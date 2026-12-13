@@ -84,11 +84,11 @@ namespace HPEngine
                 Window = SDL_CreateWindow(UELocalization.ViewportCaption(), w, h, flags);
                 // Hidden until the startup mode is applied (HPEngineProgram shows it after OpenStartup): the first visible frame has the final size.
                 if (Window == null || !SDL_ClaimWindowForGPUDevice(_dev, Window)) return false;
-                // Pacing is set by the window (HPEngineProgram.Window, --fps); present mode MAILBOX (no tearing and no
-                // waiting for refresh), otherwise VSYNC.
-                var pm = SDL_WindowSupportsGPUPresentMode(_dev, Window, SDL_GPUPresentMode.SDL_GPU_PRESENTMODE_MAILBOX)
-                    ? SDL_GPUPresentMode.SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPUPresentMode.SDL_GPU_PRESENTMODE_VSYNC;
-                SDL_SetGPUSwapchainParameters(_dev, Window, SDL_GPUSwapchainComposition.SDL_GPU_SWAPCHAINCOMPOSITION_SDR, pm);
+                // Pacing is set by the window (HPEngineProgram.Window, --fps); present mode VSYNC on every platform: the
+                // swapchain holding the window at each refresh is how the present rate is measured (PresentClock), and a
+                // FIFO queue shows a frame drawn a little early or late on its refresh. MAILBOX (Linux/Windows until
+                // 2026-12-12) never waits, so a compositor presenting slower than the mode's refresh was invisible.
+                SDL_SetGPUSwapchainParameters(_dev, Window, SDL_GPUSwapchainComposition.SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPUPresentMode.SDL_GPU_PRESENTMODE_VSYNC);
                 _colorFmt = SDL_GetGPUSwapchainTextureFormat(_dev, Window);
             }
             else
@@ -1401,12 +1401,16 @@ namespace HPEngine
             }
         }
 
+        public readonly PresentClock Presents = new();   // the window swapchain's measured refresh (FramePacing.cs)
+
         public void RenderToWindow(Camera cam)
         {
             if (Offscreen) { RenderOffscreen(cam, out _, download: false); return; }
             var cmd = SDL_AcquireGPUCommandBuffer(_dev);
             SDL_GPUTexture* sc; uint w, h;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, Window, &sc, &w, &h) || sc == null) { SDL_SubmitGPUCommandBuffer(cmd); return; }
+            Presents.Acquired(t0 / (double)System.Diagnostics.Stopwatch.Frequency, System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency);
             Draw(cmd, sc, (int)w, (int)h, cam);
             SDL_SubmitGPUCommandBuffer(cmd);
         }

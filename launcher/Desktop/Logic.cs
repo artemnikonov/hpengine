@@ -292,6 +292,21 @@ public static class StartMap
     }
 }
 
+// Steam Deck Game Mode (author 2026-12-12: after Play the game window did not get the focus). gamescope shows and focuses ONE
+// window of the running app, picked among all its mapped windows (steamcompmgr pick_primary_focus_and_override: a window Steam
+// pinned with GAMESCOPECTRL_BASELAYER_WINDOW first, then by is_focus_priority_greater); the Launcher's window stays mapped and
+// stays a candidate for the whole run. While the game runs under gamescope the Launcher unmaps its window, so the game window
+// is the app's only candidate; it maps again when the engine exits. Not on Windows/macOS or a Linux desktop: unchanged.
+public static class GameModeWindow
+{
+    // gamescope sets GAMESCOPE_WAYLAND_DISPLAY for the processes it starts (the shortcut and its children).
+    public static bool Under(bool linux, Func<string, string> env) => linux && !string.IsNullOrEmpty(env("GAMESCOPE_WAYLAND_DISPLAY"));
+    public static Func<bool> Active = () => Under(OperatingSystem.IsLinux(), Environment.GetEnvironmentVariable);   // the headless check sets it
+    // The engine's console line once its window is on screen (HPEngineProgram: "[Viewport] WxH ..." after SDL_ShowWindow and the
+    // startup mode). Until then the Launcher stays mapped: no frame of the Steam library between Play and the engine's window.
+    public static bool GameWindowShown(string line) => line != null && line.StartsWith("[Viewport] ", StringComparison.Ordinal);
+}
+
 // What the engine itself said when it stopped with an error: the last line of its console output that names the cause.
 // Exit code 5 (mods): its "[Mods] ..." line; 6 (no such start map): its "[Map] ..." line; 4 (no game folder): the InstallRoot message; else the crash line (the run
 // log's "[Crash] ...", or the runtime's own "Unhandled exception. ..."). Same rules in Launcher.swift.
@@ -473,6 +488,30 @@ public static class DataDir
                 baseDir = !string.IsNullOrEmpty(x) && Path.IsPathRooted(x) ? x : Path.Combine(home, ".local", "share"); break;
         }
         return Path.Combine(baseDir, "HPEngine", "game");
+    }
+
+    // Where HP1 is installed (issue #17, "Install location…"): the folder the player chose, kept in <data>/HPEngine/hp1-dir.txt
+    // beside hp2-root.txt; none (or not an absolute path): the data directory's game/ above. HP2's data and the console log stay
+    // under <data>/HPEngine. HP1Setup refuses a chosen folder that holds anything it did not install (dest_not_ours).
+    // HP2's install root the same way: hp2-dir.txt, else <HP2Data>/game; HP2's saves and settings stay in <HP2Data> (the
+    // engine finds them from --hp2-savedir, not from the root), so a chosen folder needs no migration.
+    // MIRROR: launcher/Launcher.swift chosenGameURL, hp2GameURL.
+    public static string Hp1File(string dataGame) => Beside(dataGame, "hp1-dir.txt");
+    public static string Hp2File(string dataGame) => Beside(dataGame, "hp2-dir.txt");
+    static string Beside(string dataGame, string name) => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dataGame)), name);
+    public static string Hp1(string dataGame) => Chosen(Hp1File(dataGame), dataGame);
+    public static string Hp2(string dataGame) => Chosen(Hp2File(dataGame), Path.Combine(Path.GetDirectoryName(Hp2FrontEnd.SaveDir(dataGame)), "game"));
+    static string Chosen(string file, string fallback)
+    {
+        try { var p = File.ReadAllText(file).Trim(); return Path.IsPathRooted(p) ? p : fallback; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return fallback; }
+    }
+    public static void SetHp1(string dataGame, string dir) => Save(Hp1File(dataGame), dir);
+    public static void SetHp2(string dataGame, string dir) => Save(Hp2File(dataGame), dir);
+    static void Save(string file, string dir)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(file));
+        File.WriteAllText(file, dir);
     }
 
     // The release archive unpacked INTO the player's game folder: the Launcher sits next to System/ and Maps/, and that

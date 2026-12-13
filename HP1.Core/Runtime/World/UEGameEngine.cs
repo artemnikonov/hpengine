@@ -274,6 +274,18 @@ namespace HP1.UEScript
             }
             return "";
         }
+        // Event probe (window script `exec event <actor> <Event>`): that event on the actor of that Name, the player where
+        // it stands (a chest's HandleSpellAlohomora as the spell hit would call it). Not a route: one event.
+        public string EventProbe(string name, string ev)
+        {
+            foreach (UEObject a in new List<UEObject>(Runtime.Actors))
+            {
+                if (a is null || a.Destroyed || !string.Equals(a.GetProp(PK.Name)?.ToString(), name, StringComparison.OrdinalIgnoreCase)) continue;
+                UELifecycle.CallEvent(Interp, a, ev);
+                return $"{name} state={a.CurrentStateName}";
+            }
+            return "";
+        }
         // Peek probe (window script `exec peek <actor> <property>`): the live value of one property of the actor of that
         // Name (HP2 has no GET). Read-only.
         public string PeekProbe(string name, string prop)

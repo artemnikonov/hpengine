@@ -235,6 +235,9 @@ namespace HP1.UEScript
         readonly Dictionary<string, List<string>> _overlay =
             new Dictionary<string, List<string>>(UEPropNameComparer.Instance);
         IStore _store;
+        // Bumped by every write to the overlay (BindStore, SetSectionValues, Reset, Set, RestoreForTest): a cache of what
+        // this config answered (UEObject's parsed class defaults) is exact while it is unchanged.
+        internal int Generation;
 
         public UEConfig(UEIniFile system, UEIniFile user, IStore store = null)
         {
@@ -249,6 +252,7 @@ namespace HP1.UEScript
         {
             _store = store ?? throw new ArgumentNullException(nameof(store));
             if (!restoreSaved) return;
+            Generation++;
             foreach ((string scope, string section, string key, IReadOnlyList<string> values) in _store.Load())
                 _overlay[Key(scope, section, key)] = new List<string>(values);
         }
@@ -302,7 +306,7 @@ namespace HP1.UEScript
 
         internal void RestoreForTest((Dictionary<string, List<string>> Overlay, IStore Store) s)
         {
-            _overlay.Clear();
+            _overlay.Clear(); Generation++;
             foreach (KeyValuePair<string, List<string>> kv in s.Overlay) _overlay[kv.Key] = kv.Value;
             _store = s.Store;
         }
@@ -505,7 +509,7 @@ namespace HP1.UEScript
         // The key's values are therefore exactly `values`; an empty list leaves the key absent but the section present.
         public void SetSectionValues(string scope, string section, string key, IReadOnlyList<string> values)
         {
-            _overlay[Key(scope, section, key)] = new List<string>(values);
+            _overlay[Key(scope, section, key)] = new List<string>(values); Generation++;
             _store.Save(scope, section, key, values);
         }
 
@@ -546,6 +550,12 @@ namespace HP1.UEScript
         // NOT ORIGINAL (author 2026-12-10): multisample anti-aliasing of the 3D world in Enhanced visuals (D3DDrv draws
         // single-sampled). 1, 2, 4 or 8 samples (1 — off); missing key or any other value — 8, the renderer lowers it to the
         // device's maximum on every device (author 2026-12-10: no per-device default). No menu item.
+        // NOT ORIGINAL (author 2026-12-12, after playing it on the Steam Deck): the Core tick rate. 30 — ticks of 1/30 s (the
+        // original's DeltaTime on a 30 fps machine; the ~45 bytecode places that count a step per tick then run as they did
+        // there), 60 — the port's fixed 60 Hz; missing or any other value — null: automatic, by the measured Core tick (the frontend).
+        public const string LogicHzKey = "LogicHz";
+        public int? LogicHz => Get(ScopeSystem, HPEngineSection, LogicHzKey) switch { "30" => 30, "60" => 60, _ => null };
+
         public const string MsaaKey = "Msaa";
         public int Msaa
             => int.TryParse(Get(ScopeSystem, HPEngineSection, MsaaKey), out int v) && v is 1 or 2 or 4 or 8 ? v
@@ -593,6 +603,7 @@ namespace HP1.UEScript
                 if (key is null ? k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) : string.Equals(k, prefix, StringComparison.OrdinalIgnoreCase))
                     drop.Add(k);
             foreach (string k in drop) _overlay.Remove(k);
+            Generation++;
             _store.Remove(scope, section, key);
         }
 
@@ -605,7 +616,7 @@ namespace HP1.UEScript
             var list = _overlay.TryGetValue(k, out List<string> cur) ? new List<string>(cur)
                 : Source(scope)?.GetAll(section, key) ?? new List<string>();
             if (list.Count == 0) list.Add(value ?? ""); else list[list.Count - 1] = value ?? "";
-            _overlay[k] = list;
+            _overlay[k] = list; Generation++;
             _store.Save(scope, section, key, list);
         }
 

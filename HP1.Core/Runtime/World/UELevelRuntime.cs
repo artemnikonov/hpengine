@@ -419,6 +419,7 @@ namespace HP1.UEScript
             BindFrameProducerHooks(interp);
             _inEngineFrame = true;
             WorldFrame prev = LatestFrame;
+            long buildT0 = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
                 LatestFrame = FrameProducer.Build(frameNumber, label, Actors, interp,
@@ -458,8 +459,11 @@ namespace HP1.UEScript
                 if (ProfileTicks) ProfileLightmapTicks += lmDt;
             }
             UEWorldFrameProducer.AllocNote("lightmaps");
+            FrameBuildTicks += System.Diagnostics.Stopwatch.GetTimestamp() - buildT0;
             return LatestFrame;
         }
+        // Wall time of RunEngineFrame (frame build + lightmaps), accumulated: the window's hitch record and --frame-trace.
+        public long FrameBuildTicks;
 
         // Producer bindings to the world (mesh catalog, alignment, decals, particle
         // queries). Anyone who builds a frame or steps particles outside RunEngineFrame

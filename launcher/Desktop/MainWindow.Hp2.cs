@@ -25,13 +25,13 @@ public sealed partial class MainWindow
     readonly StackPanel _hp2Panel = new() { Name = "Hp2Panel", Spacing = 12, IsVisible = false };
     readonly Button _tabHp1 = new() { Name = "TabHp1" }, _tabHp2 = new() { Name = "TabHp2" };
 
-    // HP2's install root: HP1Setup --game hp2 installs here (<HP2Data>/game, beside HP2's saves and settings); installed
-    // once its marker is written (the copy's last step), as HP1's.
-    string Hp2Game => Path.Combine(Path.GetDirectoryName(Hp2FrontEnd.SaveDir(_game)), "game");
+    // HP2's install root: HP1Setup --game hp2 installs here (the folder chosen with "Install location…", else <HP2Data>/game
+    // beside HP2's saves and settings: DataDir.Hp2); installed once its marker is written (the copy's last step), as HP1's.
+    string Hp2Game => DataDir.Hp2(_home);
     bool Hp2Installed => File.Exists(Path.Combine(Hp2Game, ".hp1-installed"));
     // Without an installed copy: an HP2 game folder the player chose (an installed HP2: System/Engine.dll and
     // System/Startup.int; Menu "Change game folder…"), kept beside the HP1 data directory; HP1's data is not touched.
-    string Hp2RootFile => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_game)) ?? _game, "hp2-root.txt");
+    string Hp2RootFile => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_home)) ?? _home, "hp2-root.txt");
     string Hp2Root
     {
         get { if (!Hp2Release.Available) return null;   // the release switch off: the saved folder is ignored
@@ -68,7 +68,7 @@ public sealed partial class MainWindow
     void Hp2Scan()
     {
         var root = Hp2Root;
-        _hp2Slots = root == null ? new() : Hp2FrontEnd.Scan("", new Hp2FrontEnd.Files(Hp2FrontEnd.SaveDir(_game)), Hp2FrontEnd.PortSave);
+        _hp2Slots = root == null ? new() : Hp2FrontEnd.Scan("", new Hp2FrontEnd.Files(Hp2FrontEnd.SaveDir(_home)), Hp2FrontEnd.PortSave);
     }
 
     // "Choose game folder…" (the empty tab) and Menu → "Change game folder…".
@@ -175,7 +175,7 @@ public sealed partial class MainWindow
                 var label = new TextBlock { Text = Hp2FrontEnd.Label(s, L(section, "IDC_SlotEmpty"), L(section, "IDC_SlotUsed")), FontSize = 13, FontWeight = FontWeight.SemiBold,
                     Foreground = s.Used ? Th.Text : Th.Dim, Margin = new Thickness(10, 0, 10, 9), VerticalAlignment = VerticalAlignment.Bottom };
                 var card = new Grid();
-                if (s.Used && Hp2Thumb(Hp2FrontEnd.SaveDir(_game), s.Thumb) is { } bmp) card.Children.Add(new Image { Source = bmp, Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+                if (s.Used && Hp2Thumb(Hp2FrontEnd.SaveDir(_home), s.Thumb) is { } bmp) card.Children.Add(new Image { Source = bmp, Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
                 else if (!s.Used) card.Children.Add(new TextBlock { Text = L(section, "IDC_SlotEmpty"), Foreground = Th.Dim, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 24) });
                 if (s.Used) card.Children.Add(new Border { Height = 64, VerticalAlignment = VerticalAlignment.Bottom, Background = new LinearGradientBrush { StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
                     GradientStops = { new(Color.FromArgb(0, 0, 0, 0), 0), new(Color.FromArgb(204, 0, 0, 0), 0.55), new(Color.FromArgb(217, 0, 0, 0), 1) } } });
@@ -193,7 +193,7 @@ public sealed partial class MainWindow
                         // MessageBoxW(MB_YESNO, HPMenu [All] Select_Game_0001, caption Select_Game_0002) for a used slot
                         bool yes = !Hp2FrontEnd.AsksToReplace(slot) || await Confirm(Hp2FrontEnd.Localize(root, "HPMenu", "All", "Select_Game_0002"),
                             Hp2FrontEnd.Localize(root, "HPMenu", "All", "Select_Game_0001"), "Yes");
-                        if (Hp2FrontEnd.NewGame(slot, () => yes, new Hp2FrontEnd.Files(Hp2FrontEnd.SaveDir(_game))))
+                        if (Hp2FrontEnd.NewGame(slot, () => yes, new Hp2FrontEnd.Files(Hp2FrontEnd.SaveDir(_home))))
                             Hp2Play(root, Hp2FrontEnd.CommandLine(Hp2FrontEnd.Launch.NewGame, slot.N, ""));
                     }
                     else if (Hp2FrontEnd.LoadGame(slot)) Hp2Play(root, Hp2FrontEnd.CommandLine(Hp2FrontEnd.Launch.LoadGame, slot.N, ""));
@@ -228,11 +228,11 @@ public sealed partial class MainWindow
             Directory.CreateDirectory(Path.GetDirectoryName(logFile));
             var log = new StreamWriter(new FileStream(logFile, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };   // the run's own console output, as Play's
             var psi = new ProcessStartInfo(Exe("HPEngine")) { WorkingDirectory = root, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true };
-            foreach (var a in Hp2FrontEnd.PlayArgs(root, Hp2FrontEnd.SaveDir(_game), cmdline)) psi.ArgumentList.Add(a);
+            foreach (var a in Hp2FrontEnd.PlayArgs(root, Hp2FrontEnd.SaveDir(_home), cmdline)) psi.ArgumentList.Add(a);
             var said = new List<string>();
-            _hp2RunLogsBefore = GameScope.RunLogs(GameScope.LogsDir(_game, true));
+            _hp2RunLogsBefore = GameScope.RunLogs(GameScope.LogsDir(_home, true));
             var p = Process.Start(psi); _play = p; p.StandardInput.Close();
-            p.OutputDataReceived += (_, e) => { lock (log) if (e.Data != null) { log.WriteLine(e.Data); said.Add(e.Data); } };
+            p.OutputDataReceived += (_, e) => { lock (log) if (e.Data != null) { log.WriteLine(e.Data); said.Add(e.Data); } HideForGame(e.Data); };
             p.ErrorDataReceived += (_, e) => { lock (log) if (e.Data != null) { log.WriteLine(e.Data); said.Add(e.Data); } };
             p.BeginOutputReadLine(); p.BeginErrorReadLine();
             _playing = true; _hp2Error = null;
@@ -241,7 +241,7 @@ public sealed partial class MainWindow
                 await p.WaitForExitAsync(); lock (log) log.Dispose();
                 Dispatcher.UIThread.Post(() =>
                 {
-                    _playing = false;
+                    _playing = false; ShowAfterGame();
                     lock (log) _warning = EngineError.OverrideWarning(said);
                     if (p.ExitCode != 0) lock (log) _hp2Error = _hp2RunError = EngineError.Banner(said, p.ExitCode);
                     _hp2Page = "Main"; Hp2Scan(); Refresh();

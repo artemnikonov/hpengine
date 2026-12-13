@@ -237,6 +237,45 @@ namespace HP1.UEScript
         {
             // The port's class load order (sprite sort key, UESpriteSort): the first materialised defaults of a class.
             HP1.Core.UEClassRegistry.Shared?.NoteClassLoaded(Class);
+            // The bag below (class tags, config, localization, before the live-defaults copy) is a function of the class
+            // and of what DefaultsStamp names; for an empty bag it is replayed from the class's cached parse (deep copies in
+            // the same key order) instead of re-parsing the chain on every spawn (HP2 card chest: FancySpawn's 18 tries
+            // spent ~1 ms each here, 2026-12-12). Port cost only: no original counterpart.
+            DefaultsStamp stamp = Class is not null && Props.Count == 0 ? DefaultsStamp.Now() : null;
+            if (stamp is not null && _parsedDefaults.TryGetValue(Class, out ParsedDefaults pd) && stamp.Equals(pd.Stamp))
+                foreach (KeyValuePair<string, object> kv in pd.Props) Props[kv.Key] = HP1.UEScript.UEValue.CopyValue(kv.Value);
+            else
+            {
+                ParseDefaults();
+                if (stamp is not null && stamp.Equals(DefaultsStamp.Now()))   // nothing the parse read changed during it
+                {
+                    var snap = new List<KeyValuePair<string, object>>(Props.Count);
+                    foreach (KeyValuePair<string, object> kv in Props) snap.Add(new(kv.Key, HP1.UEScript.UEValue.CopyValue(kv.Value)));
+                    _parsedDefaults.AddOrUpdate(Class, new ParsedDefaults(stamp, snap));
+                }
+            }
+            ApplyLiveDefaultsAndConstructor();
+        }
+
+        // What the parsed defaults bag reads besides the class itself: the process config (its overlay writes), the class
+        // catalogue (package loads/releases resolve supers, class and resource references), the language, the classes the
+        // SaveConfig tail re-read.
+        sealed record DefaultsStamp(UEConfig Config, int ConfigGeneration, string InstallSystemDir, HP1.Core.UEClassRegistry Registry,
+            int RegistryGeneration, string Language, string LocalizationDir, int ReloadedGeneration)
+        {
+            public static DefaultsStamp Now()
+            {
+                UEConfig c = UEConfig.Global; var reg = HP1.Core.UEClassRegistry.Shared;
+                return new DefaultsStamp(c, c?.Generation ?? 0, c?.InstallSystemDir, reg, reg?.Generation ?? 0, UELocalization.Language,
+                    UELocalization.SystemDir, UEObjectConfig.ReloadedGeneration);
+            }
+            // Reference identity for the config and the registry (a record compares them with Equals, which they do not override).
+        }
+        sealed record ParsedDefaults(DefaultsStamp Stamp, List<KeyValuePair<string, object>> Props);
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UClass, ParsedDefaults> _parsedDefaults = new();
+
+        void ParseDefaults()
+        {
             var chain = new List<UClass>();
             // Walk via CanonicalSuper so defaultproperties from base classes in
             // other packages (the real exports, not import stubs) are picked up.
@@ -281,6 +320,10 @@ namespace HP1.UEScript
             // of all its classes) is carried by the default object in its re-read form.
             if (gconfig is not null && Class is not null && UEObjectConfig.WasReloaded(Class))
                 UEObjectConfig.LoadConfig(gconfig, this, Class, Class, propagate: true, isInstance: false);
+        }
+
+        void ApplyLiveDefaultsAndConstructor()
+        {
             // StaticAllocateObject copies Class->Defaults: once the class's default object is built (ClassDefaultsBag), what
             // script (`default.X = ...`, HP2 CutScript.GenerateUniqueCue `default.lastCueNum++`) or SET wrote there reaches
             // every object made after it.

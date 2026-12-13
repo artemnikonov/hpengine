@@ -47,18 +47,33 @@ namespace HPEngine.Hud
         //   2) black screen fill when !frame.DrawWorld (menu: world not drawn, gate Engine.dll.c:117935-117939);
         //   3) frame.Hud commands;
         //   4) black 4:3 menu sides (UEWorldFrameProducer.ConsoleRegionOffsetX, canvas units; 0 = region inactive).
+        // consoleRegionWidth: the region's width in canvas units (UEWorldFrameProducer.ConsoleRegionWidth; 0 = unknown, the
+        // sides are then symmetric). With it (NOT ORIGINAL, region letterbox, 2026-12-12 menu edges):
+        //   2b) when the world is drawn, a black strip UNDER the menu below the region's 4:3 height (width·3/4, rounded
+        //       down): the region's integer width is H·4/3 rounded down (1280x800: 1066, at x2 533), so a page laid out by
+        //       Canvas.SizeX at 4:3 (HP2 FEFolioPage: backdrop 0.625·SizeX + leftPanel 80/640·SizeX = 0.75·SizeX) ends at
+        //       799.5 and the last row showed the world; the original's 4:3 modes have 0.75·W = H exactly. Under the
+        //       commands, so a page drawn to SizeY (FEBook) still covers it.
+        //   4)  the right side starts where the region ends (offset + width), not at screen − offset: at x2 the truncated
+        //       offset ((640−533)/2 = 53 -> 106 px) left columns 1172..1173 of 1280 uncovered.
         // The list belongs to the batcher and is valid until the next Build.
-        public IReadOnlyList<HudQuad> Build(WorldFrame frame, int screenW, int screenH, int consoleRegionOffsetX)
+        public IReadOnlyList<HudQuad> Build(WorldFrame frame, int screenW, int screenH, int consoleRegionOffsetX, int consoleRegionWidth = 0)
         {
             Begin(frame?.CanvasScale ?? 1);
             if (frame != null && !frame.DrawWorld)
                 FillBlack(0, 0, screenW, screenH);
+            else if (frame != null && consoleRegionOffsetX > 0 && consoleRegionWidth > 0)
+            {
+                int coverH = consoleRegionWidth * Scale * 3 / 4;
+                if (coverH < screenH) FillBlack(0, coverH, screenW, screenH - coverH);
+            }
             if (frame != null) Rasterize(frame.Hud);
             if (consoleRegionOffsetX > 0)
             {
-                int off = consoleRegionOffsetX * Scale, w = screenW - 2 * off;
+                int off = consoleRegionOffsetX * Scale;
+                int right = consoleRegionWidth > 0 ? off + consoleRegionWidth * Scale : screenW - off;
                 FillBlack(0, 0, off, screenH);
-                FillBlack(off + w, 0, screenW - off - w, screenH);
+                FillBlack(right, 0, screenW - right, screenH);
             }
             return _quads;
         }

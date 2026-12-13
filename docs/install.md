@@ -100,16 +100,20 @@ missing and exits with code 4.
 
 | | macOS | Windows | Linux / Steam Deck |
 |---|---|---|---|
-| HP1 game folder (launcher) | `~/Library/Application Support/HPEngine/game` | `%LOCALAPPDATA%\HPEngine\game` | `~/.local/share/HPEngine/game` |
+| HP1 game folder (launcher; default, or the folder chosen with **Install location…** before installing) | `~/Library/Application Support/HPEngine/game` | `%LOCALAPPDATA%\HPEngine\game` | `~/.local/share/HPEngine/game` |
 | HP1 saves | `<game folder>/Save/` | same | same |
 | HP1 settings and logs | `<game folder>/HPEngineData/` (logs in `logs/`) | same | same |
 | HP1 mods | `<game folder>/Mods/` | same | same |
-| HP2 mods | `HP2Data/game/Mods/` (list: `HP2Data/HPEngineData/Mods.ini`) | same | same |
+| HP2 mods | `<HP2 game folder>/Mods/` (default `HP2Data/game/Mods/`; list: `HP2Data/HPEngineData/Mods.ini`) | same | same |
 | HP2 (launcher) | `~/Library/Application Support/HPEngine/HP2Data/` | `%LOCALAPPDATA%\HPEngine\HP2Data\` | `~/.local/share/HPEngine/HP2Data/` |
 
-Harry Potter 2 is installed into `HP2Data/game` beside the first game's folder; its saves and settings are in
-`HP2Data/Save` and `HP2Data/HPEngineData`, kept when you install again or remove the game (unless you ask to delete
-them too).
+**Install location…** (in the drop zone on each game's tab before that game is installed) takes an empty folder; a
+folder with other files in it is refused. If you move an installed game yourself, choose its new folder there and the
+Launcher uses it where it is.
+
+Harry Potter 2 is installed into `HP2Data/game` beside the first game's default folder, or into the folder chosen with
+**Install location…** on its tab; its saves and settings stay in `HP2Data/Save` and `HP2Data/HPEngineData` wherever the
+game is, kept when you install again or remove the game (unless you ask to delete them too).
 
 Without the launcher the HP1 game folder is `HPEngine/game/` (HP1Setup) or your own game folder (manual install). The
 launcher's **Menu** opens the saves and the logs folder (**This game**). The shipped `.ini` files are never rewritten. Saves are in

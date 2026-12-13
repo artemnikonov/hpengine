@@ -355,7 +355,7 @@ namespace HP1.UEScript
 
         static void MarkReloaded(UClass baseClass)
         {
-            lock (_lock) if (!_reloadedBases.Contains(baseClass)) _reloadedBases.Add(baseClass);
+            lock (_lock) if (!_reloadedBases.Contains(baseClass)) { _reloadedBases.Add(baseClass); ReloadedGeneration++; }
         }
 
         public static bool WasReloaded(UClass cls)
@@ -367,7 +367,9 @@ namespace HP1.UEScript
         }
 
         // For fixtures: the process starts with no re-read hierarchies.
-        internal static void ResetReloadedForTest() { lock (_lock) { _reloadedBases.Clear(); _flagged.Clear(); } }
+        internal static void ResetReloadedForTest() { lock (_lock) { _reloadedBases.Clear(); _flagged.Clear(); ReloadedGeneration++; } }
+        // Bumped whenever the re-read set changes (UEObject's parsed class defaults cache keys on it).
+        internal static int ReloadedGeneration;
 
         // ── ExportTextItem(PortFlags = 0) ───────────────────────────────────
         //   Bool  Core.dll.c:18767 — (flags&1)==0 → literal "True"/"False"

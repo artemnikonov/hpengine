@@ -162,7 +162,8 @@ looks". It finds the game in what the player gives it, checks it, and copies the
 slices (lipo), and HPEngine with HP1Setup is inside the app once per architecture (`Contents/Resources/HPEngine` — arm64,
 `Contents/Resources/HPEngine-x64` — x86_64); each slice starts the runtime of its own architecture (`make_launcher.sh`
 checks it through `Launcher --runtime-path` under `arch -arm64` / `arch -x86_64`). The player drops the game (folder, CD, image, installer, .zip); the Launcher runs HP1Setup with
-`--dest <home>/Library/Application Support/HPEngine/game` and shows its steps and errors. **Play** starts
+`--dest <home>/Library/Application Support/HPEngine/game` (or the folder chosen with **Install location…** before the
+install, kept in `HPEngine/hp1-dir.txt`; HP2 the same with `--game hp2`, default `HP2Data/game`, kept in `HPEngine/hp2-dir.txt`; HP1Setup refuses one holding files it did not install) and shows its steps and errors. **Play** starts
 `HPEngine --root <that folder> --launched-by-launcher` (console output to `<home>/Library/Logs/HPEngine.log`; with a
 **Start map** chosen also `--map <name>`: the list is shown while an enabled mod adds maps). **More:** open the saved games
 folder (`game/Save`), open logs (`game/HPEngineData/logs`), reset settings (moves `game/HPEngineData/Default.ini` and

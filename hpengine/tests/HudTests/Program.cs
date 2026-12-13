@@ -247,6 +247,23 @@ static class Program
         q = hb.Build(null, 1280, 720, 80);
         seq = string.Join(" ", q.Select(x => $"{x.Source}[{x.X0}..{x.X1}]"));
         Check("order-no-frame", seq == "Fill[0..80] Fill[1200..1280]", seq);
+
+        // 1280x800 at x2 (canvas 640x400): region 1066/2 = 533, offset (640-533)/2 = 53 -> 106 px. The world is drawn:
+        // a black strip under the commands below the region's 4:3 height (533*2*3/4 = 799), the right side from the
+        // region's end 106 + 1066 = 1172 (screen - offset = 1174 left columns 1172..1173 to the world).
+        q = hb.Build(Frame(cmds, drawWorld: true, scale: 2), 1280, 800, 53, 533);
+        seq = string.Join(" ", q.Select(x => x.Source + "#" + x.Command));
+        Check("order-region-letterbox", seq == "Fill#-1 Tile#0 Glyph#1 Tile#2 Fill#-1 Fill#-1", seq);
+        if (q.Count == 6)
+        {
+            Rect("order-region-bottom", q[0], 0, 799, 1280, 800);
+            Rect("order-region-left", q[4], 0, 0, 106, 800);
+            Rect("order-region-right", q[5], 1172, 0, 1280, 800);
+        }
+        // 1280x720 (region 960 = exactly 4:3 of 720): no strip.
+        q = hb.Build(Frame(cmds, drawWorld: true, scale: 1), 1280, 720, 160, 960);
+        seq = string.Join(" ", q.Select(x => $"{x.Source}[{x.X0}..{x.X1}]"));
+        Check("order-region-exact", seq.StartsWith("Tile[") && seq.EndsWith("Fill[0..160] Fill[1120..1280]"), seq);
     }
 
     // Glyphs (HP1HudRender.cs:81-95; HP1FontBank.Get :225-234). Font "HPFonts.BigFont" -> key

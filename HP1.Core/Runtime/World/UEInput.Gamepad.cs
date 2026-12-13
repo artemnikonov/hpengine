@@ -160,7 +160,9 @@ namespace HP1.UEScript
         };
         // HP2 (author decision 2026-11-16: HP1's improvements apply to HP2; NOT ORIGINAL). The same rule over HP2's shipped
         // DefUser.ini where a key keeps its function: Jump (Ctrl: "Jump | Button bBroomAction"), AltFire = cast (Alt), the
-        // arrow keys' commands on the left stick directions (HP2's carry the spell-lesson Buttons, without HP1's strafes).
+        // arrow keys' commands on the left stick directions (HP2's carry the spell-lesson Buttons), except that left/right strafe
+        // (A/D's StrafeLeft/StrafeRight) instead of turning, as with a keyboard-and-mouse layout: the right stick turns (author
+        // 2026-12-12, NOT ORIGINAL; before, both sticks turned and the pad could not strafe).
         // Y, LB, RB keep HP1's commands (LookToggle, bBroomBrake, bBroomBoost: hgame reads them; HP2's DefUser.ini binds
         // Enter to bSkipCutScene and Z/A to nothing / StrafeLeft). HP2-only keys (Tab map, 1-3 duel spells, Enter skip):
         // author decision 2026-11-16: the map on Back (Joy7 = Tab's "button bOpenMap"), the duel spells on the d-pad
@@ -176,13 +178,15 @@ namespace HP1.UEScript
             ("Joy12", "AltFire"),
             ("Joy13", "MoveForward | Button bBroomPitchUp | Button bSpellLessonUp"),
             ("Joy14", "MoveBackward | Button bBroomPitchDown | Button bSpellLessonDown"),
-            ("Joy15", "RotLeft | Button bBroomYawLeft | Button bSpellLessonLeft"),
-            ("Joy16", "RotRight | Button bBroomYawRight | Button bSpellLessonRight"),
+            ("Joy15", "StrafeLeft | Button bBroomYawLeft | Button bSpellLessonLeft"),
+            ("Joy16", "StrafeRight | Button bBroomYawRight | Button bSpellLessonRight"),
             ("Joy7", "button bOpenMap"),
-            ("JoyPovLeft", "Button bDuelRictusempra"),
-            ("JoyPovDown", "Button bDuelMimblewimble"),
-            ("JoyPovRight", "Button bDuelExpelliarmus"),
-            ("JoyPovUp", "Button bDrinkWiggenwell | button bDuelCycleSpell"),
+            // The d-pad also traces spell lessons, like the arrow keys (DefUser.ini Up/Down/Left/Right carry bSpellLesson*;
+            // author 2026-12-12: the d-pad drew lessons through Steam's keyboard profile, the pad defaults lacked it).
+            ("JoyPovLeft", "Button bDuelRictusempra | Button bSpellLessonLeft"),
+            ("JoyPovDown", "Button bDuelMimblewimble | Button bSpellLessonDown"),
+            ("JoyPovRight", "Button bDuelExpelliarmus | Button bSpellLessonRight"),
+            ("JoyPovUp", "Button bDrinkWiggenwell | button bDuelCycleSpell | Button bSpellLessonUp"),
         };
         // The pad's keys are the EInputKey Joy* family (Joy1-16, JoyX..JoyV, JoyPov*); no other key name starts with "Joy".
         internal static bool IsPadKey(string key) => key is not null && key.StartsWith("Joy", StringComparison.OrdinalIgnoreCase);
@@ -230,7 +234,26 @@ namespace HP1.UEScript
                 StringComparison.OrdinalIgnoreCase);
             string raw = config.Get(UEConfig.ScopeSystem, UEConfig.HPEngineSection, GamepadLookSpeedKey);
             _lookSpeed = raw is null ? DefaultLookSpeed : UEValue.LeadingAtof(raw);
+            // HP2 (author 2026-12-12, NOT ORIGINAL): saved pad bindings that still hold an earlier default (the stick turned; the
+            // d-pad had no spell-lesson buttons) get today's default; a binding the player changed is kept.
+            if (UEGameProfile.Current.Game == UEEdition.Game.HP2 && _padSaved)
+                foreach (var (k, before) in Hp2StickTurnDefaults)
+                    if (string.Equals(config.Get(UEConfig.ScopeUser, UEConsoleCommand.InputSection, k), before, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string now = Array.Find(Hp2GamepadDefaultBindings, b => b.Key == k).Command;
+                        config.Set(UEConfig.ScopeUser, UEConsoleCommand.InputSection, k, now);
+                        if (_bindings.ContainsKey(k)) _bindings[k] = now;
+                    }
         }
+        static readonly (string Key, string Command)[] Hp2StickTurnDefaults =
+        {
+            ("Joy15", "RotLeft | Button bBroomYawLeft | Button bSpellLessonLeft"),
+            ("Joy16", "RotRight | Button bBroomYawRight | Button bSpellLessonRight"),
+            ("JoyPovLeft", "Button bDuelRictusempra"),
+            ("JoyPovDown", "Button bDuelMimblewimble"),
+            ("JoyPovRight", "Button bDuelExpelliarmus"),
+            ("JoyPovUp", "Button bDrinkWiggenwell | button bDuelCycleSpell"),
+        };
 
         // PlayerPawn.ResetKeyboard (see UEGameEngineNatives 544): the original ResetConfig(Input) — the shipped
         // [Engine.Input] back. IMPROVEMENT, NOT ORIGINAL (D-75, author 2026-11-15): GamepadBindingsSaved is dropped too

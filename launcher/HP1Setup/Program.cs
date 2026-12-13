@@ -698,6 +698,13 @@ static class Program
         if (found.Length > 0)
             throw new Reject("dest_not_ours", $"{dest} already holds game files ({string.Join(", ", found)}) that HP1Setup did "
                 + "not install. They are left as they are. Choose an empty folder for the game data.");
+        // Anything else HP1Setup did not put there (a folder the player chose in the Launcher, issue #17): removing the game
+        // later deletes the folder's contents, so it must hold only what a removal keeps (Save, HPEngineData, Mods) or dot files.
+        string[] other = Directory.EnumerateFileSystemEntries(dest).Select(Path.GetFileName)
+            .Where(n => !n.StartsWith('.') && !new[] { "Save", "HPEngineData", "Mods" }.Contains(n, StringComparer.OrdinalIgnoreCase)).Order().ToArray();
+        if (other.Length > 0)
+            throw new Reject("dest_not_ours", $"{dest} is not empty ({string.Join(", ", other.Take(3))}{(other.Length > 3 ? ", …" : "")}) and HP1Setup did "
+                + "not install it. Nothing was changed. Choose an empty folder for the game data.");
     }
 
     static void Copy(string root, string dest, List<Entry> manifest)

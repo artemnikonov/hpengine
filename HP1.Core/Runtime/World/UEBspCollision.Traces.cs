@@ -346,18 +346,23 @@ namespace HP1.UEScript
         {
             if (_nodes.Length == 0) return NodelessLineCheck(from, coords);
             var buffers = SweepBuffers.Acquire();
-            var sweep = new BoxSweep(this, from, to, extent, coords, buffers);
-            try { sweep.Visit(0, 0, RootOutside); }
-            finally { SweepBuffers.Release(buffers); }
-            if (!sweep.DidHit) return BspHit.None;
+            var sweep = BoxSweep.Acquire(this, from, to, extent, coords, buffers);
+            bool didHit; float resultTime; Vector3 normal; int item;
+            try
+            {
+                sweep.Visit(0, 0, RootOutside);
+                didHit = sweep.DidHit; resultTime = sweep.ResultTime;
+                normal = new Vector3(sweep.NormalX, sweep.NormalY, sweep.NormalZ); item = sweep.Item;
+            }
+            finally { SweepBuffers.Release(buffers); BoxSweep.Release(sweep); }
+            if (!didHit) return BspHit.None;
             // LineCheck tail (0x1042a141): pull the recorded entry time back by
             // 0.5/|delta| world units, clamp to [0,1]; a time that ROUNDS to 1.0f
             // reports clear (cmp eax, 0x3f800000 at 0x1042a22f).
-            float t = LineCheckTailTime(from, to, sweep.ResultTime, Pc24);
+            float t = LineCheckTailTime(from, to, resultTime, Pc24);
             if (t == 1f) return BspHit.None;
             // Location = Start + f32(f32(End − Start)·Time) with the stored float Time (0x1042a17f..0x1042a229).
-            return new BspHit(true, t, new Vector3(sweep.NormalX, sweep.NormalY, sweep.NormalZ), sweep.Item,
-                from + (to - from) * t);
+            return new BspHit(true, t, normal, item, from + (to - from) * t);
         }
 
         // 0x1042a0e2..0x1042a17c: dist = FVector::Size(End − Start) (Core 0x101196c0: (X·X + Y·Y) + Z·Z, fstp qword,

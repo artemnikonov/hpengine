@@ -82,6 +82,58 @@ namespace HPEngine
                         frame && (Interpolates || !logic) ? _lastRender + RenderStep : double.PositiveInfinity) - now;
     }
 
+    // PRESENT RATE (NOT ORIGINAL; render scheduling only, CLAUDE.md §1). The display mode's refresh is not always the rate
+    // frames reach the screen: in Steam Deck Game Mode with the 60 Hz limit SDL reports the panel's 90 Hz while gamescope
+    // presents 60, and 90 interpolated frames on 60 refreshes judder 3:2 (author 2026-12-12); a macOS 144 Hz mode was seen
+    // presenting 120. The window swapchain is VSYNC (FIFO, SdlRenderer.Create): when the pacer asks for frames faster than
+    // they are presented, the swapchain holds the window thread (SdlRenderer.RenderToWindow times the acquire), and the gap
+    // between two consecutive held acquires is one presented frame. Over the last Samples gaps, if they are regular (middle
+    // half within Regular), their trimmed mean is the present rate (Hz) when it is below the rate the pacer asks (Asked) by
+    // more than Change: a rate near the asked one is the pacer's own cadence (Metal's acquire waits ~1 ms even when the
+    // display keeps up), not a limit, and must not creep the rate down. Irregular gaps (a GPU-bound stretch: whole refreshes missed) are not a
+    // rate. Once the pacer draws at the measured rate it is no longer held, so the rate stays until a display event drops it
+    // (HPEngineProgram.DisplayEvent); a slower presentation later is held and measured again. NOT measured: a presentation
+    // that gets faster without a display event (Steam's limit raised in game) — the window keeps the lower rate until the
+    // next display event or start. The pacer never runs ahead on purpose: a held window thread posts Core ticks late.
+    public sealed class PresentClock
+    {
+        public const int Samples = 32;
+        public const double Held = 0.0003, Change = 0.03, Regular = 1.05;
+        readonly double[] _gaps = new double[Samples], _sorted = new double[Samples];
+        int _n;
+        double _lastHeld = double.NaN;
+        public double Hz { get; private set; }   // 0: not measured
+        public double LastWait { get; private set; }   // seconds the last acquire waited (--frame-trace acq=)
+        public double Asked;   // the pacer's draw rate (1 / FramePacer.RenderStep), set by the window loop
+
+        public void Acquired(double start, double end)
+        {
+            LastWait = end - start;
+            if (end - start < Held)
+            {
+                _lastHeld = double.NaN;
+                return;
+            }
+            if (!double.IsNaN(_lastHeld) && end > _lastHeld)
+            {
+                _gaps[_n++ % Samples] = end - _lastHeld;
+                if (_n >= Samples)
+                {
+                    Array.Copy(_gaps, _sorted, Samples);
+                    Array.Sort(_sorted);
+                    if (_sorted[Samples * 3 / 4] > _sorted[Samples / 4] * Regular) { _lastHeld = end; return; }
+                    double sum = 0;
+                    for (int k = Samples / 4; k < Samples * 3 / 4; k++) sum += _sorted[k];
+                    double hz = (Samples / 2) / sum;
+                    if (hz < Asked * (1 - Change)) Hz = hz;
+                }
+            }
+            _lastHeld = end;
+        }
+
+        public void Reset() { _n = 0; _lastHeld = double.NaN; Hz = 0; }
+    }
+
     public static class Interp
     {
         // CUT: a move larger than CutDistance in one logic tick is a teleport or a camera cut; such a transition is

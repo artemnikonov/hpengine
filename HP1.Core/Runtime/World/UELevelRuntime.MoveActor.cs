@@ -363,6 +363,17 @@ namespace HP1.UEScript
             }
         }
 
+        // MoveActor's hit lists, reused per thread. A stack, not one list: the touch pass runs script that may move
+        // another actor (a nested MoveActor rents its own list). A list lost to an exception is only garbage.
+        [ThreadStatic] static Stack<List<MoveHit>> t_moveHitPool;
+        static List<MoveHit> RentMoveHits()
+            => t_moveHitPool is { Count: > 0 } pool ? pool.Pop() : new List<MoveHit>();
+        static void ReturnMoveHits(List<MoveHit> hits)
+        {
+            hits.Clear();
+            (t_moveHitPool ??= new Stack<List<MoveHit>>()).Push(hits);
+        }
+
         // The MoveActor sweep's hit list: shipped MultiLineCheck, then Blocking
         // filled in the way the caller does — one IsBlockedBy against the moving
         // actor, which resolves the world hit through its own Level leg.
@@ -370,7 +381,7 @@ namespace HP1.UEScript
             bool traceWorld, bool traceActors, List<MoveHit> hits)
         {
             UEObject levelInfo = LevelSentinel;
-            foreach (MoveHit hit in MultiLineCheck(from, to, extent, traceActors,
+            foreach (MoveHit hit in MultiLineCheckScratch(from, to, extent, traceActors,
                          traceWorld ? levelInfo : null))
             {
                 // Shipped drops the mover itself through the Owner/CollisionTag
@@ -636,7 +647,7 @@ namespace HP1.UEScript
             Vector3 location = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
             (float dist, Vector3 dir) = MoveActorDirection(delta);
             float pad = movingBrush ? 0f : 2f;
-            var hits = new List<MoveHit>();
+            List<MoveHit> hits = RentMoveHits();   // back to the pool at the three returns below
             float time = 1f;             // FCheckResult.Time
             Vector3 blockNormal = Vector3.zero;
             UEObject blockActor = null;  // null = world hit or no block
@@ -737,6 +748,7 @@ namespace HP1.UEScript
                     actor.Props["_lastMoveNode"] = blockNode;
                     actor.Props["_lastMoveHitLocation"] = blockLocation;
                     callerHit?.Set(0f, blockNormal, blockActor, blockNode, blockLocation);
+                    ReturnMoveHits(hits);
                     return false;
                 }
             }
@@ -808,6 +820,7 @@ namespace HP1.UEScript
                 // Shipped 124124-124136: hash re-add and `return 0` — Hit keeps the
                 // sweep result (time, normal, actor) written above.
                 HashAddActor(actor);
+                ReturnMoveHits(hits);
                 return false;
             }
 
@@ -865,6 +878,7 @@ namespace HP1.UEScript
             //     if (Result.Time <= 0.0) return 0; return 1;
             // Result.Time is the re-based hit time when blocked and 1.0 otherwise,
             // so "moved at all" — a move blocked PART WAY still returns true.
+            ReturnMoveHits(hits);
             return time > 0f;
         }
 

@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.2.1 — 2026-12-13
+
+New:
+
+- Chamber of Secrets with a gamepad: the left stick moves Harry sideways (strafe) and the right stick turns, and the
+  d-pad traces the spell lessons. Bindings you changed are kept; earlier defaults are updated. Not original.
+- Game logic runs at 60 Hz, or at 30 Hz when a machine cannot keep up (measured while playing; `[HPEngine] LogicHz`
+  30 or 60 in the ini fixes it). Not original.
+- Launcher: choose where each game is installed (issue #17): **Install location…** under the drop zone on both tabs.
+
+Fixed:
+
+- Steam Deck: smooth motion with Steam's 60 fps limit or a 90 Hz panel (the frame rate follows what gamescope
+  actually shows), and the Launcher answers the gamepad in Game Mode.
+- Chamber of Secrets: no hitch when a card chest opens.
+- Launcher: Remove Game on the Chamber of Secrets tab also works for a game folder chosen earlier: the Launcher forgets
+  the folder (its files are not touched), so a removed game no longer shows as playable.
+- Chamber of Secrets on 1280x800 (Steam Deck): the menu's black borders cover the last row and the right edge.
+
+Faster: the Chamber of Secrets game tick takes less time on the Steam Deck (collision), with the same results as before.
+
 ## 1.2.0 — 2026-12-12
 
 New:

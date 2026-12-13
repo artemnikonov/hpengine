@@ -423,6 +423,7 @@ namespace HPEngine
                 SdlViewportDevice.OpenStartup(vp, host.Runtime.Config, Environment.CommandLine, sizeFromArgs || OffscreenWindow ? (w, h) : null);
                 if (!OffscreenWindow) SDL_ShowWindow(r.Window);   // created hidden (SdlRenderer.Create); a fullscreen startup shows it inside Resize
                 vp.AwaitStartupMode();
+                // The Launcher reads this line as "the game window is on screen" (launcher/Desktop GameModeWindow.GameWindowShown).
                 Console.WriteLine($"[Viewport] {vp.SizeX}x{vp.SizeY}{(vp.Fullscreen ? " fullscreen" : " window")}");
                 // Warm-up ticks step Core at the window's real pixel size, not the 1280x720 default: the shipped viewport
                 // has its final size before the first frame, and HP2 HPConsole creates the UWindow root once, at the first
@@ -822,10 +823,10 @@ namespace HPEngine
             return _displayHz = m != null && m->refresh_rate > 0 ? m->refresh_rate : 0;
         }
         static double _displayHz = -1;
-        static void DisplayEvent(SDL_EventType t)
+        static void DisplayEvent(SDL_EventType t, Renderer r)
         {
             if (t == SDL_EventType.SDL_EVENT_WINDOW_DISPLAY_CHANGED || (t >= SDL_EventType.SDL_EVENT_DISPLAY_FIRST && t <= SDL_EventType.SDL_EVENT_DISPLAY_LAST))
-                _displayHz = -1;
+            { _displayHz = -1; r.Presents.Reset(); }
         }
         static bool FpsFromArgs;
         const double MinLoadScreenSeconds = 2.0;
@@ -863,13 +864,14 @@ namespace HPEngine
         // and triangle order (ActorBuilder.Prepare), the movers' coplanar cut and the sprites' class LifeSpan. Everything a
         // frame draws between ticks comes from here or from the tick's WorldFrame — never from live Core.
         static float TickBrightness;
-        static int TickConsoleOffsetX;
+        static int TickConsoleOffsetX, TickConsoleRegionWidth;
         static readonly Dictionary<string, float> TickLifeSpans = new(StringComparer.OrdinalIgnoreCase);
         static void TakeTick(Renderer r, WorldFrame f, float alpha)
         {
             ApplyTextureDetail(r);
             TickBrightness = Host.Runtime.Config.Brightness;
             TickConsoleOffsetX = Host.Runtime.FrameProducer?.ConsoleRegionOffsetX ?? 0;
+            TickConsoleRegionWidth = Host.Runtime.FrameProducer?.ConsoleRegionWidth ?? 0;
             Fog.Fill(Host.Runtime.FogMaps);   // Core's fog maps of the tick, per frame of the tree
             Cur.Actors.Alpha = alpha;
             TickTextureFrames = f.TextureFrames;
@@ -914,7 +916,7 @@ namespace HPEngine
                 : movers.MirrorPlaneOf(src.MoverId, src.MoverPoly) is int mp and >= 0 ? levelMesh.MirrorPlanes.Count + mp : -1);
             // 2D frame: coronas, flash (ScreenEffects.FlashQuad), HUD/menu/sides (Hud.Build), ScreenEffects.Overlay.
             var (pw, ph) = r.PixelSize();
-            var quads = Hud.Build(f, pw, ph, TickConsoleOffsetX);
+            var quads = Hud.Build(f, pw, ph, TickConsoleOffsetX, TickConsoleRegionWidth);
             // Coronas are screen quads after the world and before the HUD, Translucent without depth (DrawIcon, PolyFlags 0x104).
             Cur.Coronas.Build(f, pw, ph, alpha < 1f ? f.Camera : null);   // between ticks: tiles at the frame's lerped master camera
             _coronaQuads.Clear();
@@ -960,7 +962,8 @@ namespace HPEngine
 
         // A live-probe command (--probe-exec-at, window script `exec`): the probe's `causeevent <Tag>` (a cheat exec, not
         // UEConsoleCommand), its pcall `<actor> Trigger player player` (`trigger <actor>`), `kill` (death -> slot reload, as
-        // --kill), else the console through UEGameEngine.ConsoleProbe (live actors).
+        // --kill), `event <actor> <Event>` (that event, the player not moved: a chest's
+        // HandleSpellAlohomora), else the console through UEGameEngine.ConsoleProbe (live actors).
         static string ProbeExec(UEGameEngine host, string cmd)
             => cmd.StartsWith("causeevent ", StringComparison.OrdinalIgnoreCase) ? $"{host.CauseEventProbe(cmd[11..].Trim())} actor(s)"
             : cmd.StartsWith("trigger ", StringComparison.OrdinalIgnoreCase) ? host.TriggerProbe(cmd[8..].Trim())
@@ -968,6 +971,7 @@ namespace HPEngine
             : cmd.StartsWith("reach ", StringComparison.OrdinalIgnoreCase) ? $"reach {host.ReachProbe(cmd[6..].Trim())}"
             : cmd.StartsWith("peek ", StringComparison.OrdinalIgnoreCase) && cmd.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: 3 } pk ? host.PeekProbe(pk[1], pk[2])
             : cmd.StartsWith("bump ", StringComparison.OrdinalIgnoreCase) ? $"bump {host.ReachProbe(cmd[5..].Trim(), "Bump")}"
+            : cmd.StartsWith("event ", StringComparison.OrdinalIgnoreCase) && cmd.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: 3 } ev ? $"event {host.EventProbe(ev[1], ev[2])}"
             : host.ConsoleProbe(cmd);
 
         static int Shot(UEGameEngine host, Renderer r, string path, int bench)
@@ -1202,15 +1206,47 @@ namespace HPEngine
         // and per presented frame (the wall gap since the previous presentation and its kind: w window, p save progress,
         // f LoadMap fade, l loading screen, g the travel gate). Written from both threads: the writer is the lock.
         static StreamWriter FrameTrace;
+
+        // Hitch records in the run log (author 2026-12-12: "micro freezes when a card drops out of a chest" had no data): a
+        // Core tick longer than two logic steps (the world stops moving: interpolation has no next tick) or a presented frame
+        // more than two draw periods after the previous one. At most 200 lines a session; the count at exit.
+        static int hitchCount;
+        static void Hitch(string kind, string text)
+        {
+            int n = Interlocked.Increment(ref hitchCount);
+            if (n <= 200) Console.WriteLine(FormattableString.Invariant($"[Hitch] {kind} t={Wall.Elapsed.TotalSeconds:F2}s {text}"));
+        }
+        // One Core tick's cost (TickJob, Core thread): wall ms, the outermost spawns (count of all, ms), the frame build ms,
+        // package catalogue changes (a lazy package load), GCs and their pause, MB the Core thread allocated.
+        static TickCost lastTick;
+        readonly struct TickCost
+        {
+            public readonly long Spawn, Build; public readonly int Spawns, Pkg, Gc0, Gc1, Gc2; public readonly double Pause;
+            public readonly double Ms; readonly string _text;
+            TickCost(long spawn, long build, int spawns, int pkg, double pause, double ms = 0, string text = null)
+            { Spawn = spawn; Build = build; Spawns = spawns; Pkg = pkg; Gc0 = GC.CollectionCount(0); Gc1 = GC.CollectionCount(1); Gc2 = GC.CollectionCount(2); Pause = pause; Ms = ms; _text = text; }
+            public string Text => _text ?? "";
+            public static TickCost Now(UELevelRuntime rt)
+                => new(rt.SpawnTicks, rt.FrameBuildTicks, rt.SpawnCalls, HP1.Core.UEClassRegistry.Shared?.Generation ?? 0, GC.GetTotalPauseDuration().TotalMilliseconds);
+            // The text only when it is read: a hitch (ms over the threshold) or --frame-trace.
+            public static TickCost Since(TickCost a, UELevelRuntime rt, int k, long t0, long t1, long alloc0, double hitchMs, bool trace)
+            {
+                TickCost b = Now(rt);
+                double f = 1000.0 / Stopwatch.Frequency, ms = (t1 - t0) * f;
+                return new(b.Spawn, b.Build, b.Spawns, b.Pkg, b.Pause, ms, ms <= hitchMs && !trace ? null : FormattableString.Invariant(
+                    $"tick={k} ms={ms:F1} spawns={b.Spawns - a.Spawns}/{(b.Spawn - a.Spawn) * f:F1}ms build={(b.Build - a.Build) * f:F1}ms pkgloads={b.Pkg - a.Pkg} gc={b.Gc0 - a.Gc0}/{b.Gc1 - a.Gc1}/{b.Gc2 - a.Gc2} gcpause={b.Pause - a.Pause:F1}ms coremb={(GC.GetAllocatedBytesForCurrentThread() - alloc0) / 1048576.0:F1}"));
+            }
+        }
         static long traceLast;
-        static void TracePresent(char kind, long drawStart = 0)
+        static void TracePresent(char kind, long drawStart = 0, double acquireWait = -1)
         {
             if (FrameTrace is null) return;
             long now = Stopwatch.GetTimestamp();
             lock (FrameTrace)
             {
                 if (traceLast != 0) FrameTrace.WriteLine(FormattableString.Invariant($"frame gap={(now - traceLast) * 1000.0 / Stopwatch.Frequency:F2} kind={kind}")
-                    + (drawStart != 0 ? FormattableString.Invariant($" draw={(now - drawStart) * 1000.0 / Stopwatch.Frequency:F2} walloc={GC.GetAllocatedBytesForCurrentThread() / 1048576.0:F2}") : ""));
+                    + (drawStart != 0 ? FormattableString.Invariant($" draw={(now - drawStart) * 1000.0 / Stopwatch.Frequency:F2} walloc={GC.GetAllocatedBytesForCurrentThread() / 1048576.0:F2}") : "")
+                    + (acquireWait >= 0 ? FormattableString.Invariant($" acq={acquireWait * 1000.0:F2}") : ""));
                 traceLast = now;
             }
         }
@@ -1387,18 +1423,21 @@ namespace HPEngine
             string pendingShot = null; int shotScan = 0;   // window script `shot`
             string spotRequest = null; int spotScan = 0;                     // F12 / window script `report <png>`: SpotReport at the next drawn frame
             long allFrames = 0, allTicks = 0; double allCore = 0, allRend = 0;
-            FramePacer pacer = null; double pacerDrawHz = -1;
+            int autoHz = 60, autoWinTicks = 0; double autoWinMs = 0;   // automatic logic rate (the pacing block)
+            FramePacer pacer = null; double pacerDrawHz = -1; double gamescopeHz = 0, gamescopeReadAt = double.NegativeInfinity;
             // The tick's frame the window draws from: the frame before the tick (prev) and after it (cur), level times, the
             // tick's dt; taken when the tick is taken (TakeTickResult), Core idle. On the Core thread cur is a detached copy.
             WorldFrame prevFrame = null, curFrame = host.Runtime.LatestFrame, curDraw = curFrame;
             float prevLevelTime = 0f, curLevelTime = host.Runtime.PresentedLevelTime, logicDt = 0f;
             bool smooth = host.Runtime.Config?.SmoothMotion ?? true, uwindow = false;
+            int? iniLogicHz = host.Runtime.Config?.LogicHz;   // Core config: read where Core is idle, like smooth
             // The tick job: what the single-thread loop does from the screen size to UEGameEngine.Tick, in that order; on the
             // Core thread it runs there, its inputs decided by the window thread before posting.
             WorldFrame jobBefore = null; float jobBeforeLevelTime = 0f, jobDt = 0f; int tickIndex = 0; long jobStart = 0, jobEnd = 0;
             void TickJob(float dt, int pxw, int pxh, int menuRegion, int k)
             {
                 long traceT0 = Stopwatch.GetTimestamp(), traceA0 = GC.GetAllocatedBytesForCurrentThread(), tracePa = host.Runtime.SavePersistentActorsTicks; int traceL = loadScreens, traceF = fadeFrames, traceP = progressFrames, tracePaN = host.Runtime.SavePersistentActorsCalls;
+                var hitch0 = TickCost.Now(host.Runtime);
                 string traceFlags = null;
                 if (FrameTrace is not null && host.Runtime.ViewportConsole is UEObject tc)
                     traceFlags = $"uw={UEInterpreter.ToBool(tc.GetProp("bUWindowActive"))} vb={UEInterpreter.ToBool(tc.GetProp("bVendorBar"))}";
@@ -1421,9 +1460,12 @@ namespace HPEngine
                 if (WorldDigest.Path is not null) WorldDigest.Write(host, k);
                 if (Script is not null && Script.ProbeAt(k)) Console.WriteLine($"[Script] tick {k} menu: {WindowScript.MenuProbe(host)}");
                 jobEnd = Stopwatch.GetTimestamp();
+                double hitchMs = 2000.0 * (pacer?.LogicStep ?? 1.0 / 60);
+                lastTick = TickCost.Since(hitch0, host.Runtime, k, traceT0, jobEnd, traceA0, hitchMs, FrameTrace is not null);
+                if (lastTick.Ms > hitchMs) Hitch("tick", lastTick.Text);
                 if (FrameTrace is not null)
                     lock (FrameTrace)
-                        FrameTrace.WriteLine(FormattableString.Invariant($"tick {k} ms={(jobEnd - traceT0) * 1000.0 / Stopwatch.Frequency:F2} load={loadScreens - traceL} fade={fadeFrames - traceF} progress={progressFrames - traceP} pa={host.Runtime.SavePersistentActorsCalls - tracePaN}/{(host.Runtime.SavePersistentActorsTicks - tracePa) * 1000.0 / Stopwatch.Frequency:F2} region={menuRegion} w={pxw} {traceFlags} gc={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} gcpause={GC.GetTotalPauseDuration().TotalMilliseconds:F2} alloc={GC.GetTotalAllocatedBytes() / 1048576.0:F1} tmb={(GC.GetAllocatedBytesForCurrentThread() - traceA0) / 1048576.0:F1} movers={host.Runtime.Bsp?.Tracker?.BrushesAdded ?? 0} map={Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? "")}"));
+                        FrameTrace.WriteLine(FormattableString.Invariant($"tick {k} ms={(jobEnd - traceT0) * 1000.0 / Stopwatch.Frequency:F2} load={loadScreens - traceL} fade={fadeFrames - traceF} progress={progressFrames - traceP} pa={host.Runtime.SavePersistentActorsCalls - tracePaN}/{(host.Runtime.SavePersistentActorsTicks - tracePa) * 1000.0 / Stopwatch.Frequency:F2} region={menuRegion} w={pxw} {traceFlags} gc={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} gcpause={GC.GetTotalPauseDuration().TotalMilliseconds:F2} alloc={GC.GetTotalAllocatedBytes() / 1048576.0:F1} tmb={(GC.GetAllocatedBytesForCurrentThread() - traceA0) / 1048576.0:F1} movers={host.Runtime.Bsp?.Tracker?.BrushesAdded ?? 0} map={Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? "")} {lastTick.Text}"));
             }
             // After the tick, Core idle (window thread): the single-thread loop's post-tick steps in their order, then the
             // tick's frame for drawing. true: the loading screen was held (now/last moved past the hold).
@@ -1452,7 +1494,7 @@ namespace HPEngine
                         SDL_Event ev;
                         while (SDL_PollEvent(&ev))
                         {
-                            DisplayEvent((SDL_EventType)ev.type);
+                            DisplayEvent((SDL_EventType)ev.type, r);
                             if (!isolated) HPEngine.Input.TouchControls.Feed(ev);   // a finger lifted during the load is released
                             if (!isolated && !input.PumpLoadHold(ev, sink, audio.Focus)) running = false;
                         }
@@ -1467,12 +1509,13 @@ namespace HPEngine
                 if (!follow) fly.Move(keys, jobDt);
                 prevFrame = sceneChanged ? null : jobBefore; prevLevelTime = jobBeforeLevelTime; logicDt = jobDt;
                 curFrame = host.Runtime.LatestFrame; curLevelTime = host.Runtime.PresentedLevelTime;
-                smooth = host.Runtime.Config?.SmoothMotion ?? true; uwindow = sink.UWindowActive;
+                smooth = host.Runtime.Config?.SmoothMotion ?? true; iniLogicHz = host.Runtime.Config?.LogicHz; uwindow = sink.UWindowActive;
                 return held;
             }
             // Core thread: the pair the window interpolates switches when the next tick is posted (the frames drawn while it
             // runs show the taken tick), and the tick's Core reads are taken now, Core idle (TakeTick at the tick pose).
             bool firstFrame = false, jobPending = false;
+            long hitchLastPresent = 0; int hitchTex = r.TextureCount;
             // The previous frame is Core's too (jobBefore = LatestFrame before the tick): its actor list is one of the three
             // Core rotates, which a tick that builds two frames (save progress, LoadMap fade) overwrites while it is drawn.
             var detached = new[] { new List<ActorSnapshot>(), new List<ActorSnapshot>() }; int detachedNext = 0;
@@ -1502,13 +1545,39 @@ namespace HPEngine
                 // Logic is ALWAYS 60 Hz: the game is the same on any monitor and OS; about 45 places in
                 // the bytecode count a step per tick (cameras, aiming, levitation, frogs) and behaved differently at 120.
                 // Frames beyond 60 are drawn by interpolation (always on; [HPEngine] SmoothMotion=False in the ini turns it off).
-                double logicHz = FpsFromArgs ? TargetFps : 60;
-                double drawHz = FramePacer.DrawHz(DrawHzOverride > 0 ? DrawHzOverride : DisplayHz(r), threaded ? smooth : Host.Runtime.Config?.SmoothMotion ?? true);
+                // [HPEngine] LogicHz 30/60 fixes the rate; unset: automatic (author 2026-12-12, NOT ORIGINAL — the original ticked with
+                // the machine's frame time): a machine whose Core tick does not fit 1/60 s (the Steam Deck: ~21 ms on a real save,
+                // so 60 Hz logic ran at ~40-47 ticks/s and juddered) ticks at 30 Hz; it goes back to 60 with twice the headroom.
+                // Judged every 120 ticks on the mean tick; ticks over 100 ms (loading, a GC) are left out. Window scripts stay fixed.
+                if (autoWinTicks >= 120)
+                {
+                    double mean = autoWinMs / autoWinTicks;
+                    int next = autoHz == 60 && mean > 14.0 ? 30 : autoHz == 30 && mean < 8.0 ? 60 : autoHz;
+                    if (next != autoHz) Console.WriteLine(FormattableString.Invariant($"[Pace] auto: Core tick {mean:F1} ms over {autoWinTicks} ticks -> logic {next} Hz"));
+                    autoHz = next; autoWinTicks = 0; autoWinMs = 0;
+                }
+                double logicHz = FpsFromArgs ? TargetFps : iniLogicHz ?? (Script is not null ? 60 : autoHz);
+                // The draw rate: --draw-hz; else under gamescope Steam's published limit/refresh (GamescopeRate, read once a
+                // second: the Xwayland mode says 90 whatever the limit); else the swapchain's measured present rate once known
+                // (PresentClock: a mode faster than what is presented); else the mode's refresh.
+                if (GamescopeRate.Active && sw.Elapsed.TotalSeconds - gamescopeReadAt >= 1.0)
+                {
+                    bool first = double.IsNegativeInfinity(gamescopeReadAt);
+                    gamescopeReadAt = sw.Elapsed.TotalSeconds;
+                    var (gsLimit, gsRefresh) = GamescopeRate.Read();
+                    double hz = GamescopeRate.Hz(gsLimit, gsRefresh);
+                    if (first || hz != gamescopeHz) Console.WriteLine($"[Pace] gamescope {GamescopeRate.Server}: GAMESCOPE_LIMITER_FILE {GamescopeRate.LimiterFile()}, GAMESCOPE_FPS_LIMIT {gsLimit}, GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK {gsRefresh} -> {hz} Hz");
+                    gamescopeHz = hz;
+                }
+                double shownHz = DrawHzOverride > 0 ? DrawHzOverride : gamescopeHz > 0 ? gamescopeHz : r.Presents.Hz > 0 ? r.Presents.Hz : DisplayHz(r);
+                double drawHz = FramePacer.DrawHz(shownHz, threaded ? smooth : Host.Runtime.Config?.SmoothMotion ?? true);
                 if (pacer is null || Math.Abs(1.0 / pacer.LogicStep - logicHz) > 1e-9 || drawHz != pacerDrawHz)
                 {
                     pacerDrawHz = drawHz;
                     pacer = new FramePacer(logicHz, drawHz, pacer);
-                    Console.WriteLine($"[Pace] logic {logicHz:F0} Hz, drawing {1.0 / pacer.RenderStep:F0} Hz{(pacer.Interpolates ? " (interpolation)" : "")}");
+                    r.Presents.Asked = 1.0 / pacer.RenderStep;
+                    Console.WriteLine($"[Pace] logic {logicHz:F0} Hz, drawing {1.0 / pacer.RenderStep:F1} Hz{(pacer.Interpolates ? " (interpolation)" : "")}"
+                        + $" ({(DrawHzOverride > 0 ? "--draw-hz" : gamescopeHz > 0 ? "gamescope" : r.Presents.Hz > 0 ? "measured present rate" : "display mode")})");
                 }
                 // While the Core thread runs a tick no tick is due, only a frame (none while Core's presentation holds the
                 // window): a tick that is already late is no reason to loop without sleeping.
@@ -1544,7 +1613,7 @@ namespace HPEngine
                     while (SDL_PollEvent(&e))
                     {
                         if (stress && e.common.timestamp == WindowScript.OsStamp) { stressFed++; input.Feed(e); continue; }
-                        DisplayEvent((SDL_EventType)e.type);
+                        DisplayEvent((SDL_EventType)e.type, r);
                         if (isolated) continue;   // judge/bench window: scripted input only
                         HPEngine.Input.TouchControls.Feed(e);
                         var type = (SDL_EventType)e.type;
@@ -1590,6 +1659,7 @@ namespace HPEngine
                 {
                     double ms = (jobEnd - jobStart) * 1000.0 / Stopwatch.Frequency;
                     core += ms; allCore += ms; jobStart = 0;
+                    if (ms <= 100) { autoWinMs += ms; autoWinTicks++; }
                 }
                 if (!threaded)
                 {
@@ -1610,6 +1680,7 @@ namespace HPEngine
                         ticked = true; ticks++; allTicks++;
                         double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
                         core += ms; allCore += ms;
+                        if (ms <= 100) { autoWinMs += ms; autoWinTicks++; }
                     }
                 }
                 else if (running && coreIdle && pacer.LogicDue(now))
@@ -1658,7 +1729,16 @@ namespace HPEngine
                 if (hold.View is HPEngine.Travel.TravelView.LoadingScreen or HPEngine.Travel.TravelView.HeldFrame)
                     Console.Error.WriteLine($"[Travel] view {hold.View} not supported by the window (screen — synchronous, no frame copy)");
                 r.RenderToWindow(fly);
-                TracePresent(r.HideWorld ? 'g' : 'w', t1);   // g: the travel gate (black, no world); draw: this frame's build + render; walloc: MB the window thread allocated so far
+                TracePresent(r.HideWorld ? 'g' : 'w', t1, r.Offscreen ? -1 : r.Presents.LastWait);   // g: the travel gate (black, no world); draw: this frame's build + render; walloc: MB the window thread allocated so far
+                {
+                    // Hitch record: a presented frame more than two draw periods after the previous one (window side: this
+                    // frame's draw, acquire wait, new textures; Core side: the last finished tick, which may still be running).
+                    long hp = Stopwatch.GetTimestamp();
+                    double gapMs = hitchLastPresent == 0 ? 0 : (hp - hitchLastPresent) * 1000.0 / Stopwatch.Frequency;
+                    if (gapMs > 2000.0 * pacer.RenderStep)
+                        Hitch("frame", FormattableString.Invariant($"gap={gapMs:F1} draw={(hp - t1) * 1000.0 / Stopwatch.Frequency:F1} acq={(r.Offscreen ? 0 : r.Presents.LastWait * 1000.0):F1} newtex={r.TextureCount - hitchTex} coreBusy={(threaded && coreThread.Busy ? 1 : 0)} lasttick: {(lastTick.Text.Length > 0 ? lastTick.Text : FormattableString.Invariant($"ms={lastTick.Ms:F1}"))}"));
+                    hitchLastPresent = hp; hitchTex = r.TextureCount;
+                }
                 if (Script is not null && pendingShot is null) for (int st = shotScan; st < tickIndex; st++) { shotScan = st + 1; if (Script.ShotAt(st) is string sp) { pendingShot = sp; break; } }
                 if (Script is not null && spotRequest is null) for (int st = spotScan; st < tickIndex; st++) { spotScan = st + 1; if (Script.ReportAt(st) is string rp) { spotRequest = rp; break; } }
                 if (spotRequest is not null && !(threaded && coreThread.Busy))
@@ -1712,6 +1792,7 @@ namespace HPEngine
             double secs = sw.Elapsed.TotalSeconds;
             if (PerfTitle || QuitAfter > 0 || Script is not null)
                 Console.WriteLine(FormattableString.Invariant($"[Perf] {(threaded ? "core thread" : "single thread")}: {allFrames} frames, {allTicks} ticks in {secs:F1} s — {allFrames / secs:F1} fps, {allTicks / secs:F1} ticks/s, Core tick {allCore / Math.Max(1, allTicks):F2} ms, frame {allRend / Math.Max(1, allFrames):F2} ms; Core presented {fadeFrames} fade frames, {loadScreens} loading screens; {MainThread.Served} Core-thread requests served"));
+            if (hitchCount > 0) Console.WriteLine($"[Hitch] {hitchCount} hitch records this session{(hitchCount > 200 ? " (the first 200 logged)" : "")}");
             if (audio is not null && (PerfTitle || QuitAfter > 0 || Script is not null))
                 lock (audio.System.Gate)
                     Console.WriteLine($"[Audio] device {(audio.Open ? "open" : "none")}; mixed {audio.System.MixedFrames} frames, sounding {audio.System.SoundingFrames}; "

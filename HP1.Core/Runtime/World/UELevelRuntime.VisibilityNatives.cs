@@ -309,7 +309,7 @@ namespace HP1.UEScript
             // (0x1040e08b..0x1040e16a); a zero span goes through the same (ported) bodies.
             {
                 UEObject levelInfo = Actors.Count > 0 ? Actors[0] : interp.GetLevelInfo();
-                foreach (MoveHit h in MultiLineCheck(start, end, extent,
+                foreach (MoveHit h in MultiLineCheckScratch(start, end, extent,
                                                      checkActors: true, levelInfo))
                 {
                     // Shipped's output loop (0x1040e192..0x1040e226) writes Actor/HitLoc/
