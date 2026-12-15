@@ -158,7 +158,7 @@ public sealed partial class MainWindow : Window
     readonly Button _menuButton = new() { Name = "MenuButton" }, _modsRow = new() { Name = "ModsRow" }, _modsBack = new() { Name = "ModsBack" };
     readonly TextBlock _modsValue = new() { Name = "ModsSummary", FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
     readonly Border _modsAlert = new() { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
-    readonly Border _stripe1 = new() { Height = 4, Opacity = 0.85 }, _stripe2 = new() { Height = 4, Opacity = 0.85 };
+    readonly Border _stripe1 = new() { Height = 4, Opacity = 0.85 }, _stripe2 = new() { Height = 4, Opacity = 0.85 }, _stripe3 = new() { Height = 4, Opacity = 0.85 };
     readonly Rectangle _dropRect = new() { RadiusX = 14, RadiusY = 14, StrokeThickness = 2, StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 4, 3 }, Fill = new SolidColorBrush(Colors.Black, 0.18) };
     readonly TextBlock _versionText = new() { FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
     readonly StackPanel _padHints = new() { Name = "PadHints", Orientation = Orientation.Horizontal, Spacing = 14, IsVisible = false };
@@ -257,13 +257,15 @@ public sealed partial class MainWindow : Window
         var page = new StackPanel { Children = { _hero, _setupPanel, _actions, _resumeNote, _readyPanel, _modsPage, _hp2Panel, _hp3Panel, _warningBanner, _errorBanner }, Margin = new Thickness(0, 0, 0, 16) };
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto") };
         Grid.SetRow(_updateBanner, 1); var scroll = new ScrollViewer { Content = page }; Grid.SetRow(scroll, 2);
-        Grid.SetRow(_stripe1, 3); Grid.SetRow(_stripe2, 3); Grid.SetRow(footer, 4);
-        foreach (var c in new Control[] { top, _updateBanner, scroll, _stripe1, _stripe2, footer }) layout.Children.Add(c);
-        // HP1: harlequin red / blue / gold; HP2: snake green (proposal §4)
+        Grid.SetRow(_stripe1, 3); Grid.SetRow(_stripe2, 3); Grid.SetRow(_stripe3, 3); Grid.SetRow(footer, 4);
+        foreach (var c in new Control[] { top, _updateBanner, scroll, _stripe1, _stripe2, _stripe3, footer }) layout.Children.Add(c);
+        // HP1: harlequin red / blue / gold; HP2: snake green (proposal §4); HP3: maroon / gold scarf (author 2026-12-13)
         _stripe1.Background = new LinearGradientBrush { SpreadMethod = GradientSpreadMethod.Repeat, StartPoint = new RelativePoint(0, 0, RelativeUnit.Absolute), EndPoint = new RelativePoint(12.7, 12.7, RelativeUnit.Absolute),
             GradientStops = { new(Color.Parse("#C8323C"), 0), new(Color.Parse("#C8323C"), 8 / 18.0), new(Color.Parse("#2B4FA3"), 8 / 18.0), new(Color.Parse("#2B4FA3"), 16 / 18.0), new(Color.Parse("#E2AE4A"), 16 / 18.0), new(Color.Parse("#E2AE4A"), 1) } };
         _stripe2.Background = new LinearGradientBrush { SpreadMethod = GradientSpreadMethod.Repeat, StartPoint = new RelativePoint(0, 0, RelativeUnit.Absolute), EndPoint = new RelativePoint(12, 0, RelativeUnit.Absolute),
             GradientStops = { new(Color.Parse("#3F6B3B"), 0), new(Color.Parse("#3F6B3B"), 10 / 12.0), new(Color.Parse("#2C4E29"), 10 / 12.0), new(Color.Parse("#2C4E29"), 1) } };
+        _stripe3.Background = new LinearGradientBrush { SpreadMethod = GradientSpreadMethod.Repeat, StartPoint = new RelativePoint(0, 0, RelativeUnit.Absolute), EndPoint = new RelativePoint(8.5, 8.5, RelativeUnit.Absolute),
+            GradientStops = { new(Color.Parse("#7A1F24"), 0), new(Color.Parse("#7A1F24"), 8 / 12.0), new(Color.Parse("#E2AE4A"), 8 / 12.0), new(Color.Parse("#E2AE4A"), 1) } };
         Content = new Panel { Children = {
             new Border { Background = new LinearGradientBrush { StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative), GradientStops = { Th.Top, Th.Mid, Th.Bottom } } },
             new Border { Background = new RadialGradientBrush { Center = new RelativePoint(1, 0, RelativeUnit.Relative), GradientOrigin = new RelativePoint(1, 0, RelativeUnit.Relative),
@@ -605,7 +607,7 @@ public sealed partial class MainWindow : Window
     // ---- state -> view ----
     void Refresh()
     {
-        Th.Use(_hp3Tab ? 3 : _hp2Tab ? 2 : 1); _stripe1.IsVisible = !_hp2Tab; _stripe2.IsVisible = _hp2Tab;
+        Th.Use(_hp3Tab ? 3 : _hp2Tab ? 2 : 1); _stripe1.IsVisible = !_hp2Tab && !_hp3Tab; _stripe2.IsVisible = _hp2Tab; _stripe3.IsVisible = _hp3Tab;
         // a setup runs on the selected tab only (the tabs do not switch while it runs)
         Tab(_tabHp1, !_hp2Tab && !_hp3Tab, Installed ? Th.Ok : _running && !_hp2Tab ? Th.Warn : null, _running && !_hp2Tab ? "installing" : Installed ? null : "not set up");
         Tab(_tabHp2, _hp2Tab, Hp2Root != null ? Th.Ok : _running && _hp2Tab ? Th.Warn : null, _running && _hp2Tab ? "installing" : Hp2Release.Caption(Hp2Release.Available, Hp2Root != null));
@@ -1089,9 +1091,10 @@ public sealed partial class MainWindow : Window
         await Confirm("Add to Steam", text, "OK", false);
     }
 
-    async Task About() => await Confirm("HPEngine Launcher " + _version,
-        $"HPEngine runs {GameTitle.For(EditionOf(_game))} (PC, 2001) from your own copy of the game. No game files are included. Game data: {_game}" + (_own ? " (your game folder, the one this Launcher is in)" : "")
-        + (Hp2Root is { } h2 ? $"\n\n{Hp2Title}: {h2}. Its menu is drawn in HPEngine's own look (not the original dialog's); what it offers and starts is the original's." : ""), "OK", false);
+    // About (author 2026-12-14): what HPEngine is, nothing per game (each tab already shows its own state).
+    async Task About()
+        => await Confirm("HPEngine Launcher " + _version,
+            "HPEngine runs the Harry Potter PC games (2001-2004) from your own copies. No game files are included.", "OK", false);
 
     // A dialog in the selected game's colours.
     Window Dialog(string title, double width)

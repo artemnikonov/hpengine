@@ -86,7 +86,7 @@ static partial class T
         }
         // The checks below run the preview build's HP2 tab; Hp2Off checks the release switch off.
         bool releaseDefault = Hp2Release.Available; Hp2Release.Available = true;
-        Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); InstallDirCases(); Hp3Teaser();
+        Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); InstallDirCases(); Hp3Teaser(); ReadOnlyInstall();
         Console.WriteLine("branches: " + string.Join(" ", fired.OrderBy(x => x)));
         if (fails > 0) return 1;
         foreach (var b in new[] { "language:overlay", "language:window", "language:missing", "language:stale", "language:default", "language:readonly", "language:edition" })
@@ -102,7 +102,7 @@ static partial class T
             if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         foreach (var b in new[] { "banner:run-log", "banner:console", "banner:dismiss" })
             if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
-        foreach (var b in new[] { "hp3:teaser", "looks:tabs", "hp3:not-own" })
+        foreach (var b in new[] { "hp3:teaser", "looks:tabs", "hp3:not-own", "readonly:repair", "readonly:remove" })
             if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         if (!fired.Contains("dir:rule")) { Console.WriteLine("NOVERDICT: branch did not execute: dir:rule"); return 3; }
         foreach (var b in new[] { "dir:window", "dir:moved", "dir2:window", "dir2:moved" })

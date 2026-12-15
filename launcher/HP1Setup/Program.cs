@@ -36,7 +36,9 @@
 // UEInstallPath). .hp1-installing is written first. Each directory is staged as <Dir>.new; then the old one is moved
 // to <Dir>.old and <Dir>.new takes its place; .hp1-installed is (re)written after all swaps, then .hp1-installing and
 // the <Dir>.old backups are removed. An interrupted run is resumed by the next one (a lone <Dir>.old is moved back).
-// Save/ is merged: files already there are kept.
+// Save/ is merged: files already there are kept. Every installed file is writable, as after an InstallShield install (issue #19:
+// a CD, image or archive gave read-only files; InstallRoot.MakeWritable), and so is what an old install's backup or a temporary
+// folder holds before it is deleted.
 //
 // --game hp2: Harry Potter and the Chamber of Secrets (2002) instead (the launcher's HP2 tab): recognised by its
 // System/Engine.dll + System/hgame.u (UEEdition.Identify: Game HP2, data set by hgame.u); manifests hp2_en.sha1 /
@@ -55,6 +57,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using HP1.UEScript;
+using HPEngine.Packaging;
 
 static class Program
 {
@@ -377,7 +380,10 @@ static class Program
             InstallShield.Extract(header, o, SetupLanguage(setupDir));
             // The HP2 CD's setup script copies setup/hgame.u into System (it is not in the cabinet).
             if (DirCI(o, "System") is string sys && FileCI(setupDir, "hgame.u") is string hgame && FileCI(sys, "hgame.u") is null)
+            {
                 File.Copy(hgame, Path.Combine(sys, "hgame.u"));
+                InstallRoot.MakeWritable(Path.Combine(sys, "hgame.u"));   // the CD's file is read-only (issue #19)
+            }
             return Unpacked(o, header);
         }
         catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException
@@ -480,8 +486,8 @@ static class Program
         {
             try { _child?.Kill(true); _child?.WaitForExit(); } catch (InvalidOperationException) { }
             foreach (string t in Temps)
-                try { if (Directory.Exists(t)) Directory.Delete(t, true); }
-                catch (IOException) { }
+                try { if (Directory.Exists(t)) { InstallRoot.ClearReadOnly(t); Directory.Delete(t, true); } }   // unpacked read-only files (issue #19)
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             Temps.Clear();
         }
     }
@@ -665,6 +671,10 @@ static class Program
     static void Copy(string root, string dest, List<Entry> manifest)
     {
         var canon = manifest.Select(e => e.Path).Concat(CanonIni).ToDictionary(p => p, p => p, StringComparer.OrdinalIgnoreCase);
+        // Only checked (manifest) files leave a numbered folder. A CD's System/0/Default.ini stays there (issue #17): Core
+        // looks for the splash in Help/0 only when Default.ini is System/0's (UELevelRuntime.SplashBitmapPath), and the
+        // CD's splashint.bmp is in Help/0.
+        var flat = manifest.Select(e => e.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var plan = new List<(string src, string rel)>();
         foreach (string dir in DataDirs.Append("Save"))
         {
@@ -673,7 +683,7 @@ static class Program
             {
                 if (Ext(f) == ".exe" || MacMetadata(f)) continue;
                 string rel = dir + "/" + Path.GetRelativePath(s, f).Replace('\\', '/');
-                if (_inFolder.Contains(f) && canon.ContainsKey(dir + "/" + Path.GetFileName(f))) rel = dir + "/" + Path.GetFileName(f);
+                if (_inFolder.Contains(f) && flat.Contains(dir + "/" + Path.GetFileName(f))) rel = dir + "/" + Path.GetFileName(f);
                 plan.Add((f, canon.TryGetValue(rel, out string c) ? c : rel));
             }
         }
@@ -695,7 +705,11 @@ static class Program
             string dir = rel[..slash], rest = rel[(slash + 1)..];
             string target = dir == "Save" ? Path.Combine(dest, "Save", rest) : Path.Combine(dest, dir + ".new", rest);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            if (!(dir == "Save" && File.Exists(target))) File.Copy(src, target, overwrite: true);
+            if (!(dir == "Save" && File.Exists(target)))
+            {
+                File.Copy(src, target, overwrite: true);
+                InstallRoot.MakeWritable(target);   // issue #19: a read-only source (CD, image, archive) installs writable
+            }
             done += Size(src);
             Progress(done, total, ref shown);
         }
@@ -717,6 +731,6 @@ static class Program
         File.WriteAllText(tmp, $"data={_data}\nedition={_edition}\nsetup={version}\n");
         File.Move(tmp, Path.Combine(dest, Marker), overwrite: true);   // the old marker stays until here
         File.Delete(Path.Combine(dest, Installing));
-        foreach (string b in backups) Directory.Delete(b, true);
+        foreach (string b in backups) { InstallRoot.ClearReadOnly(b); Directory.Delete(b, true); }   // a 1.2.2 install's read-only files (issue #19)
     }
 }

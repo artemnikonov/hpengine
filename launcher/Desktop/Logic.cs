@@ -623,7 +623,7 @@ public static class GameRemoval
             foreach (var e in Directory.EnumerateFileSystemEntries(path).ToList()) Walk(e, linksOnly);
             if (!linksOnly) Directory.Delete(path, false);
         }
-        else if (!linksOnly) File.Delete(path);
+        else if (!linksOnly) { HPEngine.Packaging.InstallRoot.MakeWritable(path); File.Delete(path); }   // Windows refuses a read-only file (issue #19)
     }
 
     // afterMarker: a test hook called once the marker is gone (an exception there simulates a failed removal).

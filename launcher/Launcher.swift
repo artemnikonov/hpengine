@@ -1010,13 +1010,12 @@ final class LineReader: @unchecked Sendable {
     }
   }
 
+  // About (author 2026-12-14): what HPEngine is, nothing per game (each tab already shows its own state).
   func about() {
     NSApp.orderFrontStandardAboutPanel(options: [
       .applicationName: "HPEngine Launcher",
       .credits: NSAttributedString(string:
-        "HPEngine runs \(Launcher.gameTitle(edition)) (PC, 2001) from your own copy of the game. "
-        + "No game files are included. Game data: \(Launcher.gameURL.path)"
-        + (Launcher.hp2Root.map { "\n\nHarry Potter and the Chamber of Secrets: \($0). Its menu's layout is HPEngine's own (not the original dialog's look); what it offers and starts is the original's." } ?? "")),
+        "HPEngine runs the Harry Potter PC games (2001-2004) from your own copies. No game files are included."),
     ])
   }
 
@@ -1789,7 +1788,7 @@ struct Palette {
     text: hex(0xFFF6E6), dim: hex(0xF2E4C8), title: hex(0xF7CF63), accent: hex(0xFFE7A3), accentHover: hex(0xFFF0C4), accentPress: hex(0xF2D27F),
     onAccent: hex(0x2A1A08), surface: .black.opacity(0.20), surface2: .black.opacity(0.30), stroke: hex(0xFFE7A3, 0.35),
     ok: hex(0xDBFAD6), warn: hex(0xFFEDBD), err: hex(0xFFDDD8), popup: hex(0x2A1C0D),
-    stripe: [(hex(0xC8323C), 8), (hex(0x2B4FA3), 8), (hex(0xE2AE4A), 2)], diagonal: true)
+    stripe: [(hex(0x7A1F24), 8), (hex(0xE2AE4A), 4)], diagonal: true)
 }
 struct PaletteKey: EnvironmentKey { static let defaultValue = Palette.hp1 }
 extension EnvironmentValues { var palette: Palette { get { self[PaletteKey.self] } set { self[PaletteKey.self] = newValue } } }

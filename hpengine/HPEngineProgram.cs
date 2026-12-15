@@ -161,6 +161,15 @@ namespace HPEngine
                     FatalBox($"HPEngine crashed: {what}\n\nThe full report is in the newest log in {logs}");
                 };
             }
+            // NOT ORIGINAL (issue #19): an install from a read-only source made by HPEngine 1.2.2 or older is made writable once,
+            // as an InstallShield install is (InstallRoot.RepairReadOnlyOnce: only HPEngine's own folders). A failure is not fatal.
+            if (windowedGame)
+                try
+                {
+                    int fixedFiles = HPEngine.Packaging.InstallRoot.RepairReadOnlyOnce(root, DataDir(root), hp2CmdLine is not null ? hp2SaveDir : null);
+                    if (fixedFiles > 0) Console.Error.WriteLine($"[Install] {fixedFiles} read-only files made writable");
+                }
+                catch (Exception e) when (e is UnauthorizedAccessException or IOException) { Console.Error.WriteLine("[Install] read-only repair: " + e.Message); }
             // An edition UEEdition does not recognise runs, with its warning in the console and the run log.
             if (UEEdition.Of(root).Warning is string editionWarning) Console.Error.WriteLine("[Edition] " + editionWarning);
             // A game Core recognises but cannot play yet (HP2): refused before Boot, which would run it to its first STOP.

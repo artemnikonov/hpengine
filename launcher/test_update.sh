@@ -402,8 +402,13 @@ want="hp2_off: tab2_target=0 hp2Tab=0/start: focus=play mods=0 popup=0 page=Main
 # while the setup runs; HP1Setup gets --game hp2 and HP2's install root <HP2Data>/game (as launcher/Desktop Hp2Game).
 "$L" --pad-check | grep -qx 'installing_tab: hp2Tab=1' && ok hp2_tabs_held_while_installing || bad hp2_tabs_held_while_installing
 HS=$(cd ~ && pwd)   # the user's home, as the Launcher resolves it
-[ "$("$L" --setup-args 1 /a | paste -sd'|' -)" = "--game|hp2|--dest|$HS/Library/Application Support/HPEngine/HP2Data/game|/a" ] \
-    && [ "$("$L" --setup-args 0 /a | paste -sd'|' -)" = "--dest|$HS/Library/Application Support/HPEngine/game|/a" ] \
+# An install location this machine's player chose (hp1-dir.txt / hp2-dir.txt, "Install location…") is the dest instead
+# (Launcher.chosenDir: an absolute path in the file wins), so the expectation follows the machine's own choice.
+HD="$HS/Library/Application Support/HPEngine"
+chosen() { p=$(tr -d '\r\n' < "$HD/$1" 2>/dev/null); case "$p" in /*) echo "$p" ;; *) echo "$2" ;; esac; }
+D1=$(chosen hp1-dir.txt "$HD/game"); D2=$(chosen hp2-dir.txt "$HD/HP2Data/game")
+[ "$("$L" --setup-args 1 /a | paste -sd'|' -)" = "--game|hp2|--dest|$D2|/a" ] \
+    && [ "$("$L" --setup-args 0 /a | paste -sd'|' -)" = "--dest|$D1|/a" ] \
     && ok hp2_setup_arguments || bad "hp2_setup_arguments: $("$L" --setup-args 1 /a | paste -sd'|' -)"
 # The game-error banner's × (author 2026-11-17): a pad target; B on it clears the HP1 tab's error only (HP2's stays).
 "$L" --pad-check | grep -qx 'banner_b: dismiss_target=1 hp1=- hp2=e2 dismiss_after=0' && ok pad_b_dismisses_banner || bad pad_b_dismisses_banner

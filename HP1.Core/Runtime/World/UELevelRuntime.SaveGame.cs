@@ -1522,7 +1522,7 @@ namespace HP1.UEScript
             foreach (string leaf in new[] { name + ".bmp", "Default.bmp" })
                 if (UEInstallPath.File(Path.Combine(systemDir, "Thumbnails", leaf)) is { } src && new FileInfo(src).Length > 0)
                 {
-                    File.Copy(src, Path.Combine(slotDir, "Save0.bmp"), overwrite: true);
+                    UEFileManager.Copy(Path.Combine(slotDir, "Save0.bmp"), src);   // (1, 1, 0, 0): read-only cleared, failure silent
                     return;
                 }
         }

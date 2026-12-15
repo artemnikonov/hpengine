@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.3 — 2026-12-14
+
+Fixed:
+
+- Chamber of Secrets (issue #19): saving twice into the same slot no longer stops the game on Windows. A game installed
+  from a disc, disc image or archive kept the files' Read-only attribute; setup now installs every file writable, as the
+  original installer does, and installs made by earlier versions are repaired once when the game starts.
+- Setup (issue #17): a CD whose `System\0\Default.ini` sits beside its own splash screen keeps it there, so the game
+  finds `Help\0\splashint.bmp` again.
+- Launcher: the About box speaks for all three games. The Prisoner of Azkaban tab has its own maroon and gold stripe.
+
 ## 1.2.2 — 2026-12-13
 
 New:

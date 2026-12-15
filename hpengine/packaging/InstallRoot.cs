@@ -113,6 +113,58 @@ namespace HPEngine.Packaging
             return problems.Count == 0 ? null : string.Join("; ", problems);
         }
 
+        // ---- read-only files (issue #19) ----
+        // A copy keeps its source's read-only attribute (Windows CopyFile; .NET File.Copy on Unix keeps the mode): the game
+        // copied from a CD, a mounted image or an archive arrived read-only in the install, and HP2's Save0.bmp (copied from
+        // System\Thumbnails) could not be overwritten (1.2.2). An InstallShield install leaves the files writable, so does
+        // HP1Setup: every file it installs goes through MakeWritable, and HPEngine's own folders are repaired once
+        // (RepairReadOnlyOnce). On Unix .NET maps FileAttributes.ReadOnly to the write bits.
+
+        // HP1Setup's marker of an install it made (HP1Setup Program.Marker): only such a folder is HPEngine's own.
+        public const string SetupMarker = ".hp1-installed";
+        // The once-only repair's stamp in the data directory.
+        public const string ReadOnlyRepairStamp = "readonly-cleared";
+
+        // Clears the read-only attribute of one file (a no-op if it is not set); true if it was set.
+        public static bool MakeWritable(string file)
+        {
+            FileAttributes a = File.GetAttributes(file);
+            if ((a & FileAttributes.ReadOnly) == 0) return false;
+            File.SetAttributes(file, a & ~FileAttributes.ReadOnly);
+            return true;
+        }
+
+        // Every file below dir made writable; links (mods in Mods/, HPEngineData/modroot) are neither followed nor changed.
+        // Returns how many were read-only.
+        public static int ClearReadOnly(string dir)
+        {
+            if (!Directory.Exists(dir)) return 0;
+            int n = 0;
+            var pending = new Stack<string>();
+            pending.Push(dir);
+            while (pending.Count > 0)
+                foreach (string e in Directory.EnumerateFileSystemEntries(pending.Pop()))
+                {
+                    if ((File.GetAttributes(e) & FileAttributes.ReparsePoint) != 0) continue;
+                    if (Directory.Exists(e)) pending.Push(e);
+                    else if (MakeWritable(e)) n++;
+                }
+            return n;
+        }
+
+        // The one-time repair of an install made by HPEngine 1.2.2 or older: once per data directory (its stamp), the
+        // install root if HP1Setup made it (SetupMarker; a game folder HPEngine was unpacked into is never touched) and the
+        // port's HP2 save directory (saveDir, <HP2Data>/Save; null for HP1, whose Save/ is inside the root). Returns the
+        // number of files made writable, -1 if the stamp was already there.
+        public static int RepairReadOnlyOnce(string root, string dataDir, string saveDir)
+        {
+            string stamp = Path.Combine(dataDir, ReadOnlyRepairStamp);
+            if (File.Exists(stamp)) return -1;
+            int n = (File.Exists(Path.Combine(root, SetupMarker)) ? ClearReadOnly(root) : 0) + (saveDir is null ? 0 : ClearReadOnly(saveDir));
+            File.WriteAllText(stamp, "");
+            return n;
+        }
+
         static string CaseVariant(string dir, string sub)
         {
             foreach (string d in Directory.EnumerateDirectories(dir))

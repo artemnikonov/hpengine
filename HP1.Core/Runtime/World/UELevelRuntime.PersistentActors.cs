@@ -314,7 +314,7 @@ namespace HP1.UEScript
         // Original: Core.dll ?SavePersistentActorCache@@YAXXZ [HP2 0x10157790] (HP1: none; UGameEngine::SaveGame 0x103ab90d)
         // Nothing without a slot directory (GSys+0x40 empty). Every <slot>\*_pa.* with FileSize > 0 is deleted
         // (Delete(p, 0, 1)), then every <slot>\cache\*_pa.* with FileSize > 0 is copied over <slot>\<name>
-        // (Copy(dest, src, Replace 1, EvenReadOnly 1)).
+        // (Copy(dest, src, Replace 1, EvenReadOnly 1), Core 0x10157b21; UEFileManager.Copy).
         internal static void SavePersistentActorCache(string slotDir, Action<string, string, string> trace = null)
         {
             if (string.IsNullOrEmpty(slotDir)) return;
@@ -327,13 +327,13 @@ namespace HP1.UEScript
             foreach (string f in FindFiles(cache, PaName))
             {
                 string src = Path.Combine(cache, f);
-                if (SizeOf(src) > 0) { trace?.Invoke("copy", Path.Combine(slotDir, f), src); File.Copy(src, Path.Combine(slotDir, f), true); }
+                if (SizeOf(src) > 0) { trace?.Invoke("copy", Path.Combine(slotDir, f), src); UEFileManager.Copy(Path.Combine(slotDir, f), src); }
             }
         }
 
         // Original: Core.dll ?LoadPersistentActorCache@@YAXXZ [HP2 0x10157e20] (HP1: none; Exec LOADGAME 0x103a29e2)
         // Nothing without a slot directory. ClearCache, then every <slot>\*_pa.* with FileSize > 0 copied to
-        // <slot>\cache\<name> (Replace 1, EvenReadOnly 1).
+        // <slot>\cache\<name> (Replace 1, EvenReadOnly 1; Core 0x10158069; UEFileManager.Copy).
         internal static void LoadPersistentActorCache(string slotDir, Action<string, string, string> trace = null)
         {
             if (string.IsNullOrEmpty(slotDir)) return;
@@ -342,7 +342,7 @@ namespace HP1.UEScript
             foreach (string f in FindFiles(slotDir, PaName))
             {
                 string src = Path.Combine(slotDir, f);
-                if (SizeOf(src) > 0) { trace?.Invoke("copy", Path.Combine(cache, f), src); Directory.CreateDirectory(cache); File.Copy(src, Path.Combine(cache, f), true); }
+                if (SizeOf(src) > 0) { trace?.Invoke("copy", Path.Combine(cache, f), src); Directory.CreateDirectory(cache); UEFileManager.Copy(Path.Combine(cache, f), src); }
             }
         }
 
