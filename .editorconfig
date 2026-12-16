@@ -32,3 +32,7 @@ csharp_style_var_when_type_is_apparent = true:silent
 csharp_style_var_elsewhere = false:silent
 csharp_prefer_braces = when_multiline:silent
 dotnet_sort_system_directives_first = true
+
+# Generated translations (tools/hp3/bink_fft_lift.py): regenerated, never hand-formatted; dotnet format skips generated code.
+[HP1.Core/Runtime/World/UEBinkAudioFft.cs]
+generated_code = true
