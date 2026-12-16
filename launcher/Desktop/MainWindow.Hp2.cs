@@ -245,7 +245,7 @@ public sealed partial class MainWindow
                 Dispatcher.UIThread.Post(() =>
                 {
                     _playing = false; ShowAfterGame();
-                    lock (log) _warning = EngineError.OverrideWarning(said);
+                    lock (log) _warning = EngineError.RunWarning(said);
                     if (p.ExitCode != 0) lock (log) _hp2Error = _hp2RunError = EngineError.Banner(said, p.ExitCode);
                     _hp2Page = "Main"; Hp2Scan(); Refresh();
                 });

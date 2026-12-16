@@ -60,7 +60,14 @@ final class LineReader: @unchecked Sendable {
   // Per game (GameScope): HP1's errors in `error`, HP2's here, the launcher's own (its update, its location) on both tabs.
   @Published var hp2Error: String?
   @Published var hp2RunError: String?
+  @Published var hp3Error: String?   // HP3 (preview, Hp3Release): its own banner, run error and run journals
+  @Published var hp3RunError: String?
   @Published var launcherError: String?
+  var hp3RunLogsBefore: [String]?
+  // A disc with several languages (as launcher/Desktop/Logic.cs DiscLanguage): the setup's LANGUAGE lines, then the player's
+  // choice for the next run (--language).
+  var discLanguages: [(code: String, name: String)] = []
+  var installLanguage: String?
   var runLogsBefore: [String]?, hp2RunLogsBefore: [String]?   // each game's run journals before its last run started (GameScope.logToOpen)
   @Published var modsOpen = false   // the Mods page in place of the selected tab's game page
   // Focus and gamepad (extension below): the focused target, the ring (once the pad or the keys moved focus), a pad
@@ -84,6 +91,7 @@ final class LineReader: @unchecked Sendable {
   // issue #17) kept in hp1-dir.txt beside hp2-root.txt, else defaultGameURL. As launcher/Desktop/Logic.cs DataDir.Hp1.
   static let hp1DirFile = dataURL.appendingPathComponent("hp1-dir.txt")
   static let hp2DirFile = dataURL.appendingPathComponent("hp2-dir.txt")   // HP2's the same way: hp2GameURL
+  static let hp3DirFile = dataURL.appendingPathComponent("hp3-dir.txt")   // HP3's the same way: hp3GameURL
   static var gameURL = chosenGameURL()
   static func chosenGameURL() -> URL { chosenDir(hp1DirFile, else: defaultGameURL) }
   static func chosenDir(_ file: URL, else d: URL) -> URL {
@@ -128,24 +136,67 @@ final class LineReader: @unchecked Sendable {
     p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
     p.message = "Where to install the game (an empty folder)"
     guard !running, !playing, p.runModal() == .OK, let u = p.url else { return }
-    let hp2 = hp2Tab
+    let hp2 = hp2Tab, hp3 = hp3Tab
     do { try FileManager.default.createDirectory(at: Launcher.dataURL, withIntermediateDirectories: true)
-         try u.path.write(to: hp2 ? Launcher.hp2DirFile : Launcher.hp1DirFile, atomically: true, encoding: .utf8)
-         if !hp2 { Launcher.gameURL = u }; setupError(nil) }
+         try u.path.write(to: hp3 ? Launcher.hp3DirFile : hp2 ? Launcher.hp2DirFile : Launcher.hp1DirFile, atomically: true, encoding: .utf8)
+         if !hp2 && !hp3 { Launcher.gameURL = u }; setupError(nil) }
     catch { setupError("Could not save the install location: \(error.localizedDescription)") }
-    if hp2 { edition = Launcher.installedEdition(Launcher.hp2GameURL); hp2Scan() }
+    if hp3 { edition = Launcher.installedEdition(Launcher.hp3GameURL); hp3RootPath = Launcher.hp3Root }
+    else if hp2 { edition = Launcher.installedEdition(Launcher.hp2GameURL); hp2Scan() }
     else { installed = Launcher.isInstalled(); edition = Launcher.installedEdition(); loadMods() }
   }
 
   func add(_ urls: [URL]) {
-    if hp3Tab { return }   // HP3: nothing is installed
+    if hp3Tab && !Hp3Release.available { return }   // the HP3 teaser: nothing is installed
     for u in urls where !inputs.contains(u) { inputs.append(u) }
     setupError(nil); step = -1
   }
   // The setup's errors and arguments are the selected tab's game (the tabs do not switch while a setup runs).
-  func setupError(_ e: String?) { if hp2Tab { hp2Error = e } else { error = e } }
-  static func setupArguments(hp2: Bool, inputs: [String]) -> [String] {
-    (hp2 ? ["--game", "hp2", "--dest", hp2GameURL.path] : ["--dest", gameURL.path]) + inputs
+  func setupError(_ e: String?) { if hp3Tab { hp3Error = e } else if hp2Tab { hp2Error = e } else { error = e } }
+  var setupErrorShown: String? { hp3Tab ? hp3Error : hp2Tab ? hp2Error : error }
+  // The selected tab's install root (HP1Setup --dest; its marker holds the installed edition).
+  var tabGameURL: URL { hp3Tab ? Launcher.hp3GameURL : hp2Tab ? Launcher.hp2GameURL : Launcher.gameURL }
+  static func setupArguments(hp2: Bool, hp3: Bool = false, language: String? = nil, inputs: [String]) -> [String] {
+    (hp3 ? ["--game", "hp3", "--dest", hp3GameURL.path] : hp2 ? ["--game", "hp2", "--dest", hp2GameURL.path] : ["--dest", gameURL.path])
+      + (language.map { ["--language", $0] } ?? []) + inputs
+  }
+
+  // The default of the language list (as launcher/Desktop/Logic.cs DiscLanguage.Default): the system's language if the disc
+  // has it (nb/nn = no; zh-Hant, TW, HK, MO = zh-tw, other zh = zh-cn; two of one language: the system's region, GB = uk),
+  // else English, else the first.
+  nonisolated static func discLanguageDefault(_ langs: [(code: String, name: String)], system: String) -> String? {
+    guard let firstCode = langs.first?.code else { return nil }
+    let base = system.split(whereSeparator: { $0 == "." || $0 == "@" }).first.map(String.init) ?? ""
+    let p = base.replacingOccurrences(of: "_", with: "-").lowercased().split(separator: "-").map(String.init)
+    let lang0 = p.first ?? ""
+    let lang = lang0 == "nb" || lang0 == "nn" ? "no" : lang0
+    let region = p.dropFirst().first(where: { $0.count == 2 }) ?? ""
+    func langOf(_ code: String) -> String { String(code.lowercased().split(separator: "-").first ?? "") }
+    var same = langs.filter { langOf($0.code) == lang }
+    if lang == "zh" {
+      let want = p.contains("hant") || ["tw", "hk", "mo"].contains(region) ? "zh-tw" : "zh-cn"
+      if same.contains(where: { $0.code.lowercased() == want }) { same = same.filter { $0.code.lowercased() == want } }
+    }
+    let r = region == "gb" ? "uk" : region
+    return same.first(where: { !r.isEmpty && $0.code.lowercased().hasSuffix("-" + r) })?.code ?? same.first?.code
+      ?? langs.first(where: { langOf($0.code) == "en" })?.code ?? firstCode
+  }
+
+  // The disc's languages: the player picks one, the setup runs again with --language; Cancel leaves the chosen files in place.
+  func askLanguage() {
+    let langs = discLanguages; discLanguages = []
+    let a = NSAlert()
+    a.messageText = "Game language"
+    a.informativeText = "This disc has the game in several languages. Which one should be installed?"
+    let list = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26), pullsDown: false)
+    list.addItems(withTitles: langs.map(\.name))
+    let def = Launcher.discLanguageDefault(langs, system: Locale.preferredLanguages.first ?? "")
+    if let i = langs.firstIndex(where: { $0.code == def }) { list.selectItem(at: i) }
+    a.accessoryView = list
+    a.addButton(withTitle: "Install"); a.addButton(withTitle: "Cancel")
+    guard a.runModal() == .alertFirstButtonReturn, list.indexOfSelectedItem >= 0 else { return }
+    installLanguage = langs[list.indexOfSelectedItem].code
+    install()
   }
 
   // A downloaded Launcher carries the quarantine flag on everything inside; macOS then refuses to run the bundled
@@ -165,11 +216,12 @@ final class LineReader: @unchecked Sendable {
 
   func install() {
     guard !inputs.isEmpty, !running, !playing, !updating, unquarantine() else { return }  // nothing swaps the data or the app under it
-    running = true; setupError(nil); warning = nil; step = 0; progress = 0
+    running = true; setupError(nil); warning = nil; step = 0; progress = 0; discLanguages = []
     let p = Process()
     current = p
     p.executableURL = Launcher.runtimeURL.appendingPathComponent("HP1Setup")
-    p.arguments = Launcher.setupArguments(hp2: hp2Tab, inputs: inputs.map(\.path))
+    p.arguments = Launcher.setupArguments(hp2: hp2Tab, hp3: hp3Tab, language: installLanguage, inputs: inputs.map(\.path))
+    installLanguage = nil
     p.standardInput = FileHandle.nullDevice
     let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
     let reader = LineReader { line in
@@ -185,8 +237,13 @@ final class LineReader: @unchecked Sendable {
       DispatchQueue.main.async {  // after the queued output lines
         MainActor.assumeIsolated {
           self.running = false
-          if status != 0 && (self.hp2Tab ? self.hp2Error : self.error) == nil { self.setupError("The setup stopped unexpectedly (code \(status)).") }
-          if self.hp2Tab { self.hp2Scan() }
+          if !self.discLanguages.isEmpty {   // ERROR choose_language: ask, then run again
+            self.step = -1
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.askLanguage() } }
+            return
+          }
+          if status != 0 && self.setupErrorShown == nil { self.setupError("The setup stopped unexpectedly (code \(status)).") }
+          if self.hp3Tab { self.hp3RootPath = Launcher.hp3Root } else if self.hp2Tab { self.hp2Scan() }
         }
       }
     }
@@ -200,11 +257,15 @@ final class LineReader: @unchecked Sendable {
     switch cmd {
     case "STEP": if let i = steps.firstIndex(where: { $0.key == arg }) { step = i; progress = 0 }
     case "PROGRESS": progress = (Double(arg) ?? 0) / 100
+    case "ERROR" where arg.hasPrefix("choose_language ") && !discLanguages.isEmpty: break   // asked when the setup ends
     case "ERROR":  // "<key> <text>": the text is for the player; the installed edition is still the marker's
-      setupError(String(arg.drop(while: { $0 != " " }).dropFirst())); edition = Launcher.installedEdition(hp2Tab ? Launcher.hp2GameURL : Launcher.gameURL)
+      setupError(String(arg.drop(while: { $0 != " " }).dropFirst())); edition = Launcher.installedEdition(tabGameURL); discLanguages = []
+    case "LANGUAGE":  // "<code> <name>": a language of a disc with several, before ERROR choose_language
+      let kv = arg.split(separator: " ", maxSplits: 1).map(String.init)
+      if kv.count == 2 { discLanguages.append((code: kv[0], name: kv[1])) }
     // WARNING (modified / localized / unverified) and REPORT lines are for the log only (author 2026-11-20): every copy runs
     case "EDITION": edition = String(arg.drop(while: { $0 != " " }).dropFirst())  // "<id> <name: tier>"; the tier is never shown
-    case "DONE": step = steps.count; inputs = []; if hp2Tab { hp2Page = "Main"; hp2Scan() } else { installed = true }
+    case "DONE": step = steps.count; inputs = []; if hp3Tab { hp3RootPath = Launcher.hp3Root } else if hp2Tab { hp2Page = "Main"; hp2Scan() } else { installed = true }
     default: break
     }
   }
@@ -229,7 +290,7 @@ final class LineReader: @unchecked Sendable {
           self.playing = false
           self.updateModsNotice()   // the run may have written slots
           let said = ((try? String(contentsOf: Launcher.launchLogURL, encoding: .utf8)) ?? "").components(separatedBy: "\n")
-          self.warning = Launcher.overrideWarning(said)
+          self.warning = Launcher.runWarning(said)
           if status != 0 {
             self.error = Launcher.errorBanner(said, code: status)
             self.runError = self.error
@@ -286,8 +347,9 @@ final class LineReader: @unchecked Sendable {
   nonisolated static func errorLine(_ lines: [String], code: Int32) -> String? {
     if code == 6 { return lines.last { $0.hasPrefix("[Map] ") } }
     if code == 5 { return lines.last { $0.hasPrefix("[Mods] ") } }
-    if code == 4 { return lines.last { $0.contains("not a game install") || $0.hasPrefix("game install not found") || $0.hasPrefix("[Edition] ") } }
-    return lines.last { $0.hasPrefix("[Crash] ") } ?? lines.last { $0.hasPrefix("Unhandled exception. ") }
+    // HP3: its refusals ("[HP3] ...", code 4) and its stops ("[HP3] STOP ...")
+    if code == 4 { return lines.last { $0.contains("not a game install") || $0.hasPrefix("game install not found") || $0.hasPrefix("[Edition] ") || $0.hasPrefix("[HP3] ") } }
+    return lines.last { $0.hasPrefix("[Crash] ") } ?? lines.last { $0.hasPrefix("Unhandled exception. ") } ?? lines.last { $0.hasPrefix("[HP3] STOP ") }
   }
   // Author 2026-11-20: the only thing the launcher warns about besides a missing file. The game logs "[Overrides] WARNING: <Class.Function>
   // is not in the loaded scripts: ..." when a port script fix finds no target in this copy's scripts (mirrored by EngineError.OverrideWarning).
@@ -295,6 +357,21 @@ final class LineReader: @unchecked Sendable {
     let miss = lines.filter { $0.hasPrefix("[Overrides] WARNING: ") && $0.contains(" is not in the loaded scripts") }
       .map { String($0.dropFirst(21).prefix { $0 != " " }) }
     return miss.isEmpty ? nil : "\(miss.count) of the port's fixes do not apply to this copy of the game (\(miss.joined(separator: ", "))), so those parts may not work as intended. The log has the details."
+  }
+  // DECISIONS 2026-12-15 "HP3 fonts": "[Font] WARNING: no <language> font on this computer: ..." when a CJK language's text
+  // has no font of this computer (it draws as boxes). Mirrored by EngineError.FontWarning.
+  nonisolated static func fontWarning(_ lines: [String]) -> String? {
+    for l in lines where l.hasPrefix("[Font] WARNING: no ") {
+      guard let r = l.range(of: " font on this computer") else { continue }
+      let lang = String(l[l.index(l.startIndex, offsetBy: 19)..<r.lowerBound])
+      return "No \(lang) font was found on this computer, so the game's \(lang) text shows as boxes. Install a font for it (for example Noto Sans CJK) and start the game again. The log has the details."
+    }
+    return nil
+  }
+  // The warning banner after a run (every tab): the override miss and the missing font, each on its own line (EngineError.RunWarning).
+  nonisolated static func runWarning(_ lines: [String]) -> String? {
+    let w = [overrideWarning(lines), fontWarning(lines)].compactMap { $0 }
+    return w.isEmpty ? nil : w.joined(separator: "\n")
   }
   // The banner (author 2026-11-17): what happened in plain words, the engine's line on its own line; no file path ("Open log").
   nonisolated static func errorBanner(_ lines: [String], code: Int32) -> String {
@@ -308,8 +385,14 @@ final class LineReader: @unchecked Sendable {
     let f = logToOpen(hp2: hp2)
     if f == Launcher.logsDir(hp2: hp2).path { open(URL(fileURLWithPath: f)) } else { NSWorkspace.shared.open(URL(fileURLWithPath: f)) }
   }
+  func openHp3RunLog() {
+    let dir = Hp3Scope.logsDir(Launcher.defaultGameURL.path)
+    let f = GameScope.logToOpen(dir, console: Hp3Scope.consoleLog(Launcher.launchLogURL.path), before: hp3RunLogsBefore)
+    if f == dir { open(URL(fileURLWithPath: f)) } else { NSWorkspace.shared.open(URL(fileURLWithPath: f)) }
+  }
   // The error banner's × (and pad B on its buttons): clears the shown error only (GameScope.dismiss).
   func dismissError() {
+    if hp3Tab { (hp3Error, launcherError) = Hp3Scope.dismiss(hp3: hp3Error, launcher: launcherError); if hp3Error == nil { hp3RunError = nil }; return }
     (error, hp2Error, launcherError) = GameScope.dismiss(hp2Tab: hp2Tab, hp1: error, hp2: hp2Error, launcher: launcherError)
     if error == nil { runError = nil }
     if hp2Error == nil { hp2RunError = nil }
@@ -392,8 +475,19 @@ final class LineReader: @unchecked Sendable {
   }
 
   func removeGame() {
-    let hp2 = hp2Tab, root = hp2 ? Launcher.hp2GameURL : Launcher.gameURL
-    guard hp2 ? hp2RootPath != nil : installed, !running, !playing else { return }
+    if hp3Tab && !Launcher.isInstalled(Launcher.hp3GameURL) {
+      // HP3 played from a folder the player chose (no installed copy): forget the folder, its files untouched
+      guard let r3 = hp3RootPath, !running, !playing else { return }
+      let a = NSAlert()
+      a.messageText = "Remove game?"
+      a.informativeText = "HPEngine forgets the game folder \(r3). Its files are not touched; saved games and settings are kept."
+      a.addButton(withTitle: "Remove"); a.addButton(withTitle: "Cancel")
+      guard a.runModal() == .alertFirstButtonReturn else { return }
+      try? FileManager.default.removeItem(atPath: Hp3Scope.rootFile(Launcher.defaultGameURL.path))
+      hp3RootPath = Launcher.hp3Root; return
+    }
+    let hp2 = hp2Tab, hp3 = hp3Tab, root = tabGameURL
+    guard hp3 ? hp3RootPath != nil : hp2 ? hp2RootPath != nil : installed, !running, !playing else { return }
     if hp2 && !Launcher.isInstalled(root) {
       // HP2 played from a folder the player chose (no installed copy): forget the folder, its files untouched
       let a = NSAlert()
@@ -422,12 +516,18 @@ final class LineReader: @unchecked Sendable {
           try FileManager.default.trashItem(at: URL(fileURLWithPath: d), resultingItemURL: nil)
         }
       }
+      // HP3 the same: a chosen folder forgotten; its saves, settings and logs in <HP3Data>/HPEngineData (Hp3Scope.dataDir)
+      if hp3 { try? FileManager.default.removeItem(atPath: Hp3Scope.rootFile(Launcher.defaultGameURL.path)) }
+      if hp3 && cb.state == .on && FileManager.default.fileExists(atPath: Hp3Scope.dataDir(Launcher.defaultGameURL.path)) {
+        try FileManager.default.trashItem(at: URL(fileURLWithPath: Hp3Scope.dataDir(Launcher.defaultGameURL.path)), resultingItemURL: nil)
+      }
       installed = Launcher.isInstalled(); edition = nil; step = -1; setupError(nil); warning = nil
     } catch {
       installed = Launcher.isInstalled()
       setupError("Could not remove the game: \(error.localizedDescription)")
     }
     if hp2 { hp2Page = "Main"; hp2Scan() }
+    if hp3 { hp3RootPath = Launcher.hp3Root }
   }
 
   func open(_ u: URL) {
@@ -538,8 +638,10 @@ final class LineReader: @unchecked Sendable {
   nonisolated static let languageDefault = "Game default"
   nonisolated static let languageNames: [String: String] = [
     "eng": "English", "int": "English", "fin": "Finnish", "dan": "Danish", "swe": "Swedish", "nor": "Norwegian",
-    "fra": "French", "fre": "French", "deu": "German", "ger": "German", "ita": "Italian", "esn": "Spanish", "esp": "Spanish",
-    "rus": "Russian", "pol": "Polish", "hun": "Hungarian", "por": "Portuguese", "dut": "Dutch", "nld": "Dutch", "cze": "Czech",
+    "fra": "French", "fre": "French", "deu": "German", "ger": "German", "ita": "Italian", "esn": "Spanish", "esp": "Spanish", "spa": "Spanish",
+    "rus": "Russian", "pol": "Polish", "hun": "Hungarian", "por": "Portuguese", "bra": "Portuguese (Brazil)", "dut": "Dutch", "nld": "Dutch", "cze": "Czech",
+    "jap": "Japanese", "kor": "Korean", "tha": "Thai",
+    "sim": "Chinese (Simplified)", "tra": "Chinese (Traditional)",
   ]
   nonisolated static func languageSettings(_ game: URL) -> URL { game.appendingPathComponent("HPEngineData/Default.ini") }
   nonisolated static func loadIni(_ u: URL) -> String? {
@@ -999,13 +1101,13 @@ final class LineReader: @unchecked Sendable {
 
   // The game's title by installed edition (HP1Setup's EDITION text "<name>: <tier>"), by the DLL set the name stands for
   // (UEEdition.Sets): US 1.53 and the City / Modded re-releases on its DLLs "Sorcerer's Stone", UK 1.1 and the Russian EA release
-  // "Philosopher's Stone" (RU: the title always shown); not identified (no game yet, "Modified release", "Unknown release": the
+  // "Philosopher's Stone" (RU: the title always shown; EA, the EN-FR-NL / JA / KO discs of that build, too); not identified (no game yet, "Modified release", "Unknown release": the
   // text does not say which DLL set): the neutral "Harry Potter". Same as Desktop Logic.cs GameTitle.
   nonisolated static func gameTitle(_ edition: String?) -> String {
     guard let e = edition else { return "Harry Potter" }
     switch e.components(separatedBy: ": ")[0] {
     case "US 1.53", "City re-release", "Modded re-release": return "Harry Potter and the Sorcerer's Stone"
-    case "UK 1.1", "RU EA": return "Harry Potter and the Philosopher's Stone"
+    case "UK 1.1", "RU EA", "EA": return "Harry Potter and the Philosopher's Stone"
     default: return "Harry Potter"
     }
   }
@@ -1072,6 +1174,7 @@ final class LineReader: @unchecked Sendable {
   // The HP2 tab (extension below): the selected tab, the dialog page (Main | NewGame | LoadGame), the scanned slots.
   @Published var hp2Tab = false
   @Published var hp3Tab = false   // the HP3 tab (Hp3Release; off: a teaser)
+  @Published var hp3RootPath: String? = Launcher.hp3Root
   @Published var hp2Page = "Main"
   @Published var hp2Slots: [Hp2FrontEnd.Slot] = []
   @Published var hp2RootPath: String?
@@ -1250,7 +1353,7 @@ extension Launcher {
         MainActor.assumeIsolated {
           self.playing = false
           let said = ((try? String(contentsOf: logURL, encoding: .utf8)) ?? "").components(separatedBy: "\n")
-          self.warning = Launcher.overrideWarning(said)
+          self.warning = Launcher.runWarning(said)
           if status != 0 {
             self.hp2Error = Launcher.errorBanner(said, code: status)
             self.hp2RunError = self.hp2Error
@@ -1272,6 +1375,126 @@ enum Hp3Release {
   nonisolated(unsafe) static var available = Bundle.main.infoDictionary?["HPEngineHp3"] as? Bool == true
   static let title = "Harry Potter and the Prisoner of Azkaban"
   static let soon = "Coming soon", soonText = "Harry Potter and the Prisoner of Azkaban is coming to HPEngine. Wait for updates."
+}
+
+// The HP3 tab's game (Hp3Release on; MIRROR of launcher/Desktop/Logic.cs Hp3Scope, launcher/test_update.sh compares --hp3-scope).
+// As HP2's: a copy HP1Setup --game hp3 installs (Launcher.hp3GameURL), else an installed HP3 folder the player chose, kept in
+// hp3-root.txt beside the HP1 data directory and never written.
+enum Hp3Scope {
+  static let title = Hp3Release.title, exe = "hppoa.exe"
+  static func beside(_ hp1Game: String) -> String { (hp1Game as NSString).deletingLastPathComponent }
+  static func rootFile(_ hp1Game: String) -> String { (beside(hp1Game) as NSString).appendingPathComponent("hp3-root.txt") }
+  static func data(_ hp1Game: String) -> String { (beside(hp1Game) as NSString).appendingPathComponent("HP3Data") }
+  static func dataDir(_ hp1Game: String) -> String { (data(hp1Game) as NSString).appendingPathComponent("HPEngineData") }
+  static func logsDir(_ hp1Game: String) -> String { (dataDir(hp1Game) as NSString).appendingPathComponent("logs") }
+  static func saveDir(_ hp1Game: String) -> String { (dataDir(hp1Game) as NSString).appendingPathComponent("Save") }   // the engine's HP3 saves
+  static func consoleLog(_ hp1Log: String) -> String { String(hp1Log.dropLast(4)) + "-HP3.log" }
+  // Each component matched case-insensitively in its parent (HP1.Core UEInstallPath); nil when missing or of the wrong kind.
+  static func find(_ root: String, _ parts: [String], dir: Bool) -> String? {
+    var cur = root
+    for (i, part) in parts.enumerated() {
+      guard let n = (try? FileManager.default.contentsOfDirectory(atPath: cur))?.first(where: { $0.caseInsensitiveCompare(part) == .orderedSame }) else { return nil }
+      cur = (cur as NSString).appendingPathComponent(n)
+      var d: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: cur, isDirectory: &d), d.boolValue == (i < parts.count - 1 || dir) else { return nil }
+    }
+    return cur
+  }
+  // nil: an installed HP3 the engine starts (System/ and Maps/ in any case, System/hppoa.exe); else why not.
+  static func why(_ r: String?) -> String? {
+    guard let r, !r.isEmpty else { return "no folder" }
+    var d: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: r, isDirectory: &d), d.boolValue else { return "the directory does not exist" }
+    let miss = ["System", "Maps"].filter { find(r, [$0], dir: true) == nil }.map { "no directory \($0)/" }
+    if !miss.isEmpty { return miss.joined(separator: "; ") }
+    return find(r, ["System", exe], dir: false) == nil ? "no System/\(exe)" : nil
+  }
+  static func error(hp3: String?, launcher: String?) -> String? { launcher ?? hp3 }
+  static func dismiss(hp3: String?, launcher: String?) -> (String?, String?) { launcher != nil ? (hp3, nil) : (nil, nil) }
+  static func playArgs(_ root: String, _ hp1Game: String) -> [String] { ["--root", root, "--launched-by-launcher", "--hp3-data", data(hp1Game)] }
+  // The table of launcher/Desktop.Tests --hp3-scope (Hp3Tab.cs Hp3ScopeTable); paths relative to <dir>.
+  static func table(_ dir: String) -> [String] {
+    var t: [String] = []
+    let fm = FileManager.default
+    let layouts: [(String, [String], String?)] = [("lower", ["system", "maps"], "system/hppoa.exe"), ("upper", ["System", "Maps"], "System/HPPOA.EXE"),
+      ("nomaps", ["system"], "system/hppoa.exe"), ("noexe", ["system", "maps"], nil), ("hp1", ["System", "Maps"], "System/HP.exe")]
+    for (name, dirs, exe) in layouts {
+      let r = (dir as NSString).appendingPathComponent(name)
+      for d in dirs { try? fm.createDirectory(atPath: (r as NSString).appendingPathComponent(d), withIntermediateDirectories: true) }
+      if let exe { try? "x".write(toFile: (r as NSString).appendingPathComponent(exe), atomically: false, encoding: .utf8) }
+      t.append("hp3 folder \(name) -> \(why(r) == nil ? "ok" : "refused")")
+    }
+    let game = (dir as NSString).appendingPathComponent("game"), rel = { (p: String) in String(p.dropFirst(dir.count + 1)) }
+    t.append("hp3 data=\(rel(data(game))) datadir=\(rel(dataDir(game))) logs=\(rel(logsDir(game))) root=\(rel(rootFile(game))) console=\(consoleLog("/d/HPEngine.log"))")
+    t.append("hp3 play " + playArgs("/g/hp3", game).joined(separator: " ").replacingOccurrences(of: dir, with: "<dir>"))
+    for h3 in [nil, "e3"] as [String?] { for l in [nil, "eL"] as [String?] {
+      let d = dismiss(hp3: h3, launcher: l)
+      t.append("hp3 error hp3=\(h3 ?? "-") launcher=\(l ?? "-") -> \(error(hp3: h3, launcher: l) ?? "-") dismiss -> hp3=\(d.0 ?? "-") launcher=\(d.1 ?? "-")") } }
+    return t
+  }
+}
+
+// The HP3 tab (as launcher/Desktop/MainWindow.Hp3.cs): as HP2's, the setup view installing HP3 (HP1Setup --game hp3) or a chosen
+// installed HP3 folder, then Play and the run's logs. No front end: HP3 starts at its own menu map.
+extension Launcher {
+  // HP3's install root: HP1Setup --game hp3 installs here (the folder chosen with "Install location…", hp3-dir.txt, else
+  // <HP3Data>/game beside HP3's saves and settings), as launcher/Desktop/Logic.cs DataDir.Hp3.
+  static var hp3GameURL: URL { chosenDir(hp3DirFile, else: URL(fileURLWithPath: Hp3Scope.data(defaultGameURL.path)).appendingPathComponent("game")) }
+  // The installed copy, else the chosen folder while it is still an HP3 install.
+  static var hp3Root: String? {
+    guard Hp3Release.available else { return nil }
+    if isInstalled(hp3GameURL) { return hp3GameURL.path }
+    let r = (try? String(contentsOfFile: Hp3Scope.rootFile(defaultGameURL.path), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+    return Hp3Scope.why(r) == nil ? r : nil
+  }
+
+  func chooseHp3() {
+    let p = NSOpenPanel()
+    p.canChooseDirectories = true; p.canChooseFiles = false
+    p.message = "Installed " + Hp3Scope.title
+    if p.runModal() == .OK, let u = p.url {
+      if let why = Hp3Scope.why(u.path) { hp3Error = "Not an installed HP3 game folder (\(why)): \(u.path)" }
+      else {
+        do { try FileManager.default.createDirectory(at: Launcher.dataURL, withIntermediateDirectories: true)
+             try u.path.write(toFile: Hp3Scope.rootFile(Launcher.defaultGameURL.path), atomically: true, encoding: .utf8); hp3Error = nil }
+        catch { hp3Error = error.localizedDescription }
+      }
+    }
+    hp3RootPath = Launcher.hp3Root
+  }
+
+  // HPEngine on the HP3 folder, its settings and logs in <HP3Data>/HPEngineData (Hp3Scope.playArgs), as hp2Play.
+  func hp3Play(_ root: String) {
+    guard !playing, unquarantine() else { return }
+    let fm = FileManager.default, logURL = URL(fileURLWithPath: Hp3Scope.consoleLog(Launcher.launchLogURL.path))
+    try? fm.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    fm.createFile(atPath: logURL.path, contents: nil)
+    let p = Process()
+    p.executableURL = Launcher.runtimeURL.appendingPathComponent("HPEngine")
+    p.arguments = Hp3Scope.playArgs(root, Launcher.defaultGameURL.path)
+    // HP3 only: a 64 MB gen0 budget (DECISIONS 2026-12-12 "HP3 GC gen0 budget"); a value the user set wins.
+    p.environment = ProcessInfo.processInfo.environment.merging(["DOTNET_GCgen0size": "0x4000000"]) { cur, _ in cur }
+    p.currentDirectoryURL = URL(fileURLWithPath: root)
+    if let log = FileHandle(forWritingAtPath: logURL.path) { p.standardOutput = log; p.standardError = log }
+    p.standardInput = FileHandle.nullDevice
+    p.terminationHandler = { pr in
+      let status = pr.terminationStatus
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          self.playing = false
+          let said = ((try? String(contentsOf: logURL, encoding: .utf8)) ?? "").components(separatedBy: "\n")
+          self.warning = Launcher.runWarning(said)
+          if status != 0 {
+            self.hp3Error = Launcher.errorBanner(said, code: status)
+            self.hp3RunError = self.hp3Error
+          }
+        }
+      }
+    }
+    hp3RunLogsBefore = GameScope.runLogs(Hp3Scope.logsDir(Launcher.defaultGameURL.path))
+    do { try p.run(); playing = true; hp3Error = nil } catch { hp3Error = error.localizedDescription; return }
+    Launcher.handFocus(to: p.processIdentifier, log: logURL)
+  }
 }
 
 // ── HP2 in the launcher, the release switch (author 2026-11-16, release 0.4.0): a MIRROR of launcher/Desktop/Logic.cs
@@ -1537,13 +1760,20 @@ extension Launcher {
   func switchTo(hp2: Bool, hp3: Bool = false) {
     guard hp2Tab != hp2 || hp3Tab != hp3 else { return }
     hp2Tab = hp2; hp3Tab = hp3; inputs = []; step = -1; warning = nil
-    edition = Launcher.installedEdition(hp2 ? Launcher.hp2GameURL : Launcher.gameURL)
+    edition = Launcher.installedEdition(tabGameURL)
     loadMods()   // the selected tab's mods
   }
 
   func menuItems() -> [PopItem] {
-    var m = hp3Tab ? [] : [PopItem(title: "This game", header: true)]   // the HP3 teaser (Hp3Release off): no items of its own
+    var m = hp3Tab && !Hp3Release.available ? [] : [PopItem(title: "This game", header: true)]   // the HP3 teaser (Hp3Release off): no items of its own
     if hp3Tab {
+      if Hp3Release.available {
+        m += [PopItem(title: "Open Saved Games Folder", enabled: hp3RootPath != nil) { self.open(URL(fileURLWithPath: Hp3Scope.saveDir(Launcher.defaultGameURL.path))) },
+              PopItem(title: "Open Logs Folder") { self.open(URL(fileURLWithPath: Hp3Scope.logsDir(Launcher.defaultGameURL.path))) },
+              PopItem(title: "Install Again from Other Files…", enabled: !running && !playing) { self.choose() }]
+        if !Launcher.isInstalled(Launcher.hp3GameURL) { m.append(PopItem(title: "Change Game Folder…", enabled: !playing && !running) { self.chooseHp3() }) }
+        m.append(PopItem(title: "Remove Game…", enabled: hp3RootPath != nil && !running && !playing, destructive: true) { self.removeGame() })
+      }
     } else if hp2Tab {
       m += [PopItem(title: "Open Saved Games Folder", enabled: hp2RootPath != nil) { self.open(URL(fileURLWithPath: Launcher.hp2SaveDir)) },
             PopItem(title: "Open Logs Folder") { self.open(Launcher.logsDir(hp2: true)) },
@@ -2036,10 +2266,11 @@ struct MainView: View {
   @State var dropping = false
   @Environment(\.accessibilityReduceMotion) var still
   var p: Palette { b.hp3Tab ? .hp3 : b.hp2Tab ? .hp2 : .hp1 }
-  var shownError: String? { b.hp3Tab ? b.launcherError : GameScope.error(hp2Tab: b.hp2Tab, hp1: b.error, hp2: b.hp2Error, launcher: b.launcherError) }   // HP3: the launcher's own only
   var setup: Bool { !b.installed || b.running || !b.inputs.isEmpty }
   var hp2Setup: Bool { b.hp2RootPath == nil || b.running || !b.inputs.isEmpty }   // the HP2 tab: HP1's setup view, installing HP2
-  var setupInstalled: Bool { b.hp2Tab ? Launcher.isInstalled(Launcher.hp2GameURL) : b.installed }
+  var hp3Setup: Bool { Hp3Release.available && (b.hp3RootPath == nil || b.running || !b.inputs.isEmpty) }   // the HP3 tab the same, installing HP3
+  var shownError: String? { b.hp3Tab ? Hp3Scope.error(hp3: b.hp3Error, launcher: b.launcherError) : GameScope.error(hp2Tab: b.hp2Tab, hp1: b.error, hp2: b.hp2Error, launcher: b.launcherError) }
+  var setupInstalled: Bool { b.hp3Tab || b.hp2Tab ? Launcher.isInstalled(b.tabGameURL) : b.installed }
   var version: String { (Bundle.main.object(forInfoDictionaryKey: "HPEngineVersion") as? String).map { " " + $0 } ?? "" }
 
   var body: some View {
@@ -2048,12 +2279,12 @@ struct MainView: View {
       if let n = b.newer { updateBar(n) }
       ScrollView {   // the window's height is fixed: a crowded state (update + error + every row) scrolls, never clips
         VStack(alignment: .leading, spacing: 0) {
-          if b.hp3Tab { hp3View } else if b.hp2Tab { if hp2Setup { setupView } else if b.modsOpen { modsView } else { hp2View } } else if setup { setupView } else if b.modsOpen { modsView } else { installedView }
+          if b.hp3Tab { if hp3Setup { setupView } else { hp3View } } else if b.hp2Tab { if hp2Setup { setupView } else if b.modsOpen { modsView } else { hp2View } } else if setup { setupView } else if b.modsOpen { modsView } else { installedView }
           VStack(spacing: 8) {
             if let w = b.warning { Banner(icon: "exclamationmark.triangle.fill", color: p.warn, text: w).transition(banner) }   // HP1Setup's: the selected tab's (reset on a switch)
             if let e = shownError {
-              let hp2 = b.hp2Tab
-              Banner(icon: "xmark.octagon.fill", color: p.err, text: e, openLog: e == (hp2 ? b.hp2RunError : b.runError) ? { b.openRunLog(hp2: hp2) } : nil,
+              let hp2 = b.hp2Tab, hp3 = b.hp3Tab
+              Banner(icon: "xmark.octagon.fill", color: p.err, text: e, openLog: e == (hp3 ? b.hp3RunError : hp2 ? b.hp2RunError : b.runError) ? { if hp3 { b.openHp3RunLog() } else { b.openRunLog(hp2: hp2) } } : nil,
                      dismiss: { b.dismissError() }).transition(banner)
             }
           }.padding(.horizontal, 24).padding(.top, 16)
@@ -2201,17 +2432,18 @@ struct MainView: View {
     // a setup runs on the selected tab only: the tabs do not switch while it runs
     let hp1 = { guard !b.running else { return }; b.switchTo(hp2: false); b.modsOpen = false },
         hp2 = { guard Hp2Release.available, !b.running else { return }; b.switchTo(hp2: true); b.modsOpen = false; b.hp2Page = "Main"; b.hp2Scan() },
-        hp3 = { guard !b.running else { return }; b.switchTo(hp2: false, hp3: true); b.modsOpen = false }
+        hp3 = { guard !b.running else { return }; b.switchTo(hp2: false, hp3: true); b.modsOpen = false; b.hp3RootPath = Launcher.hp3Root }
     return HStack(spacing: 8) {
       HStack(spacing: 4) {
-        gameTab("Harry Potter 1", on: !b.hp2Tab && !b.hp3Tab, dot: b.installed ? p.ok : (b.running && !b.hp2Tab ? p.warn : nil),
-                note: b.running && !b.hp2Tab ? "installing" : (b.installed ? nil : "not set up"), hp1)
+        gameTab("Harry Potter 1", on: !b.hp2Tab && !b.hp3Tab, dot: b.installed ? p.ok : (b.running && !b.hp2Tab && !b.hp3Tab ? p.warn : nil),
+                note: b.running && !b.hp2Tab && !b.hp3Tab ? "installing" : (b.installed ? nil : "not set up"), hp1)
           .padTarget("tab1", radius: 9, hp1).keyboardShortcut("1", modifiers: .command)
         gameTab("Harry Potter 2", on: b.hp2Tab, dot: hp2Set ? p.ok : (b.running && b.hp2Tab ? p.warn : nil),
                 note: b.running && b.hp2Tab ? "installing" : Hp2Release.caption(on, folderSet: hp2Set), hp2)
           .padTarget("tab2", radius: 9, hp2).keyboardShortcut("2", modifiers: .command).disabled(!on).opacity(on ? 1 : 0.45)
           .help(Hp2Release.tip(on) ?? "")
-        gameTab("Harry Potter 3", on: b.hp3Tab, dot: nil, note: Hp3Release.soon, hp3)
+        gameTab("Harry Potter 3", on: b.hp3Tab, dot: b.hp3RootPath != nil ? p.ok : (b.running && b.hp3Tab ? p.warn : nil),
+                note: !Hp3Release.available ? Hp3Release.soon : b.running && b.hp3Tab ? "installing" : b.hp3RootPath != nil ? nil : "not set up", hp3)
           .padTarget("tab3", radius: 9, hp3).keyboardShortcut("3", modifiers: .command)
       }
       .padding(4).background(RoundedRectangle(cornerRadius: 12).fill(.black.opacity(0.28)))
@@ -2417,7 +2649,7 @@ struct MainView: View {
   // ── HP1: no game yet / files chosen / installing
   var setupView: some View {
     VStack(alignment: .leading, spacing: 0) {
-      hero(b.hp2Tab ? Launcher.hp2Title : Launcher.gameTitle(b.edition), sub: !setupInstalled && !b.running ? "Set up once from your own copy of the game. Nothing of the game is included." : nil) {
+      hero(b.hp3Tab ? Hp3Scope.title : b.hp2Tab ? Launcher.hp2Title : Launcher.gameTitle(b.edition), sub: !setupInstalled && !b.running ? "Set up once from your own copy of the game. Nothing of the game is included." : nil) {
         if b.running { status("Installing…", "sparkle", p.title) }
         else if b.playing { status("Playing", "play.fill", p.ok) }
         else if setupInstalled { status("Ready to play", "checkmark", p.ok) }
@@ -2448,11 +2680,12 @@ struct MainView: View {
     }
   }
 
-  // Before the selected tab's game is installed: where it goes (issue #17; HP1 the data directory's game/, HP2 <HP2Data>/game by default).
+  // Before the selected tab's game is installed: where it goes (issue #17; HP1 the data directory's game/, HP2 <HP2Data>/game, HP3
+  // <HP3Data>/game by default).
   var showInstallDir: Bool { !setupInstalled && !b.running }
   var installDirRow: some View {
     HStack(spacing: 12) {
-      Text("Install to: " + (b.hp2Tab ? Launcher.hp2GameURL : Launcher.gameURL).path).font(.system(size: 13)).foregroundStyle(p.text).lineLimit(1).truncationMode(.middle)
+      Text("Install to: " + b.tabGameURL.path).font(.system(size: 13)).foregroundStyle(p.text).lineLimit(1).truncationMode(.middle)
       Spacer()
       Button("Install location…") { b.chooseInstallDir() }.buttonStyle(SecondaryButtonStyle()).padTarget("installdir") { b.chooseInstallDir() }
     }
@@ -2505,12 +2738,24 @@ struct MainView: View {
     .padding(.horizontal, 24).padding(.top, 20)
   }
 
-  // ── HP2: HP2's own front end (Main Menu, New Game, Load Game; its Options are the game's own menu, author 2026-11-16), its page flow from Hp2FrontEnd.
-  // ── HP3: the teaser (Hp3Release off; as launcher/Desktop/MainWindow.Hp3.cs RefreshHp3): the title and "Coming soon"
+  // ── HP3 (as launcher/Desktop/MainWindow.Hp3.cs RefreshHp3): off, the teaser (the title, "Coming soon"); on, the game it plays
+  // (the installed copy or the chosen folder; without one: setupView) and Play
   var hp3View: some View {
-    hero(Hp3Release.title, sub: Hp3Release.soonText) { status(Hp3Release.soon, "circle", p.dim) }
+    if !Hp3Release.available { return AnyView(hero(Hp3Release.title, sub: Hp3Release.soonText) { status(Hp3Release.soon, "circle", p.dim) }) }   // the teaser
+    let root = b.hp3RootPath ?? ""
+    return AnyView(VStack(alignment: .leading, spacing: 0) {
+      hero(Hp3Scope.title, sub: nil) {
+        if b.playing { status("Playing", "play.fill", p.ok) } else { status("Ready to play", "checkmark", p.ok) }
+      }
+      HStack(spacing: 12) {
+        Button { b.hp3Play(root) } label: { if b.playing { Text("Playing…") } else { Label("Play", systemImage: "play.fill") } }
+          .buttonStyle(PrimaryButtonStyle(busy: b.playing)).padTarget("play", primary: true) { b.hp3Play(root) }.keyboardShortcut(.defaultAction).disabled(b.playing)
+      }
+      .padding(.horizontal, 24).padding(.top, 20)
+    })
   }
 
+  // ── HP2: HP2's own front end (Main Menu, New Game, Load Game; its Options are the game's own menu, author 2026-11-16), its page flow from Hp2FrontEnd.
   var hp2View: some View {
     VStack(alignment: .leading, spacing: 0) {
       if let root = b.hp2RootPath {
@@ -2669,6 +2914,7 @@ struct MainView: View {
   registerTitleFont()
   func shot(_ name: String, modsOpen: Bool = false, _ set: (Launcher) -> Void, then: ((Launcher) -> Void)? = nil) {
     Hp2Release.available = name.hasPrefix("hp2")   // the HP1 shots as released (HP2 "Coming soon"), the HP2 ones as a preview build
+    Hp3Release.available = false   // the teaser unless a shot turns the HP3 tab on
     let b = stateLauncher(hp2Root)
     if name.hasPrefix("hp2") { b.edition = nil }   // the HP2 tab: an HP2 edition only where a shot sets one
     b.modsOpen = modsOpen
@@ -2733,6 +2979,23 @@ struct MainView: View {
   }
   shot("hp2_main") { b in b.hp2Tab = true }
   shot("hp3_teaser") { b in b.hp3Tab = true }
+  // the working HP3 tab (Hp3Release on): not set up, ready, and its error banner with Open log
+  shot("hp3_not_set_up") { b in Hp3Release.available = true; b.hp3Tab = true; b.hp3RootPath = nil; b.edition = nil }
+  // the HP3 setup (as HP2's): files chosen, installing, another game's copy refused (HP1Setup's other_game text)
+  shot("hp3_files_chosen") { b in Hp3Release.available = true; b.hp3Tab = true; b.hp3RootPath = nil; b.edition = nil; b.inputs = [URL(fileURLWithPath: "/Volumes/HPPOA/HPPOA_RU.iso")] }
+  shot("hp3_installing") { b in
+    Hp3Release.available = true; b.hp3Tab = true; b.hp3RootPath = nil; b.running = true; b.step = 3; b.progress = 0.64; b.edition = "RU EA: supported"
+    b.inputs = [URL(fileURLWithPath: "/Volumes/HPPOA/HPPOA_RU.iso")]
+  }
+  shot("hp3_install_failed") { b in
+    Hp3Release.available = true; b.hp3Tab = true; b.hp3RootPath = nil; b.edition = nil; b.step = 2; b.inputs = [URL(fileURLWithPath: "/Volumes/HARRY_POTTER")]
+    b.hp3Error = "This is Harry Potter and the Philosopher's Stone (2001). Install it on the launcher's Harry Potter 1 tab; here Harry Potter and the Prisoner of Azkaban (PC, 2004) is installed."
+  }
+  shot("hp3_ready") { b in Hp3Release.available = true; b.hp3Tab = true; b.hp3RootPath = "/Applications/HPEngine/HP3Data/game" }
+  shot("hp3_error_banner") { b in
+    Hp3Release.available = true; b.hp3Tab = true; b.hp3RootPath = "/Applications/Harry Potter and the Prisoner of Azkaban"
+    b.hp3Error = Launcher.errorBanner(["[Crash] unhandled exception: System.IO.InvalidDataException: package Engine: bad header"], code: 134); b.hp3RunError = b.hp3Error
+  }
   shot("hp2_main_no_saves") { b in b.hp2Tab = true; b.hp2Slots = b.hp2Slots.map { Hp2FrontEnd.Slot(n: $0.n, dir: $0.dir, used: false, thumb: nil) } }
   shot("hp2_load_game") { b in b.hp2Tab = true; b.hp2Page = "LoadGame" }
   shot("hp2_no_folder") { b in b.hp2Tab = true; b.hp2RootPath = nil; b.edition = nil }
@@ -2917,7 +3180,7 @@ struct MainView: View {
       exit(0)
     case "--override-warning" where a.count == 3:
       // <log file>: the warning banner the launcher shows after a run (launcher/test_update.sh compares with Desktop.Tests).
-      print(Launcher.overrideWarning(((try? String(contentsOfFile: a[2], encoding: .utf8)) ?? "").components(separatedBy: "\n")) ?? "-"); exit(0)
+      print(Launcher.runWarning(((try? String(contentsOfFile: a[2], encoding: .utf8)) ?? "").components(separatedBy: "\n")) ?? "-"); exit(0)
     case "--pad-map" where a.count == 2:
       // The gamepad table, as launcher/Desktop.Tests --pad-map prints it from Logic.cs PadMap (launcher/test_update.sh compares).
       for l in PadMap.table() { print(l) }
@@ -2926,9 +3189,15 @@ struct MainView: View {
       // <HP1 game dir>: the per-game answers, as launcher/Desktop.Tests --game-scope prints them from Logic.cs GameScope.
       for l in GameScope.table(a[2]) { print(l) }
       exit(0)
-    case "--setup-args" where a.count >= 3 && ["0", "1"].contains(a[2]):
-      // <hp2 0|1> <inputs...>: HP1Setup's arguments as the launcher passes them (launcher/test_update.sh)
-      for x in Launcher.setupArguments(hp2: a[2] == "1", inputs: Array(a[3...])) { print(x) }
+    case "--hp3-scope" where a.count == 3:
+      // <dir>: the HP3 tab's folder checks and per-game answers, as launcher/Desktop.Tests --hp3-scope prints them from Logic.cs Hp3Scope.
+      for l in Hp3Scope.table(a[2]) { print(l) }
+      exit(0)
+    case "--setup-args" where a.count >= 3 && ["0", "1", "3"].contains(a[2]):
+      // <hp2 0|1, or 3: hp3> [--language <code>] <inputs...>: HP1Setup's arguments as the launcher passes them, the language
+      // the "Game language" dialog chose included (launcher/test_update.sh)
+      let lang = a.count >= 5 && a[3] == "--language" ? a[4] : nil
+      for x in Launcher.setupArguments(hp2: a[2] == "1", hp3: a[2] == "3", language: lang, inputs: Array(a[(lang == nil ? 3 : 5)...])) { print(x) }
       exit(0)
     case "--pad-check" where a.count == 2:
       MainActor.assumeIsolated { padCheck() }; exit(0)
@@ -2940,7 +3209,7 @@ struct MainView: View {
     case "--runtime-path" where a.count == 2:
       print(Launcher.runtimeURL.path); exit(0)
     default:
-      FileHandle.standardError.write(Data("usage: Launcher --verify-update <zip> <sig> <key> <version> | --pick-release <json> <version> | --mods-ini <file> [names...] | --mods-notice <game dir> | --mods-check <game dir> | --start-maps <game dir> [map] | --mods-order <game dir> | --mods-conflicts <game dir> | --language-list <game dir> | --language-select <game dir> <code|default> | --edition-label <edition> <game dir> | --engine-error <code> <file> | --slot-mods <save file> | --game-title [edition] | --remove-game <root> <keep|all> [fail-after-marker] | --hp2-frontend <cases> <answers> | --hp2-menu <hp1 data> <hp2 root> [new|load <slot> <0|1>] | --render-states <out dir> [hp2 root] | --setup-args <0|1> [inputs...] | --pad-map | --pad-check | --game-scope <game dir> | --runtime-path\n".utf8))
+      FileHandle.standardError.write(Data("usage: Launcher --verify-update <zip> <sig> <key> <version> | --pick-release <json> <version> | --mods-ini <file> [names...] | --mods-notice <game dir> | --mods-check <game dir> | --start-maps <game dir> [map] | --mods-order <game dir> | --mods-conflicts <game dir> | --language-list <game dir> | --language-select <game dir> <code|default> | --edition-label <edition> <game dir> | --engine-error <code> <file> | --slot-mods <save file> | --game-title [edition] | --remove-game <root> <keep|all> [fail-after-marker] | --hp2-frontend <cases> <answers> | --hp2-menu <hp1 data> <hp2 root> [new|load <slot> <0|1>] | --render-states <out dir> [hp2 root] | --setup-args <0|1|3> [inputs...] | --pad-map | --pad-check | --game-scope <game dir> | --hp3-scope <dir> | --runtime-path\n".utf8))
       exit(2)
     }
   }

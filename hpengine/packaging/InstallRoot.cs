@@ -25,9 +25,13 @@
 // on a case-sensitive one (Linux, Steam Deck) a `system` directory works for neither Core nor us; on a
 // case-insensitive one (Windows, default APFS) it works for both. If the exact name is missing but a
 // different-case variant exists, the error names it explicitly instead of accepting it silently.
+// HP3 (D-93): its installs ship lowercase `system/` and `maps/`, and Core's HP3 loader opens install paths through
+// UEInstallPath (any case, as Windows does). An install whose System/ holds hppoa.exe (IsHp3, found the same way) is
+// checked through UEInstallPath too, so the answer is again what Core sees; HP1/HP2 keep the exact-case check.
 using System;
 using System.Collections.Generic;
 using System.IO;
+using HP1.UEScript;
 
 namespace HPEngine.Packaging
 {
@@ -102,9 +106,10 @@ namespace HPEngine.Packaging
         {
             if (!Directory.Exists(dir)) return "the directory does not exist";
             var problems = new List<string>();
+            bool hp3 = IsHp3(dir);
             foreach (string sub in RequiredDirs)
             {
-                if (Directory.Exists(Path.Combine(dir, sub))) continue;
+                if (hp3 ? UEInstallPath.Dir(Path.Combine(dir, sub)) is not null : Directory.Exists(Path.Combine(dir, sub))) continue;
                 string variant = CaseVariant(dir, sub);
                 problems.Add(variant is null
                     ? $"no directory {sub}/"
@@ -112,6 +117,11 @@ namespace HPEngine.Packaging
             }
             return problems.Count == 0 ? null : string.Join("; ", problems);
         }
+
+        // HP3's game executable in its System/ (any case: UEInstallPath), the HP3 install's marker for the check above and for
+        // the launcher's HP3 tab (Logic.cs Hp3Scope.Why).
+        public const string Hp3Exe = "hppoa.exe";
+        public static bool IsHp3(string dir) => UEInstallPath.File(Path.Combine(dir, "System", Hp3Exe)) is not null;
 
         // ---- read-only files (issue #19) ----
         // A copy keeps its source's read-only attribute (Windows CopyFile; .NET File.Copy on Unix keeps the mode): the game

@@ -654,6 +654,7 @@ namespace HP1.UEScript
         // HP2's one reader is ULevel::CalculateRadiusMultiplier [HP2 0x103bf120] (pow(0.85, d*d)), a virtual (ULevel
         // vtable slot +0xf0) that no HP2 module calls (no call to it or its thunk 0x10301929, no `call [reg+0xf0]` in
         // Engine/ALAudio/Render/Fire/D3DDrv/WinDrv/Core; Window.dll's are WWindow's). The table is ported, nothing reads it.
+        // HP3 does read it: AController::CanHearSound [HP3 0x104d4f9a] calls CalculateRadiusMultiplier (UEHp3Hearing.cs).
         public byte[] ZoneDist { get; private set; }
 
         public static byte[] BuildZoneDist(ulong[] zoneConnectivity)
@@ -1426,9 +1427,12 @@ namespace HP1.UEScript
         //     only fields that differ from the default struct's field.
         // Comparison is the type's Identical (Core.dll.c: Int 4817, Float 39655,
         // Bool 61774, Byte 58116, Object 47875, Struct 5675, Str 36474, Name 49024).
-        static TravelActor ExportTravelActor(UEInterpreter interp, UEObject actor, Dictionary<UClass, UEObject> defaults)
+        // exporting: HP3's ExportTravel raises the actor's TravelExporting event after the bTravel test, before its properties
+        // are read (UEHp3Travel); HP1 / HP2 have no such event (null).
+        internal static TravelActor ExportTravelActor(UEInterpreter interp, UEObject actor, Dictionary<UClass, UEObject> defaults, Action<UEObject> exporting = null)
         {
             if (!UEInterpreter.ToBool(actor.GetDeclared("Actor", "bTravel"))) return null;
+            exporting?.Invoke(actor);
             if (!defaults.TryGetValue(actor.Class, out UEObject cdo))
             {
                 cdo = new UEObject { Class = actor.Class, Interp = interp };
@@ -1610,20 +1614,30 @@ namespace HP1.UEScript
                 foreach (var kv in cfg.TravelInfo) { records = kv.Value; break; }
             }
             if (records is null) return accepted;
+            // Owner = the pawn, Instigator = NULL, bNoCollisionFail = 1 (Engine 0x103a8a19-0x103a8a6b).
+            return AcceptTravelRecords(records, pawn, "PlayerPawn",
+                rec => SpawnActor(interp, pawn, rec.Class, pawn, null,
+                    UEInterpreter.AsVector3(pawn.GetProp(PK.Location)),
+                    UEInterpreter.AsRotator(pawn.GetProp(PK.Rotation)),
+                    noCollisionFail: true),
+                Log);
+        }
 
+        // The accept of one player's records, shared by HP1 / HP2 (above) and HP3 (UEHp3Level.SpawnPlayActor, HP3 0x10435a3e..
+        // 0x10435e8f: the same parse, a Pawn record reuses the controller's Pawn, the others are spawned at the pawn with it
+        // as Owner): a record whose class is a `pawnClass` reuses `pawn`, the rest are spawned by `spawn` (null: the original
+        // logs the failure and goes on); then the properties, in a second pass once all exist.
+        internal static List<UEObject> AcceptTravelRecords(List<TravelActor> records, UEObject pawn, string pawnClass, Func<TravelActor, UEObject> spawn, Action<string> Log)
+        {
+            var accepted = new List<UEObject>();
             var targets = new List<(TravelActor Rec, UEObject Actor)>(records.Count);
             foreach (TravelActor rec in records)
             {
                 UEObject target;
-                if (UEInterpreter.ClassIsA(rec.Class, "PlayerPawn")) target = pawn;
+                if (UEInterpreter.ClassIsA(rec.Class, pawnClass)) target = pawn;
                 else
                 {
-                    // Owner = the pawn, Instigator = NULL, bNoCollisionFail = 1
-                    // (Engine 0x103a8a19-0x103a8a6b).
-                    target = SpawnActor(interp, pawn, rec.Class, pawn, null,
-                        UEInterpreter.AsVector3(pawn.GetProp(PK.Location)),
-                        UEInterpreter.AsRotator(pawn.GetProp(PK.Rotation)),
-                        noCollisionFail: true);
+                    target = spawn(rec);
                     if (target is null)
                     {
                         // Shipped logs the failure and continues (51806).

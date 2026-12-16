@@ -14,8 +14,30 @@
     <EmbeddedResource Include="../us153.sha1" LogicalName="us153.sha1" />
     <EmbeddedResource Include="../uk11.sha1" LogicalName="uk11.sha1" />
     <EmbeddedResource Include="../ru_ea.sha1" LogicalName="ru_ea.sha1" />
+    <EmbeddedResource Include="../ea.sha1" LogicalName="ea.sha1" />
+    <EmbeddedResource Include="../asia.sha1" LogicalName="asia.sha1" />
     <EmbeddedResource Include="../hp2_en.sha1" LogicalName="hp2_en.sha1" />
     <EmbeddedResource Include="../hp2_ru_ea.sha1" LogicalName="hp2_ru_ea.sha1" />
+    <EmbeddedResource Include="../hp2_en_re.sha1" LogicalName="hp2_en_re.sha1" />
+    <EmbeddedResource Include="../hp2_en_fr_de_nl.sha1" LogicalName="hp2_en_fr_de_nl.sha1" />
+    <EmbeddedResource Include="../hp2_en_ja.sha1" LogicalName="hp2_en_ja.sha1" />
+    <EmbeddedResource Include="../hp2_en_fi_da.sha1" LogicalName="hp2_en_fi_da.sha1" />
+    <EmbeddedResource Include="../hp2_en_ko.sha1" LogicalName="hp2_en_ko.sha1" />
+    <EmbeddedResource Include="../hp2_en_sv_no.sha1" LogicalName="hp2_en_sv_no.sha1" />
+    <EmbeddedResource Include="../hp2_en_es_it_pt.sha1" LogicalName="hp2_en_es_it_pt.sha1" />
+    <EmbeddedResource Include="../hp2_en_zh_cn.sha1" LogicalName="hp2_en_zh_cn.sha1" />
+    <EmbeddedResource Include="../hp2_en_zh_tw.sha1" LogicalName="hp2_en_zh_tw.sha1" />
+    <EmbeddedResource Include="../hp2_en_pl.sha1" LogicalName="hp2_en_pl.sha1" />
+    <EmbeddedResource Include="../hp3_en.sha1" LogicalName="hp3_en.sha1" />
+    <EmbeddedResource Include="../hp3_ru_ea.sha1" LogicalName="hp3_ru_ea.sha1" />
+    <EmbeddedResource Include="../hp3_en_da_no.sha1" LogicalName="hp3_en_da_no.sha1" />
+    <EmbeddedResource Include="../hp3_pl_cs.sha1" LogicalName="hp3_pl_cs.sha1" />
+    <EmbeddedResource Include="../hp3_zh_cn.sha1" LogicalName="hp3_zh_cn.sha1" />
+    <EmbeddedResource Include="../hp3_zh_tw.sha1" LogicalName="hp3_zh_tw.sha1" />
+    <EmbeddedResource Include="../hp3_en_nl_sv.sha1" LogicalName="hp3_en_nl_sv.sha1" />
+    <EmbeddedResource Include="../hp3_fr_de_it.sha1" LogicalName="hp3_fr_de_it.sha1" />
+    <EmbeddedResource Include="../hp3_ja.sha1" LogicalName="hp3_ja.sha1" />
+    <EmbeddedResource Include="../hp3_es_pt.sha1" LogicalName="hp3_es_pt.sha1" />
     <Compile Include="../../HP1.Core/Runtime/World/UEEdition.cs" Link="Core/UEEdition.cs" />
     <Compile Include="../../HP1.Core/Runtime/World/UEInstallPath.cs" Link="Core/UEInstallPath.cs" />
     <Compile Include="../../hpengine/packaging/ModInstall.cs" Link="ModInstall.cs" />

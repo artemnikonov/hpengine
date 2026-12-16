@@ -151,6 +151,19 @@ namespace HP1.UEScript
             return true;
         }
 
+        // HP3: a texture reference of a script package is its package object (tagged USize / VSize included), loaded by its full
+        // path (UEHp3Assets.PackageObjectLoader): the original's linker made the real UTexture when the referencing class loaded.
+        public static Func<object, UEObject> PackageObject;
+
+        // HP3: the loaders keep a reference to an object that is not a class as a handle: a map's raw index (UEMapRef: an
+        // import such as a material of a texture package) or a package object's path (UEResourceRef, the references inside
+        // a loaded package object); in the original it is the object the linker made (ULinkerLoad::CreateImport). Used as an
+        // object by script (a member access, a cast) it is that package object (PackageObject: the same object for every
+        // use, the one the frame reads). The 5 maps' MaterialTrigger.MaterialsToTrigger (MaterialSwitch.Current, Reset and
+        // its Materials[0].Reset()).
+        internal static object MapObject(object v)
+            => (v is UEMapRef || v is UEResourceRef { ObjectPath: not null }) && PackageObject is { } po ? po(v) : v;
+
         static UEObject TextureProxyFor(object refVal)
         {
             if (refVal == null || refVal is UEObject) return null;
@@ -165,6 +178,7 @@ namespace HP1.UEScript
                 return null;
             string name = NameOfResourceRef(refVal);
             if (string.IsNullOrEmpty(name) || name == "None") return null;
+            if (PackageObject is { } po) return po(refVal);
             if (TryCachedProxy(refVal, out UEObject known)) return known;
             UEObject proxy = null;
             // Origin-of-truth path first: the texture EXPORT's serialized
@@ -207,7 +221,7 @@ namespace HP1.UEScript
                     proxy = new UEObject();
                     proxy.Props["USize"] = u;
                     proxy.Props["VSize"] = v;
-                    proxy.Props["Name"]  = new UEName(name);
+                    proxy.Props["Name"] = new UEName(name);
                 }
             }
             if (proxy == null || identity is null)
@@ -318,19 +332,20 @@ namespace HP1.UEScript
             {
                 case null: return "None";
                 case UEObject o:
-                {
-                    object n = o.GetProp(PK.Name);
-                    string name = n?.ToString();
-                    string outer = o.GetProp(PK.Outer) is UEObject ou && !ReferenceEquals(ou, o)
-                        ? ObjectPathName(ou) : o.OuterPath;
-                    if (string.IsNullOrEmpty(name) || name == "None" || outer is null)
                     {
-                        HP1.Core.UETrace.Warn($"ObjectToString: object path {o.Class?.Name}:{name ?? "?"} "
-                            + "not modelled (no name or outer) — STOP, §8");
-                        return $"<STOP:path:{o.Class?.Name}:{name ?? "?"}>";
+                        object n = o.GetProp(PK.Name);
+                        string name = n?.ToString();
+                        string outer = o.GetProp(PK.Outer) is UEObject ou && !ReferenceEquals(ou, o)
+                            ? ObjectPathName(ou) : o.OuterPath;
+                        if (o.IsPackage && !string.IsNullOrEmpty(name)) return name;   // Outer NULL: the first segment
+                        if (string.IsNullOrEmpty(name) || name == "None" || outer is null)
+                        {
+                            HP1.Core.UETrace.Warn($"ObjectToString: object path {o.Class?.Name}:{name ?? "?"} "
+                                + "not modelled (no name or outer) — STOP, §8");
+                            return $"<STOP:path:{o.Class?.Name}:{name ?? "?"}>";
+                        }
+                        return outer + "." + name;
                     }
-                    return outer + "." + name;
-                }
                 case UELib.Core.UObject uo: return HP1.UEScript.Render.ShippedLayout.FullPath(uo);
                 case UEResourceRef rr:
                     if (rr.ObjectPath is null || rr.ObjectPath.StartsWith("export:", StringComparison.Ordinal))
@@ -349,7 +364,7 @@ namespace HP1.UEScript
         // plain VM objects, and the framework calls BeginPlay()/Created() on them
         // itself (UWindowWindow.CreateWindow). Just instantiate + apply class
         // defaults, like the bare construction the HUD/cutscene drivers already do.
-        public UEObject NewObject(UClass cls, UEObject outer, string objName)
+        public UEObject NewObject(UClass cls, UEObject outer, string objName, UEObject template = null, UEObject subobjectRoot = null)
         {
             if (cls == null) return null;
             // Cross-package declarations bind to import stubs. The original
@@ -370,7 +385,8 @@ namespace HP1.UEScript
                 return null;
             }
             var obj = new UEObject { Class = cls, Interp = this };
-            obj.LoadDefaults();
+            if (template is null) obj.LoadDefaults();
+            else InitPropertiesFromTemplate(obj, template, subobjectRoot);
             if (outer != null) obj.Props["Outer"] = outer;
             // execNew (Core.dll.c:25126-25131): Outer == None -> package Transient.
             else obj.OuterPath = "Transient";
@@ -390,6 +406,12 @@ namespace HP1.UEScript
             if (obj.GetProp(PK.Name) is UEName minted)
                 (outer == null ? TransientObjectNames
                     : _namesInOuter.GetValue(outer, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase))).Add(minted.ToString());
+            // UE2: InitProperties' ConstructorLink pass with SubobjectRoot = the new object (StaticAllocateObject passes it when
+            // no SubobjectRoot is given [HP3 Core 0x1014136a..0x10141385]), after the name is made: a class default's instanced
+            // subobject (GUIController.FontStack's `export editinline` fonts) becomes a new object made from the loaded one.
+            // With a template InitPropertiesFromTemplate already ran it. HP1/HP2: nothing.
+            if (template is null && UEGameProfile.Current?.Game == UEEdition.Game.HP3)
+                InstanceSubobjects(obj, r => HP1.UEScript.Render.UE2EmitterViews.LoadSubobject(r.ObjectPath));
             // StaticConstructObject (Core.dll.c:57880-57883): an instance of a class
             // with CLASS_PerObjectConfig immediately reads ITS OWN section (object
             // name) from the Outer's package file, then the instance's LoadLocalized.
@@ -401,6 +423,146 @@ namespace HP1.UEScript
                     outerName: outer?.GetProp(PK.Name)?.ToString(), objName: objName);
             }
             return obj;
+        }
+
+        // Original: Core.dll ?InitProperties@UObject@@SAXPAEHPAVUClass@@0HPAV1@2@Z [HP3 0x10141200]
+        // StaticAllocateObject [HP3 0x101467b0] with a Template (UObject::execCopy; an instanced subobject): the template's
+        // property block past the UObject header (+0x2c) is copied whole, then every ConstructorLink property (Class +0x70,
+        // CPF_NeedCtorLink 0x400000) is zeroed and CopyCompleteValue'd (vtable +0xac) from the template with
+        // SubobjectRoot = the root (the new object itself at the top). For a subobject (SubobjectRoot given) the CPF_Transient
+        // (0x2000) properties are first reset from the class defaults; the ConstructorLink ones are then copied from the
+        // template all the same. The class constructor (Class +0x510) follows in StaticConstructObject [HP3 0x10146d20].
+        // CPF_Native (0x1000) strings, arrays and structs get no CPF_NeedCtorLink (Link [HP3 0x1014ed38 / 0x1014f3e4 /
+        // 0x1014f79b]): the original copies their raw bytes, so an array's buffer is shared — stops here, no shipped Copy
+        // meets one. UE2 only: HP1/HP2 pass no template.
+        void InitPropertiesFromTemplate(UEObject obj, UEObject template, UEObject subobjectRoot)
+        {
+            foreach (var kv in template.Props)
+                if (kv.Key is not ("Name" or "Outer" or "Class" or "ObjectFlags" or "ObjectInternal"))
+                    obj.Props[kv.Key] = UEValue.CopyValue(kv.Value);
+            UEObject root = subobjectRoot ?? obj;
+            for (UClass c = obj.Class; c is not null; c = CanonicalSuper(c))
+                foreach (UProperty p in c.EnumerateFields<UProperty>())
+                {
+                    if (p?.Name is null) continue;
+                    string key = UEObject.PropKey(obj.Class, c.Name, p.Name.ToString());
+                    uint flags = PropertyFlagBits(p);
+                    if (key is "Name" or "Outer" or "Class" or "ObjectFlags" or "ObjectInternal") continue;
+                    if ((flags & 0x1000) != 0 && p is UArrayProperty or UStructProperty)
+                        throw new NotSupportedException($"Copy of {obj.Class.Name}: {p.Name} is a native array/struct (raw byte copy shares its buffers) — STOP, §4");
+                    if (subobjectRoot is not null && (flags & 0x2000) != 0 && !NeedCtorLink(p))
+                        obj.Props[key] = UEValue.CopyValue(ClassDefaultsBag(obj.Class).GetProp(key));
+                    else if (obj.Props.TryGetValue(key, out object v))
+                        obj.Props[key] = CopyCompleteValue(p, v, root);
+                }
+        }
+
+        // InitProperties' ConstructorLink pass for an object made from its class defaults with SubobjectRoot = itself: the
+        // StaticAllocateObject of a spawn passes DestObject = the object (RF_NeedLoad clear) and InitProperties takes it as the
+        // root when no SubobjectRoot is given [HP3 Core 0x1014136a..0x10141385], so every instanced default (an AEmitter's
+        // `export editinline` Emitters) becomes a new object made from it as template. A default that is still a reference
+        // (a class-default subobject the VM keeps as UEResourceRef) is first resolved to its loaded object by `template`.
+        // UE2 only: HP1/HP2 call nothing here.
+        internal void InstanceSubobjects(UEObject obj, Func<UEResourceRef, UEObject> template)
+        {
+            for (UClass c = obj.Class; c is not null; c = CanonicalSuper(c))
+                foreach (UProperty p in c.EnumerateFields<UProperty>())
+                {
+                    if (p?.Name is null || !NeedCtorLink(p)) continue;
+                    string key = UEObject.PropKey(obj.Class, c.Name, p.Name.ToString());
+                    if (!obj.Props.TryGetValue(key, out object v)) continue;
+                    UProperty e = p is UArrayProperty ap ? ap.InnerProperty : p;
+                    if (Instanced(e))
+                    {
+                        if (v is UEResourceRef r) v = template(r);
+                        else if (v is List<object> l) for (int i = 0; i < l.Count; i++) if (l[i] is UEResourceRef ri) l[i] = template(ri);
+                    }
+                    obj.Props[key] = CopyCompleteValue(p, v, obj);
+                }
+        }
+
+        // UProperty::PropertyFlags (+0x40) as its 32 bits (the sign bit is a flag)
+        static uint PropertyFlagBits(UProperty p) => unchecked((uint)Convert.ToInt64(p.PropertyFlags));
+
+        // Original: Core.dll ?Link@UObjectProperty@@UAEXAAVFArchive@@PAVUProperty@@@Z [HP3 0x1014e860]
+        // CPF_NeedCtorLink of an object property: (CPF_EditInline 0x4000000 and CPF_ExportObject 0x8) or the sign bit.
+        // (UObjectProperty::Serialize [HP3 0x1014e9d0] adds both flags for a CLASS_EditInlineNew PropertyClass when saving, so
+        // the package carries them.) Judged with CopyCompleteValue by tools/hp3/copy_judge.py.
+        static bool Instanced(UProperty p)
+        {
+            uint f = PropertyFlagBits(p);
+            return p is UObjectProperty && ((f & 0x4000008) == 0x4000008 || (f & 0x80000000) != 0);
+        }
+
+        // CPF_NeedCtorLink as the Link bodies set it: strings and arrays, delegates, instanced objects, structs with a
+        // ConstructorLink (Struct +0x70) — none of the first and last when CPF_Native.
+        static bool NeedCtorLink(UProperty p)
+        {
+            bool native = (PropertyFlagBits(p) & 0x1000) != 0;
+            switch (p)
+            {
+                case UStrProperty or UArrayProperty: return !native;
+                case UDelegateProperty: return true;
+                case UStructProperty sp:
+                    if (native) return false;
+                    for (UStruct s = HP1.UEScript.Render.ShippedLayout.ResolveStruct(sp.Struct).Struct; s is not null; s = s.Super as UStruct)
+                        foreach (UProperty m in s.EnumerateFields<UProperty>()) if (NeedCtorLink(m)) return true;
+                    return false;
+                default: return Instanced(p);
+            }
+        }
+
+        // Original: Core.dll ?CopyCompleteValue@UObjectProperty@@UBEXPAX0PAVUObject@@@Z [HP3 0x1014e920]
+        // Original: Core.dll ?CopyCompleteValue@UArrayProperty@@UBEXPAX0PAVUObject@@@Z [HP3 0x1014d550]
+        // Original: Core.dll ?CopySingleValue@UStructProperty@@UBEXPAX0PAVUObject@@@Z [HP3 0x101515b0]
+        // The value is already a copy (UEValue.CopyValue: arrays and structs by value, references as they are); what is left
+        // is the object property's own rule — CPF_NeedCtorLink, a SubobjectRoot and (not GIsEditor): each non-null element
+        // becomes StaticConstructObject(its Class, SubobjectRoot->Outer, NAME_None, 0, Template = it, GError, SubobjectRoot).
+        // An array walks its elements with Inner's CopyCompleteValue when Inner has CPF_NeedCtorLink, a struct every member.
+        internal object CopyCompleteValue(UProperty p, object v, UEObject root)
+        {
+            switch (v)
+            {
+                case List<object> l:
+                    UProperty e = p is UArrayProperty ap ? ap.InnerProperty : p;
+                    for (int i = 0; i < l.Count; i++) l[i] = CopyCompleteValue(e, l[i], root);
+                    return l;
+                case UEObject s when s.IsStruct && p is UStructProperty sp:
+                    for (UStruct st = HP1.UEScript.Render.ShippedLayout.ResolveStruct(sp.Struct).Struct; st is not null; st = st.Super as UStruct)
+                        foreach (UProperty m in st.EnumerateFields<UProperty>())
+                            if (m?.Name is not null && s.Props.TryGetValue(m.Name.ToString(), out object mv))
+                                s.Props[m.Name.ToString()] = CopyCompleteValue(m, mv, root);
+                    return s;
+                // Original: Core.dll ?CopyCompleteValue@UDelegateProperty@@UBEXPAX0PAVUObject@@@Z [HP3 0x1014e150]
+                // With a SubobjectRoot: FunctionName copied; Object = SubobjectRoot when the source's Object is a UClass
+                // (Cast<UClass>: its Class chain reaches UClass::StaticClass [0x1014e170..0x1014e183]) and SubobjectRoot->IsA it
+                // [0x1014e198], else the source's Object. A subobject template's `OnClick=Page.InternalOnClick` names the page's
+                // class, so the instanced control is bound to the page that instanced it. A static array walks its elements
+                // alike [0x1014e1b2..] (the List case above, element by element).
+                case UEDelegate d when p is UDelegateProperty:
+                    {
+                        UClass dc = d.Object as UClass;
+                        if (dc is null && d.Object is UEResourceRef { ObjectPath: string op } && op.Split('.') is [string pkg, string nm])
+                            dc = UEClassRegistry.Shared.Find(pkg, nm) is { } fc && string.Equals(fc.Package?.PackageName, pkg, StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(fc.Name, nm, StringComparison.OrdinalIgnoreCase) ? fc : null;
+                        if (dc is not null)
+                            for (UClass c = root.Class; c is not null; c = CanonicalSuper(c))
+                                if (ReferenceEquals(c, dc)) return new UEDelegate(root, d.FunctionName);
+                        return d;
+                    }
+                case UEObject o when !o.IsStruct && Instanced(p):
+                    return NewObject(o.Class, root.GetProp(PK.Outer) as UEObject, null, o, root)
+                        ?? throw new InvalidOperationException($"instanced subobject {o.Class?.Name}: StaticConstructObject failed (GError)");
+                case null: return null;
+                // a template's instanced subobject the template still holds as a reference by path (a script package's
+                // class-default subobject: GUIComboBox.EditBox1 of an Options page's combo box) is the loaded object the
+                // original's pointer names; it is instanced as such
+                case UEResourceRef r when Instanced(p) && r.ObjectPath is not null:
+                    return CopyCompleteValue(p, HP1.UEScript.Render.UE2EmitterViews.LoadSubobject(r.ObjectPath), root);
+                default:
+                    if (Instanced(p)) throw new NotSupportedException($"instanced subobject {p.Name}: the template {v} is not a script object — STOP, §4");
+                    return v;
+            }
         }
     }
 }

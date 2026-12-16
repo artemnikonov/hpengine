@@ -39,13 +39,20 @@ namespace HPEngine.Packaging
             ["ita"] = "Italian",
             ["esn"] = "Spanish",
             ["esp"] = "Spanish",
+            ["spa"] = "Spanish",   // HP1 US discs (System/1, Language=spa)
             ["rus"] = "Russian",
             ["pol"] = "Polish",
             ["hun"] = "Hungarian",
             ["por"] = "Portuguese",
+            ["bra"] = "Portuguese (Brazil)",   // HP1 Brazilian CD (System/1, Language=bra)
             ["dut"] = "Dutch",
             ["nld"] = "Dutch",
             ["cze"] = "Czech",
+            ["jap"] = "Japanese",   // HP1 EA discs (System/0, Language=jap / kor / tha)
+            ["kor"] = "Korean",
+            ["tha"] = "Thai",
+            ["sim"] = "Chinese (Simplified)",   // HP3 ZH-CN disc (Language=Sim)
+            ["tra"] = "Chinese (Traditional)",   // HP3 ZH-TW disc (Language=Tra)
         };
 
         static string Settings(string install) => Path.Combine(install, InstallRoot.DataDirName, "Default.ini");

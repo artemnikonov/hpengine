@@ -526,6 +526,13 @@ namespace HP1.UEScript
                         WriteLValue(frame, pref, SetStructMember(parent, lref.Name, value));
                     }
                     return;
+                case UELValueKind.Invalid:
+                    // No address: the LHS stepped through None (execContext logged "Accessed None", GPropAddr = NULL).
+                    // An out parameter then points at the native's own zeroed temp and the write is lost without a log:
+                    // Original: Core.dll ?execSubtractEqual_FloatFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10139440]
+                    //   (P_GET_FLOAT_REF: GPropAddr NULL -> edi = &local, fst [edi]; no Logf). execLet logs its own
+                    //   warning in the Let handler before the RHS (UEInterpreter.TokenHandlers.cs).
+                    return;
                 default:
                     HP1.Core.UETrace.Warn(
                         $"[VM] WriteLValue with invalid kind in " +

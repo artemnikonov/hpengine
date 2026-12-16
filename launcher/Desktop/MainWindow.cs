@@ -106,6 +106,11 @@ public sealed partial class MainWindow : Window
     List<ModEntry> _mods = new();
     Process _setup, _play;
     int _step = -1; double _progress; bool _running, _playing; string _edition, _warning, _error, _runError;
+    // A disc with several languages (DiscLanguage): the setup's LANGUAGE lines, then the player's choice for the next run.
+    readonly List<(string Code, string Name)> _discLanguages = new();
+    string _installLanguage;
+    // Public for the headless check: the system language the choice defaults to (DiscLanguage.SystemName()).
+    public string SystemLanguage = DiscLanguage.SystemName();
     string _hp2Error, _hp2RunError, _launcherError;   // per game (GameScope): HP1's in _error, HP2's, the launcher's own (update)
     string[] _runLogsBefore, _hp2RunLogsBefore;   // each game's run journals before its last run started: "Open log" opens the one that run wrote
     bool _modsOpen;   // the Mods page in place of the selected tab's main page
@@ -114,7 +119,7 @@ public sealed partial class MainWindow : Window
 
     readonly TextBlock _title = new() { Name = "Title" }, _status = new() { Name = "Status", VerticalAlignment = VerticalAlignment.Center },
         _heroSub = new() { Name = "HeroSub", FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) },
-        _metaExtra = new() { FontSize = 13, VerticalAlignment = VerticalAlignment.Center },
+        _metaExtra = new() { Name = "MetaExtra", FontSize = 13, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 720, TextTrimming = TextTrimming.CharacterEllipsis },   // a long HP3 folder path
         _editionText = new() { Name = "EditionText", FontSize = 12, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 420 },
         _editionDetail = new() { Name = "EditionDetail", FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false, Margin = new Thickness(0, 6, 0, 0) },
         _warningText = new() { Name = "WarningText", VerticalAlignment = VerticalAlignment.Center },
@@ -196,7 +201,7 @@ public sealed partial class MainWindow : Window
 
         _stepsCard = Well(_stepsList, _bar, _percent);
         _openLog.Classes.Add("quiet");
-        _openLog.Click += (_, _) => { var f = LogToOpen(); if (f == GameScope.LogsDir(Scope, _hp2Tab)) OpenFolder(f); else Open(f); };
+        _openLog.Click += (_, _) => { var f = LogToOpen(); if (f == (_hp3Tab ? Hp3Scope.LogsDir(_home) : GameScope.LogsDir(Scope, _hp2Tab))) OpenFolder(f); else Open(f); };
         _dismiss.Classes.Add("flat"); _dismiss.Width = 32; _dismiss.Height = 32; _dismiss.Padding = new Thickness(0); _dismiss.VerticalAlignment = VerticalAlignment.Top;
         var cross = Glyph24(Cross, Th.Dim, 14); cross.HorizontalAlignment = HorizontalAlignment.Center; _dismiss.Content = cross;
         Avalonia.Automation.AutomationProperties.SetName(_dismiss, "Dismiss"); ToolTip.SetTip(_dismiss, "Dismiss");
@@ -294,10 +299,10 @@ public sealed partial class MainWindow : Window
     string ModsGame => _hp2Tab ? Hp2Root : _game;
     string ModsData => GameScope.DataDir(Scope, _hp2Tab);
     string Scope => _hp2Tab ? _home : _game;   // what GameScope takes: HP1's game, or the anchor of HP2's data
-    bool ModsReady => !_hp3Tab && (_hp2Tab ? Hp2Root != null : Installed);   // HP3: no mods
-    string Edition() => EditionOf(_hp2Tab ? Hp2Game : _game);   // the selected tab's game
+    bool ModsReady => !_hp3Tab && (_hp2Tab ? Hp2Root != null : Installed);   // HP3: no mods (MainWindow.Hp3.cs)
+    string Edition() => EditionOf(_hp3Tab ? Hp3Game : _hp2Tab ? Hp2Game : _game);   // the selected tab's game
     static string EditionOf(string root) => !File.Exists(Path.Combine(root, ".hp1-installed")) ? null : File.ReadLines(Path.Combine(root, ".hp1-installed")).FirstOrDefault(l => l.StartsWith("edition="))?[8..];
-    void SetupError(string e) { if (_hp2Tab) _hp2Error = e; else _error = e; }   // the setup's errors: the selected tab's game
+    void SetupError(string e) { if (_hp3Tab) _hp3Error = e; else if (_hp2Tab) _hp2Error = e; else _error = e; }   // the setup's errors: the selected tab's game
     // The engine and HP1Setup live in the HPEngine/ folder of the archive, beside the Launcher (make_launcher.sh); no other layout is built.
     string Exe(string n) => Path.Combine(_appDir, "HPEngine", OperatingSystem.IsWindows() ? n + ".exe" : n);
     string LogFile(bool hp2) => GameScope.ConsoleLog(_own ? Path.Combine(_game, "HPEngineData", "HPEngine.log") : Path.Combine(Path.GetDirectoryName(_home), "HPEngine.log"), hp2);
@@ -492,8 +497,8 @@ public sealed partial class MainWindow : Window
     // SetHp2). A folder with an installed game is that game (moved by the player: used where it is now, nothing is moved).
     public void InstallDir(string path)
     {
-        if ((_own && !_hp2Tab) || _running || _playing) return;
-        try { if (_hp2Tab) DataDir.SetHp2(_home, path); else { DataDir.SetHp1(_home, path); _game = path; } SetupError(null); }
+        if (NothingToInstall || _running || _playing) return;
+        try { if (_hp3Tab) DataDir.SetHp3(_home, path); else if (_hp2Tab) DataDir.SetHp2(_home, path); else { DataDir.SetHp1(_home, path); _game = path; } SetupError(null); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { SetupError("Could not save the install location: " + e.Message); }
         _edition = Edition(); if (_hp2Tab) Hp2Scan(); Refresh();
     }
@@ -570,7 +575,7 @@ public sealed partial class MainWindow : Window
     {
         var fly = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
         bool hp1() => !_hp2Tab && !_hp3Tab;
-        bool game() => !_hp3Tab;   // the HP3 teaser (Hp3Release off) has no items of its own
+        bool game() => !_hp3Tab || Hp3Release.Available;   // the HP3 teaser (Hp3Release off) has no items of its own
         void Group(string text, Func<bool> visible)
         {
             var mi = new MenuItem { Header = new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeight.SemiBold, LetterSpacing = 0.6, Foreground = Th.Dim }, Focusable = false, IsHitTestVisible = false, MinHeight = 28 };
@@ -583,13 +588,14 @@ public sealed partial class MainWindow : Window
             return mi;
         }
         Group("THIS GAME", game);
-        M("OpenSaves", "Open saved games folder", () => OpenFolder(_hp2Tab ? Hp2FrontEnd.SaveDir(_home) : Path.Combine(_game, "Save")), game, () => _hp2Tab ? Hp2Root != null : Installed);
-        M("OpenLogs", "Open logs folder", () => OpenFolder(GameScope.LogsDir(Scope, _hp2Tab)), game);
-        M("InstallAgain", "Install again from other files…", () => _ = PickFiles(), () => !_hp3Tab && (_hp2Tab || !_own), () => !_running && !_playing);
+        M("OpenSaves", "Open saved games folder", () => OpenFolder(_hp3Tab ? Hp3Scope.SaveDir(_home) : _hp2Tab ? Hp2FrontEnd.SaveDir(_home) : Path.Combine(_game, "Save")), game, () => _hp3Tab ? Hp3Root != null : _hp2Tab ? Hp2Root != null : Installed);
+        M("OpenLogs", "Open logs folder", () => OpenFolder(_hp3Tab ? Hp3Scope.LogsDir(_home) : GameScope.LogsDir(Scope, _hp2Tab)), game);
+        M("InstallAgain", "Install again from other files…", () => _ = PickFiles(), () => !NothingToInstall, () => !_running && !_playing);
         M("Hp2Folder", "Change game folder…", () => _ = Hp2ChooseFolder(), () => _hp2Tab && !Hp2Installed, () => !_playing && !_running);
+        M("Hp3Folder", "Change game folder…", () => _ = Hp3ChooseFolder(), () => _hp3Tab && Hp3Release.Available && !OwnHp3 && !Hp3Installed, () => !_playing && !_running);
         M("ResetSettings", "Reset settings…", () => _ = ResetSettings(), hp1, () => Installed);
         M("ResetPad", "Reset gamepad buttons…", () => _ = ResetPad(), hp1, () => Installed && !_playing);
-        var rm = M("RemoveGame", "Remove game…", () => _ = RemoveGame(), game, () => (_hp2Tab ? Hp2Root != null && !OwnHp2 : !_own && Installed) && !_running && !_playing);
+        var rm = M("RemoveGame", "Remove game…", () => _ = RemoveGame(), game, () => (_hp3Tab ? Hp3Root != null && !OwnHp3 : _hp2Tab ? Hp2Root != null && !OwnHp2 : !_own && Installed) && !_running && !_playing);
         rm.Foreground = Th.Err;
         fly.Items.Add(new Separator());
         Group("LAUNCHER", null);
@@ -609,11 +615,14 @@ public sealed partial class MainWindow : Window
     {
         Th.Use(_hp3Tab ? 3 : _hp2Tab ? 2 : 1); _stripe1.IsVisible = !_hp2Tab && !_hp3Tab; _stripe2.IsVisible = _hp2Tab; _stripe3.IsVisible = _hp3Tab;
         // a setup runs on the selected tab only (the tabs do not switch while it runs)
-        Tab(_tabHp1, !_hp2Tab && !_hp3Tab, Installed ? Th.Ok : _running && !_hp2Tab ? Th.Warn : null, _running && !_hp2Tab ? "installing" : Installed ? null : "not set up");
+        bool hp1Tab = !_hp2Tab && !_hp3Tab;
+        Tab(_tabHp1, hp1Tab, Installed ? Th.Ok : _running && hp1Tab ? Th.Warn : null, _running && hp1Tab ? "installing" : Installed ? null : "not set up");
         Tab(_tabHp2, _hp2Tab, Hp2Root != null ? Th.Ok : _running && _hp2Tab ? Th.Warn : null, _running && _hp2Tab ? "installing" : Hp2Release.Caption(Hp2Release.Available, Hp2Root != null));
         _tabHp2.IsEnabled = Hp2Release.Available; ToolTip.SetTip(_tabHp2, Hp2Release.Tip(Hp2Release.Available)); ToolTip.SetShowOnDisabled(_tabHp2, true);
-        Tab(_tabHp3, _hp3Tab, null, Hp3Release.Soon);
+        if (Hp3Release.Available) Tab(_tabHp3, _hp3Tab, Hp3Root != null ? Th.Ok : _running && _hp3Tab ? Th.Warn : null, _running && _hp3Tab ? "installing" : Hp3Root != null ? null : "not set up");
+        else Tab(_tabHp3, _hp3Tab, null, Hp3Release.Soon);   // the teaser
         if (_hp3Tab) { RefreshHp3(); KeepFocus(); return; }   // the HP3 tab (MainWindow.Hp3.cs)
+        _hp3Panel.IsVisible = false;
         if (_hp2Tab) { RefreshHp2(); KeepFocus(); return; }   // the HP2 tab (MainWindow.Hp2.cs); below, the HP1 tab
         _hp2Panel.IsVisible = false; _actions.IsVisible = !_modsOpen;
         var (st, col, icon) = _running ? ("Installing…", Th.Accent, Spark) : _playing ? ("Playing", Th.Ok, Check) : Installed ? ("Ready to play", Th.Ok, Check) : ("Not installed", Th.Dim, Ring);
@@ -686,7 +695,7 @@ public sealed partial class MainWindow : Window
         // one gold button per screen: "Choose files…" while nothing is chosen, then Install
         _choose.Classes.Set("gold", _inputs.Count == 0); _choose.Classes.Set("quiet", _inputs.Count > 0); _choose.Content = _inputs.Count == 0 ? "Choose files…" : "Add files…";
         _clear.IsVisible = _inputs.Count > 0;
-        _installDirRow.IsVisible = !own && !installed && !_running; _installDirText.Text = "Install to: " + (_hp2Tab ? Hp2Game : _game);
+        _installDirRow.IsVisible = !own && !installed && !_running; _installDirText.Text = "Install to: " + (_hp3Tab ? Hp3Game : _hp2Tab ? Hp2Game : _game);
         _primary = _modsOpen ? _modsBack : ready ? _play2 : _install.IsVisible ? _install : _choose;
     }
 
@@ -708,20 +717,21 @@ public sealed partial class MainWindow : Window
     {
         _warningText.Text = _warning; _warningBanner.IsVisible = _warning != null;   // a run's override miss or an unreadable setup line: the selected tab's (reset on a tab switch)
         // An unfinished rollback of an earlier update stays on screen while its marker exists (SelfUpdate.IncompleteNotice).
-        var shown = _hp3Tab ? _launcherError : GameScope.Error(_hp2Tab, _error, _hp2Error, _launcherError);   // HP3: the launcher's own only
+        var shown = _hp3Tab ? Hp3Scope.Error(_hp3Error, _launcherError) : GameScope.Error(_hp2Tab, _error, _hp2Error, _launcherError);
         var error = shown ?? SelfUpdate.IncompleteNotice(_appDir);
         _errorText.Text = error; _errorBanner.IsVisible = error != null;
-        _openLog.IsVisible = error != null && ReferenceEquals(error, _hp2Tab ? _hp2RunError : _runError);   // a failed run of this game: its log
+        _openLog.IsVisible = error != null && ReferenceEquals(error, _hp3Tab ? _hp3RunError : _hp2Tab ? _hp2RunError : _runError);   // a failed run of this game: its log
         _dismiss.IsVisible = shown != null;   // an unfinished rollback's notice stays
     }
 
     // Public for the headless check: what the error banner's "Open log" opens for the selected tab's last run (GameScope.LogToOpen).
-    public string LogToOpen() => GameScope.LogToOpen(GameScope.LogsDir(Scope, _hp2Tab), LogFile(_hp2Tab), _hp2Tab ? _hp2RunLogsBefore : _runLogsBefore);
+    public string LogToOpen() => _hp3Tab ? GameScope.LogToOpen(Hp3Scope.LogsDir(_home), Hp3Scope.ConsoleLog(LogFile(false)), _hp3RunLogsBefore)
+        : GameScope.LogToOpen(GameScope.LogsDir(Scope, _hp2Tab), LogFile(_hp2Tab), _hp2Tab ? _hp2RunLogsBefore : _runLogsBefore);
 
     // The error banner's × (and pad B / Escape on its buttons): clears the shown error only (GameScope.Dismiss).
     void DismissError()
     {
-        if (_hp3Tab) { _launcherError = null; UpdateBanners(); return; }
+        if (_hp3Tab) { (_hp3Error, _launcherError) = Hp3Scope.Dismiss(_hp3Error, _launcherError); if (_hp3Error == null) _hp3RunError = null; UpdateBanners(); return; }
         (_error, _hp2Error, _launcherError) = GameScope.Dismiss(_hp2Tab, _error, _hp2Error, _launcherError);
         if (_error == null) _runError = null;
         if (_hp2Error == null) _hp2RunError = null;
@@ -822,6 +832,7 @@ public sealed partial class MainWindow : Window
         var f = FocusManager?.GetFocusedElement() as Control;
         if (f != null && f.IsAttachedToVisualTree() && f.IsEffectivelyVisible && f.IsEffectivelyEnabled) return;
         var to = _primary is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } ? _primary
+            : _hp3Tab ? _hp3Panel.GetLogicalDescendants().OfType<Button>().FirstOrDefault(b => b.IsEffectivelyVisible && b.IsEffectivelyEnabled)
             : _hp2Tab ? _hp2Panel.GetLogicalDescendants().OfType<Button>().FirstOrDefault(b => b.IsEffectivelyVisible && b.IsEffectivelyEnabled) : null;
         to?.Focus(_padUsed ? NavigationMethod.Directional : NavigationMethod.Unspecified);
     }
@@ -903,19 +914,23 @@ public sealed partial class MainWindow : Window
     // Public for the headless check: a dropped or chosen path.
     public void Add(string path)
     {
-        if (_hp3Tab || (_own && !_hp2Tab)) return;   // the HP1 game next to the Launcher is used: nothing to install; HP3: nothing is installed
+        if (NothingToInstall) return;
         if (!_inputs.Contains(path)) _inputs.Add(path);
         SetupError(null); _step = -1; _modsOpen = false; Refresh();
     }
 
+    // The selected tab's game is the copy next to the Launcher (HP1 _own, HP3 OwnHp3), or the HP3 teaser: nothing to install.
+    bool NothingToInstall => _hp3Tab ? !Hp3Release.Available || OwnHp3 : _own && !_hp2Tab;
+
     void Install()
     {
-        if ((_own && !_hp2Tab) || _inputs.Count == 0 || _running || _playing) return;
+        if (NothingToInstall || _inputs.Count == 0 || _running || _playing) return;
         if (!File.Exists(Exe("HP1Setup"))) { SetupError($"HP1Setup was not found (the HPEngine folder must stay next to the Launcher) ({Exe("HP1Setup")})."); Refresh(); return; }
-        _running = true; SetupError(null); _warning = null; _step = 0; _progress = 0;
+        _running = true; SetupError(null); _warning = null; _step = 0; _progress = 0; _discLanguages.Clear();
         var psi = new ProcessStartInfo(Exe("HP1Setup")) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, CreateNoWindow = true, UseShellExecute = false };
-        if (_hp2Tab) { psi.ArgumentList.Add("--game"); psi.ArgumentList.Add("hp2"); }
-        psi.ArgumentList.Add("--dest"); psi.ArgumentList.Add(_hp2Tab ? Hp2Game : _game);
+        if (_hp2Tab || _hp3Tab) { psi.ArgumentList.Add("--game"); psi.ArgumentList.Add(_hp3Tab ? "hp3" : "hp2"); }
+        psi.ArgumentList.Add("--dest"); psi.ArgumentList.Add(_hp3Tab ? Hp3Game : _hp2Tab ? Hp2Game : _game);
+        if (_installLanguage != null) { psi.ArgumentList.Add("--language"); psi.ArgumentList.Add(_installLanguage); _installLanguage = null; }
         foreach (var i in _inputs) psi.ArgumentList.Add(i);
         var odd = new List<string>();
         void Line(string l) => Dispatcher.UIThread.Post(() => { if (l != null) Handle(l, odd); });   // posted in line order per stream
@@ -933,7 +948,8 @@ public sealed partial class MainWindow : Window
                 Dispatcher.UIThread.Post(() =>   // after the queued output lines
                 {
                     _running = false;
-                    if (p.ExitCode != 0 && (_hp2Tab ? _hp2Error : _error) == null)
+                    if (_discLanguages.Count > 0) { _step = -1; Refresh(); _ = AskLanguage(); return; }   // ERROR choose_language: ask, run again
+                    if (p.ExitCode != 0 && (_hp3Tab ? _hp3Error : _hp2Tab ? _hp2Error : _error) == null)
                         SetupError($"The setup stopped unexpectedly (code {p.ExitCode})." + (odd.Count > 0 ? " Its output: " + string.Join(" | ", odd.TakeLast(3)) : ""));
                     if (_hp2Tab) Hp2Scan();
                     Refresh();
@@ -952,7 +968,9 @@ public sealed partial class MainWindow : Window
         {
             case SetupKind.Step: _step = l.Index; _progress = 0; break;
             case SetupKind.Progress: _progress = l.Progress; break;
-            case SetupKind.Error: SetupError(l.Text); _edition = Edition(); break;   // the installed edition is still the marker's
+            case SetupKind.Error when l.Key == DiscLanguage.ErrorKey && _discLanguages.Count > 0: break;   // asked when the setup ends
+            case SetupKind.Error: SetupError(l.Text); _edition = Edition(); _discLanguages.Clear(); break;   // the installed edition is still the marker's
+            case SetupKind.Language: _discLanguages.Add((l.Key, l.Text)); break;
             case SetupKind.Warning: case SetupKind.Report: break;   // log only (author 2026-11-20): every copy runs
             case SetupKind.Edition: _edition = l.Text; break;
             case SetupKind.Done: _step = SetupProtocol.Steps.Length; _inputs.Clear(); _edition = Edition(); break;
@@ -990,7 +1008,7 @@ public sealed partial class MainWindow : Window
                 Dispatcher.UIThread.Post(() =>
                 {
                     _playing = false; ShowAfterGame();
-                    lock (log) _warning = EngineError.OverrideWarning(said);
+                    lock (log) _warning = EngineError.RunWarning(said);
                     if (p.ExitCode != 0) lock (log) _error = _runError = EngineError.Banner(said, p.ExitCode);
                     Refresh();
                 });
@@ -1036,8 +1054,16 @@ public sealed partial class MainWindow : Window
     // Remove the installed game copy (saved games, settings and mods kept unless asked). Windows: Recycle Bin; Linux: permanent.
     async Task RemoveGame()
     {
-        bool hp2 = _hp2Tab;
-        if ((hp2 ? Hp2Root == null || OwnHp2 : _own || !Installed) || _running || _playing) return;
+        if (_hp3Tab && !Hp3Installed)
+        {
+            // HP3 played from a folder the player chose (no installed copy): forget the folder, its files untouched
+            if (Hp3Root is not { } r3 || OwnHp3 || _running || _playing) return;
+            if (!await Confirm("Remove game?", $"HPEngine forgets the game folder {r3}. Its files are not touched; saved games and settings are kept.", "Remove")) return;
+            try { File.Delete(Hp3Scope.RootFile(_home)); _hp3Error = null; } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _hp3Error = "Could not remove the game: " + e.Message; }
+            Refresh(); return;
+        }
+        bool hp2 = _hp2Tab, hp3 = _hp3Tab;
+        if ((hp3 ? OwnHp3 : hp2 ? Hp2Root == null || OwnHp2 : _own || !Installed) || _running || _playing) return;
         if (hp2 && !Hp2Installed)
         {
             // HP2 played from a folder the player chose (no installed copy): forget the folder, its files untouched
@@ -1045,7 +1071,7 @@ public sealed partial class MainWindow : Window
             try { File.Delete(Hp2RootFile); SetupError(null); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { SetupError("Could not remove the game: " + e.Message); }
             _hp2Page = "Main"; Hp2Scan(); Refresh(); return;
         }
-        string root = hp2 ? Hp2Game : _game;
+        string root = hp3 ? Hp3Game : hp2 ? Hp2Game : _game;
         var fate = OperatingSystem.IsWindows() ? "It is moved to the Recycle Bin." : "It is deleted permanently (there is no portable trash on Linux).";
         var all = new CheckBox { Name = "AlsoDelete", Content = "Also delete saved games, settings and mods" };
         var d = Dialog("Remove game?", 460);
@@ -1066,6 +1092,10 @@ public sealed partial class MainWindow : Window
             if (hp2 && all.IsChecked == true)
                 foreach (var dir in new[] { Hp2FrontEnd.SaveDir(_home), GameScope.DataDir(_home, true) }.Where(Directory.Exists))
                     if (OperatingSystem.IsWindows()) Recycle(dir); else GameRemoval.Walk(dir, false);
+            // HP3 the same: a chosen folder forgotten; its saves, settings and logs in <HP3Data>/HPEngineData (Hp3Scope.DataDir)
+            if (hp3 && File.Exists(Hp3Scope.RootFile(_home))) File.Delete(Hp3Scope.RootFile(_home));
+            if (hp3 && all.IsChecked == true && Directory.Exists(Hp3Scope.DataDir(_home)))
+                if (OperatingSystem.IsWindows()) Recycle(Hp3Scope.DataDir(_home)); else GameRemoval.Walk(Hp3Scope.DataDir(_home), false);
             SetupError(null); _warning = null; _step = -1; _edition = null;
         }
         catch (Exception e) { SetupError("Could not remove the game: " + e.Message); }
@@ -1095,6 +1125,25 @@ public sealed partial class MainWindow : Window
     async Task About()
         => await Confirm("HPEngine Launcher " + _version,
             "HPEngine runs the Harry Potter PC games (2001-2004) from your own copies. No game files are included.", "OK", false);
+
+    // The disc's languages (the setup's LANGUAGE lines): the player picks one, the setup runs again with --language; Cancel
+    // leaves the chosen files in place.
+    async Task AskLanguage()
+    {
+        var langs = _discLanguages.ToList(); _discLanguages.Clear();
+        var d = Dialog("Game language", 420);
+        var list = new ComboBox { Name = "DiscLanguage", MinWidth = 220, ItemsSource = langs.Select(l => l.Name).ToList(),
+            SelectedIndex = Math.Max(0, langs.FindIndex(l => l.Code == DiscLanguage.Default(langs, SystemLanguage))) };
+        var yes = new Button { Name = "DiscLanguageInstall", Content = "Install", MinWidth = 96 }; var no = new Button { Content = "Cancel", MinWidth = 96 };
+        yes.Classes.Add("quiet"); no.Classes.Add("quiet");
+        yes.Click += (_, _) => d.Close(true); no.Click += (_, _) => d.Close(false);
+        d.Content = new StackPanel { Margin = new Thickness(20), Spacing = 14, Children = {
+            new TextBlock { Text = "This disc has the game in several languages. Which one should be installed?", TextWrapping = TextWrapping.Wrap }, list,
+            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { no, yes } } } };
+        if (!await d.ShowDialog<bool>(this) || list.SelectedIndex < 0) return;
+        _installLanguage = langs[list.SelectedIndex].Code;
+        Install();
+    }
 
     // A dialog in the selected game's colours.
     Window Dialog(string title, double width)

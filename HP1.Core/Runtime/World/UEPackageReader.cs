@@ -98,6 +98,14 @@ namespace HP1.UEScript
         public string ObjectPath(int exportIndex)
         {
             if (exportIndex < 0 || exportIndex >= Exports.Length) return null;
+            // built once per export: the tables do not change after the read (the HP3 resolvers ask it per line check / frame)
+            _exportPaths ??= new string[Exports.Length];
+            return _exportPaths[exportIndex] ??= BuildObjectPath(exportIndex);
+        }
+        string[] _exportPaths;
+
+        string BuildObjectPath(int exportIndex)
+        {
             string path = Exports[exportIndex].Name;
             int outer = Exports[exportIndex].OuterIndex;
             // The chain is finite by construction, but a cycle in corrupt data must not hang the
@@ -125,6 +133,26 @@ namespace HP1.UEScript
             return path;
         }
 
+        // The exports (1-based, table order) whose ObjectPath is `path` (case-insensitive), from an index of every export's
+        // path built once per reader: a lookup by path never walks the export table again (HP3 asset resolvers,
+        // perf_probe_2026-12-11.md: the walk per lookup cost 21 MB/tick on InsideHub).
+        Dictionary<string, List<int>> _exportsByPath;
+        public IReadOnlyList<int> ExportsAt(string path)
+        {
+            if (_exportsByPath is null)
+            {
+                var ix = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < Exports.Length; i++)
+                {
+                    string p = ObjectPath(i);
+                    if (!ix.TryGetValue(p, out var l)) ix[p] = l = new List<int>(1);
+                    l.Add(i + 1);
+                }
+                _exportsByPath = ix;
+            }
+            return path is not null && _exportsByPath.TryGetValue(path, out var r) ? r : Array.Empty<int>();
+        }
+
         // LEAF AND NEAREST OUTER OF AN OBJECT REFERENCE (positive — export, negative — import,
         // zero — None).
         //
@@ -147,6 +175,9 @@ namespace HP1.UEScript
             return (null, null);
         }
 
+        // The ClassName of an import (objectRef < 0); null for any other reference.
+        public string ImportClassName(int objectRef) => objectRef < 0 && -objectRef - 1 < _imports.Length ? _imports[-objectRef - 1].ClassName : null;
+
         // FULL PATH OF AN OBJECT REFERENCE, imports included. For an export it is `ObjectPath`;
         // for an import the Outer chain is unwound to the root — the import root is the name of
         // the FOREIGN package, unobtainable without unwinding (the table holds only the leaf).
@@ -156,6 +187,28 @@ namespace HP1.UEScript
             if (objectRef == 0) return null;
             int idx = -objectRef - 1;
             if (idx >= _imports.Length) return null;
+            // The answer depends on this reader's tables and the catalogue only: kept per import while the catalogue's
+            // Generation is unchanged (the HP3 frame resolvers ask the same imports every frame).
+            var reg = HP1.Core.UEClassRegistry.Shared;
+            lock (_importFullPaths)
+            {
+                if (!ReferenceEquals(_importFullPathsReg, reg) || _importFullPathsGen != (reg?.Generation ?? 0))
+                {
+                    _importFullPaths.Clear(); _importFullPathsReg = reg; _importFullPathsGen = reg?.Generation ?? 0;
+                }
+                if (_importFullPaths.TryGetValue(idx, out string known)) return known;
+            }
+            string full = ImportFullPath(idx, reg);
+            lock (_importFullPaths) if (ReferenceEquals(_importFullPathsReg, reg) && _importFullPathsGen == (reg?.Generation ?? 0)) _importFullPaths[idx] = full;
+            return full;
+        }
+
+        readonly Dictionary<int, string> _importFullPaths = new();
+        HP1.Core.UEClassRegistry _importFullPathsReg;
+        int _importFullPathsGen;
+
+        string ImportFullPath(int idx, HP1.Core.UEClassRegistry reg)
+        {
             // Import chain up to the root; an import nested in an EXPORT of this package does
             // not occur in the campaign — such a path is built as is, without VerifyImport.
             var chain = new List<(string Name, string ClassName, string ClassPackage)>();
@@ -184,7 +237,6 @@ namespace HP1.UEScript
             if (!allImports) return path;
             chain.Reverse();
             // null — a missing CLASS_SafeReplace import loads as None (UEClassRegistry.ResolveImportPath).
-            var reg = HP1.Core.UEClassRegistry.Shared;
             return reg is not null ? reg.ResolveImportPath(chain) : path;
         }
 
@@ -505,15 +557,8 @@ namespace HP1.UEScript
 
         public System.Collections.Generic.List<RawPropertyTag> ReadInstanceProperties(PackageExport export)
         {
-            var r = new RawReader(_data) { Position = export.Offset };
-            if ((export.Flags & RF_HasStack) != 0)
-            {
-                int node = r.CompactIndex();
-                r.CompactIndex();          // StateNode
-                r.Skip(8);                 // ProbeMask
-                r.Skip(4);                 // LatentAction
-                if (node != 0) r.CompactIndex();   // Offset
-            }
+            RefuseHP3("ReadInstanceProperties");
+            var r = new RawReader(_data) { Position = TagsStart(export) };
             var result = new System.Collections.Generic.List<RawPropertyTag>();
             for (int guard = 0; guard < 10000; guard++)
             {
@@ -545,6 +590,31 @@ namespace HP1.UEScript
             throw new InvalidDataException("property list runaway");
         }
 
+        // Where an export's tags start: after the state frame of an RF_HasStack object (the same frame in HP3's
+        // UObject::Serialize [HP3 Core 0x10140640]: Node, StateNode, ProbeMask qword, LatentAction, the Offset when Node is set).
+        internal int TagsStart(PackageExport export)
+        {
+            var r = new RawReader(_data) { Position = export.Offset };
+            if ((export.Flags & RF_HasStack) != 0)
+            {
+                int node = r.CompactIndex();
+                r.CompactIndex();          // StateNode
+                r.Skip(8);                 // ProbeMask
+                r.Skip(4);                 // LatentAction
+                if (node != 0) r.CompactIndex();   // Offset
+            }
+            return r.Position;
+        }
+
+        internal byte[] Data => _data;
+        internal IReadOnlyList<string> NameTable => _names;
+        internal int Version => _version;
+
+        // HP3's Core reads a value by its property, never by the tag size (UETaggedProperties); a walk that skips values
+        // by size loses every tag after a nested struct with a short size (HP3_InsideHub's Region). Refused for HP3.
+        static void RefuseHP3(string what)
+            => UEGameProfile.Stop(UEEdition.Game.HP3, $"UEPackageReader.{what} (a tag walk by size; HP3 reads tags with UETaggedProperties)");
+
         // Reading counterpart of SkipArrayIndex below — same widths (FPropertyTag operator<<,
         // Core 0x1012de40): 0x00..0x7f = 1 byte; 0x80..0xbf — two,
         // high bits in the first; 0xc0..0xff — four.
@@ -568,6 +638,7 @@ namespace HP1.UEScript
         // The same walk over any package's name table (the font reader, UEWorldFrameProducer.Text.cs).
         internal static void SkipTaggedProperties(RawReader r, IReadOnlyList<string> names)
         {
+            RefuseHP3("SkipTaggedProperties");
             for (int guard = 0; guard < 10000; guard++)
             {
                 int ni = r.CompactIndex();
@@ -656,6 +727,8 @@ namespace HP1.UEScript
         private readonly byte[] _data;
         private int _position;
         public RawReader(byte[] data) => _data = data;
+        // The package's name table, for a reader of native data that holds FNames (HP3 meshes); null when not given.
+        public IReadOnlyList<string> Names;
         public int Position
         {
             get => _position;

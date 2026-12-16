@@ -34,6 +34,17 @@ static partial class T
             var originals = Directory.GetFiles(game, "*", SearchOption.AllDirectories)
                 .Where(p => !p.StartsWith(data)).ToDictionary(p => p, p => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p))));
             Seq("language codes read from data", new[] { "eng", "fin" }, GameLanguage.Available(game).Select(l => l.Code));
+            // The HP1 US discs: System/0 Language=int, System/1 spa; the Brazilian CD bra; the Polish CD pol; every code of the known HP1 editions shows a name.
+            string disc = Path.Combine(tmp, "disc"); Directory.CreateDirectory(Path.Combine(disc, "System", "0")); Directory.CreateDirectory(Path.Combine(disc, "System", "1"));
+            foreach (string n in new[] { "2", "3", "4", "5", "6" }) Directory.CreateDirectory(Path.Combine(disc, "System", n));
+            File.WriteAllText(Path.Combine(disc, "System", "0", "Default.ini"), "[Engine.Engine]\nLanguage=int\n");
+            File.WriteAllText(Path.Combine(disc, "System", "1", "Default.ini"), "[Engine.Engine]\nLanguage=spa\n");
+            File.WriteAllText(Path.Combine(disc, "System", "2", "Default.ini"), "[Engine.Engine]\nLanguage=bra\n");
+            File.WriteAllText(Path.Combine(disc, "System", "3", "Default.ini"), "[Engine.Engine]\nLanguage=pol\n");
+            File.WriteAllText(Path.Combine(disc, "System", "4", "Default.ini"), "[Engine.Engine]\nLanguage=jap\n");
+            File.WriteAllText(Path.Combine(disc, "System", "5", "Default.ini"), "[Engine.Engine]\nLanguage=kor\n");
+            File.WriteAllText(Path.Combine(disc, "System", "6", "Default.ini"), "[Engine.Engine]\nLanguage=tha\n");
+            Seq("HP1 US disc languages are named, not raw codes", new[] { "English", "Japanese", "Korean", "Polish", "Portuguese (Brazil)", "Spanish", "Thai" }, GameLanguage.Available(disc).Select(l => l.Label));
             Eq("no selection: unchanged game root", game, ModOverlay.Prepare(game, data).GameRoot);
             GameLanguage.Save(game, "fin");
             string saved = File.ReadAllText(Path.Combine(data, "Default.ini"));

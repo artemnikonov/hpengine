@@ -5,6 +5,25 @@ not original behaviour. They apply to both games (Harry Potter and the Philosoph
 HP2) unless a bullet says otherwise; a bullet marked *HP1 only* fixes something HP2's own code already does right or does
 not have.
 
+**Harry Potter 3 (Prisoner of Azkaban), all not original**
+- Display: Hor+ wide view; menus, loading screens and movies 4:3 with bars; HUD at one scale on wide screens; live
+  Alt+Enter and window resizing; the mouse captured in a window; Brightness / Contrast / Gamma also windowed; Interface
+  Size; anisotropic filtering; 44.1 kHz mixer; menu tiles clamped inside their texture; HUD shadow text one screen pixel off.
+- Text is drawn smooth in the bundled Philosopher (Belleza for Polish and Czech letters, a system font for Chinese and Japanese).
+- Options: a fourth tab "Input 2" (Walking, Turn180, NextSkill, PrevSkill, Mouse Smoothing, Mouse Acceleration, Invert
+  Hippogriff), Ambient Volume, Field of View, Show HUD, Screen Flashes, Shadow Detail (None / Simple / Character), and
+  Restore Default Settings on every page. The original's first-run hardware detection is not run.
+- Intro movies skip with Enter, Escape, Space or a click, with no menu flash afterwards.
+- Gamepad (the original has none): defaults, d-pad menu navigation (slots, sliders, lists), pad view of Controls,
+  left trigger jumps like A. Zoom and Center View have no pad button because both do nothing in the original.
+- Logic runs at most 90 ticks a second, paced to whole display refreshes (120 Hz: 60, 144 Hz: 72). The original has no
+  limit; above about 100 ticks a second its trigger-controlled doors (the password portraits, the library door) could stay
+  shut after Harry walked up to them, and above 150 some scripts race.
+- Smooth motion (render interpolation between ticks, improved): off by default, `SmoothMotion=True` turns it on
+  ([settings](settings.md)). Logic and saves are the same with it on or off.
+- The launcher starts the game with a larger memory budget for the .NET garbage collector (fewer pauses; about 3 GB used).
+- Saves are in HPEngine's own format.
+
 **Picture**
 - Widescreen without stretching: the 3D world is Hor+ (wider view on wide screens); menus, loading screens and 2D
   pictures keep 4:3 with black side bars. Interface size is an integer multiple of 480p, so text stays sharp.

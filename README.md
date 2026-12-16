@@ -7,8 +7,8 @@
 </p>
 
 <p align="center">
-  <b>A native engine for the PC games Harry Potter and the Philosopher's Stone / Sorcerer's Stone (2001)<br>
-  and Harry Potter and the Chamber of Secrets (2002).<br>
+  <b>A native engine for the PC games Harry Potter and the Philosopher's Stone / Sorcerer's Stone (2001),<br>
+  the Chamber of Secrets (2002) and the Prisoner of Azkaban (2004).<br>
   macOS, Windows and Linux. The original games, checked against the originals.</b>
 </p>
 
@@ -16,17 +16,17 @@
   <img src="images/great-staircase-hall.jpg" alt="The entrance hall and the grand staircase" width="100%">
 </p>
 
-HPEngine is an unofficial, open-source replacement for the engine behind the first two Harry Potter PC games
-(KnowWonder / Electronic Arts, Unreal Engine 1). It contains nothing of the games: it reads the maps, scripts, textures,
+HPEngine is an unofficial, open-source replacement for the engine behind the first three Harry Potter PC games
+(Electronic Arts; Unreal Engine 1 and 2). It contains nothing of the games: it reads the maps, scripts, textures,
 sounds and music from **a copy you own** and runs them on new code.
 
-Version **1.2.1** · [Changelog](CHANGELOG.md)
+Version **1.3.0** · [Changelog](CHANGELOG.md)
 
 ## Quick start
 
 1. **Download** the launcher for your system from [Releases](../../releases):
    macOS `HPEngine-Launcher-macOS.zip` · Windows `HPEngine-win-x64.zip` · Linux / Steam Deck `HPEngine-linux-x64.tar.gz`.
-2. **Add your game.** Start the launcher, pick the **Harry Potter 1** or **Harry Potter 2** tab and drop your CD, game
+2. **Add your game.** Start the launcher, pick the **Harry Potter 1**, **2** or **3** tab and drop your CD, game
    folder or installer onto the window. The launcher never changes your files.
 3. **Play.**
 
@@ -40,7 +40,7 @@ launcher: [docs/install.md](docs/install.md).
 |---|---|
 | Harry Potter 1 (Philosopher's / Sorcerer's Stone) | **playable** |
 | Harry Potter 2 (Chamber of Secrets) | **playable** |
-| Harry Potter 3 (Prisoner of Azkaban) | coming soon |
+| Harry Potter 3 (Prisoner of Azkaban) | **playable** |
 
 | system | status |
 |---|---|
@@ -49,9 +49,11 @@ launcher: [docs/install.md](docs/install.md).
 | Windows x64 | supported (D3D12) |
 | Linux x64 / Steam Deck | supported, natively on the Deck (no Proton; Vulkan) |
 
-**Editions.** Any PC release of either game works, in any language. Tested so far: HP1 US 1.53, UK 1.1, Russian and
-Nordic; HP2 English and Russian. Any other edition just installs and plays;
-if you like, [tell us](#reporting-a-bug) how it went. More: [docs/editions.md](docs/editions.md).
+**You need your own copy** of each game. **Editions.** The retail PC discs of all three games are supported, with the
+language choice they offer (English, French, German, Italian, Spanish, Portuguese, Dutch, Swedish, Norwegian, Danish,
+Finnish, Polish, Czech, Russian, Japanese, Korean, Chinese); not yet the Thai discs. Full list:
+[docs/editions.md](docs/editions.md). Any other edition just installs and plays; if you like,
+[tell us](#reporting-a-bug) how it went.
 
 ## Highlights
 
@@ -60,7 +62,7 @@ if you like, [tell us](#reporting-a-bug) how it went. More: [docs/editions.md](d
   checked against them function by function and frame by frame. Logic, physics, timing and saves behave as in 2001.
 - **Modern displays**: any resolution, wide screen without stretching, sharp interface, smooth motion at high refresh
   rates while the game logic stays at 60 Hz.
-- **Launcher**: installs both games, switches mods on and off, keeps itself up to date; mouse, keyboard or gamepad.
+- **Launcher**: installs all three games, switches mods on and off, keeps itself up to date; mouse, keyboard or gamepad.
 - **Gamepad** support, mods, and the original's developer console and cheats.
 
 Everything HPEngine does differently from the original is listed, marked "not original", in
@@ -112,12 +114,34 @@ Everything HPEngine does differently from the original is listed, marked "not or
 </table>
 <p align="center"><sub>HPEngine at 1920x1080 with the English retail game files.</sub></p>
 
+### Harry Potter and the Prisoner of Azkaban
+
+<table>
+  <tr>
+    <td><img src="images/hp3-express-viaduct.jpg" alt="The Hogwarts Express crosses a viaduct at dawn" width="100%"></td>
+    <td><img src="images/hp3-castle-facade.jpg" alt="The castle front with the great clock" width="100%"></td>
+  </tr>
+  <tr>
+    <td><img src="images/hp3-boggart-dementor.jpg" alt="The boggart takes the shape of a Dementor" width="100%"></td>
+    <td><img src="images/hp3-hagrid-buckbeak.jpg" alt="Hagrid introduces Buckbeak to the class" width="100%"></td>
+  </tr>
+  <tr>
+    <td><img src="images/hp3-lupin-sirius.jpg" alt="Lupin and Sirius Black in the Shrieking Shack" width="100%"></td>
+    <td><img src="images/hp3-werewolf.jpg" alt="The werewolf rises over the black dog" width="100%"></td>
+  </tr>
+  <tr>
+    <td><img src="images/hp3-night-roofs.jpg" alt="Buckbeak over the moonlit castle roofs" width="100%"></td>
+    <td><img src="images/hp3-sirius-moon.jpg" alt="Sirius flies away on Buckbeak against the full moon" width="100%"></td>
+  </tr>
+</table>
+<p align="center"><sub>HPEngine at 1920x1080 with the English retail game files.</sub></p>
+
 ## Controls, settings and mods
 
 Keyboard and mouse work as in the original; **Alt+Enter** toggles fullscreen. A gamepad works out of the box. Layout,
 interface size, the original-look mode and other settings: [docs/settings.md](docs/settings.md).
 
-Mods are switched on and off in the launcher (**Mods** on each game's tab) without changing your game copy. Small mods
+Mods (the first two games) are switched on and off in the launcher (**Mods** on the game's tab) without changing your game copy. Small mods
 (scripts, textures, translations, maps) are the ones expected to work. Details and what is known not to work:
 [docs/mods.md](docs/mods.md).
 
@@ -126,6 +150,8 @@ Mods are switched on and off in the launcher (**Mods** on each game's tab) witho
 - macOS and Windows builds are not signed: Gatekeeper and SmartScreen warn on first launch.
 - Modified copies (fan patches, re-releases) also run; if something breaks, check it on an unmodified copy before
   reporting it.
+- Prisoner of Azkaban: no Mods page; smooth motion is off by default (enable it in the settings,
+  [docs/settings.md](docs/settings.md)); Thai discs are not supported yet.
 
 ## Reporting a bug
 
@@ -147,10 +173,17 @@ link their files.
 
 **No disc drive?** Install the game, or copy its CD, on a computer that has one and bring over the game folder.
 
-**Is this the PS1 game?** No: the **PC** games, which differ from the console versions.
+**Is this the PS1 / PS2 game?** No: the **PC** games, which differ from the console versions.
 
 **Is it an emulator?** No. It is a new engine that runs the games' own scripts and data; the original engine's
-functions are rewritten from the 2001/2002 binaries and checked against them.
+functions are rewritten from the original PC binaries and checked against them.
+
+**My disc is in another language.** Every retail PC disc edition is recognised; the Launcher asks which language to
+install when the disc has several. List: [docs/editions.md](docs/editions.md).
+
+**Where is the game installed?** In HPEngine's own folder (on Windows `%LOCALAPPDATA%\HPEngine`), so your original
+install stays untouched. **Install location…** on a game's tab picks another folder before installing; details in
+[docs/install.md](docs/install.md).
 
 **Do saves from the original games work?** No: HPEngine has its own save format; its saves stay loadable in later
 versions.
@@ -170,7 +203,7 @@ versions.
 
 ## Credits, license, legal
 
-- HPEngine: Artem Nikonov and contributors. Original games: KnowWonder, published by Electronic Arts; Unreal Engine 1
+- HPEngine: Artem Nikonov and contributors. Original games: KnowWonder, published by Electronic Arts; Unreal Engine 1 and 2
   by Epic Games. Third-party components: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - The source code is under the GNU General Public License, version 3 or later ([LICENSE](LICENSE)). Copyright (C) 2026
   Artem Nikonov and HPEngine contributors. The license covers the port's code only and grants no rights to the

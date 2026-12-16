@@ -127,7 +127,7 @@ namespace HPEngine
                 if (!tex(mat, out float uSize, out float vSize, out int tpf) || !(uSize > 0) || !(vSize > 0))
                 { m.SkippedNoMetrics++; continue; }   // size is not invented: the polygon is not drawn, counted loudly
                 int eff = s.PolyFlags | tpf;
-                RenderUnhandled.Surface(carrier, eff, $"surf {node.Surf} {mat}");
+                RenderUnhandled.Surface(carrier, eff, $"surf {node.Surf} {mat}", s.PolyFlags);
                 bool unlit = (eff & PF_Unlit) != 0;
                 // A translucent mirror also gets runs with the flags its draw record takes without ShinySurfaces
                 // (UEOcclusion.MirrorWithoutShine: no reflection, opaque pass 1); Core's DrawnWorld.Reflagged selects them.

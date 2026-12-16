@@ -38,6 +38,9 @@ namespace HP1.UEScript
         // UObject::GetPathName (UEInterpreter.ObjectPathName); a VM outer object lives in
         // Props["Outer"] and is visible to script.
         public string OuterPath;
+        // A UPackage as a VM object (HP3: the level's outer, what script reads as `Level.Outer`): Outer NULL, its name is the
+        // first segment of its objects' path names. No script class (Core.u declares none): Class stays null.
+        public bool IsPackage;
         public readonly UEProps Props;
         public UEObject() { Props = new UEProps(UEPropLayout.Loose); }
         // Struct bag with a known layout (UEPropLayout.ForStruct/ForStructName).
@@ -49,6 +52,11 @@ namespace HP1.UEScript
         // UEClassRegistry.Shared.
         public static UEInterpreter DefaultInterp;
         public string CurrentStateName;
+        // FStateFrame::StateNode as UObject::GotoState left it. GotoState('Auto') takes the first auto state of the field
+        // walk as the node itself, which may be an ancestor's state under a same-named state of the class that is not
+        // auto (88 HP3 classes; none in HP1/HP2), so the node is not always the by-name state. Read it through
+        // UEInterpreter.StateNodeOf, which falls back to the name for frames restored by name (saves, fixtures).
+        internal UELib.Core.UState StateNode;
         // Set by native Destroy() (bDeleteMe). Shipped does NOT null references to a corpse
         // right away: execContext (Core.dll.c:47177) checks only NULL, so member access and
         // calls on a corpse DO execute (ContextToken likewise); object properties of live
@@ -64,6 +72,8 @@ namespace HP1.UEScript
         public float TimerCounter;
         // WorldFrameProjector's per-actor projection memo (render scheduling only, never read by game code).
         internal object FrameProjMemo;
+        internal UEOctreeActor Hp3Octree;   // UEHp3ActorViews.Octree's view of this object (a memo of its dictionary)
+        internal UEHp3TickActor Hp3Tick;    // UEHp3ActorViews.Tick's view of this object (a memo of its dictionary)
         internal int FrameProjStamp;   // WorldFrameProjector.ProjectWorld: projected in the walk with this stamp
         public bool  TimerLoop;
         // Event disabling on an object has ONE store, as in shipped: a bit of
@@ -446,6 +456,13 @@ namespace HP1.UEScript
         void ApplyClassDefaults(UClass cls)
         {
             if (cls?.Properties == null) return;
+            if (HP3)
+            {
+                // HP3: the defaults' tags by HP3's SerializeTaggedProperties (nested struct tags merge into the value the
+                // super's defaults left; arrays and delegates are values) — UETaggedProperties.
+                foreach (var w in HP1.Core.UETaggedProperties.ClassDefaults(cls).Writes) HP1.Core.UETaggedProperties.Apply(this, w);
+                return;
+            }
             foreach (var dp in cls.Properties)
             {
                 if (dp == null || dp.Name == null) continue;
@@ -491,8 +508,33 @@ namespace HP1.UEScript
         // created and no ObjectId is spent (the prototype cache is per-tag, as in
         // DecodeStructDefault). Needed by APawn::moveToward
         // (Engine.dll.c:139018): Zone->Class->Defaults ZoneGravity.
+        static bool HP3 => UEGameProfile.Current.Game == UEEdition.Game.HP3;
+
+        // HP3: the class's own writes of `name` (element 0) in tag order: a scalar is one write, a Vector its members
+        // (binary SerializeBin: all three, so the class's last tag gives the whole value).
+        static bool HP3Default(UClass c, string name, out object value)
+        {
+            value = null; bool found = false;
+            foreach (var w in HP1.Core.UETaggedProperties.ClassDefaults(c).Writes)
+            {
+                var s0 = w.Path[0];
+                if (s0.Index != 0 || s0.DynElem || !string.Equals(s0.Prop.Name?.ToString(), name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (w.Path.Length == 1) value = w.Value;
+                else if (w.Path.Length == 2) value = UEValue.SetStructMember(value is Vector3 ? value : Vector3.zero, w.Path[1].Prop.Name?.ToString(), w.Value);
+                else continue;
+                found = true;
+            }
+            return found;
+        }
+
         public static object ClassDefaultVector(UClass cls, string name)
         {
+            if (HP3)
+            {
+                for (var c = cls; c != null; c = HP1.Core.UEClassRegistry.Shared.CanonicalSuper(c))
+                    if (HP3Default(c, name, out object v) && v is Vector3) return v;
+                return null;
+            }
             for (var c = cls; c != null; c = HP1.Core.UEClassRegistry.Shared.CanonicalSuper(c))
             {
                 if (c.Properties == null) continue;
@@ -510,6 +552,12 @@ namespace HP1.UEScript
 
         public static object ClassDefaultScalar(UClass cls, string name)
         {
+            if (HP3)
+            {
+                for (var c = cls; c != null; c = HP1.Core.UEClassRegistry.Shared.CanonicalSuper(c))
+                    if (HP3Default(c, name, out object v) && v is bool or int or byte or float or string or UEName) return v;
+                return null;
+            }
             for (var c = cls; c != null; c = HP1.Core.UEClassRegistry.Shared.CanonicalSuper(c))
             {
                 if (c.Properties == null) continue;
@@ -911,7 +959,7 @@ namespace HP1.UEScript
         static int ReadAtomicCompactIndex(byte[] b, ref int pos)
             => ReadAtomicCompactIndexSigned(b, ref pos);
 
-        static object ResolveAtomicObjRef(UClass cls, int objIdx)
+        internal static object ResolveAtomicObjRef(UClass cls, int objIdx)
         {
             if (objIdx == 0) return null;
             var pkg = cls.Package;

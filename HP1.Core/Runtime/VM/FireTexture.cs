@@ -140,6 +140,7 @@ namespace HP1.UEScript
 
         void Kernel()
         {
+            if (UEGameProfile.Current.Game == UEEdition.Game.HP3) { KernelHp3(); return; }
             int w = USize, h = VSize, um = w - 1, vm = h - 1;
             _scratch ??= new byte[w * h];
             Buffer.BlockCopy(Mip0, 0, _scratch, 0, w * h);
@@ -149,6 +150,31 @@ namespace HP1.UEScript
                 int r0 = (Rising ? ((y + 1) & vm) : y) * w, r1 = (Rising ? ((y + 2) & vm) : ((y + 1) & vm)) * w, o = y * w;
                 for (int x = 0; x < w; x++)
                     Mip0[o + x] = _table[p[r0 + ((x - 1) & um)] + p[r0 + x] + p[r0 + ((x + 1) & um)] + p[r1 + x]];
+            }
+        }
+
+        // HP3 Fire.dll's kernel is compiled C, not HP1's self-modifying code, and works IN PLACE, row by row from the top,
+        // with row 0 saved first (the last row reads it):
+        //   out[y][x] = T[ L + p[y][x] + R + p[(y+1) % V][x] ]   (p: the field before this kernel)
+        //   L = x > 0 ? out[y][x-1] : p[y][U-1];  R = x < U-1 ? p[y][x+1] : out[y][0]
+        // Only the falling kernel (bRising 0): UE2ProceduralTextures refuses a rising HP3 fire (FUN_10501bb0, not ported).
+        // Original: Fire.dll not exported: FUN_10501ec0 [HP3 0x10501ec0] (called by UFireTexture::ConstantTimeTick
+        // [HP3 Fire 0x1050ae50] when bRising (+0xe8 bit 0) is clear)
+        void KernelHp3()
+        {
+            if (Rising) throw new NotSupportedException("HP3 rising fire kernel (FUN_10501bb0) is not ported");
+            int w = USize, h = VSize;
+            _scratch ??= new byte[w];
+            Buffer.BlockCopy(Mip0, 0, _scratch, 0, w);
+            for (int y = 0; y < h; y++)
+            {
+                int o = y * w;
+                for (int x = 0; x < w; x++)
+                {
+                    int l = Mip0[o + (x > 0 ? x - 1 : w - 1)], r = Mip0[o + (x < w - 1 ? x + 1 : 0)];
+                    int d = y < h - 1 ? Mip0[o + w + x] : _scratch[x];
+                    Mip0[o + x] = _table[l + Mip0[o + x] + r + d];
+                }
             }
         }
 

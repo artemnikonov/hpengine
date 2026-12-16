@@ -173,3 +173,13 @@ port runs the shipped logic unchanged and reproduces the fault.
 
   The noise is in the files: an independent Vorbis decoder produces it as well, and the port's decoder matches the game's
   own Vorbis libraries sample for sample on these four files.
+
+## Harry Potter 3: doors that stay shut at high tick rates
+
+- **Symptom.** At 120 ticks a second a bought-password portrait or the library door plays its sound but does not open.
+- **Cause.** The door's trigger reacts to a touch followed at once by an untouch (Harry's step ends within two units of it)
+  and drops the next touch that comes within its default 0.01 s re-trigger delay; at 100 ticks a second or more that
+  happens on every approach.
+- **Port.** Logic is capped at 90 ticks a second (not original), where it works. Portraits with a longer re-trigger delay
+  (0.5 and 1.5 s) fail on some straight approaches at any rate in the original too; the port keeps that: walk out and in
+  again.

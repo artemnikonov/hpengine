@@ -21,11 +21,12 @@ namespace HP1.UEScript
         public Vector3 Origin, X, Y, Z;
 
         private const float TableStep = 0.0003834952076431364f; // Core.dll _DAT_1017fa38
-        private static float[] _sinTab;
+        private static float[] _sinTab, _sinTabHp3;
         private static float[] SinTab
         {
             get
             {
+                if (UEGameProfile.Current.Game == UEEdition.Game.HP3) return SinTabHp3;
                 if (_sinTab is null)
                 {
                     // Ctor loop machine code (Core.dll 0x1014e26e): fild i;
@@ -38,6 +39,27 @@ namespace HP1.UEScript
                     _sinTab = t;
                 }
                 return _sinTab;
+            }
+        }
+        // HP3's table (D-93): the loop [HP3 Core 0x10133020..0x1013304a] is `fild i; fadd st0,st0; fmul qword [0x1016a468]
+        // (PI/16384, 0x3F2921FB54442D18); fstp qword; call appSin (bare fsin); fstp dword` — sin(2i * (PI/16384)) with a
+        // DOUBLE step, where HP1/HP2 multiply by the float step 0.00038349521f (float(2PI/16384), 2.7e-8 relative off);
+        // 10727 of the 16384 float entries differ. The double product is the same at PC53 and PC64 for every i (checked
+        // over all 16384 by tools/hp3/sintab_judge.py), so the IEEE double product here is the operand fsin gets.
+        // Original: Core.dll ??0FGlobalMath@@QAE@XZ [HP3 0x10132e30]
+        private const double TableStepHp3 = 1.9174759848570515e-4;   // qword [HP3 Core 0x1016a468] = 0x3F2921FB54442D18
+        internal static float[] SinTabHp3
+        {
+            get
+            {
+                if (_sinTabHp3 is null)
+                {
+                    var t = new float[16384];
+                    for (int i = 0; i < t.Length; i++)
+                        t[i] = HP1.Core.UEX87Transcendental.Fsin(HP1.Core.X87Ext.From(2 * i * TableStepHp3)).ToFloat();
+                    _sinTabHp3 = t;
+                }
+                return _sinTabHp3;
             }
         }
         public static float SinAngle(int a) => SinTab[(a >> 2) & 0x3fff];

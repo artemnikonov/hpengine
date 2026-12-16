@@ -25,11 +25,14 @@ namespace HP1.UEScript
         readonly MsvcRandom _renderRandom;
         // Fixture seam: how many rand() draws each stream consumed.
         internal long GameRandomDrawsForTest => _random.Draws;
+        internal uint GameRandomStateForTest => _random.StateForTest;
         // Read-only draw counts of the game and Core render streams, for a frontend's per-tick state digest (HPEngine --digest).
         public long GameRandomDraws => _random.Draws;
         public long RenderRandomDraws => _renderRandom.Draws;
         internal long RenderRandomDrawsForTest => _renderRandom.Draws;
         internal HP1.Core.MsvcRandom RenderRandomForTest => _renderRandom;
+        // The render stream a Core frame owner hands to the render bodies that call appFrand / appRand (CLAUDE.md section 2).
+        internal HP1.Core.MsvcRandom RenderStream => _renderRandom;
 
         // Registers NOTHING: every group is registered by the derived
         // frontend, in its own order (the headless runtime registers only
@@ -40,9 +43,18 @@ namespace HP1.UEScript
         // give true and NotEqual gives false; Greater/GreaterEqual match C#.
         // Addresses: 0x10138bac, 0x10138d6c, 0x10138f2c, 0x1013900c, vectors
         // 0x1013be9e/0x1013bf9e.
-        static bool X87Less(float a, float b) => a < b || float.IsNaN(a) || float.IsNaN(b);
-        static bool X87LessEqual(float a, float b) => a <= b || float.IsNaN(a) || float.IsNaN(b);
-        static bool X87Equal(float a, float b) => a == b || float.IsNaN(a) || float.IsNaN(b);
+        // HP3 (MSVC 7) tests the unordered case away: `test ah, 5` / `0x41` / `0x44; jp` -> false with a NaN operand,
+        // which is C#'s IEEE comparison.
+        // Original: Core.dll ?execLess_FloatFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124090]
+        // Original: Core.dll ?execLessEqual_FloatFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x101241d0]
+        // Original: Core.dll ?execEqualEqual_FloatFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124310]
+        // Original: Core.dll ?execNotEqual_FloatFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x101243b0]
+        // Original: Core.dll ?execEqualEqual_VectorVector@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x101258e0]
+        // Original: Core.dll ?execNotEqual_VectorVector@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10125990]
+        static bool X87Less(float a, float b) => a < b || !Hp3 && (float.IsNaN(a) || float.IsNaN(b));
+        static bool X87LessEqual(float a, float b) => a <= b || !Hp3 && (float.IsNaN(a) || float.IsNaN(b));
+        static bool X87Equal(float a, float b) => a == b || !Hp3 && (float.IsNaN(a) || float.IsNaN(b));
+        static bool Hp3 => UEGameProfile.Current.Game == UEEdition.Game.HP3;
 
         protected UENativesCore(uint randomSeed)
         {
@@ -51,6 +63,7 @@ namespace HP1.UEScript
         }
 
         protected int NextRandomInt15() => _random.NextInt15();
+        protected MsvcRandom GameRandom => _random;
         protected float NextRandomFloat01() => _random.NextFloat01();
         // execVRand body (see handler 252): static so the --crtrandbatch check
         // can run the same code against the real Core.
@@ -100,14 +113,15 @@ namespace HP1.UEScript
                     yield return c.Name.ToString();
                 yield break;
             }
-            UState st = interp?.FindState(self.Class, cur);
+            UState st = interp?.StateNodeOf(self);
             if (st is null) { yield return cur; yield break; }
             for (UStruct n = st; n != null; n = n.Super as UStruct)
                 yield return n.Name.ToString();
         }
 
-        // Original: Core.dll not exported: FUN_10147c30 [HP1 0x10147c30] [HP2 0x101494c0] (the field walk execGetPropertyText /
-        // execSetPropertyText call through the thunk 0x101011f9 in both builds)
+        // Original: Core.dll not exported: FUN_10147c30 [HP1 0x10147c30] [HP2 0x101494c0] [HP3 0x1012b960] (the field walk
+        // execGetPropertyText / execSetPropertyText call through the thunk 0x101011f9 in HP1/HP2, directly in HP3
+        // [HP3 0x1012c1d9]; HP3: Children +0x40, Next +0x30, the same appStricmp on the FNameEntry text +0xc)
         // FUN_10147c30 (Core): TFieldIterator<UProperty> over the class chain, own fields first, appStricmp on the name.
         internal static UProperty FindPropertyText(UEObject self, string name)
         {
@@ -180,6 +194,18 @@ namespace HP1.UEScript
 
         protected static string Str(object v) => v?.ToString();
 
+        // HP3 Object.Quat struct value <-> its four floats.
+        internal static (float X, float Y, float Z, float W) QuatOf(object v) => v is UEObject o
+            ? (UEInterpreter.AsFloat(o.GetProp("X")), UEInterpreter.AsFloat(o.GetProp("Y")), UEInterpreter.AsFloat(o.GetProp("Z")),
+                UEInterpreter.AsFloat(o.GetProp("W")))
+            : throw new InvalidOperationException($"Quat argument is {v?.GetType().Name ?? "null"}, not a struct value");
+        internal static UEObject QuatValue((float X, float Y, float Z, float W) q)
+        {
+            var o = new UEObject(UEPropLayout.ForStructName("Quat")) { IsStruct = true };
+            o.Props["X"] = q.X; o.Props["Y"] = q.Y; o.Props["Z"] = q.Z; o.Props["W"] = q.W;
+            return o;
+        }
+
         protected static UERotator RotAdd(UERotator a, UERotator b, int sign) =>
             new UERotator(a.Pitch + sign * b.Pitch, a.Yaw + sign * b.Yaw, a.Roll + sign * b.Roll);
 
@@ -188,14 +214,24 @@ namespace HP1.UEScript
         // rounds to float, then fistp in the default mode (round to
         // nearest even), not truncation. The product is computed in double:
         // exact for |comp| < 2^29 (x87 holds it exactly in a 64-bit mantissa).
-        protected static UERotator RotScale(UERotator a, float s) =>
-            new UERotator(Fistp((float)((double)a.Pitch * s)),
+        // HP3: `fild comp; fmul B; call _ftol2` [HP3 0x10159950] — the register product truncated, no float store.
+        // Original: Core.dll ?execMultiply_RotatorFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10126590]
+        // Original: Core.dll ?execMultiply_FloatRotator@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10126640]
+        // Original: Core.dll ?execMultiplyEqual_RotatorFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x101267a0]
+        protected static UERotator RotScale(UERotator a, float s) => Hp3
+            ? new UERotator(X87.MulIntFloatFtol(a.Pitch, s), X87.MulIntFloatFtol(a.Yaw, s), X87.MulIntFloatFtol(a.Roll, s))
+            : new UERotator(Fistp((float)((double)a.Pitch * s)),
                           Fistp((float)((double)a.Yaw * s)),
                           Fistp((float)((double)a.Roll * s)));
 
         // 0x1013d220 (289) / 0x1013d450 (291): `fld 1.0; fdiv B; fstp dword` —
         // division is multiplication by the float reciprocal, then as in RotScale.
-        protected static UERotator RotDiv(UERotator a, float s) => RotScale(a, 1f / s);
+        // HP3: the reciprocal stays in the register (X87.MulIntRecipFtol).
+        // Original: Core.dll ?execDivide_RotatorFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x101266f0]
+        // Original: Core.dll ?execDivideEqual_RotatorFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10126880]
+        protected static UERotator RotDiv(UERotator a, float s) => Hp3
+            ? new UERotator(X87.MulIntRecipFtol(a.Pitch, s), X87.MulIntRecipFtol(a.Yaw, s), X87.MulIntRecipFtol(a.Roll, s))
+            : RotScale(a, 1f / s);
 
         // x87 fistp with RC=00: round to nearest even; NaN and outside int32 —
         // "integer indefinite" 0x80000000.
@@ -450,8 +486,11 @@ namespace HP1.UEScript
             // execMultiplyMultiply_FloatFloat (Core.dll.c:21912 / 0x10138660) — `A ** B`
             // (power): (float)appPow(double, double) → MSVCRT _CIpow; bit-exactness is not
             // established
-            Pair(170, "MultiplyMultiply_FloatFloat", (interp, frame, args) =>
-                (float)System.Math.Pow(
+            // Original: Core.dll ?execMultiplyMultiply_FloatFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10123d70]
+            // HP3: (float)appPow(qword A, qword B) = msvcr70 _CIpow, its SSE2 body (Msvcr70PowSse2; D-93).
+            Pair(170, "MultiplyMultiply_FloatFloat", (interp, frame, args) => Hp3
+                ? (float)Msvcr70PowSse2.Pow(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))
+                : (float)System.Math.Pow(
                     UEInterpreter.AsFloat(args[0]),
                     UEInterpreter.AsFloat(args[1])));
             // execMultiply_FloatFloat (Core.dll.c:28351 / 0x10138740) — `A * B`
@@ -461,8 +500,21 @@ namespace HP1.UEScript
             Pair(172, "Divide_FloatFloat", (interp, frame, args) =>
                 X87.Div(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
             // execPercent_FloatFloat (Core.dll.c:63768 / 0x101388e0) — `A % B`
-            Pair(173, "Percent_FloatFloat", (interp, frame, args) =>
-                UEInterpreter.AsFloat(args[0]) % UEInterpreter.AsFloat(args[1]));
+            // HP3: (float)appFmod(qword A, qword B) = msvcr70 _CIfmod (UEX87Transcendental.CIfmod).
+            // Original: Core.dll ?execPercent_FloatFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10123f00]
+            Pair(173, "Percent_FloatFloat", (interp, frame, args) => Hp3
+                ? (float)UEX87Transcendental.CIfmod(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))
+                : UEInterpreter.AsFloat(args[0]) % UEInterpreter.AsFloat(args[1]));
+            if (Hp3)
+            {
+                // fld dword A; fstp qword; call appAsin / appAcos (fld qword; jmp msvcr70 _CIasin / _CIacos); fstp dword.
+                // Original: Core.dll ?execAsin@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x101248b0]
+                Pair(0, "Asin", (interp, frame, args) => UEX87Transcendental.CIasin(
+                    X87Ext.From(UEInterpreter.AsFloat(args[0])), UEWorldFrameProducer.FastMathWindow, toFloat: true).ToFloat());
+                // Original: Core.dll ?execAcos@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124990]
+                Pair(0, "Acos", (interp, frame, args) => UEX87Transcendental.CIacos(
+                    X87Ext.From(UEInterpreter.AsFloat(args[0])), UEWorldFrameProducer.FastMathWindow, toFloat: true).ToFloat());
+            }
             // execAdd_FloatFloat (Core.dll.c:32180 / 0x101389c0) — `A + B`
             Pair(174, "Add_FloatFloat", (interp, frame, args) =>
                 X87.Add(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
@@ -541,16 +593,27 @@ namespace HP1.UEScript
             // FString::Caps (Core.dll.c:64283): only 'a'..'z' (0x60 < c < 0x7b)
             // are reduced by 0x20; other characters (incl. non-ASCII) stay as-is.
             Pair(235, "Caps", (interp, frame, args) => ShippedCaps(Str(args[0]) ?? ""));
-            // Original: Core.dll ?execSetPropertyText@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10142320] [HP2 0x10143850]
+            // Original: Core.dll ?execSetPropertyText@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10142320] [HP2 0x10143850] [HP3 0x1012c130]
             // UObject::execSetPropertyText (Core.dll.c:4734): the same field walk; RF_Public (+0x1c & 4) and not
             // CPF_Const (PropertyFlags +0x3c & 2), then ImportText(Value, this + Offset, PortFlags 1) via slot +0x88:
-            // element 0; a value ImportText does not accept leaves the property unchanged.
+            // element 0; a value ImportText does not accept leaves the property unchanged. HP3 (disassembly read): the
+            // same body on UE2's layout (PropertyFlags +0x40, Offset +0x4c, ImportText slot +0xa0; P_FINISH also steps
+            // a 0x42 DebugInfo). Matched for HP3: UNameProperty::ImportText [HP3 0x1014ec10] (ReadToken [HP3 0x1014da30],
+            // 0x400 chars, no dots, then FName(Temp, FNAME_Add)) and UBoolProperty::ImportText [HP3 0x1014e630] (the same
+            // ReadToken; appStricmp "1" / "True" / GTrue sets BitMask +0x70, "0" / "False" / GFalse clears it, anything
+            // else refuses) — ReadToken judged by tools/hp3/propertytext_judge.py. Any other property class stops loudly
+            // until its HP3 ImportText is matched.
             Pair(0, "SetPropertyText", (interp, frame, args) =>
             {
                 UEObject self = frame.Context ?? frame.Object;
                 UProperty prop = FindPropertyText(self, Str(args.Length > 0 ? args[0] : null) ?? "");
                 if (prop is null || !prop.HasObjectFlag(UELib.Flags.ObjectFlagsLO.Public)
                     || prop.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.Const)) return null;
+                if (Hp3 && prop.Type is not (UELib.Types.PropertyType.NameProperty or UELib.Types.PropertyType.BoolProperty))
+                {
+                    OnUnknownNative(0, "SetPropertyText", $"{self.Class?.Name}.{prop.Name} ({prop.Type}: its HP3 ImportText is not matched)");
+                    return null;
+                }
                 string key = prop.Name.ToString();
                 object cur = self.GetProp(key);
                 if (prop.ArrayDim > 1)
@@ -701,8 +764,21 @@ namespace HP1.UEScript
                 UEX87Transcendental.Fcos(X87Ext.From(UEInterpreter.AsFloat(args[0]))).ToFloat());
             Pair(189, "Tan", (interp, frame, args) =>
                 UEX87Transcendental.AppTan(X87Ext.From(UEInterpreter.AsFloat(args[0]))).ToFloat());
-            Pair(190, "Atan", (interp, frame, args) =>
-                UEX87Transcendental.AppAtan(X87Ext.From(UEInterpreter.AsFloat(args[0]))).ToFloat());
+            // HP3: Atan(A, B) = appAtan2(A, B) [HP3 0x10118bd0] (fld A; fld B; fpatan), each argument stored as a qword.
+            // Original: Core.dll ?execAtan@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124a70]
+            Pair(190, "Atan", (interp, frame, args) => Hp3
+                ? UEX87Transcendental.Fpatan(X87Ext.From(UEInterpreter.AsFloat(args[0])), X87Ext.From(UEInterpreter.AsFloat(args[1]))).ToFloat()
+                : UEX87Transcendental.AppAtan(X87Ext.From(UEInterpreter.AsFloat(args[0]))).ToFloat());
+            if (Hp3)
+            {
+                // A' = A & 0xffff, B' = B & 0xffff; |A' − B'| > 0x8000 ? A' < B' : A' > B'.
+                // Original: Core.dll ?execClockwiseFrom_IntInt@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127120]
+                Pair(0, "ClockwiseFrom_IntInt", (interp, frame, args) =>
+                {
+                    int a = UEInterpreter.ToInt(args[0]) & 0xffff, b = UEInterpreter.ToInt(args[1]) & 0xffff;
+                    return Math.Abs(a - b) > 0x8000 ? a < b : a > b;
+                });
+            }
             // execExp (Core 0x101398a0) / execLoge (0x10139950): fld dword A; fstp qword; call appExp / appLoge; fstp dword
             // Result — the 80-bit st0 is rounded to float once. appExp's fmul / fsub / fadd follow the window (PC24 in the
             // render window); appLoge has no PC-dependent step. Models: UEX87Transcendental.AppExp / AppLoge (judge:
@@ -745,18 +821,23 @@ namespace HP1.UEScript
             });
             // Core.dll execFMin (0x10139c33): `test ah,0x41; je` — B only when
             // A > B; when equal or unordered — A.
+            // Original: Core.dll ?execFMin@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124ce0]
             Pair(244, "FMin", (interp, frame, args) =>
             {
                 float a = UEInterpreter.AsFloat(args[0]), b = UEInterpreter.AsFloat(args[1]);
-                return a > b ? b : a;
+                // HP3 [0x10124ce0]: `fld A; fcomp B; test ah, 0x41; jp` -> A only when A <= B (ordered), else B.
+                return Hp3 ? (a <= b ? a : b) : a > b ? b : a;
             });
             // execFClamp (Core.dll.c:46203; disasm 0x10139e11..0x10139e5f) — float `clamp(V, A, B)`: `fld V; fcomp A;
             // test ah, 1` (V < A or unordered) -> A; else `fld V; fcomp B; test ah, 1` (V < B or unordered) -> V; else B.
+            // Original: Core.dll ?execFClamp@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124e20]
             Pair(246, "FClamp", (interp, frame, args) =>
             {
                 float v = UEInterpreter.AsFloat(args[0]);
                 float lo = UEInterpreter.AsFloat(args[1]);
                 float hi = UEInterpreter.AsFloat(args[2]);
+                // HP3 [0x10124e20]: both compares `test ah, 5; jp` -> V < A ? A : V < B ? V : B, a NaN falls through to B.
+                if (Hp3) return v < lo ? lo : v < hi ? v : hi;
                 return !(v >= lo) ? lo : !(v >= hi) ? v : hi;
             });
             // Core.dll execLerp (0x10139f41): `fld B; fsub A; fmul Alpha; fadd A;
@@ -846,6 +927,7 @@ namespace HP1.UEScript
                 X87.VSize(UEInterpreter.AsVector3(args[0])));
             // Normal (226, execNormal 0x1013c810: one call of FVector::SafeNormal) — X87.SafeNormal, PC64 or PC24 by
             // the render window; checked against the original in both precisions.
+            // Original: Core.dll ?execNormal@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10125ff0]
             Pair(226, "Normal", (interp, frame, args) => X87.SafeNormal(UEInterpreter.AsVector3(args[0])));
             // UObject::execNormalize (Core.dll 0x1013e320, from disasm): each
             // rotator component (Pitch, Yaw, Roll) is `& 0xffff`, and values above 0x7fff
@@ -871,6 +953,7 @@ namespace HP1.UEScript
             });
             // Core.dll execMirrorVectorByNormal (0x1013cd2e): N = SafeNormal(Normal)
             // (not assumed to be unit length), see X87.Mirror.
+            // Original: Core.dll ?execMirrorVectorByNormal@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10126340]
             Pair(300, "MirrorVectorByNormal", (interp, frame, args) =>
                 X87.Mirror(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1])));
 
@@ -887,6 +970,7 @@ namespace HP1.UEScript
                 return null;
             });
             // v030 area B — Core math natives no shipped script calls (bodies: X87 / UEValue, addresses there).
+            // Original: Core.dll ?execComplementEqual_FloatFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124450]
             Pair(210, "ComplementEqual_FloatFloat", (interp, frame, args) =>
                 X87.ComplementEqual(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
             Pair(248, "Smerp", (interp, frame, args) =>
@@ -899,6 +983,7 @@ namespace HP1.UEScript
                 if (args.Length > 3) args[3] = Z;
                 return null;
             });
+            // Original: Core.dll ?execInvert@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10126060]
             Pair(227, "Invert", (interp, frame, args) =>
             {
                 var (X, Y, Z) = X87.Invert(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1]),
@@ -909,6 +994,50 @@ namespace HP1.UEScript
             Pair(0, "OrthoRotation", (interp, frame, args) =>
                 X87.OrthoRotation(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1]),
                     UEInterpreter.AsVector3(args[2])));
+
+            if (Hp3)
+            {
+                // HP3 Object.Quat (X, Y, Z, W floats) natives, bound by name.
+                // Original: Core.dll ?execQuatProduct@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x101271d0]
+                Pair(0, "QuatProduct", (interp, frame, args) => QuatValue(X87.QuatProduct(QuatOf(args[0]), QuatOf(args[1]))));
+                // (−X, −Y, −Z, W): fchs, fstp dword.
+                // Original: Core.dll ?execQuatInvert@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127260]
+                Pair(0, "QuatInvert", (interp, frame, args) =>
+                {
+                    var q = QuatOf(args[0]);
+                    return QuatValue((-q.X, -q.Y, -q.Z, q.W));
+                });
+                // Original: Core.dll ?execQuatRotateVector@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x101272f0]
+                Pair(0, "QuatRotateVector", (interp, frame, args) =>
+                    X87.QuatRotateVector(QuatOf(args[0]), UEInterpreter.AsVector3(args[1])));
+                // N = SafeNormal(Axis); s = dword(appSin(qword(Angle·0.5f))), c = dword(appCos(...)) (bare fsin / fcos
+                // [HP3 0x10118b70 / 0x10118b90]); Q = (N.x·s, N.y·s, N.z·s, c).
+                // Original: Core.dll ?execQuatFromAxisAndAngle@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127580]
+                Pair(0, "QuatFromAxisAndAngle", (interp, frame, args) =>
+                {
+                    Vector3 n = X87.SafeNormal(UEInterpreter.AsVector3(args[0]));
+                    X87Ext half = X87Ext.From(X87Ext.Round64(X87Ext.From(UEInterpreter.AsFloat(args[1])) * X87Ext.From(0.5f)).ToDouble());
+                    float s = UEX87Transcendental.Fsin(half).ToFloat(), c = UEX87Transcendental.Fcos(half).ToFloat();
+                    return QuatValue((X87.Mul(n.x, s), X87.Mul(n.y, s), X87.Mul(n.z, s), c));
+                });
+                // Original: Core.dll ?execQuatFindBetween@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127390]
+                Pair(0, "QuatFindBetween", (interp, frame, args) =>
+                    QuatValue(X87.QuatFindBetween(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1]))));
+                // FQuat(GMath.UnitCoords / R) (X87.QuatFromCoords).
+                // Original: Core.dll ?execQuatFromRotator@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127680]
+                Pair(0, "QuatFromRotator", (interp, frame, args) =>
+                {
+                    var (x, y, z) = UEValue.GetAxes(UEInterpreter.AsRotator(args[0]));
+                    return QuatValue(X87.QuatFromCoords(x, y, z));
+                });
+                // FCoords(Q).OrthoRotation() (X87.CoordsFromQuat, X87.OrthoRotation).
+                // Original: Core.dll ?execQuatToRotator@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127720]
+                Pair(0, "QuatToRotator", (interp, frame, args) =>
+                {
+                    var (x, y, z) = X87.CoordsFromQuat(QuatOf(args[0]));
+                    return X87.OrthoRotation(x, y, z);
+                });
+            }
 
             // ── Vector in-place (arg 0 OutParm) ───────────────────────────
             Pair(221, "MultiplyEqual_VectorFloat", (interp, frame, args) =>
@@ -921,23 +1050,30 @@ namespace HP1.UEScript
                 var v = X87.DivVectorFloat(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsFloat(args[1]));
                 args[0] = v; return v;
             });
+            // HP3: per component `fld B; fadd A` / `fld A; fsub B` / `fld B; fmul A`, fstp dword A (a NaN as the FPU picks).
+            // Original: Core.dll ?execAddEqual_VectorVector@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10125df0]
             Pair(223, "AddEqual_VectorVector", (interp, frame, args) =>
             {
-                var v = UEInterpreter.AsVector3(args[0]) + UEInterpreter.AsVector3(args[1]);
+                var v = Hp3 ? X87.Add(UEInterpreter.AsVector3(args[1]), UEInterpreter.AsVector3(args[0]))
+                    : UEInterpreter.AsVector3(args[0]) + UEInterpreter.AsVector3(args[1]);
                 args[0] = v; return v;
             });
+            // Original: Core.dll ?execSubtractEqual_VectorVector@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10125eb0]
             Pair(224, "SubtractEqual_VectorVector", (interp, frame, args) =>
             {
-                var v = UEInterpreter.AsVector3(args[0]) - UEInterpreter.AsVector3(args[1]);
+                var v = Hp3 ? X87.Sub(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1]))
+                    : UEInterpreter.AsVector3(args[0]) - UEInterpreter.AsVector3(args[1]);
                 args[0] = v; return v;
             });
             // execMultiplyEqual_VectorVector (Core.dll.c:38213 / 0x1013c340) — COMPONENT-WISE `A *= B`
             // (Hadamard, in-place). Tut1: Harry.uc:1555 `Acceleration *= vect(0,0,1)`
             // in state Hit.Begin zeroes the knockback X/Y accel, keeps Z (live on a
             // Peeves hit). Was native idx=297 unimplemented → Accel X/Y not cleared.
+            // Original: Core.dll ?execMultiplyEqual_VectorVector@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10125c60]
             Pair(297, "MultiplyEqual_VectorVector", (interp, frame, args) =>
             {
-                var v = Vector3.Scale(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1]));
+                var v = Hp3 ? X87.Mul(UEInterpreter.AsVector3(args[1]), UEInterpreter.AsVector3(args[0]))
+                    : Vector3.Scale(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1]));
                 args[0] = v; return v;
             });
 
@@ -1215,6 +1351,57 @@ namespace HP1.UEScript
         // Timer, Sleep and the level pawn list — Core-owned (one body for all frontends).
         // shipped APawn::execRemovePawn (Engine.dll.c:40035, disasm 0x103d6d40..
         // 0x103d6e30) writes only PawnList/the chain link; the removed pawn's nextPawn is kept.
+        // Engine natives whose body runs on its arguments and its own object's fields alone (no level, collision,
+        // renderer or audio device): registered by the game's native table and by the judges' world-less table
+        // (tools/hp3/engine_native_judge.py).
+        protected void RegisterEngineSelfContainedOps()
+        {
+            // Color operators (Engine.Actor 549-552). Add 0x10413410 / Sub 0x104134b0: R,G,B bytewise with 8-bit wrap,
+            // A kept from the FIRST operand. Color*Float 0x10413230 / Float*Color 0x10413320: per R,G,B channel
+            // `fild dword(byte); fmul dword f; call _ftol 0x10459c18`, low byte stored; A kept from the color.
+            // Original: Engine.dll ?execAdd_ColorColor@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d99a0]
+            // Original: Engine.dll ?execSubtract_ColorColor@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d9a70]
+            // Original: Engine.dll ?execMultiply_ColorFloat@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d9780]
+            // Original: Engine.dll ?execMultiply_FloatColor@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d9890]
+            // HP3: the same bodies (bytes 0..2 of the FColor dword wrap / `fild byte; fmul float; _ftol2 0x105f8858`,
+            // byte 3 kept from the colour operand); the float-to-int helper is MSVC 7's _ftol2 (fistp qword + adjust).
+            Pair(551, "Add_ColorColor", (interp, frame, args) => UEGameEngineNatives.ColorOp(args[0], args[1], (a, b) => a + b));
+            Pair(549, "Subtract_ColorColor", (interp, frame, args) => UEGameEngineNatives.ColorOp(args[0], args[1], (a, b) => a - b));
+            Pair(552, "Multiply_ColorFloat", (interp, frame, args) => UEGameEngineNatives.ColorScale(args[0], UEInterpreter.AsFloat(args[1])));
+            Pair(550, "Multiply_FloatColor", (interp, frame, args) => UEGameEngineNatives.ColorScale(args[1], UEInterpreter.AsFloat(args[0])));
+            if (!Hp3) return;
+            // Original: Engine.dll ?execIsDemoBuild@ALevelInfo@@QAEXAAUFFrame@@QAX@Z [HP3 0x104cf570]
+            // P_FINISH; *(UBOOL*)Result = 0.
+            Pair(0, "IsDemoBuild", (interp, frame, args) => false);
+            // Original: Engine.dll ?execSetDetailFlags@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d2990]
+            // Two UBOOL arguments A, B; the actor's flag dword at +0x70 = (old & ~0x900) | (A & 1) << 8 | (B & 1) << 11:
+            // by the shipped Engine.u layout bit 0x100 is bStatic and bit 0x800 is bNoDelete [0x104d2a03..0x104d2a24].
+            Pair(2005, "SetDetailFlags", (interp, frame, args) =>
+            {
+                UEObject self = frame.Context ?? frame.Object;
+                if (self is null) return null;
+                self.Props["bStatic"] = args.Length > 0 && UEInterpreter.ToBool(args[0]);
+                self.Props["bNoDelete"] = args.Length > 1 && UEInterpreter.ToBool(args[1]);
+                return null;
+            });
+        }
+
+        // The list walk of execRemovePawn (see RemovePawn above); public for tools/hp3/pawnlist_judge.py (--hp3-pawncase).
+        public static void RemovePawnFrom(UEObject level, UEObject self)
+        {
+            if (ReferenceEquals(level.GetProp("PawnList") as UEObject, self))
+            {
+                level.Props["PawnList"] = self.GetProp("nextPawn");
+                return;
+            }
+            for (UEObject p = level.GetProp("PawnList") as UEObject; p is not null; p = p.GetProp("nextPawn") as UEObject)
+                if (ReferenceEquals(p.GetProp("nextPawn") as UEObject, self))
+                {
+                    p.Props["nextPawn"] = self.GetProp("nextPawn");
+                    return;
+                }
+        }
+
         protected void RegisterActorTimerAndPawnListOps()
         {
             // Sleep (256, latent): the counter is TickStateFrame (LatentRunState.Sleep).
@@ -1224,6 +1411,9 @@ namespace HP1.UEScript
                 frame.SleepTimeLeft = UEInterpreter.AsFloat(args.Length > 0 ? args[0] : null);
                 return null;
             });
+            // Original: Engine.dll ?execSetTimer@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d1770]
+            // HP3: the same body at other offsets — TimerRate (+0xb4) = the argument, TimerCounter (+0xd8) = 0,
+            // bTimerLoop (+0x70 bit 0x8000) = bLoop & 1.
             // SetTimer (280): AActor::execSetTimer (disasm 0x1040cc70..0x1040ccee) —
             // TimerCounter (+0x48) = 0, TimerRate (+0x44) = the argument AS-IS (no
             // clamp: rate <= 0 does not arm the timer because the tick checks
@@ -1240,7 +1430,9 @@ namespace HP1.UEScript
             });
             // AddPawn (529): execAddPawn (Engine.dll.c:46972) — nextPawn =
             // LevelInfo.PawnList; LevelInfo.PawnList = Self.
-            Pair(529, "AddPawn", (interp, frame, args) =>
+            // HP3: by name (index 529 is Controller.AddController there); the same body, APawn::execAddPawn
+            // [HP3 Engine 0x10474a30]: nextPawn (+0x618) = Actors(0).PawnList (+0x604); PawnList = Self.
+            Pair(UEGameProfile.Current.Game == UEEdition.Game.HP3 ? 0 : 529, "AddPawn", (interp, frame, args) =>
             {
                 UEObject pawn = frame.Context ?? frame.Object;
                 if (pawn is null) return null;
@@ -1251,22 +1443,14 @@ namespace HP1.UEScript
             });
             // RemovePawn (530): execRemovePawn (Engine.dll.c:40035) — unlink Self
             // from the nextPawn chain; Self's own nextPawn is not touched.
-            Pair(530, "RemovePawn", (interp, frame, args) =>
+            // HP3: by name (index 530 is Controller.RemoveController there); the same body:
+            // Original: Engine.dll ?execRemovePawn@APawn@@QAEXAAUFFrame@@QAX@Z [HP3 0x10474b40] (thunk 0x103060be): XLevel (+0xa0)
+            // Actors(0).PawnList (+0x604) == Self -> PawnList = Self.nextPawn (+0x618); else the first p with p.nextPawn == Self gets
+            // Self.nextPawn; not found -> nothing.
+            Pair(UEGameProfile.Current.Game == UEEdition.Game.HP3 ? 0 : 530, "RemovePawn", (interp, frame, args) =>
             {
                 UEObject self = frame.Context ?? frame.Object;
-                if (self is null) return null;
-                UEObject level = interp.GetLevelInfo();
-                if (ReferenceEquals(level.GetProp("PawnList") as UEObject, self))
-                {
-                    level.Props["PawnList"] = self.GetProp("nextPawn");
-                    return null;
-                }
-                for (UEObject p = level.GetProp("PawnList") as UEObject; p is not null; p = p.GetProp("nextPawn") as UEObject)
-                    if (ReferenceEquals(p.GetProp("nextPawn") as UEObject, self))
-                    {
-                        p.Props["nextPawn"] = self.GetProp("nextPawn");
-                        return null;
-                    }
+                if (self is not null) RemovePawnFrom(interp.GetLevelInfo(), self);
                 return null;
             });
         }
@@ -1336,7 +1520,7 @@ namespace HP1.UEScript
                 string probe = NameOf(args.Length > 0 ? args[0] : null);
                 if (self?.StateFrame is UEFrame sf && UEProbe.TryBit(probe, out int onBit))
                     sf.ProbeMask |= (1UL << onBit)
-                        & UEProbe.MaskFor(self.Class, sf.Func as UELib.Core.UState);
+                        & UEProbe.MaskFor(self.Class, interp.StateNodeOf(self));   // StateNode (+0x1c), not the code node
                 return null;
             });
 
@@ -1531,6 +1715,44 @@ namespace HP1.UEScript
         // type) and returns the shared boxes (UEInterpreter.Box) instead of a new box per call.
         protected void Pair(int idx, string name, Func<UEInterpreter, UEFrame, object[], bool> handler)
             => Pair(idx, name, (interp, frame, args) => UEInterpreter.Box(handler(interp, frame, args)));
+
+        // HP3 (stage 1): the Core natives whose HP3 Core.dll body the port matches — the HP3 profile's Natives (the
+        // loader stage's profile passes this set). Each AGREEs in tools/hp3/core_native_judge.py (the state natives
+        // GotoState / Enable / Disable / IsInState / GetStateName: tools/hp3/state_judge.py); Sin/Cos/Tan/Loge are
+        // HP1's bare fsin/fcos/fptan/fyl2x, judged by the Deck x87 table. Every other native (Engine's, Core's
+        // pow (msvcr70 _CIpow: x87 or SSE2 body by the CPU), the object/state/config ones) stops loudly by name.
+        public static readonly IReadOnlySet<string> HP3Matched = new HashSet<string>
+        {
+                "Abs", "Acos", "Add_ColorColor", "AddAdd_Byte", "AddAdd_Int", "AddAdd_PreByte", "AddAdd_PreInt", "AddEqual_ByteByte",
+                "AddEqual_FloatFloat", "AddEqual_IntInt", "AddEqual_RotatorRotator", "AddEqual_VectorVector",
+                "Add_FloatFloat", "Add_IntInt", "Add_RotatorRotator", "Add_VectorVector", "And_IntInt", "Asc",
+                "Asin", "At_StrStr", "Atan", "Caps", "Chr", "Clamp", "ClockwiseFrom_IntInt", "ComplementEqual_FloatFloat",
+                "ComplementEqual_StrStr", "Complement_PreInt", "Concat_StrStr", "Cos", "Cross_VectorVector", "Disable",
+                "DivideEqual_ByteByte", "DivideEqual_FloatFloat", "DivideEqual_IntFloat", "DivideEqual_RotatorFloat",
+                "DivideEqual_VectorFloat", "Divide_FloatFloat", "Divide_IntInt", "Divide_RotatorFloat",
+                "Divide_VectorFloat", "Dot_VectorVector", "EqualEqual_BoolBool", "EqualEqual_FloatFloat",
+                "EqualEqual_IntInt", "EqualEqual_NameName", "EqualEqual_ObjectObject", "EqualEqual_RotatorRotator",
+                "EqualEqual_StrStr", "EqualEqual_VectorVector", "Enable", "Exp", "FClamp", "FMax", "FMin", "FRand",
+                "GetAxes", "GetStateName", "GetUnAxes", "GotoState", "GreaterEqual_FloatFloat", "GreaterEqual_IntInt", "GreaterGreater_VectorRotator", "GreaterEqual_StrStr",
+                "GreaterGreaterGreater_IntInt", "GreaterGreater_IntInt", "Greater_FloatFloat", "Greater_IntInt",
+                "Greater_StrStr", "InStr", "Invert", "IsDemoBuild", "Left", "Len", "Lerp", "LessEqual_FloatFloat",
+                "Greater_StrStr", "InStr", "Invert", "IsInState", "Left", "Len", "Lerp", "LessEqual_FloatFloat",
+                "LessEqual_IntInt", "LessEqual_StrStr", "LessLess_IntInt", "LessLess_VectorRotator", "Less_FloatFloat", "Less_IntInt",
+                "Less_StrStr", "Loge", "Max", "Mid", "Min", "MirrorVectorByNormal", "MultiplyEqual_ByteByte",
+                "MultiplyEqual_FloatFloat", "MultiplyEqual_IntFloat", "MultiplyEqual_RotatorFloat",
+                "MultiplyEqual_VectorFloat", "MultiplyEqual_VectorVector", "MultiplyMultiply_FloatFloat", "Multiply_ColorFloat", "Multiply_FloatColor", "Multiply_FloatFloat",
+                "Multiply_FloatRotator", "Multiply_FloatVector", "Multiply_IntInt", "Multiply_RotatorFloat",
+                "Multiply_VectorFloat", "Multiply_VectorVector", "Normal", "Normalize", "NotEqual_BoolBool",
+                "NotEqual_FloatFloat", "NotEqual_IntInt", "NotEqual_NameName", "NotEqual_ObjectObject",
+                "NotEqual_RotatorRotator", "NotEqual_StrStr", "NotEqual_VectorVector", "Not_PreBool", "Or_IntInt", "OrthoRotation", "Percent_FloatFloat",
+                "QuatFindBetween", "QuatFromAxisAndAngle", "QuatFromRotator", "QuatInvert", "QuatProduct", "QuatRotateVector", "QuatToRotator", "Rand", "Right", "RotRand", "SetDetailFlags", "SetPropertyText", "SetTimer", "Sin",
+                "Smerp", "Sqrt", "Square", "SubtractEqual_ByteByte", "SubtractEqual_FloatFloat",
+                "SubtractEqual_IntInt", "SubtractEqual_RotatorRotator", "SubtractEqual_VectorVector",
+                "SubtractSubtract_Byte", "SubtractSubtract_Int", "SubtractSubtract_PreByte",
+                "SubtractSubtract_PreInt", "Subtract_ColorColor", "Subtract_FloatFloat", "Subtract_IntInt", "Subtract_PreFloat",
+                "Subtract_PreInt", "Subtract_PreVector", "Subtract_RotatorRotator", "Subtract_VectorVector", "Tan",
+                "VRand", "VSize", "XorXor_BoolBool", "Xor_IntInt"
+        };
 
         protected virtual void Pair(int idx, string name, UENativeHandler handler)
         {
@@ -1763,8 +1985,13 @@ namespace HP1.UEScript
             // WinDrv UWindowsViewport::CreateNativeFont): an OS font (CreateFont(-Height, …, 400, …)) that GDI DrawText
             // measures and draws (WinDrv UWindowsViewport::DrawString). Called only by HPConsole.SetupLanguage for
             // languages without bitmap fonts (RU edition: 'MS Sans Serif' 24/16/10/12 from System/SAPFont.rus).
-            // NOT ORIGINAL: served by the bundled Philosopher (UENativeFonts); other
-            // faces (Asian SAPFont tables) refuse loudly.
+            // NOT ORIGINAL: served by the substitute chain (UENativeFonts.Create). The face is the script's string as is: SAPFont.<lang>
+            // has no BOM, appLoadFileToString widens it byte by byte (HP1 Core movzx [HP1 0x10153a5f]), and WinDrv hands it to
+            // CreateFontW on Windows NT (GUnicodeOS) or narrows it back for CreateFontA (Windows 9x, the OS's ANSI code page);
+            // DECISIONS "HP1 disc SKUs".
+            // Original: Engine.dll ?execCreateNativeFont@UConsole@@QAEXAAUFFrame@@QAX@Z [HP1 0x1038B860]
+            // Original: Engine.dll ?CreateNativeFont@UViewport@@UAEPAVUFont@@PBGH@Z [HP1 0x10350B30]
+            // Original: WinDrv.dll ?CreateNativeFont@UWindowsViewport@@UAEPAVUFont@@PBGH@Z [HP1 0x1110A3C0]
             Pair(0, "CreateNativeFont", (interp, frame, args) =>
             {
                 string name = args is { Length: > 0 } ? args[0]?.ToString() ?? "" : "";

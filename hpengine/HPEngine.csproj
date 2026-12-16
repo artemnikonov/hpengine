@@ -56,5 +56,6 @@
     <!-- Blobs of shaders/build.sh from shaders/classic.hlsl; resource name — HPEngine.shaders.<file>. -->
     <EmbeddedResource Include="shaders/classic.*.spv;shaders/classic.*.dxil;shaders/classic.*.msl" LogicalName="HPEngine.shaders.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Hud/shaders/hud.*.spv;Hud/shaders/hud.*.dxil;Hud/shaders/hud.*.msl" LogicalName="HPEngine.shaders.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Hp3/shaders/ue2ff.*.spv;Hp3/shaders/ue2ff.*.dxil;Hp3/shaders/ue2ff.*.msl;Hp3/shaders/ue2gamma.*.spv;Hp3/shaders/ue2gamma.*.dxil;Hp3/shaders/ue2gamma.*.msl" LogicalName="HPEngine.shaders.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,842 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct type_FU
+{
+    uint4 Op[8];
+    uint4 CArg[8];
+    uint4 AArg[8];
+    float4 TFactor;
+    float4 FogColor;
+    float4 Fog;
+    uint4 Misc;
+};
+
+constant float _79 = {};
+
+struct fs_main_out
+{
+    float4 out_var_SV_Target [[color(0)]];
+};
+
+struct fs_main_in
+{
+    float4 in_var_TEXCOORD0 [[user(locn0)]];
+    float4 in_var_TEXCOORD1 [[user(locn1)]];
+    float4 in_var_TEXCOORD2 [[user(locn2)]];
+    float4 in_var_TEXCOORD3 [[user(locn3)]];
+    float4 in_var_TEXCOORD4 [[user(locn4)]];
+    float4 in_var_TEXCOORD5 [[user(locn5)]];
+    float in_var_TEXCOORD6 [[user(locn6)]];
+    float3 in_var_TEXCOORD7 [[user(locn7)]];
+    float4 in_var_TEXCOORD8 [[user(locn8)]];
+    float4 in_var_TEXCOORD9 [[user(locn9)]];
+};
+
+fragment fs_main_out fs_main(fs_main_in in [[stage_in]], constant type_FU& FU [[buffer(0)]], texture2d<float> T0 [[texture(0)]], texture2d<float> T1 [[texture(1)]], texture2d<float> T2 [[texture(2)]], texture2d<float> T3 [[texture(3)]], texture2d<float> T4 [[texture(4)]], texture2d<float> T5 [[texture(5)]], texture2d<float> T6 [[texture(6)]], texture2d<float> T7 [[texture(7)]], texturecube<float> T8 [[texture(8)]], sampler T0Smplr [[sampler(0)]], sampler T1Smplr [[sampler(1)]], sampler T2Smplr [[sampler(2)]], sampler T3Smplr [[sampler(3)]], sampler T4Smplr [[sampler(4)]], sampler T5Smplr [[sampler(5)]], sampler T6Smplr [[sampler(6)]], sampler T7Smplr [[sampler(7)]], sampler T8Smplr [[sampler(8)]])
+{
+    fs_main_out out = {};
+    bool _98;
+    if (FU.Misc.x != 1u)
+    {
+        _98 = FU.Misc.x == 2u;
+    }
+    else
+    {
+        _98 = true;
+    }
+    float4 _775;
+    if (_98)
+    {
+        uint _683;
+        float4 _696;
+        do
+        {
+            _683 = FU.Misc.w;
+            if (_683 == 1u)
+            {
+                _696 = T8.sample(T8Smplr, in.in_var_TEXCOORD7);
+                break;
+            }
+            _696 = T0.sample(T0Smplr, (in.in_var_TEXCOORD2.xy / float2(in.in_var_TEXCOORD8.x)));
+            break;
+        } while(false);
+        float4 _711;
+        do
+        {
+            if (_683 == 2u)
+            {
+                _711 = T8.sample(T8Smplr, in.in_var_TEXCOORD7);
+                break;
+            }
+            _711 = T1.sample(T1Smplr, (in.in_var_TEXCOORD2.zw / float2(in.in_var_TEXCOORD8.y)));
+            break;
+        } while(false);
+        float4 _728;
+        do
+        {
+            if (_683 == 3u)
+            {
+                _728 = T8.sample(T8Smplr, in.in_var_TEXCOORD7);
+                break;
+            }
+            _728 = T2.sample(T2Smplr, (in.in_var_TEXCOORD3.xy / float2(in.in_var_TEXCOORD8.z)));
+            break;
+        } while(false);
+        float4 _746;
+        do
+        {
+            if (_683 == 4u)
+            {
+                _746 = T8.sample(T8Smplr, in.in_var_TEXCOORD7);
+                break;
+            }
+            _746 = T3.sample(T3Smplr, (in.in_var_TEXCOORD3.zw / float2(in.in_var_TEXCOORD8.w)));
+            break;
+        } while(false);
+        float4 _749 = ((_711 * _696.x) + (_728 * _696.y)) + (_746 * _696.z);
+        float4 _771;
+        if (FU.Misc.x == 2u)
+        {
+            float4 _767;
+            do
+            {
+                if (_683 == 5u)
+                {
+                    _767 = T8.sample(T8Smplr, in.in_var_TEXCOORD7);
+                    break;
+                }
+                _767 = T4.sample(T4Smplr, (in.in_var_TEXCOORD4.xy / float2(in.in_var_TEXCOORD9.x)));
+                break;
+            } while(false);
+            _771 = _749 + (_767 * _696.w);
+        }
+        else
+        {
+            _771 = _749;
+        }
+        _775 = fast::clamp((_771 * in.in_var_TEXCOORD0) * 2.0, float4(0.0), float4(1.0));
+    }
+    else
+    {
+        float4 _103;
+        float4 _106;
+        _103 = in.in_var_TEXCOORD0;
+        _106 = float4(0.0);
+        float4 _104;
+        float4 _107;
+        float4 _679;
+        uint _108 = 0u;
+        for (;;)
+        {
+            if (_108 < 8u)
+            {
+                bool _675;
+                do
+                {
+                    if (FU.Op[_108].x == 1u)
+                    {
+                        _104 = _103;
+                        _107 = _106;
+                        _675 = false;
+                        break;
+                    }
+                    float4 _198;
+                    do
+                    {
+                        if (FU.Misc.w == (_108 + 1u))
+                        {
+                            _198 = T8.sample(T8Smplr, in.in_var_TEXCOORD7);
+                            break;
+                        }
+                        float4 _197;
+                        switch (_108)
+                        {
+                            case 0u:
+                            {
+                                _197 = T0.sample(T0Smplr, (in.in_var_TEXCOORD2.xy / float2(in.in_var_TEXCOORD8.x)));
+                                break;
+                            }
+                            case 1u:
+                            {
+                                _197 = T1.sample(T1Smplr, (in.in_var_TEXCOORD2.zw / float2(in.in_var_TEXCOORD8.y)));
+                                break;
+                            }
+                            case 2u:
+                            {
+                                _197 = T2.sample(T2Smplr, (in.in_var_TEXCOORD3.xy / float2(in.in_var_TEXCOORD8.z)));
+                                break;
+                            }
+                            case 3u:
+                            {
+                                _197 = T3.sample(T3Smplr, (in.in_var_TEXCOORD3.zw / float2(in.in_var_TEXCOORD8.w)));
+                                break;
+                            }
+                            case 4u:
+                            {
+                                _197 = T4.sample(T4Smplr, (in.in_var_TEXCOORD4.xy / float2(in.in_var_TEXCOORD9.x)));
+                                break;
+                            }
+                            case 5u:
+                            {
+                                _197 = T5.sample(T5Smplr, (in.in_var_TEXCOORD4.zw / float2(in.in_var_TEXCOORD9.y)));
+                                break;
+                            }
+                            case 6u:
+                            {
+                                _197 = T6.sample(T6Smplr, (in.in_var_TEXCOORD5.xy / float2(in.in_var_TEXCOORD9.z)));
+                                break;
+                            }
+                            default:
+                            {
+                                _197 = T7.sample(T7Smplr, (in.in_var_TEXCOORD5.zw / float2(in.in_var_TEXCOORD9.w)));
+                                break;
+                            }
+                        }
+                        _198 = _197;
+                        break;
+                    } while(false);
+                    uint _201 = FU.CArg[_108].x & 15u;
+                    float4 _226;
+                    if (_201 == 0u)
+                    {
+                        _226 = in.in_var_TEXCOORD0;
+                    }
+                    else
+                    {
+                        float4 _225;
+                        if (_201 == 1u)
+                        {
+                            _225 = _103;
+                        }
+                        else
+                        {
+                            float4 _224;
+                            if (_201 == 2u)
+                            {
+                                _224 = _198;
+                            }
+                            else
+                            {
+                                float4 _223;
+                                if (_201 == 3u)
+                                {
+                                    _223 = FU.TFactor;
+                                }
+                                else
+                                {
+                                    _223 = select(_106, in.in_var_TEXCOORD1, bool4(_201 == 4u));
+                                }
+                                _224 = _223;
+                            }
+                            _225 = _224;
+                        }
+                        _226 = _225;
+                    }
+                    float4 _232;
+                    if ((FU.CArg[_108].x & 16u) != 0u)
+                    {
+                        _232 = float4(1.0) - _226;
+                    }
+                    else
+                    {
+                        _232 = _226;
+                    }
+                    float4 _238;
+                    if ((FU.CArg[_108].x & 32u) != 0u)
+                    {
+                        _238 = _232.wwww;
+                    }
+                    else
+                    {
+                        _238 = _232;
+                    }
+                    uint _241 = FU.CArg[_108].y & 15u;
+                    float4 _266;
+                    if (_241 == 0u)
+                    {
+                        _266 = in.in_var_TEXCOORD0;
+                    }
+                    else
+                    {
+                        float4 _265;
+                        if (_241 == 1u)
+                        {
+                            _265 = _103;
+                        }
+                        else
+                        {
+                            float4 _264;
+                            if (_241 == 2u)
+                            {
+                                _264 = _198;
+                            }
+                            else
+                            {
+                                float4 _263;
+                                if (_241 == 3u)
+                                {
+                                    _263 = FU.TFactor;
+                                }
+                                else
+                                {
+                                    _263 = select(_106, in.in_var_TEXCOORD1, bool4(_241 == 4u));
+                                }
+                                _264 = _263;
+                            }
+                            _265 = _264;
+                        }
+                        _266 = _265;
+                    }
+                    float4 _272;
+                    if ((FU.CArg[_108].y & 16u) != 0u)
+                    {
+                        _272 = float4(1.0) - _266;
+                    }
+                    else
+                    {
+                        _272 = _266;
+                    }
+                    float4 _278;
+                    if ((FU.CArg[_108].y & 32u) != 0u)
+                    {
+                        _278 = _272.wwww;
+                    }
+                    else
+                    {
+                        _278 = _272;
+                    }
+                    uint _281 = FU.CArg[_108].z & 15u;
+                    float4 _306;
+                    if (_281 == 0u)
+                    {
+                        _306 = in.in_var_TEXCOORD0;
+                    }
+                    else
+                    {
+                        float4 _305;
+                        if (_281 == 1u)
+                        {
+                            _305 = _103;
+                        }
+                        else
+                        {
+                            float4 _304;
+                            if (_281 == 2u)
+                            {
+                                _304 = _198;
+                            }
+                            else
+                            {
+                                float4 _303;
+                                if (_281 == 3u)
+                                {
+                                    _303 = FU.TFactor;
+                                }
+                                else
+                                {
+                                    _303 = select(_106, in.in_var_TEXCOORD1, bool4(_281 == 4u));
+                                }
+                                _304 = _303;
+                            }
+                            _305 = _304;
+                        }
+                        _306 = _305;
+                    }
+                    float4 _312;
+                    if ((FU.CArg[_108].z & 16u) != 0u)
+                    {
+                        _312 = float4(1.0) - _306;
+                    }
+                    else
+                    {
+                        _312 = _306;
+                    }
+                    float4 _318;
+                    if ((FU.CArg[_108].z & 32u) != 0u)
+                    {
+                        _318 = _312.wwww;
+                    }
+                    else
+                    {
+                        _318 = _312;
+                    }
+                    float4 _439;
+                    switch (FU.Op[_108].x)
+                    {
+                        case 2u:
+                        {
+                            _439 = _278;
+                            break;
+                        }
+                        case 3u:
+                        {
+                            _439 = _318;
+                            break;
+                        }
+                        case 4u:
+                        {
+                            _439 = _278 * _318;
+                            break;
+                        }
+                        case 5u:
+                        {
+                            _439 = (_278 * _318) * 2.0;
+                            break;
+                        }
+                        case 6u:
+                        {
+                            _439 = (_278 * _318) * 4.0;
+                            break;
+                        }
+                        case 7u:
+                        {
+                            _439 = _278 + _318;
+                            break;
+                        }
+                        case 8u:
+                        {
+                            _439 = (_278 + _318) - float4(0.5);
+                            break;
+                        }
+                        case 9u:
+                        {
+                            _439 = ((_278 + _318) - float4(0.5)) * 2.0;
+                            break;
+                        }
+                        case 10u:
+                        {
+                            _439 = _278 - _318;
+                            break;
+                        }
+                        case 11u:
+                        {
+                            _439 = (_278 + _318) - (_278 * _318);
+                            break;
+                        }
+                        case 12u:
+                        {
+                            _439 = (_278 * in.in_var_TEXCOORD0.w) + (_318 * (1.0 - in.in_var_TEXCOORD0.w));
+                            break;
+                        }
+                        case 13u:
+                        {
+                            _439 = (_278 * _198.w) + (_318 * (1.0 - _198.w));
+                            break;
+                        }
+                        case 14u:
+                        {
+                            _439 = (_278 * FU.TFactor.w) + (_318 * (1.0 - FU.TFactor.w));
+                            break;
+                        }
+                        case 15u:
+                        {
+                            _439 = _278 + (_318 * (1.0 - _198.w));
+                            break;
+                        }
+                        case 16u:
+                        {
+                            _439 = (_278 * _103.w) + (_318 * (1.0 - _103.w));
+                            break;
+                        }
+                        case 18u:
+                        {
+                            _439 = float4(_278.xyz + (_318.xyz * _278.w), _79);
+                            break;
+                        }
+                        case 19u:
+                        {
+                            _439 = float4((_278.xyz * _318.xyz) + float3(_278.w), _79);
+                            break;
+                        }
+                        case 20u:
+                        {
+                            _439 = float4(_278.xyz + (_318.xyz * (1.0 - _278.w)), _79);
+                            break;
+                        }
+                        case 21u:
+                        {
+                            _439 = float4(((float3(1.0) - _278.xyz) * _318.xyz) + float3(_278.w), _79);
+                            break;
+                        }
+                        case 24u:
+                        {
+                            _439 = float4(fast::clamp(dot((_278.xyz - float3(0.5)) * 2.0, (_318.xyz - float3(0.5)) * 2.0), 0.0, 1.0));
+                            break;
+                        }
+                        case 25u:
+                        {
+                            _439 = _238 + (_278 * _318);
+                            break;
+                        }
+                        case 26u:
+                        {
+                            _439 = (_238 * _278) + ((float4(1.0) - _238) * _318);
+                            break;
+                        }
+                        default:
+                        {
+                            _439 = _103;
+                            break;
+                        }
+                    }
+                    float3 _441 = fast::clamp(_439.xyz, float3(0.0), float3(1.0));
+                    float _658;
+                    if (FU.Op[_108].y == 1u)
+                    {
+                        _658 = _103.w;
+                    }
+                    else
+                    {
+                        uint _448 = FU.AArg[_108].x & 15u;
+                        float4 _473;
+                        if (_448 == 0u)
+                        {
+                            _473 = in.in_var_TEXCOORD0;
+                        }
+                        else
+                        {
+                            float4 _472;
+                            if (_448 == 1u)
+                            {
+                                _472 = _103;
+                            }
+                            else
+                            {
+                                float4 _471;
+                                if (_448 == 2u)
+                                {
+                                    _471 = _198;
+                                }
+                                else
+                                {
+                                    float4 _470;
+                                    if (_448 == 3u)
+                                    {
+                                        _470 = FU.TFactor;
+                                    }
+                                    else
+                                    {
+                                        _470 = select(_106, in.in_var_TEXCOORD1, bool4(_448 == 4u));
+                                    }
+                                    _471 = _470;
+                                }
+                                _472 = _471;
+                            }
+                            _473 = _472;
+                        }
+                        float4 _479;
+                        if ((FU.AArg[_108].x & 16u) != 0u)
+                        {
+                            _479 = float4(1.0) - _473;
+                        }
+                        else
+                        {
+                            _479 = _473;
+                        }
+                        float4 _485;
+                        if ((FU.AArg[_108].x & 32u) != 0u)
+                        {
+                            _485 = _479.wwww;
+                        }
+                        else
+                        {
+                            _485 = _479;
+                        }
+                        uint _488 = FU.AArg[_108].y & 15u;
+                        float4 _513;
+                        if (_488 == 0u)
+                        {
+                            _513 = in.in_var_TEXCOORD0;
+                        }
+                        else
+                        {
+                            float4 _512;
+                            if (_488 == 1u)
+                            {
+                                _512 = _103;
+                            }
+                            else
+                            {
+                                float4 _511;
+                                if (_488 == 2u)
+                                {
+                                    _511 = _198;
+                                }
+                                else
+                                {
+                                    float4 _510;
+                                    if (_488 == 3u)
+                                    {
+                                        _510 = FU.TFactor;
+                                    }
+                                    else
+                                    {
+                                        _510 = select(_106, in.in_var_TEXCOORD1, bool4(_488 == 4u));
+                                    }
+                                    _511 = _510;
+                                }
+                                _512 = _511;
+                            }
+                            _513 = _512;
+                        }
+                        float4 _519;
+                        if ((FU.AArg[_108].y & 16u) != 0u)
+                        {
+                            _519 = float4(1.0) - _513;
+                        }
+                        else
+                        {
+                            _519 = _513;
+                        }
+                        float4 _525;
+                        if ((FU.AArg[_108].y & 32u) != 0u)
+                        {
+                            _525 = _519.wwww;
+                        }
+                        else
+                        {
+                            _525 = _519;
+                        }
+                        uint _528 = FU.AArg[_108].z & 15u;
+                        float4 _553;
+                        if (_528 == 0u)
+                        {
+                            _553 = in.in_var_TEXCOORD0;
+                        }
+                        else
+                        {
+                            float4 _552;
+                            if (_528 == 1u)
+                            {
+                                _552 = _103;
+                            }
+                            else
+                            {
+                                float4 _551;
+                                if (_528 == 2u)
+                                {
+                                    _551 = _198;
+                                }
+                                else
+                                {
+                                    float4 _550;
+                                    if (_528 == 3u)
+                                    {
+                                        _550 = FU.TFactor;
+                                    }
+                                    else
+                                    {
+                                        _550 = select(_106, in.in_var_TEXCOORD1, bool4(_528 == 4u));
+                                    }
+                                    _551 = _550;
+                                }
+                                _552 = _551;
+                            }
+                            _553 = _552;
+                        }
+                        float4 _559;
+                        if ((FU.AArg[_108].z & 16u) != 0u)
+                        {
+                            _559 = float4(1.0) - _553;
+                        }
+                        else
+                        {
+                            _559 = _553;
+                        }
+                        float4 _565;
+                        if ((FU.AArg[_108].z & 32u) != 0u)
+                        {
+                            _565 = _559.wwww;
+                        }
+                        else
+                        {
+                            _565 = _559;
+                        }
+                        float4 _654;
+                        switch (FU.Op[_108].y)
+                        {
+                            case 2u:
+                            {
+                                _654 = _525;
+                                break;
+                            }
+                            case 3u:
+                            {
+                                _654 = _565;
+                                break;
+                            }
+                            case 4u:
+                            {
+                                _654 = _525 * _565;
+                                break;
+                            }
+                            case 5u:
+                            {
+                                _654 = (_525 * _565) * 2.0;
+                                break;
+                            }
+                            case 6u:
+                            {
+                                _654 = (_525 * _565) * 4.0;
+                                break;
+                            }
+                            case 7u:
+                            {
+                                _654 = _525 + _565;
+                                break;
+                            }
+                            case 8u:
+                            {
+                                _654 = (_525 + _565) - float4(0.5);
+                                break;
+                            }
+                            case 9u:
+                            {
+                                _654 = ((_525 + _565) - float4(0.5)) * 2.0;
+                                break;
+                            }
+                            case 10u:
+                            {
+                                _654 = _525 - _565;
+                                break;
+                            }
+                            case 11u:
+                            {
+                                _654 = (_525 + _565) - (_525 * _565);
+                                break;
+                            }
+                            case 12u:
+                            {
+                                _654 = (_525 * in.in_var_TEXCOORD0.w) + (_565 * (1.0 - in.in_var_TEXCOORD0.w));
+                                break;
+                            }
+                            case 13u:
+                            {
+                                _654 = (_525 * _198.w) + (_565 * (1.0 - _198.w));
+                                break;
+                            }
+                            case 14u:
+                            {
+                                _654 = (_525 * FU.TFactor.w) + (_565 * (1.0 - FU.TFactor.w));
+                                break;
+                            }
+                            case 15u:
+                            {
+                                _654 = _525 + (_565 * (1.0 - _198.w));
+                                break;
+                            }
+                            case 16u:
+                            {
+                                _654 = (_525 * _103.w) + (_565 * (1.0 - _103.w));
+                                break;
+                            }
+                            case 18u:
+                            {
+                                _654 = float4(_79, _79, _79, _525.w);
+                                break;
+                            }
+                            case 19u:
+                            {
+                                _654 = float4(_79, _79, _79, _525.w);
+                                break;
+                            }
+                            case 20u:
+                            {
+                                _654 = float4(_79, _79, _79, _525.w);
+                                break;
+                            }
+                            case 21u:
+                            {
+                                _654 = float4(_79, _79, _79, _525.w);
+                                break;
+                            }
+                            case 24u:
+                            {
+                                _654 = float4(fast::clamp(dot((_525.xyz - float3(0.5)) * 2.0, (_565.xyz - float3(0.5)) * 2.0), 0.0, 1.0));
+                                break;
+                            }
+                            case 25u:
+                            {
+                                _654 = _485 + (_525 * _565);
+                                break;
+                            }
+                            case 26u:
+                            {
+                                _654 = (_485 * _525) + ((float4(1.0) - _485) * _565);
+                                break;
+                            }
+                            default:
+                            {
+                                _654 = _103;
+                                break;
+                            }
+                        }
+                        _658 = fast::clamp(_654.w, 0.0, 1.0);
+                    }
+                    float4 _673;
+                    float4 _674;
+                    if (FU.Op[_108].z == 5u)
+                    {
+                        _673 = _103;
+                        _674 = float4(_441, _658);
+                    }
+                    else
+                    {
+                        _673 = float4(_441, _658);
+                        _674 = _106;
+                    }
+                    _104 = _673;
+                    _107 = _674;
+                    _675 = true;
+                    break;
+                } while(false);
+                if (!_675)
+                {
+                    _679 = _104;
+                    break;
+                }
+                _103 = _104;
+                _106 = _107;
+                _108++;
+                continue;
+            }
+            else
+            {
+                _679 = _103;
+                break;
+            }
+        }
+        _775 = _679;
+    }
+    bool _788;
+    if (FU.Misc.y != 0u)
+    {
+        float _783 = rint(_775.w * 255.0);
+        float _786 = float(FU.Misc.z);
+        _788 = (isunordered(_783, _786) || _783 <= _786);
+    }
+    else
+    {
+        _788 = false;
+    }
+    if (_788)
+    {
+        discard_fragment();
+    }
+    float4 _811;
+    if (FU.Fog.z != 0.0)
+    {
+        float3 _809 = mix(FU.FogColor.xyz, _775.xyz, float3(fast::clamp((FU.Fog.y - in.in_var_TEXCOORD6) / (FU.Fog.y - FU.Fog.x), 0.0, 1.0)));
+        _811 = float4(_809.x, _809.y, _809.z, _775.w);
+    }
+    else
+    {
+        _811 = _775;
+    }
+    out.out_var_SV_Target = _811;
+    return out;
+}
+

@@ -35,12 +35,56 @@ namespace HP1.Core
     // a miss VirtualAllocs a new region), so they follow the whole process's allocation history, not creation (53-68
     // inversions of ~700 linker pairs per map). Not portable; creation order kept (DECISIONS 2026-11-27 D-79-a).
     // HP1 and HP2: every linker body is identical between the games except SerializeExpr (two tokens, below).
+    //
+    // ── HP3 (UE2, package version 129): THE OBJECTS A LOAD CREATES AND THE ORDER OF THEIR PostLoad ──
+    // What the walk is for in HP3: UParticleEmitter::PostLoad draws from the game rand stream, so which emitter objects a
+    // load creates, and in which order EndLoad PostLoads them, is game state (Observed / PostLoad below). The linker
+    // bodies were read in the HP3 Core.dll (decompile + disassembly); the differences from HP1/HP2 are HP3 branches at
+    // the line that differs:
+    //   CreateExport [HP3 Core 0x101312e0]: a LoadClass that does not resolve (ClassIndex != 0) creates nothing; the
+    //     excluded class names are hardcoded FNames 0xa2 Camera and 0xa3 PlayerInput (AllocateNameEntry 0x1013b758..);
+    //     a class object is Bound after its SuperField is set (no load).
+    //   CreateImport [HP3 Core 0x10131570]: an import VerifyImport resolved in memory (StaticFindObject of an intrinsic
+    //     class with no export in its package file, 0x10130be0) is that native object.
+    //   EndLoad [HP3 Core 0x101425c0]: NO sort (its calls: Realloc, memcpy, Logf, Preload, ConditionalPostLoad). It moves
+    //     GObjLoaded to a local array, Preloads the array from index 0 while GObjLoaded keeps growing, then
+    //     ConditionalPostLoads the whole array in order; repeated while a PostLoad loaded more. So PostLoad order is
+    //     CreateExport order, and linker order plays no part.
+    //   UObject::Serialize [HP3 0x10140640]: the state frame reads its code offset only when Node is set.
+    //   UStruct::Serialize [HP3 0x1011b960]: one more object after FriendlyName above version 0x77; Link [HP3 0x1011f6e0]
+    //     also runs each property's Link: UArrayProperty Preloads and Links Inner, UMapProperty Key and Value,
+    //     UStructProperty Preloads Struct [HP3 0x1014f380, 0x1014f580, 0x1014f720].
+    //   UClass::Serialize [HP3 0x1011ecf0]: a name array above version 0x62 before the defaults.
+    //   SerializeExpr [HP3 0x1011bf50]: the UE2 token set. Tagged properties: UETaggedProperties (the judged HP3 reader).
+    //   UGameEngine::LoadMap [HP3 Engine 0x1041c7f0]: StaticLoadObject(ULevel, "MyLevel", LOAD_Verify), ResetLoaders,
+    //     StaticLoadObject(ULevel, "MyLevel"); no LevelInfo0 load. Later StaticLoadClass of the GameInfo class.
+    // No other load starts inside a load: the only callers of StaticLoadObject / StaticLoadClass / LoadPackage are
+    // Core's execDynamicLoadObject, StaticLoadClass and UObjectProperty::ImportText (0x101501f4, only for the
+    // Class'Path' text form, which no shipped ini or int file holds), Engine's UViewport, UCanvas::Init, UEngine::Init /
+    // InitAudio, UGameEngine::Init / LoadMap, SpawnPlayActor, Listen, Exec, FStatGraph and the net driver, GUI's
+    // execGetFont and one style body; none in KWGame.dll or Fire.dll, none in a Serialize or PostLoad. The only caller
+    // of ConditionalPostLoad besides EndLoad is UClass::PostLoad (its super class).
+    // STERILE LINKERS ARE NOT WALKED. An object reference read through a linker resolves to an export of that package
+    // or, by its import table, of a package it imports. A package from which no package holding an Observed export is
+    // reachable over the import tables (Fertile below, computed from the shipped tables) can therefore create no
+    // Observed object, and with no sort in EndLoad the objects it creates do not move the others in the PostLoad
+    // order. Shipped: only HGame.u and the 33 maps that import it are fertile.
+    // Native tails of fertile packages (SerializeNativeHp3): every Serialize body that reads past the tagged properties
+    // is walked to the export's SerialSize, each object reference through IndexToObject in the body's order: ULevel,
+    // UModel (+ Preload(Polys) [Engine 0x1044f59f]), UPolys, UStaticMesh, UStaticMeshInstance, ATerrainInfo,
+    // UTerrainSector, UVertMesh (ULodMesh), UFont, UConvexVolume, UTexture (also Cubemap and Fire's WetTexture, whose
+    // vtable slot is UTexture::Serialize), UPalette. An export of any other class with bytes after its tags stops the
+    // walk. None of these bodies draws a random number or creates an object: the direct-call closure of each
+    // (disassembly, every body reachable by call/jmp from the entry) imports no rand, appRand, appFrand, GetRand,
+    // StaticConstructObject, StaticAllocateObject, StaticLoadObject/Class or LoadPackage; their only indirect calls
+    // are the archive's own slots (0x04 bytes, 0x10 Preload, 0x18 object, 0x1c name, lazy-loader attach).
     public sealed class UELinkerSim
     {
         const uint RF_Public = 0x4, RF_HasStack = 0x02000000, RF_Native = 0x04000000;
         // The game's load context (ULinker::ULinker, Core.dll.c:15607..15622): GIsClient | GIsServer.
         const uint Context = 0x00010000 | 0x00020000;
         const string CameraName = "Camera";   // hardcoded FName 56 ([0x1023a8f8]+0xe0), CreateExport 0x1014a7ad..0x1014a7d2
+        const string PlayerInputName = "PlayerInput";   // HP3: hardcoded FNames 0xa2 Camera, 0xa3 PlayerInput (CreateExport 0x10131377..0x1013138d)
 
         sealed class Linker
         {
@@ -50,6 +94,8 @@ namespace HP1.Core
             public bool[] NameIsNone;
             public Exp[] Exports;
             public Imp[] Imports;
+            public byte[] Data;          // HP3: the file's bytes
+            public int Fertile;          // HP3: 0 unknown, 1 yes, 2 no
         }
         sealed class Exp
         {
@@ -58,6 +104,8 @@ namespace HP1.Core
             public uint Flags;
             public bool Created, NeedLoad;
             public Exp Super, Next, Children;
+            public bool NeedPostLoad;    // HP3: RF_NeedPostLoad
+            public Exp PropA, PropB;     // HP3: a property's Inner / Struct / Key, and Value (their Link Preloads them)
             public string Name => L.Names[NameIndex];
         }
         sealed class Imp
@@ -65,6 +113,7 @@ namespace HP1.Core
             public int ClassPackage, ClassName, PackageIndex, ObjectName;
             public bool Verified;
             public Linker Src; public int SrcIndex = -1;
+            public Exp Native;           // HP3: the intrinsic object the import resolved to in memory
         }
 
         readonly string _root;
@@ -79,13 +128,66 @@ namespace HP1.Core
         public event Action<string, string, bool> ClassCreated;
         public int TopLevelLoads { get; private set; }
 
-        public UELinkerSim(string gameRoot) { _root = gameRoot; }
+        public UELinkerSim(string gameRoot) => _root = gameRoot;
+
+        static bool Hp3 => UEGameProfile.Current.Game == UEEdition.Game.HP3;
+
+        // ── HP3: what the walk reports ──────────────────────────────────────
+        // Observed(class package, class name): the classes whose objects are reported; a package that can reach none is
+        // not walked. PostLoad(package, export index from 1, object path, class name): EndLoad's ConditionalPostLoad of
+        // an observed object, in the original's order.
+        public Func<string, string, bool> Observed;
+        public event Action<string, int, string, string> PostLoad;
+        // Which branches of the HP3 walk ran (the check prints them).
+        public readonly Dictionary<string, int> Branches = new(StringComparer.Ordinal);
+        void Hit(string b) => Branches[b] = Branches.GetValueOrDefault(b) + 1;
+
+        // Original: Core.dll ?StaticLoadClass@UObject@@SAPAVUClass@@PAV2@PAV1@PBG2KPAVUPackageMap@@@Z [HP3 0x1014a3e0] (StaticLoadObject of a UClass, call at 0x1014a446)
+        public void StaticLoadClass(string package, string name) => StaticLoadObject(package, name, "Class");
+
+        string PathOf(Exp e)
+        {
+            string s = e.Name;
+            for (int o = e.PackageIndex; o > 0; o = e.L.Exports[o - 1].PackageIndex) s = e.L.Exports[o - 1].Name + "." + s;
+            return e.L.Name + "." + s;
+        }
+
+        bool IsObserved(Exp e) => Observed is not null && e.ClassIndex != 0 && Observed(ExportClassPackage(e.L, e), ExportClassName(e.L, e));
+
+        // A package is fertile when it, or a package reachable from it over the import tables (which have cycles:
+        // Engine.u imports texture packages that import Engine), holds an export of an observed class.
+        bool Fertile(Linker l)
+        {
+            if (l.Fertile != 0) return l.Fertile == 1;
+            var seen = new HashSet<Linker> { l };
+            var queue = new Queue<Linker>();
+            queue.Enqueue(l);
+            bool f = false;
+            while (!f && queue.Count > 0)
+            {
+                Linker x = queue.Dequeue();
+                if (x.Fertile == 2) continue;
+                var classes = new HashSet<int>();
+                foreach (Exp e in x.Exports)
+                    if (e.ClassIndex != 0 && classes.Add(e.ClassIndex) && IsObserved(e)) { f = true; break; }
+                if (f || x.Fertile == 1) { f = true; break; }
+                foreach (Imp imp in x.Imports)
+                    if (imp.PackageIndex == 0 && !x.NameIsNone[imp.ObjectName] && GetLinker(x.Names[imp.ObjectName]) is { } il && seen.Add(il)) queue.Enqueue(il);
+            }
+            l.Fertile = f ? 1 : 2;
+            if (!f) foreach (Linker x in seen) x.Fertile = 2;   // what a sterile package reaches is sterile
+            return f;
+        }
 
         // ── top-level loads ──────────────────────────────────────────────
         // UObject::StaticLoadObject: BeginLoad, GetPackageLinker, Linker->Create (FindExportIndex + CreateExport), EndLoad.
         // Original: Core.dll ?StaticLoadObject@UObject@@SAPAV1@PAVUClass@@PAV1@PBG2KPAVUPackageMap@@@Z [HP1 0x1015ec70, Core.dll.c:124215] [HP2 0x10162040, identical]
         public void StaticLoadObject(string package, string objectName, string className = null)
         {
+            // HP3 StaticLoadObject's catch [Core 0x10149fa1..0x1014a05d]: a failed load from a package that is a key of
+            // GObjPackageRemap is retried in the mapped packages. StaticInit [0x10148b3d] adds one pair, UnrealI ->
+            // UnrealShare, and nothing else writes the map; no shipped package has that name.
+            if (Hp3 && NameEq(package, "UnrealI")) throw new NotSupportedException("HP3 linker: a load from package UnrealI (GObjPackageRemap retries it in UnrealShare; not ported)");
             TopLevelLoads++;
             _beginLoad++;
             Linker l = GetLinker(package);
@@ -110,9 +212,18 @@ namespace HP1.Core
                     && !string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase))
                     _linkers.Remove(kv.Key);    // ResetLoaders(old level) (246663)
             GetLinker(name, mapPath);
-            StaticLoadObject(name, "LevelInfo0", "LevelInfo");
+            if (!Hp3) StaticLoadObject(name, "LevelInfo0", "LevelInfo");   // HP3 [Engine 0x1041ca7e, 0x1041cd99]: MyLevel only
             StaticLoadObject(name, "MyLevel", "Level");
         }
+
+        // A level travel to the map that is up (UEHp3Boot.Load with a carried session): LoadMap's ResetLoaders of the old level
+        // and the purge of its objects; its package is read and made anew.
+        public void ForgetPackage(string package) => _linkers.Remove(package);
+        // NOT ORIGINAL in what it may add (owed: a live probe): a level travel's LoadMap takes the objects CollectGarbageCheck does
+        // not show reachable as purged (that set is a superset of the purge); a later load makes them, and PostLoads the observed
+        // ones, again. The boot keeps the refusal (false).
+        public bool PurgeUnreached;
+        public event Action<string> Recreated;
 
         public bool IsCreated(string package, string className)
         {
@@ -249,6 +360,7 @@ namespace HP1.Core
         // Original: not exported: [HP1 Core 0x1014aa60] (ULinkerLoad::IndexToObject; thunk 0x10102dc4, UnwindF "IndexToObject") [HP2 0x1014c2f0, identical]
         Exp IndexToObject(Linker l, int index)
         {
+            if (Hp3 && _from is { } from) { _from = null; Exp t = IndexToObject(l, index); _from = from; if (t is not null) RefsOf(from).Add(t); return t; }
             if (index > 0) return index - 1 < l.Exports.Length ? CreateExport(l, index - 1) : null;
             if (index < 0) return -index - 1 < l.Imports.Length ? CreateImport(l, -index - 1) : null;
             return null;
@@ -259,6 +371,23 @@ namespace HP1.Core
         {
             Imp imp = l.Imports[i];
             if (!imp.Verified) VerifyImport(l, i);
+            if (Hp3 && imp.Src is null)
+            {
+                // HP3 CreateImport [Core 0x10131570]: with no XObject and no SourceLinker (+0x14) it runs BeginLoad,
+                // VerifyImport, EndLoad [0x101315b6..0x101315c3]. Inside a load the pair only counts. From a Preload of
+                // EndLoad's own loop the count is 0 (EndLoad decrements first, 0x10142606), so that EndLoad is a whole
+                // one: it Preloads and PostLoads the objects created since the outer loop took the list, before the outer
+                // loop PostLoads the earlier ones. Not ported: no shipped load reaches it (the walk stops here if one does).
+                Hit("CreateImport: no source linker");
+                if (_beginLoad == 0) throw new NotSupportedException($"HP3 linker: import {l.Name}.{l.Names[imp.ObjectName]} has no source linker inside EndLoad's loop: the original runs a nested EndLoad here (PostLoad order changes; not ported)");
+            }
+            if (Hp3 && imp.Src is not null && imp.SrcIndex < 0 && imp.PackageIndex < 0)
+            {
+                // HP3 VerifyImport [Core 0x10130be0, after the hash walk]: StaticFindObject of the class, then of the object
+                // in its package; a shipped load does not fail, so the intrinsic object is there.
+                Hit("import resolved to an intrinsic object");
+                return imp.Native ??= new Exp { L = l, Index = -1, NameIndex = imp.ObjectName };
+            }
             return imp.Src is not null && imp.SrcIndex >= 0 ? CreateExport(imp.Src, imp.SrcIndex) : null;
         }
 
@@ -266,14 +395,31 @@ namespace HP1.Core
         Exp CreateExport(Linker l, int i)
         {
             Exp e = l.Exports[i];
+            if (e.Created && _unreached.Contains(e))
+            {
+                if (!PurgeUnreached) throw new NotSupportedException($"HP3 linker: {PathOf(e)} is loaded again after LoadMap's CollectGarbage, which the references read by the loads do not show to keep it: the original may purge it there and create and PostLoad it again here (not ported)");
+                // a level travel (UEHp3Travel): the unmarked object is taken as purged and is made (and PostLoaded) again
+                _unreached.Remove(e);
+                e.Created = false; e.NeedLoad = false; e.NeedPostLoad = false;
+                Hit("re-created after a travel's CollectGarbage");
+                Recreated?.Invoke(PathOf(e));
+            }
             if (e.Created) return e;
             if ((e.Flags & Context) == 0) return null;
+            if (Hp3 && !Fertile(l))
+            {
+                // not walked (header): the export stands for its object; the class-name refusal below still applies
+                if (e.ClassIndex != 0 && ExportClassName(l, e) is { } cn && (NameEq(cn, CameraName) || NameEq(cn, PlayerInputName))) return null;
+                return e;
+            }
             Exp loadClass = IndexToObject(l, e.ClassIndex);              // NULL -> UClass (static, nothing to load)
-            if (loadClass is not null && NameEq(loadClass.Name, CameraName)) return null;
+            if (Hp3 && loadClass is null && e.ClassIndex != 0) { Hit("CreateExport: LoadClass not resolved"); return null; }   // [HP3 0x10131388]
+            if (Hp3 && loadClass is not null && NameEq(loadClass.Name, PlayerInputName)) return null;
+            if (loadClass is not null && NameEq(loadClass.Name, CameraName)) { if (Hp3) Hit("CreateExport: class Camera refused"); return null; }
             if (loadClass is not null) Preload(loadClass);
             if (e.PackageIndex != 0) IndexToObject(l, e.PackageIndex);
             if (e.Created) return e;
-            e.Created = true; e.NeedLoad = true;
+            e.Created = true; e.NeedLoad = true; e.NeedPostLoad = true;
             _loaded.Add(e);
             bool isStruct = e.ClassIndex == 0 || IsStructClass(ExportClassName(l, e));
             if (e.ClassIndex == 0)
@@ -304,6 +450,28 @@ namespace HP1.Core
         void EndLoad()
         {
             if (--_beginLoad > 0) return;
+            if (Hp3)
+            {
+                var objLoaded = new List<Exp>();
+                while (_loaded.Count > 0)
+                {
+                    do
+                    {
+                        objLoaded.AddRange(_loaded);
+                        _loaded.Clear();
+                        for (int i = 0; i < objLoaded.Count; i++) if (objLoaded[i].NeedLoad) Preload(objLoaded[i]);
+                    } while (_loaded.Count > 0);
+                    // UObject::ConditionalPostLoad [HP3 Core 0x101404d0]: once per object (RF_NeedPostLoad)
+                    for (int i = 0; i < objLoaded.Count; i++)
+                    {
+                        Exp o = objLoaded[i];
+                        if (!o.NeedPostLoad) continue;
+                        o.NeedPostLoad = false;
+                        if (IsObserved(o)) PostLoad?.Invoke(o.L.Name, o.Index + 1, PathOf(o), ExportClassName(o.L, o));
+                    }
+                }
+                return;
+            }
             int sorted = 0;
             _last = null;
             for (int i = 0; i < _loaded.Count; i++)
@@ -318,6 +486,74 @@ namespace HP1.Core
             }
             _loaded.Clear();
         }
+
+        // ── HP3: LoadMap's CollectGarbage, as a check on the later loads ──────────────────
+        // UGameEngine::LoadMap, any map but Entry, after the MyLevel load and before the GameInfo class load [HP3 Engine
+        // 0x10420547..0x1042063d]: every AActor object inside the level package gets RF_EliminateObject (0x400), the
+        // members of ULevel::Actors lose it, CollectGarbage(RF_Native). CollectGarbage [HP3 Core 0x10143090] marks from
+        // GObjRoot and the RF_Native objects (SerializeRootSet 0x101429d0) through each object's Serialize; the archive's
+        // object operator [0x10142bd0] nulls a reference to an RF_EliminateObject object and does not enter it;
+        // PurgeGarbage [0x10142d30] then runs ConditionalDestroy and the deleting destructor of every unmarked object
+        // that is not RF_Native. UObject::Destroy clears the object's export slot, so a later load that reaches the
+        // export creates and PostLoads the object again (a second pair of draws for an emitter).
+        // No Destroy body runs a script event or draws a random number (stage2_level.md Part 13a), so the purge itself
+        // is not game state; a re-creation would be. The port keeps every created object. This check finds whether that
+        // can differ: it marks from the given roots over the references the loads read (each object's Serialize, its
+        // Class, Outer and SuperField), which the collector's Serialize reads as well; what stays unmarked is a superset
+        // of the purged objects (the live heap only adds references). A later load that reaches an unmarked object
+        // stops in CreateExport. Entry's GameInfo actor (in GEntry's Actors) and GWorldInfo are held by
+        // UGameEngine::Serialize [HP3 Engine 0x104159d0: +0x134 GLevel, +0x138 GEntry, +0x13c GPendingLevel, +0x1a8].
+        // Original: Engine.dll ?LoadMap@UGameEngine@@UAEPAVULevel@@ABVFURL@@PAVUPendingLevel@@PBV?$TMap@VFString@@V1@@@AAVFString@@@Z [HP3 0x1041c7f0] (the purge block 0x10420547..0x1042063d)
+        // Original: Core.dll ?CollectGarbage@UObject@@SAXK@Z [HP3 0x10143090]
+        // Original: Core.dll ?SerializeRootSet@UObject@@SAXAAVFArchive@@KK@Z [HP3 0x101429d0]
+        // Original: not exported: FArchiveTagUsed::operator<<(UObject*&) [HP3 Core 0x10142bd0] (slot 0x18 of the vtable 0x1016b400 its constructor 0x10142ab0 sets; CollectGarbage calls the constructor at 0x101430d3)
+        // Original: Core.dll ?PurgeGarbage@UObject@@CAXXZ [HP3 0x10142d30]
+        Exp _from;                                                   // the object whose Serialize is reading references
+        readonly Dictionary<Exp, HashSet<Exp>> _refs = new();
+        readonly HashSet<Exp> _unreached = new();
+        HashSet<Exp> RefsOf(Exp e) => _refs.TryGetValue(e, out var s) ? s : _refs[e] = new HashSet<Exp>();
+        Exp Static(Linker l, int index)
+            => index > 0 ? l.Exports[index - 1]
+             : index < 0 && l.Imports[-index - 1] is { } imp ? imp.Src is not null && imp.SrcIndex >= 0 ? imp.Src.Exports[imp.SrcIndex] : imp.Native
+             : null;
+
+        // roots: (package, object, class) of the objects the engine holds; eliminated: the level package's exports (index
+        // from 1) that carry RF_EliminateObject. Returns the objects of walked packages: created, unmarked, unmarked
+        // Observed, unmarked outside the level package.
+        public (int Created, int Unreached, int UnreachedObserved, int UnreachedOutsideLevel) CollectGarbageCheck(string levelPackage, Func<int, bool> eliminated, IEnumerable<(string Package, string Name, string Class)> roots)
+        {
+            Linker level = _linkers[levelPackage];
+            var marked = new HashSet<Exp>();
+            var work = new Stack<Exp>();
+            void Mark(Exp e)
+            {
+                if (e is null || e.Index < 0 || !e.Created || (e.L == level && eliminated(e.Index + 1)) || !marked.Add(e)) return;
+                work.Push(e);
+            }
+            // ULinker::Serialize [HP3 Core 0x1012fa00] (ULinkerLoad's 0x1012fd30 calls it): the archive's object operator over
+            // LinkerRoot (+0x2c) and every import's XObject (+0x14 of each 0x1c entry); the exports' objects are not read. The
+            // linkers up (the old level's was reset by LoadMap) keep what they import.
+            foreach (Linker ll in _linkers.Values)
+                for (int k = 0; k < ll.Imports.Length; k++) Mark(Static(ll, -(k + 1)));
+            foreach (var (pkg, name, cls) in roots)
+                if (_linkers.TryGetValue(pkg, out Linker rl) && FindExportIndex(rl, name, cls) is var ri and >= 0) Mark(rl.Exports[ri]);
+                else throw new InvalidDataException($"HP3 linker: garbage root {pkg}.{name} not found");
+            while (work.Count > 0)
+            {
+                Exp e = work.Pop();
+                Mark(Static(e.L, e.ClassIndex)); Mark(Static(e.L, e.PackageIndex)); Mark(e.Super);
+                if (_refs.TryGetValue(e, out var rs)) foreach (Exp t in rs) Mark(t);
+            }
+            _unreached.Clear();
+            int created = 0, observed = 0, outside = 0;
+            foreach (Linker l in _linkers.Values)
+                if (l.Fertile == 1)
+                    foreach (Exp e in l.Exports)
+                        if (e.Created) { created++; if (!marked.Contains(e)) { _unreached.Add(e); if (IsObserved(e)) observed++; if (l != level) outside++; } }
+            Hit("CollectGarbage check");
+            return (created, _unreached.Count, observed, outside);
+        }
+        public IEnumerable<string> UnreachedPaths() { foreach (Exp e in _unreached) yield return PathOf(e); }
 
         // The sort's Compare (FUN_1016c010, inlined at 0x1016c09c..0x1016c110): the Last object's linker first, then
         // linkers by address (here: creation order); in one linker by SerialOffset, and in the Last's linker the
@@ -368,6 +604,7 @@ namespace HP1.Core
         void Serialize(Exp e)
         {
             if (e.Size <= 0) return;
+            if (Hp3) { Exp from = _from; _from = e; SerializeHp3(e); _from = from; return; }
             byte[] b = new byte[e.Size];
             using (var f = File.OpenRead(e.L.Path)) { f.Position = e.Offset; f.ReadExactly(b); }
             var r = new Reader(e.L, b);
@@ -464,9 +701,10 @@ namespace HP1.Core
             if ((flags & 0x20) != 0) r.Skip(2);
             switch (cls)
             {
-                case "ObjectProperty": case "StructProperty": case "ByteProperty": case "ArrayProperty": Ref(r); break;
-                case "ClassProperty": case "MapProperty": Ref(r); Ref(r); break;
+                case "ObjectProperty": case "StructProperty": case "ByteProperty": case "ArrayProperty": e.PropA = Ref(r); break;
+                case "ClassProperty": case "MapProperty": e.PropA = Ref(r); e.PropB = Ref(r); break;
                 case "FixedArrayProperty": Ref(r); r.Skip(4); break;
+                case "DelegateProperty" when Hp3: Ref(r); break;   // [HP3 Core 0x1014e300]: Function
             }
         }
 
@@ -594,6 +832,7 @@ namespace HP1.Core
         // Original: Core.dll ?SerializeExpr@UStruct@@UAE?AW4EExprToken@@AAHAAVFArchive@@@Z [HP1 0x1012bdd0] [HP2 0x1012c200]
         int SerializeExpr(Reader r, ref int iCode)
         {
+            if (Hp3) return SerializeExprHp3(r, ref iCode);
             int t = r.B[r.P++]; iCode++;
             if (t >= 0x70) { while (SerializeExpr(r, ref iCode) != 0x16) { } return t; }
             if (t >= 0x60) { r.P++; iCode++; while (SerializeExpr(r, ref iCode) != 0x16) { } return t; }
@@ -650,6 +889,351 @@ namespace HP1.Core
                 case 0x30:
                 case 0x31: break;
                 default: throw new InvalidDataException($"SerializeExpr: token 0x{t:x2} ({r.L.Name} offset {r.P - 1}) — GError in the original");
+            }
+            return t;
+        }
+
+        // ══ HP3 (UE2) Serialize bodies: the object references each reads, in order ══════════════
+        void End(Exp e, Reader r, string what)
+        {
+            if (r.P != r.B.Length) throw new InvalidDataException($"HP3 linker walk: {PathOf(e)} ({what}): read {r.P} of {r.B.Length} bytes");
+        }
+
+        static bool IsPropertyClass(string cls) => cls.EndsWith("Property", StringComparison.Ordinal);
+
+        void SerializeHp3(Exp e)
+        {
+            Linker l = e.L;
+            l.Data ??= File.ReadAllBytes(l.Path);
+            byte[] b = new byte[e.Size];
+            Buffer.BlockCopy(l.Data, e.Offset, b, 0, e.Size);
+            var r = new Reader(l, b);
+            string cls = ExportClassName(l, e);
+            bool core = e.ClassIndex == 0 || NameEq(ExportClassPackage(l, e), "Core");
+            var tags = UObjectSerializeHp3(e, r);
+            if (core)
+                switch (cls)
+                {
+                    // Original: Core.dll ?Serialize@UState@@UAEXAAVFArchive@@@Z [HP3 0x1011bbb0] (ProbeMask, IgnoreMask, LabelTableOffset, StateFlags: no object)
+                    case "Class": Hit("Serialize UClass"); SerializeStructHp3(e, r); r.Skip(8 + 8 + 2 + 4); SerializeClassTailHp3(e, r); End(e, r, cls); return;
+                    case "State": Hit("Serialize UState"); SerializeStructHp3(e, r); r.Skip(8 + 8 + 2 + 4); End(e, r, cls); return;
+                    // Original: Core.dll ?Serialize@UFunction@@UAEXAAVFArchive@@@Z [HP3 0x1011db40] (iNative, OperPrecedence, FunctionFlags, RepOffset when FUNC_Net: no object)
+                    case "Function":
+                        {
+                            Hit("Serialize UFunction");
+                            SerializeStructHp3(e, r);
+                            r.Skip(2 + 1);
+                            if ((r.Int() & 0x40) != 0) r.Skip(2);
+                            End(e, r, cls);
+                            return;
+                        }
+                    case "Struct": Hit("Serialize UStruct"); SerializeStructHp3(e, r); End(e, r, cls); return;
+                    // Original: Core.dll ?Serialize@UConst@@UAEXAAVFArchive@@@Z [HP3 0x1011c750] (UField, the value FString)
+                    case "Const": Hit("Serialize UConst"); UField(e, r); r.Str(); End(e, r, cls); return;
+                    // Original: Core.dll ?Serialize@UEnum@@UAEXAAVFArchive@@@Z [HP3 0x101435a0] (UField, the names)
+                    case "Enum": Hit("Serialize UEnum"); UField(e, r); for (int n = r.Compact(); n > 0; n--) r.Compact(); End(e, r, cls); return;
+                    // Original: Core.dll ?Serialize@UTextBuffer@@UAEXAAVFArchive@@@Z [HP3 0x101434e0] (Pos, Top, the text)
+                    case "TextBuffer": Hit("Serialize UTextBuffer"); r.Skip(8); r.Str(); End(e, r, cls); return;
+                    // Original: Core.dll ?Serialize@UPackage@@UAEXAAVFArchive@@@Z [HP3 0x10143710] (UObject only)
+                    case "Package": End(e, r, cls); return;
+                }
+            if (core && IsPropertyClass(cls)) { Hit("Serialize UProperty"); SerializeProperty(e, r, cls); End(e, r, cls); return; }
+            if (NameEq(cls, "Level") && NameEq(ExportClassPackage(l, e), "Engine")) { Hit("Serialize ULevel"); SerializeLevelHp3(e, r); End(e, r, cls); return; }
+            if (SerializeNativeHp3(e, r, cls, ExportClassPackage(l, e), tags)) { Hit("Serialize " + cls + " tail"); End(e, r, cls); return; }
+            // Any other object: when its bytes end with the tagged properties no native Serialize read more.
+            if (r.P == r.B.Length) { Hit("Serialize UObject only"); return; }
+            throw new NotSupportedException($"HP3 linker walk: {PathOf(e)}: the native Serialize tail of class {ExportClassPackage(l, e)}.{cls} is not ported ({r.B.Length - r.P} bytes after the tagged properties)");
+        }
+
+        // The native Serialize tails (what each body reads after UObject::Serialize) of the classes fertile packages hold.
+        // The byte layouts are the judged UE2 readers' (tools/hp3/assets_judge.py runs the real bodies); which of their
+        // compact indices is an object (the archive's vtable slot 0x18, not FCompactIndex) and the order are from the
+        // bodies named here. Version branches: the ones package version 129 takes (the readers refuse any other).
+        bool SerializeNativeHp3(Exp e, Reader r, string cls, string pkg, List<UETaggedProperties.Write> tags)
+        {
+            Linker l = e.L;
+            var raw = new RawReader(l.Data) { Position = e.Offset + r.P, Names = l.Names };
+            void O(int index) => IndexToObject(l, index);
+            if (NameEq(pkg, "Fire") && cls == "WetTexture") cls = "Texture";   // Fire.dll ??_7UWetTexture@@6B@ slot 11 = import ?Serialize@UTexture@@
+            else if (!NameEq(pkg, "Engine")) return false;
+            switch (cls)
+            {
+                // Original: Engine.dll ?Serialize@UStaticMeshInstance@@UAEXAAVFArchive@@@Z [HP3 0x1050cc60] (the light infos' object: 0x1050b927)
+                case "StaticMeshInstance":
+                    foreach (var li in UE2StaticMeshReader.ReadStaticMeshInstance(raw, l.Ver).LightInfos) O(li.Object00);
+                    break;
+                // Original: Engine.dll ?Serialize@UModel@@UAEXAAVFArchive@@@Z [HP3 0x1044f4c0] (objects: surf Material 0x10449b13 and Actor 0x10449bb1, ZoneActor 0x104492a1, Polys 0x1044f584 then Ar.Preload(Polys) 0x1044f59f, Lights 0x1043d8f0, section Material 0x1036ca4d, light map light 0x1035c9ac and +4 object 0x103a3086, light map texture 0x1036c97e)
+                case "Model":
+                    {
+                        // UE2ModelReader reads the whole body before the objects are resolved here; nothing between two
+                        // references of this body depends on an earlier one, so only their order matters.
+                        UE2Model m = UE2ModelReader.Read(raw, l.Ver);
+                        foreach (FBspSurf s in m.Surfs) { O(s.Material); O(s.Actor); }
+                        foreach (FZoneProperties z in m.Zones) O(z.ZoneActor);
+                        Preload(IndexToObject(l, m.Polys));
+                        foreach (int light in m.Lights) O(light);
+                        foreach (FBspSection s in m.Sections) O(s.Material24);
+                        foreach (FLightMap lm in m.LightMaps) { foreach (FLightMapLight x in lm.Lights8C) O(x.Object00); O(lm.Object04); }
+                        foreach (FLightMapTexture t in m.LightMapTextures) O(t.Object04);
+                        break;
+                    }
+                // UPolys::Serialize: int32 Num, int32 Max, Num FPoly. FPoly<<: compact NumVertices, Base/Normal/TextureU/
+                // TextureV (48 bytes), the vertices, PolyFlags, Actor, Material, ItemName, iLink, iBrushPoly, above
+                // version 0x69 a float (no PanU/PanV from version 0x4e).
+                // Original: Engine.dll ?Serialize@UPolys@@UAEXAAVFArchive@@@Z [HP3 0x10379f40]
+                // Original: Engine.dll ??6@YAAAVFArchive@@AAV0@AAVFPoly@@@Z [HP3 0x10449cf0] (objects at 0x10449e05, 0x10449e13)
+                case "Polys":
+                    {
+                        if (l.Ver <= 0x69) throw new NotSupportedException($"HP3 linker walk: Polys of package version {l.Ver} ({l.Name})");
+                        int num = raw.Int32(); raw.Int32();
+                        for (int k = 0; k < num; k++)
+                        {
+                            int nv = raw.CompactIndex();
+                            raw.Skip(48 + 12 * nv + 4);
+                            O(raw.CompactIndex()); O(raw.CompactIndex());
+                            raw.CompactIndex(); raw.CompactIndex(); raw.CompactIndex();
+                            raw.Skip(4);
+                        }
+                        break;
+                    }
+                // Original: Engine.dll ?Serialize@UStaticMesh@@UAEXAAVFArchive@@@Z [HP3 0x1050cf30] (objects: +0x138 at 0x1050d104, +0x17c at 0x1050d373; the triangles stay lazy)
+                case "StaticMesh":
+                    {
+                        UE2StaticMesh m = UE2StaticMeshReader.ReadStaticMesh(raw, l.Ver);
+                        O(m.Object138); O(m.Object17C);
+                        break;
+                    }
+                // Original: Engine.dll ?Serialize@ATerrainInfo@@UAEXAAVFArchive@@@Z [HP3 0x10534d30] (Sectors: 0x1052ce20)
+                case "TerrainInfo":
+                    foreach (int sector in UE2TerrainReader.ReadTerrainInfo(raw, l.Ver).Sectors) O(sector);
+                    break;
+                // Original: Engine.dll ?Serialize@UTerrainSector@@UAEXAAVFArchive@@@Z [HP3 0x1052f200] (objects: +0x44 at 0x1052f275, the light infos' at 0x1052eead)
+                case "TerrainSector":
+                    {
+                        UE2TerrainSector s = UE2TerrainReader.ReadTerrainSector(raw, l.Ver);
+                        O(s.Object44);
+                        foreach (var li in s.LightInfos38) O(li.Object00);
+                        break;
+                    }
+                // Original: Engine.dll ?Serialize@UVertMesh@@UAEXAAVFArchive@@@Z [HP3 0x1054c570]
+                // Original: Engine.dll ?Serialize@ULodMesh@@UAEXAAVFArchive@@@Z [HP3 0x10441230] (objects: the array +0x70 at 0x10440ca0, +0xf8 at 0x104409f2; a sequence notify's at 0x10446393)
+                case "VertMesh":
+                    {
+                        UE2VertMesh m = UE2MeshReader.ReadVertMesh(raw, l.Ver);
+                        foreach (int o in m.Objects70) O(o);
+                        if (m.Int5C > 2) O(m.BlockF8.Object00);
+                        foreach (FMeshAnimSeq q in m.AnimSeqs15C) foreach (FMeshAnimNotify n in q.Notifys1C) O(n.Object08);
+                        break;
+                    }
+                // UFont::Serialize from version 0x7a: Characters (0x10413ab0: compact count of four int32 and a byte,
+                // 0x10413750), Textures (0x10413c10: compact count of objects), above 0x76 an int32, the remap (0x10413860:
+                // compact count of two WORDs), an int32. GLazyLoad is 1 around the arrays, so the page loop does not run.
+                // Original: Engine.dll ?Serialize@UFont@@UAEXAAVFArchive@@@Z [HP3 0x104145b0] (Textures' objects: 0x10413cc0)
+                case "Font":
+                    {
+                        if (l.Ver < 0x7a) throw new NotSupportedException($"HP3 linker walk: Font of package version {l.Ver} ({l.Name})");
+                        raw.Skip(17 * raw.CompactIndex());
+                        for (int n = raw.CompactIndex(); n > 0; n--) O(raw.CompactIndex());
+                        raw.Skip(4);
+                        raw.Skip(4 * raw.CompactIndex());
+                        raw.Skip(4);
+                        break;
+                    }
+                // UConvexVolume::Serialize: UPrimitive (FBox, FSphere), the faces (0x104043a0: compact count of four
+                // floats and a TArray<FVector>), the edges (0x10404130: compact count of four int32), an FBox. No object.
+                // Original: Engine.dll ?Serialize@UConvexVolume@@UAEXAAVFArchive@@@Z [HP3 0x10404630]
+                case "ConvexVolume":
+                    raw.Skip(25 + 16);
+                    for (int n = raw.CompactIndex(); n > 0; n--) { raw.Skip(16); raw.Skip(12 * raw.CompactIndex()); }
+                    raw.Skip(16 * raw.CompactIndex());
+                    raw.Skip(25);
+                    break;
+                // UTexture::Serialize: UMaterial::Serialize [HP3 0x104415b0] (loading: UObject's), then the mips
+                // (0x1053cae0: compact count of FMipmap 0x1053bb40: a TLazyArray<BYTE> = its end position and a seek
+                // there, USize, VSize, UBits, VBits). bParametric only resizes the mips in memory. bHasComp from version
+                // 0x54 is appFailAssert [0x1053ea88]. No object.
+                // Original: Engine.dll ?Serialize@UTexture@@UAEXAAVFArchive@@@Z [HP3 0x1053e9a0]
+                case "Texture":
+                case "Cubemap":
+                    if (l.Ver < 0x54) throw new NotSupportedException($"HP3 linker walk: Texture of package version {l.Ver} ({l.Name})");
+                    foreach (var w in tags)
+                        if (w.Path.Length == 1 && NameEq(w.Path[0].Prop.Name, "bHasComp") && w.Value is true)
+                            throw new InvalidDataException($"HP3 linker walk: {PathOf(e)}: bHasComp — appFailAssert in the original [HP3 Engine 0x1053ea88]");
+                    for (int n = raw.CompactIndex(); n > 0; n--) { raw.Position = raw.Int32(); raw.Skip(4 + 4 + 1 + 1); }
+                    break;
+                // Original: Engine.dll ?Serialize@UPalette@@UAEXAAVFArchive@@@Z [HP3 0x1053bca0] (the colors: no object)
+                case "Palette": raw.Skip(4 * raw.CompactIndex()); break;
+                default: return false;
+            }
+            r.P = raw.Position - e.Offset;
+            return true;
+        }
+
+        // UObject::Serialize: Ar.Preload(Class) unless the class is UClass; an RF_HasStack object reads Node, StateNode,
+        // ProbeMask, LatentAction, and with a Node Preloads it and reads the code offset; then (not a UClass)
+        // Class->SerializeTaggedProperties.
+        // Original: Core.dll ?Serialize@UObject@@UAEXAAVFArchive@@@Z [HP3 0x10140640]
+        List<UETaggedProperties.Write> UObjectSerializeHp3(Exp e, Reader r)
+        {
+            Exp classObj = e.ClassIndex == 0 ? null : IndexToObject(e.L, e.ClassIndex);
+            if (classObj is not null) Preload(classObj);
+            if ((e.Flags & RF_HasStack) != 0)
+            {
+                Hit("state frame");
+                int nodeIndex = r.Compact();
+                Exp node = IndexToObject(e.L, nodeIndex);
+                Ref(r);
+                r.Skip(8 + 4);
+                if ((node is null) != (nodeIndex == 0)) throw new InvalidDataException($"HP3 linker walk: {PathOf(e)}: the state frame's Node {nodeIndex} does not resolve");
+                if (node is not null) { Preload(node); r.Compact(); }
+            }
+            if (e.ClassIndex == 0) return null;
+            UClass decl = UEClassRegistry.Shared?.Find(ExportClassPackage(e.L, e), ExportClassName(e.L, e)) ?? UEClassRegistry.Shared?.Find("Core", "Object")
+                ?? throw new InvalidOperationException("HP3 linker walk: the class registry is not loaded");
+            return TaggedHp3(r, decl);
+        }
+
+        // Original: Core.dll ?SerializeTaggedProperties@UStruct@@UAEXAAVFArchive@@PAEPAVUClass@@@Z [HP3 0x1011e460] (through UETaggedProperties: each object value is one IndexToObject, in stream order)
+        List<UETaggedProperties.Write> TaggedHp3(Reader r, UStruct decl)
+        {
+            var ar = new UETaggedProperties.Archive
+            {
+                B = r.B,
+                P = r.P,
+                Ver = r.L.Ver,
+                Names = r.L.Names,
+                Object = i => { IndexToObject(r.L, i); return null; },
+                Preload = s => Preload(ExpOf(s)),
+            };
+            var writes = UETaggedProperties.Read(ar, decl);
+            r.P = ar.P;
+            return writes;
+        }
+
+        // UStruct::Serialize: UField (SuperField, Next); ScriptText, Children, FriendlyName, above version 0x77 one more
+        // object (+0x3c), Line, TextPos, ScriptSize, the script by SerializeExpr; then Link(Ar, 1): Preload of the
+        // inheritance super (already Preloaded by ULinkerLoad::Preload), then each child in Children/Next order is
+        // Preloaded, the walk ends after the first child whose Outer is not this struct, and a property child is Linked.
+        // Original: Core.dll ?Serialize@UStruct@@UAEXAAVFArchive@@@Z [HP3 0x1011b960]
+        // Original: Core.dll ?Serialize@UField@@UAEXAAVFArchive@@@Z [HP3 0x1011b7a0]
+        // Original: Core.dll ?Link@UStruct@@UAEXAAVFArchive@@H@Z [HP3 0x1011f6e0]
+        void SerializeStructHp3(Exp e, Reader r)
+        {
+            UField(e, r);
+            Ref(r);
+            e.Children = Ref(r);
+            r.Compact();
+            if (e.L.Ver > 0x77) Ref(r);
+            r.Skip(4 + 4);
+            int scriptSize = r.Int();
+            int iCode = 0;
+            while (iCode < scriptSize) SerializeExprHp3(r, ref iCode);
+            if (iCode != scriptSize)
+                throw new InvalidDataException($"HP3 linker walk: {PathOf(e)} script read to {iCode}, ScriptSize {scriptSize}");
+            Preload(e.Super);
+            for (Exp f = e.Children; f is not null; f = f.Next)
+            {
+                Preload(f);
+                if (f.L != e.L || f.PackageIndex != e.Index + 1) break;
+                if (f.Created && IsPropertyClass(ExportClassName(f.L, f))) LinkPropertyHp3(f);
+            }
+        }
+
+        // Original: Core.dll ?Link@UArrayProperty@@UAEXAAVFArchive@@PAVUProperty@@@Z [HP3 0x1014f380]
+        // Original: Core.dll ?Link@UMapProperty@@UAEXAAVFArchive@@PAVUProperty@@@Z [HP3 0x1014f580]
+        // Original: Core.dll ?Link@UStructProperty@@UAEXAAVFArchive@@PAVUProperty@@@Z [HP3 0x1014f720]
+        void LinkPropertyHp3(Exp p)
+        {
+            switch (ExportClassName(p.L, p))
+            {
+                case "ArrayProperty": Hit("Link UArrayProperty"); Preload(p.PropA); if (p.PropA is { Created: true }) LinkPropertyHp3(p.PropA); break;
+                case "MapProperty":
+                    Preload(p.PropA); if (p.PropA is { Created: true }) LinkPropertyHp3(p.PropA);
+                    Preload(p.PropB); if (p.PropB is { Created: true }) LinkPropertyHp3(p.PropB);
+                    break;
+                case "StructProperty": Hit("Link UStructProperty"); Preload(p.PropA); break;
+            }
+        }
+
+        // UClass::Serialize after UState: ClassFlags, ClassGuid, Dependencies {Class, Deep, ScriptTextCRC} [0x1011dee0],
+        // PackageImports (names) [0x1011c7e0], ClassWithin, ClassConfigName, above version 0x62 a second name array, then
+        // the defaults by SerializeTaggedProperties with this class's properties. LoadConfig and LoadLocalized follow:
+        // they load nothing (header).
+        // Original: Core.dll ?Serialize@UClass@@UAEXAAVFArchive@@@Z [HP3 0x1011ecf0]
+        void SerializeClassTailHp3(Exp e, Reader r)
+        {
+            r.Skip(4 + 16);
+            for (int n = r.Compact(); n > 0; n--) { Ref(r); r.Skip(8); }
+            for (int n = r.Compact(); n > 0; n--) r.Compact();
+            Ref(r); r.Compact();
+            if (e.L.Ver > 0x62) for (int n = r.Compact(); n > 0; n--) r.Compact();
+            TaggedHp3(r, DeclOf(e) as UClass ?? throw new InvalidOperationException($"HP3 linker walk: no declaration of class {PathOf(e)}"));
+        }
+
+        // ULevelBase::Serialize: Actors (count, a second int, the objects), the FURL. ULevel::Serialize: Model, a float,
+        // the object at +0xf4, sixteen objects at +0x94, the string map; then Ar.Preload(Model) [0x10440544].
+        // The layout is UE2LevelReader's (same bodies).
+        // Original: Engine.dll ?Serialize@ULevelBase@@UAEXAAVFArchive@@@Z [HP3 0x1043e090]
+        // Original: Engine.dll ?Serialize@ULevel@@UAEXAAVFArchive@@@Z [HP3 0x10440320]
+        void SerializeLevelHp3(Exp e, Reader r)
+        {
+            int num = r.Int(); r.Int();
+            for (int k = 0; k < num; k++) Ref(r);
+            for (int k = 0; k < 4; k++) r.Str();
+            for (int n = r.Compact(); n > 0; n--) r.Str();
+            r.Skip(8);
+            Exp model = Ref(r);
+            r.Skip(4);
+            Ref(r);
+            for (int k = 0; k < 16; k++) Ref(r);
+            for (int n = 2 * r.Compact(); n > 0; n--) r.Str();
+            Preload(model);
+        }
+
+        // UStruct::SerializeExpr, the UE2 token set [HP3 Core 0x1011bf50]. iCode counts the in-memory script (an object or a
+        // name is 4 bytes there). After a call token (0x1b, 0x1c, 0x38, 0x60.., 0x70..) the original peeks the next token
+        // and reads a 0x42 whose first int is 100 inside the call (Tell/Seek): the same bytes in the same order.
+        // Original: Core.dll ?SerializeExpr@UStruct@@UAE?AW4EExprToken@@AAHAAVFArchive@@@Z [HP3 0x1011bf50]
+        int SerializeExprHp3(Reader r, ref int iCode)
+        {
+            int t = r.B[r.P++]; iCode++;
+            if (t >= 0x70) { while (SerializeExprHp3(r, ref iCode) != 0x16) { } return t; }
+            if (t >= 0x60) { r.P++; iCode++; while (SerializeExprHp3(r, ref iCode) != 0x16) { } return t; }
+            switch (t)
+            {
+                case 0x00: case 0x01: case 0x02: case 0x29: case 0x20: Ref(r); iCode += 4; break;
+                case 0x05: case 0x39: r.P++; iCode++; SerializeExprHp3(r, ref iCode); break;
+                case 0x06: r.P += 2; iCode += 2; break;
+                case 0x07: case 0x18: case 0x09: r.P += 2; iCode += 2; SerializeExprHp3(r, ref iCode); break;
+                case 0x08: case 0x0b: case 0x16: case 0x17: case 0x25: case 0x26: case 0x27: case 0x28: case 0x2a: case 0x2d: case 0x30: case 0x31: break;
+                case 0x0a:
+                    {
+                        int w = BitConverter.ToUInt16(r.B, r.P); r.P += 2; iCode += 2;
+                        if (w != 0xffff) SerializeExprHp3(r, ref iCode);
+                        break;
+                    }
+                case 0x0c:
+                    while (true) { bool none = r.NameIsNone(); r.P += 4; iCode += 8; if (none) break; }
+                    break;
+                case 0x04: case 0x0d: case 0x0e: case 0x37: SerializeExprHp3(r, ref iCode); break;
+                case 0x0f: case 0x10: case 0x14: case 0x1a: case 0x45: SerializeExprHp3(r, ref iCode); SerializeExprHp3(r, ref iCode); break;
+                case 0x40: case 0x41: for (int k = 0; k < 3; k++) SerializeExprHp3(r, ref iCode); break;
+                case 0x11: for (int k = 0; k < 4; k++) SerializeExprHp3(r, ref iCode); break;
+                case 0x12: case 0x19: SerializeExprHp3(r, ref iCode); r.P += 3; iCode += 3; SerializeExprHp3(r, ref iCode); break;
+                case 0x13: case 0x2e: case 0x36: Ref(r); iCode += 4; SerializeExprHp3(r, ref iCode); break;
+                case 0x1b: case 0x38: r.Compact(); iCode += 4; while (SerializeExprHp3(r, ref iCode) != 0x16) { } break;
+                case 0x1c: Ref(r); iCode += 4; while (SerializeExprHp3(r, ref iCode) != 0x16) { } break;
+                case 0x1d: case 0x1e: r.P += 4; iCode += 4; break;
+                case 0x1f: while (r.B[r.P++] != 0) iCode++; iCode++; break;
+                case 0x21: case 0x44: r.Compact(); iCode += 4; break;
+                case 0x22: case 0x23: r.P += 12; iCode += 12; break;
+                case 0x24: case 0x2c: r.P++; iCode++; break;
+                case 0x2f: SerializeExprHp3(r, ref iCode); r.P += 2; iCode += 2; break;
+                case 0x32: case 0x33: Ref(r); iCode += 4; SerializeExprHp3(r, ref iCode); SerializeExprHp3(r, ref iCode); break;
+                case 0x34: while (true) { byte hi = r.B[r.P + 1]; r.P += 2; iCode += 2; if (hi == 0) break; } break;
+                case 0x42: r.P += 12; iCode += 12; while (r.B[r.P++] != 0) iCode++; iCode++; break;
+                case 0x43: Ref(r); r.Compact(); iCode += 8; break;
+                default: throw new InvalidDataException($"HP3 SerializeExpr: token 0x{t:x2} ({r.L.Name} offset {r.P - 1}) — GError in the original");
             }
             return t;
         }

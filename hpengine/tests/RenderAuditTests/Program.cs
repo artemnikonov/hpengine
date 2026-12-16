@@ -64,6 +64,17 @@ static class Program
         var snap = RenderUnhandled.Snapshot();
         Check("census.unhandled_loud", snap.ContainsKey("bsp PF_Environment") && snap.ContainsKey("mesh-material PF_Environment")
             && snap.ContainsKey("sprite PF_NoSmooth") && snap.Count == 3, string.Join(" | ", log));
+        // HP2 Lumos carrier of the level BSP (Adv3DungeonQuest surf 2868 GreyFlagstonefl_DQ, Surf PolyFlags 0xa00048): PF_Gouraud
+        // is read by DrawFrame's Lumos lines [HP2 Render 0x10b25da1..0x10b260ca], ported in Core (UELumosSurfaces), silent here;
+        // the bit on a surface that is not a carrier, or on a mover, stays loud.
+        RenderUnhandled.Reset(); log.Clear();
+        RenderUnhandled.Surface("bsp", 0xa00048, "carrier", 0xa00048);
+        Check("census.lumos_gouraud_silent", log.Count == 0, string.Join(" | ", log));
+        RenderUnhandled.Surface("bsp", 0x200000, "not a carrier", 0x200000);
+        RenderUnhandled.Surface("mover", 0xa00048, "mover carrier", 0xa00048);
+        snap = RenderUnhandled.Snapshot();
+        Check("census.gouraud_elsewhere_loud", snap.ContainsKey("bsp PF_Gouraud") && snap.ContainsKey("mover PF_Gouraud") && snap.Count == 2,
+            string.Join(" | ", log));
         // Production route: SpriteBuilder.Build and ParticleBuilder.Build report a texture flag they do not read.
         RenderUnhandled.Reset(); log.Clear();
         var sb = new SpriteBuilder((string p, out int u, out int v) => { u = v = 8; return true; }, _ => 0x800, _ => false,

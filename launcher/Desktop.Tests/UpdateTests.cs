@@ -378,6 +378,7 @@ static partial class T
         Eq("title: US 1.53 modified -> Sorcerer's Stone", "Harry Potter and the Sorcerer's Stone", GameTitle.For("US 1.53: modified"));
         Eq("title: UK 1.1 -> Philosopher's Stone", "Harry Potter and the Philosopher's Stone", GameTitle.For("UK 1.1: supported"));
         Eq("title: RU EA keeps today's title", "Harry Potter and the Philosopher's Stone", GameTitle.For("RU EA: supported"));
+        Eq("title: EA (EN-FR-NL, JA, KO discs) -> Philosopher's Stone", "Harry Potter and the Philosopher's Stone", GameTitle.For("EA: supported"));
         Eq("title: City re-release (US 1.53 DLLs) -> Sorcerer's Stone", "Harry Potter and the Sorcerer's Stone", GameTitle.For("City re-release: modified"));
         Eq("title: Modded re-release (US 1.53 DLLs) -> Sorcerer's Stone", "Harry Potter and the Sorcerer's Stone", GameTitle.For("Modded re-release: modified"));
         Eq("title: Modified release (DLL set not in the text) -> neutral", "Harry Potter", GameTitle.For("Modified release: modified"));

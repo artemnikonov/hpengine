@@ -2,7 +2,7 @@
 
 Back to the [README](../README.md).
 
-Existing mods can be switched on and off without changing your game copy, for both games in the same way. Each game
+Existing mods can be switched on and off without changing your game copy, for Philosopher's Stone and Chamber of Secrets in the same way (Prisoner of Azkaban has no Mods page). Each game
 tab has a **Mods** row that opens its Mods page:
 
 1. **Add Mod…** (or drop the mod onto the Mods page) takes the mod's folder, its `.zip`, `.7z` or `.rar` archive, or a

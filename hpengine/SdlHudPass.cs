@@ -23,6 +23,9 @@ namespace HPEngine
         SDL_GPUBuffer* _hvb; uint _hvbCap;
         SDL_GPUTransferBuffer* _hudUp; uint _hudUpCap;
         readonly Dictionary<string, nint> _hudTex = new(StringComparer.OrdinalIgnoreCase);
+        // A native font page's textures by page and scale, oldest first: the page grows while CJK text is shown (Core
+        // UENativeFont.EnsureOnPage publishes a new version), so all but the two newest are released (render cache only).
+        readonly Dictionary<string, List<string>> _fontPageKeys = new(StringComparer.OrdinalIgnoreCase);
         readonly List<(int first, int count, HudBlend blend, bool clip, nint tex, nint sampler, int actor)> _hudRuns = new();   // actor ≥ 0: a canvas mesh draw
         float[] _hudVerts = Array.Empty<float>();
         int _hudVertCount;
@@ -162,6 +165,14 @@ namespace HPEngine
                     for (int i = 0; i < cov.Length; i++) { cpx[i * 4] = cpx[i * 4 + 1] = cpx[i * 4 + 2] = 255; cpx[i * 4 + 3] = cov[i]; }
                     var ct = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, cw, ch, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER);
                     UploadLevels(ct, new[] { (cw, ch, cpx) });
+                    string pageKey = path + "|" + scale;
+                    if (!_fontPageKeys.TryGetValue(pageKey, out var keys)) _fontPageKeys[pageKey] = keys = new List<string>();
+                    keys.Add(rkey);
+                    while (keys.Count > 2)
+                    {
+                        if (_hudTex.Remove(keys[0], out nint old)) SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)old);
+                        keys.RemoveAt(0);
+                    }
                     return _hudTex[rkey] = (nint)ct;
                 }
                 var px = new byte[rt.USize * rt.VSize * 4];

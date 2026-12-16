@@ -191,7 +191,7 @@ namespace HP1.UEScript
             {
                 UEObject actor = _actors[_index++];
                 if (actor?.Class == null || actor.Destroyed) continue;
-                if (UEInterpreter.ToBool(actor.GetProp(PK.bHidden))) continue;
+                if (UEInterpreter.ToBool(actor.GetDeclared("Actor", "bHidden"))) continue;   // AActor::bHidden, not a subclass variable of that name
                 if (_baseClass != null
                  && !UEClassRegistry.Shared.IsChildOfClass(actor.Class, _baseClass)) continue;
                 Vector3 actorLocation = UEInterpreter.AsVector3(actor.GetProp(PK.Location));

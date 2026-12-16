@@ -198,6 +198,11 @@ banner crash 134 "The game stopped with an error (code 134).$NL[Crash] unhandled
 
 printf '%s\n' '[Mods] active: Xmas' '[Map] there is no map "nosuch": no Maps/nosuch.unr in the game or in an enabled mod' > "$T/said.txt"
 banner no_map 6 "The game stopped with an error (code 6).$NL"'[Map] there is no map "nosuch": no Maps/nosuch.unr in the game or in an enabled mod'
+# HP3 lines (Hp3Game.cs): a refusal at code 4 ("[HP3] ...") and a stop ("[HP3] STOP ...") when no crash line is there.
+printf '%s\n' '[HP3] the game window is not ported yet: x' > "$T/said.txt"
+banner hp3_refusal 4 "The game stopped with an error (code 4).$NL[HP3] the game window is not ported yet: x"
+printf '%s\n' '[HP3] loading' '[HP3] STOP no map' '[HP3] later' > "$T/said.txt"
+banner hp3_stop 1 "The game stopped with an error (code 1).$NL[HP3] STOP no map"
 
 # "Start map" (--start-maps <game dir> [chosen map]): the maps the enabled mods add, and Play's engine arguments. Same
 # cases as launcher/Desktop.Tests (StartMaps), where the rule's owner (ModOverlay.AddedMaps) is checked.
@@ -340,6 +345,10 @@ a=$("$L" --override-warning "$T/ovr.log"); b=$(DT --override-warning "$T/ovr.log
 [ "$a" = "$b" ] && case "$a" in "1 of the port's fixes"*FEOptionsPage.IsSupportedResolution*) ok "override_warning_as_owner";; *) bad "override_warning_as_owner: '$a'";; esac || bad "override_warning_as_owner: launcher '$a', owner '$b'"
 printf '[Overrides] WARNING: A.B differs from the original\n' > "$T/ovr2.log"
 [ "$("$L" --override-warning "$T/ovr2.log")" = "-" ] && [ "$(DT --override-warning "$T/ovr2.log")" = "-" ] && ok "override_warning_none" || bad "override_warning_none"
+# DECISIONS 2026-12-15 "HP3 fonts": a CJK language without a font of this computer warns after the run, on every tab.
+printf '[Font] CreateNativeFont(simsun, 15) -> bundled Philosopher\n[Font] WARNING: no Chinese (Simplified) font on this computer: x\n' > "$T/font.log"
+a=$("$L" --override-warning "$T/font.log"); b=$(DT --override-warning "$T/font.log")
+[ "$a" = "$b" ] && case "$a" in "No Chinese (Simplified) font was found"*boxes*) ok "font_warning_as_owner";; *) bad "font_warning_as_owner: '$a'";; esac || bad "font_warning_as_owner: launcher '$a', owner '$b'"
 # Lock: neither launcher shows HP1Setup's WARNING lines (modified / localized / unverified) or an edition tier.
 hits=$({ grep -n 'case "WARNING"' "$HERE/Launcher.swift"; grep -nE '_warning = l\.Text|"verified"|"supported"|different data' "$HERE"/Desktop/*.cs "$HERE/Launcher.swift"; } | grep -vE ':[0-9]+: *//')
 [ -z "$hits" ] && ok "no_setup_warning_banner_lock" || bad "no_setup_warning_banner_lock: $hits"
@@ -399,16 +408,19 @@ got=$("$L" --pad-check | grep -v '^gamecontroller' | grep -v '^banner_b' | grep 
 want="hp2_off: tab2_target=0 hp2Tab=0/start: focus=play mods=0 popup=0 page=Main/up: focus=menu mods=0 popup=0 page=Main/down: focus=play mods=0 popup=0 page=Main/down: focus=mods mods=0 popup=0 page=Main/a_on_mods: focus=back mods=1 popup=0 page=Main/right: focus=mod:Alpha mods=1 popup=0 page=Main/b: focus=play mods=0 popup=0 page=Main/start: focus=pop1 mods=0 popup=1 page=Main/down: focus=pop2 mods=0 popup=1 page=Main/b: focus=play mods=0 popup=0 page=Main/hp2: focus=loadgame mods=0 popup=0 page=Main/y_on_hp2: focus=loadgame mods=0 popup=0 page=Main/a_on_load: focus=slot1-true mods=0 popup=0 page=LoadGame/right: focus=slot2-true mods=0 popup=0 page=LoadGame/b: focus=loadgame mods=0 popup=0 page=Main/hp2_setup: focus=choose mods=0 popup=0 page=Main/hp2_files: focus=install mods=0 popup=0 page=Main/lb_while_installing: focus=tab1 mods=0 popup=0 page=Main"
 [ "$got" = "$want" ] && ok "pad_window_offscreen" || bad "pad_window_offscreen: got '$got'"
 # The HP2 tab without an HP2 (HP1's setup view installing HP2): focus on Choose, then Install; LB does not switch the game
-# while the setup runs; HP1Setup gets --game hp2 and HP2's install root <HP2Data>/game (as launcher/Desktop Hp2Game).
+# while the setup runs; HP1Setup gets --game hp2 and HP2's install root <HP2Data>/game (as launcher/Desktop Hp2Game), the HP3 tab
+# --game hp3 and <HP3Data>/game (Hp3Game).
 "$L" --pad-check | grep -qx 'installing_tab: hp2Tab=1' && ok hp2_tabs_held_while_installing || bad hp2_tabs_held_while_installing
 HS=$(cd ~ && pwd)   # the user's home, as the Launcher resolves it
-# An install location this machine's player chose (hp1-dir.txt / hp2-dir.txt, "Install location…") is the dest instead
+# An install location this machine's player chose (hp1-dir.txt / hp2-dir.txt / hp3-dir.txt, "Install location…") is the dest instead
 # (Launcher.chosenDir: an absolute path in the file wins), so the expectation follows the machine's own choice.
 HD="$HS/Library/Application Support/HPEngine"
 chosen() { p=$(tr -d '\r\n' < "$HD/$1" 2>/dev/null); case "$p" in /*) echo "$p" ;; *) echo "$2" ;; esac; }
-D1=$(chosen hp1-dir.txt "$HD/game"); D2=$(chosen hp2-dir.txt "$HD/HP2Data/game")
+D1=$(chosen hp1-dir.txt "$HD/game"); D2=$(chosen hp2-dir.txt "$HD/HP2Data/game"); D3=$(chosen hp3-dir.txt "$HD/HP3Data/game")
 [ "$("$L" --setup-args 1 /a | paste -sd'|' -)" = "--game|hp2|--dest|$D2|/a" ] \
     && [ "$("$L" --setup-args 0 /a | paste -sd'|' -)" = "--dest|$D1|/a" ] \
+    && [ "$("$L" --setup-args 3 /a | paste -sd'|' -)" = "--game|hp3|--dest|$D3|/a" ] \
+    && [ "$("$L" --setup-args 1 --language fr /a | paste -sd'|' -)" = "--game|hp2|--dest|$D2|--language|fr|/a" ] \
     && ok hp2_setup_arguments || bad "hp2_setup_arguments: $("$L" --setup-args 1 /a | paste -sd'|' -)"
 # The game-error banner's × (author 2026-11-17): a pad target; B on it clears the HP1 tab's error only (HP2's stays).
 "$L" --pad-check | grep -qx 'banner_b: dismiss_target=1 hp1=- hp2=e2 dismiss_after=0' && ok pad_b_dismisses_banner || bad pad_b_dismisses_banner
@@ -436,6 +448,11 @@ grep -qx 'error hp2Tab=0 hp1=- hp2=e2 launcher=- -> -' "$T/scopeswift" && grep -
     && grep -qx 'openlog run -> openlog/run/logs/run_20261117_100000.log' "$T/scopeswift" && grep -qx 'openlog console -> openlog/console/HPEngine.log' "$T/scopeswift" \
     && grep -qx 'openlog none -> openlog/none/logs' "$T/scopeswift" && grep -qx 'runlog now=run_20261117_090000.log before=run_20261117_090000.log -> -' "$T/scopeswift" \
     && ok banner_dismiss_and_open_log || bad banner_dismiss_and_open_log
+# HP3 tab (preview, Hp3Release): the folder check (System/ Maps/ in any case, System/hppoa.exe), the paths, the play arguments and
+# the banner with its × mirror Logic.cs Hp3Scope (--hp3-scope on separate fresh folders: paths print relative, so byte-equal).
+mkdir -p "$T/hp3scope_s" "$T/hp3scope_o"; "$L" --hp3-scope "$T/hp3scope_s" > "$T/hp3swift"; DT --hp3-scope "$T/hp3scope_o" > "$T/hp3owner"
+cmp -s "$T/hp3swift" "$T/hp3owner" && [ "$(wc -l < "$T/hp3swift" | tr -d ' ')" = 11 ] && grep -qx 'hp3 folder lower -> ok' "$T/hp3swift" && grep -qx 'hp3 folder hp1 -> refused' "$T/hp3swift" \
+    && ok hp3_scope_as_owner || { bad hp3_scope_as_owner; diff "$T/hp3swift" "$T/hp3owner" | head -5; }
 # Architecture lock (source text, CLAUDE.md §5: not proof of activation; macOS activation cannot be checked without a
 # window): every start of the game process gets the cooperative hand-off (Launcher.handFocus): the launcher yields while
 # it is active and never activates the game itself (activating it while its startup load blocked the window thread gave

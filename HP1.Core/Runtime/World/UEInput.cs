@@ -158,11 +158,11 @@ namespace HP1.UEScript
         // 0x4, filtered by comparison against one property class and dereferenced as `float*`. Byte and bool inputs
         // (bAltFire, bRun, bPressedJump) are NOT touched at all (zeroing them would drop a held BUTTON between
         // frames, since BUTTON reacts only to Press/Release). Example scale: dt=0.02, Speed=300 -> 20*300 = 6000.
-        // Original: Engine.dll ?ReadInput@UInput@@UAEXMAAVFOutputDevice@@@Z [HP1 0x103A5BA0] [HP2 0x103AF600]
+        // Original: Engine.dll ?ReadInput@UInput@@UAEXMAAVFOutputDevice@@@Z [HP1 0x103A5BA0] [HP2 0x103AF600] [HP3 0x1042bdf0]
         public void ReadInput(UEInterpreter interp, UEObject pawn, float delta)
         {
             if (pawn?.Class is null) return;
-            if (delta != -1f)
+            if (delta != -1f && _down.Count > 0)   // no key held: the Hold pass calls nothing (and the key table is not needed)
             {
                 // Hold in key-index order 0..254 (Engine.dll.c:52583-52587), through Process (the binding table).
                 foreach (string key in KeyNamesByIndex())
@@ -172,11 +172,19 @@ namespace HP1.UEScript
             // fld 20.0f; fdiv dword [dt] (or fld 0.0f): the quotient stays in st(0) at PC64; per property fld st(0);
             // fmul dword [prop]; fstp dword [prop] (0x103a5de7..0x103a5e3d): the scale is never rounded to float.
             X87Ext scale = delta != -1f ? X87Ext.Div64(X87Ext.From(20f), X87Ext.From(delta)) : X87Ext.From(0f);
+            // HP3 [HP3 0x1042be9a..0x1042beee]: fld 20.0; fdiv dword [dt]; fstp dword [dt] — the scale IS rounded to a float (PC53),
+            // then per property fld; fmul dword; fstp dword: one rounding of the exact product (X87Ext: 0*inf is the real
+            // indefinite ffc00000, not the host's default NaN)
+            bool hp3 = UEGameProfile.Current.Game == UEEdition.Game.HP3;
+            float scale3 = delta != -1f ? (float)(20.0 / delta) : 0f;
             foreach (UProperty p in InputFloatProps(pawn.Class))
             {
                 string name = p.Name?.ToString();
                 if (name is null) continue;
-                pawn.Props[name] = X87Ext.Round64(scale * X87Ext.From(UEInterpreter.AsFloat(pawn.GetProp(name)))).ToFloat();
+                float v = UEInterpreter.AsFloat(pawn.GetProp(name));
+                float r = hp3 ? (X87Ext.From(scale3) * X87Ext.From(v)).ToFloat() : X87Ext.Round64(scale * X87Ext.From(v)).ToFloat();
+                // HP3: an unchanged value is not written (the same bits; a write would only materialize a default slot)
+                if (!hp3 || BitConverter.SingleToInt32Bits(r) != BitConverter.SingleToInt32Bits(v)) pawn.Props[name] = r;
             }
         }
 
@@ -205,12 +213,15 @@ namespace HP1.UEScript
         public Func<string, bool> DeviceDown;
         public bool DeviceFocused = true;
 
+        // The class that declares EInputKey: Actor in HP1/HP2, Interactions in HP3 (UE2 moved it there).
+        internal static string KeyEnumOuter => UEGameProfile.Current.Game == UEEdition.Game.HP3 ? "Interactions" : "Actor";
+
         // EInputKey names (without IK_) by index — the order of KeyDownTable.
         static List<string> _keyNames;
         static IReadOnlyList<string> KeyNamesByIndex()
         {
             if (_keyNames is not null) return _keyNames;
-            IReadOnlyList<string> names = HP1.Core.UEClassRegistry.Shared?.EnumNames("EInputKey", "Actor")
+            IReadOnlyList<string> names = HP1.Core.UEClassRegistry.Shared?.EnumNames("EInputKey", KeyEnumOuter)
                 ?? throw new InvalidOperationException("input: enum EInputKey not found in the loaded packages");
             var list = new List<string>();
             for (int i = 0; i < names.Count && i < 255; i++) list.Add(names[i].StartsWith("IK_") ? names[i].Substring(3) : names[i]);
@@ -220,6 +231,7 @@ namespace HP1.UEScript
         // EInputKey mouse keys: IK_LeftMouse 0x01, IK_RightMouse 0x02, IK_MiddleMouse 0x04, IK_MouseX..IK_MouseW 0xe4-0xe7,
         // IK_MouseWheelUp 0xec, IK_MouseWheelDown 0xed.
         static readonly int[] MouseKeyIndices = { 0x01, 0x02, 0x04, 0xe4, 0xe5, 0xe6, 0xe7, 0xec, 0xed };
+        internal static bool IsMouseKey(int key) => Array.IndexOf(MouseKeyIndices, key) >= 0;
         internal static bool IsMouseKey(string key)
         {
             IReadOnlyList<string> names = KeyNamesByIndex();
@@ -483,7 +495,7 @@ namespace HP1.UEScript
                 Level.SpecialPause = !Level.SpecialPause;
             // D-75: the device in use follows keyboard keys and the pad; the mouse (moves, clicks, wheel, trackpad) keeps it
             // (author 2026-11-13: a click on the Controls page in the pad view flipped it to the keyboard view).
-            if ((action == InputAction.Press || (action == InputAction.Axis && delta != 0f)) && (_inPadPoll || !IsMouseKey(key))) _padLast = _inPadPoll;
+            NoteDevice(IsMouseKey(key), action, delta);
             bool r = InputEventCore(interp, console, pawn, key, action, delta);
             // Author decision 2026-10-01 (not original; improvements list D-70): the mouse wheel scrolls an open combo list.
             // UWindow of this version has no wheel handler; the override runs after the wheel event went through the
@@ -599,18 +611,137 @@ namespace HP1.UEScript
         // IST_None / 0 right after; SetInputAction has no caller (HP1 Engine.asm). So the line runs with IST_None, delta 0:
         // BUTTON/PULSE/TOGGLE change nothing, AXIS adds 0 (SPEEDBASE) or nothing, an alias's lines go to UInput::Exec
         // only (ExecInputCommands' Action != 1 branch). "Bad ... command" is Log'ged to the line's output device (`ar`).
-        internal void ExecOutsideKeyEvent(UEInterpreter interp, UEObject pawn, string command, Action<string> ar)
+        internal bool ExecOutsideKeyEvent(UEInterpreter interp, UEObject pawn, string command, Action<string> ar)
         {
             _ar = ar;
-            try { Exec(interp, pawn, command, InputAction.None, 0f, depth: 0); }
+            try { return Exec(interp, pawn, command, InputAction.None, 0f, depth: 0); }
             finally { _ar = null; }
+        }
+
+        // HP3: the rest of the Viewport->Exec chain after UInput::Exec (RenDev, UViewport's words, the console, UPlayer::Exec,
+        // UWindowsViewport's words), set by the HP3 host (UEHp3ActorNatives.ViewportExecAfterInput).
+        public Action<string> ViewportExecAfterInput;
+
+        // ── HP3 UInput::PreProcess / Process (UEngine::InputEvent's vtable +0x74 / +0x78) ──
+        // Original: Engine.dll ?PreProcess@UInput@@UAEHW4EInputKey@@W4EInputAction@@M@Z [HP3 0x10429fc0]
+        // KeyDownTable (+0xeb4): Press on a down key -> 0, else mark it; Release on an up key -> 0, else clear it; others 1.
+        public bool PreProcess(int key, InputAction action)
+        {
+            string name = KeyNamesByIndex()[key];
+            if (action == InputAction.Press) return _down.Add(name);
+            if (action == InputAction.Release) return _down.Remove(name);
+            return true;
+        }
+
+        // Original: Engine.dll ?Process@UInput@@UAEHAAVFOutputDevice@@W4EInputKey@@W4EInputAction@@M@Z [HP3 0x1042b300]
+        // key outside 0..254 -> appFailAssert("iKey>=0&&iKey<IK_MAX"); an empty Bindings[key] -> 0; else Action / Delta set
+        // around ExecInputCommands (vtable +0x9c) and zeroed after it, 1. actor: Viewport->Actor (the PlayerController).
+        public bool Process(UEInterpreter interp, UEObject actor, int key, InputAction action, float delta)
+        {
+            if (key < 0 || key > 0xfe) throw new InvalidOperationException($"UInput::Process: appFailAssert iKey>=0&&iKey<IK_MAX (key {key})");
+            if (!TryGetDispatchBinding(KeyNamesByIndex()[key], out string command) || command.Length == 0) return false;
+            ExecInputCommands(interp, actor, command, action, delta);
+            return true;
+        }
+
+        // HP3 UInput::Exec's own words [HP3 0x1042aae0..0x1042af7c]; true when the head was one of them (Exec answers 1).
+        // The target is Viewport->Actor (`actor`, the PlayerController; none -> "Bad ... command"): BUTTON and PULSE take the
+        // controller's CPF_Input byte (FindButtonName, vtable +0x94) else its Pawn's (+0x3f8); TOGGLE, COUNT and AXIS
+        // (FindAxisName +0x98, a CPF_Input float) the controller's only. x87 at 53 bits: each step is a double operation, the
+        // fstp a float rounding.
+        bool ExecWordHp3(UEObject actor, string head, string rest, string command, InputAction action, float delta)
+        {
+            string prop = FirstToken(rest);
+            // Axis / Count log "%s Bad ... command" with the line where parsing stopped: after the word, or after the name token
+            // when one was parsed (ParseToken leaves the blanks after it); the others log the bare text
+            string tail = prop is null || actor is null ? rest.TrimStart() : rest.TrimStart().Substring(prop.Length);
+            bool Bad(string what)
+            {
+                Log($"input_bad command=\"{command}\" reason=Bad_{what}_command");
+                _ar?.Invoke(what is "Axis" or "Count" ? $"{tail} Bad {what} command" : $"Bad {what} command");
+                return true;
+            }
+            if (string.Equals(head, "BUTTON", StringComparison.OrdinalIgnoreCase) || string.Equals(head, "PULSE", StringComparison.OrdinalIgnoreCase))
+            {
+                bool button = head.Length == 6;
+                UEObject holder = actor is null || prop is null ? null
+                    : IsButtonProp(actor.Class, prop) ? actor
+                    : actor.GetProp("Pawn") is UEObject pawn && IsButtonProp(pawn.Class, prop) ? pawn : null;
+                if (holder is null) return Bad("Button");
+                if (action == InputAction.Press) holder.Props[prop] = (byte)1;
+                else if (button && action == InputAction.Release && UEInterpreter.ToInt(holder.GetProp(prop)) != 0) holder.Props[prop] = (byte)0;
+                return true;
+            }
+            if (string.Equals(head, "TOGGLE", StringComparison.OrdinalIgnoreCase))
+            {
+                if (actor is null || prop is null || !IsButtonProp(actor.Class, prop)) return Bad("Toggle");
+                if (action == InputAction.Press) actor.Props[prop] = (byte)(UEInterpreter.ToInt(actor.GetProp(prop)) ^ 0x80);
+                return true;
+            }
+            if (string.Equals(head, "AXIS", StringComparison.OrdinalIgnoreCase))
+            {
+                if (actor is null || prop is null || !IsAxisProp(actor.Class, prop)) return Bad("Axis");
+                // Parse SPEED= (1.0), SPEEDBASE= (0.0), INVERT= (int, 1), DEADZONE= (0.0) [0x1042ad7e..0x1042ade7]
+                double speed = ParseFloatOption(rest, "SPEED=", 1.0f), speedBase = ParseFloatOption(rest, "SPEEDBASE=", 0.0f);
+                double invert = ParseIntOption(rest, "INVERT=", 1), deadZone = ParseFloatOption(rest, "DEADZONE=", 0.0f);
+                double cur = UEInterpreter.AsFloat(actor.GetProp(prop));
+                if (speedBase <= 0.0)
+                {
+                    // Axis: fld Delta; fimul Invert; fmul Speed; fmul 0.01f; fadd; fstp. Hold: the same without 0.01. Others: nothing.
+                    if (action == InputAction.Axis) actor.Props[prop] = (float)(delta * invert * speed * (double)0.01f + cur);
+                    else if (action == InputAction.Hold) actor.Props[prop] = (float)(delta * invert * speed + cur);
+                    return true;
+                }
+                // SpeedBase > 0 [0x1042adfc..0x1042ae6a]: the original reads Speed (not Delta) here, for every action: |Speed| <=
+                // DeadZone -> nothing; else Invert * SpeedBase * +-((|Speed| - DeadZone) / (1 - DeadZone)) added.
+                if (Math.Abs(speed) <= deadZone) return true;
+                double f = speed > 0.0 ? (speed - deadZone) / (1.0 - deadZone) : -((-speed - deadZone) / (1.0 - deadZone));
+                actor.Props[prop] = (float)(invert * speedBase * f + cur);
+                return true;
+            }
+            if (string.Equals(head, "COUNT", StringComparison.OrdinalIgnoreCase))
+            {
+                if (actor is null || prop is null || !IsButtonProp(actor.Class, prop)) return Bad("Count");
+                actor.Props[prop] = (byte)(UEInterpreter.ToInt(actor.GetProp(prop)) + 1);   // inc byte ptr [eax]
+                return true;
+            }
+            // KEYNAME [0x1042af46]: Ar.Log(GetKeyName(appAtoi(rest))) (vtable +0x88, HP3 body 0x1042b690: the name without its
+            // "IK_" for 0 <= key < 0xff and a name longer than 3, else ""), answered 1. KEYBINDING [0x1042afc2]: FindKeyName
+            // (vtable +0x90, HP3 body 0x1042c160: FName "IK_%s" find-only, then the enum's Names.FindItem) and a non-empty
+            // Bindings(key): Ar.Log of it; answered 1 either way. The bodies are HP1's (UEConsoleCommand.KeyName / FindKeyName).
+            // Original: Engine.dll ?GetKeyName@UInput@@UBEPBGW4EInputKey@@@Z [HP3 thunk 0x103026b7, body 0x1042b690]
+            // Original: Engine.dll ?FindKeyName@UInput@@UBEHPBGAAW4EInputKey@@@Z [HP3 thunk 0x1030cadb, body 0x1042c160]
+            if (UEConsoleCommand.ParseCommand(command, "KEYNAME", out string keyTail))
+            {
+                _ar?.Invoke(UEConsoleCommand.KeyName(UEValue.LeadingAtoi(keyTail)));
+                return true;
+            }
+            if (UEConsoleCommand.ParseCommand(command, "LOCALIZEDKEYNAME", out _))
+                throw new NotSupportedException($"HP3 UInput::Exec LOCALIZEDKEYNAME is not ported (\"{command}\": GetLocalizedKeyName [HP3 0x1042a030] asks the viewport for the OS key name)");
+            if (UEConsoleCommand.ParseCommand(command, "KEYBINDING", out string wanted))
+            {
+                int key = UEConsoleCommand.FindKeyName(wanted);
+                if (key >= KeyNamesByIndex().Count) throw new NotSupportedException($"HP3 KEYBINDING {wanted}: key {key} past Bindings[IK_MAX] (read unchecked in the original)");
+                // improvement D-75 (not original): while the Controls page loads its list, one device's keys (ControlsLoad)
+                if (key >= 0 && TryGetKeyBindingAnswer(KeyNamesByIndex()[key], out string bound) && bound?.Length > 0) _ar?.Invoke(bound);
+                return true;
+            }
+            return false;
+        }
+
+        // Parse(Text, "KEY=", int&) (Core): appStrfind, appAtoi of the tail; else unchanged.
+        static int ParseIntOption(string text, string key, int fallback)
+        {
+            int at = UEValue.AppStrfind(text, key);
+            return at < 0 ? fallback : UEValue.LeadingAtoi(text.Substring(at + key.Length));
         }
 
         Action<string> _ar;
 
         // Original: Engine.dll ?Exec@UInput@@UAEHPBGAAVFOutputDevice@@@Z [HP1 0x103A5200] [HP2 0x103AEC60]
         // Original: Engine.dll ?ExecInputCommands@UInput@@MAEXPBGAAVFOutputDevice@@@Z [HP1 0x103A4FF0] [HP2 0x103AEA50]
-        void Exec(UEInterpreter interp, UEObject pawn, string command,
+        // Returns UInput::Exec's answer: true when one of its words or an alias took the line.
+        bool Exec(UEInterpreter interp, UEObject pawn, string command,
             InputAction action, float delta, int depth)
         {
             // UInput::ExecInputCommands (Engine.dll.c:144880-144897): the line goes to the WHOLE Viewport->Exec chain
@@ -628,34 +759,35 @@ namespace HP1.UEScript
             string head = token.Length > 0 ? token[0] : "";
             string rest = token.Length > 1 ? token[1] : "";
 
-            if (string.Equals(head, "BUTTON", StringComparison.OrdinalIgnoreCase))
+            if (UEGameProfile.Current.Game == UEEdition.Game.HP3) { if (ExecWordHp3(pawn, head, rest, command, action, delta)) return true; }
+            else if (string.Equals(head, "BUTTON", StringComparison.OrdinalIgnoreCase))
             {
                 string prop = FirstToken(rest);
-                if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Button_command"); _ar?.Invoke("Bad Button command"); return; }
+                if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Button_command"); _ar?.Invoke("Bad Button command"); return true; }
                 if (action == InputAction.Press) pawn.Props[prop] = (byte)1;
                 else if (action == InputAction.Release
                       && UEInterpreter.ToInt(pawn.GetProp(prop)) != 0) pawn.Props[prop] = (byte)0;
-                return;
+                return true;
             }
-            if (string.Equals(head, "PULSE", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(head, "PULSE", StringComparison.OrdinalIgnoreCase))
             {
                 string prop = FirstToken(rest);
-                if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Button_command"); _ar?.Invoke("Bad Button command"); return; }
+                if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Button_command"); _ar?.Invoke("Bad Button command"); return true; }
                 if (action == InputAction.Press) pawn.Props[prop] = (byte)1;
-                return;
+                return true;
             }
-            if (string.Equals(head, "TOGGLE", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(head, "TOGGLE", StringComparison.OrdinalIgnoreCase))
             {
                 string prop = FirstToken(rest);
-                if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Toggle_command"); _ar?.Invoke("Bad Toggle command"); return; }
+                if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Toggle_command"); _ar?.Invoke("Bad Toggle command"); return true; }
                 if (action == InputAction.Press)
                     pawn.Props[prop] = (byte)(UEInterpreter.ToInt(pawn.GetProp(prop)) ^ 0x80);
-                return;
+                return true;
             }
-            if (string.Equals(head, "AXIS", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(head, "AXIS", StringComparison.OrdinalIgnoreCase))
             {
                 string prop = FirstToken(rest);
-                if (prop is null || !IsAxisProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Axis_command"); _ar?.Invoke("Bad Axis command"); return; }
+                if (prop is null || !IsAxisProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Axis_command"); _ar?.Invoke("Bad Axis command"); return true; }
                 float speed = ParseFloatOption(rest, "SPEED=", 1.0f);
                 float speedBase = ParseFloatOption(rest, "SPEEDBASE=", 0.0f);
                 float current = UEInterpreter.AsFloat(pawn.GetProp(prop));
@@ -663,7 +795,7 @@ namespace HP1.UEScript
                 if (speedBase > 0f) pawn.Props[prop] = X87.MulMulAdd(delta, speedBase, speed, current);
                 else if (action == InputAction.Axis) pawn.Props[prop] = X87.MulMulAdd(delta, speed, 0.01f, current);
                 else if (action == InputAction.Hold) pawn.Props[prop] = X87.MulMulAdd(delta, speed, 1f, current);
-                return;
+                return true;
             }
 
             // Not BUTTON/PULSE/TOGGLE/AXIS — the alias table first (shipped compares FName over 40 slots), and only
@@ -676,10 +808,10 @@ namespace HP1.UEScript
                     foreach (string part in ParseLines(aliased)) Exec(interp, pawn, part, action, delta, depth + 1);
                 }
                 finally { _inAlias = false; }
-                return;
+                return true;
             }
-            if (!viewportExec) return;
-            DispatchExec(interp, pawn, head, command, action);
+            if (viewportExec) DispatchExec(interp, pawn, head, command, action);
+            return false;
         }
 
         // The UInput judge's boundary (tools/swarc_oracle/uinput_judge.py, runtime_poc --uinput-case): when set, a line
@@ -694,6 +826,11 @@ namespace HP1.UEScript
             InputAction action)
         {
             if (ChainTap is not null) { ChainTap(command); return; }
+            if (UEGameProfile.Current.Game == UEEdition.Game.HP3)
+            {
+                (ViewportExecAfterInput ?? throw new NotSupportedException($"HP3 input: \"{command}\" goes to the viewport chain, and the host set none"))(command);
+                return;
+            }
             UEObject taker = UEExecChain.ExecAfterInput(interp, pawn, command, Log);
             if (taker is not null)
                 Log($"input_exec name={name} action={action} object={taker.GetProp(PK.Name)}");

@@ -103,7 +103,23 @@ namespace HP1.UEScript
 
         // FVector::SafeNormal (Core 0x1014f4e0), as exec natives call it: one owner, UEVector.normalized, which follows
         // the window (SafeNormal64 / SafeNormal24).
-        public static Vector3 SafeNormal(Vector3 v) => v.normalized;
+        public static Vector3 SafeNormal(Vector3 v) => Hp3 ? SafeNormalHp3(v) : v.normalized;
+
+        static bool Hp3 => UEGameProfile.Current.Game == UEEdition.Game.HP3;
+
+        // HP3's FVector::SafeNormal: S = (X·X + Y·Y) + Z·Z in the register; `fcom qword 1e-8 (0x101675e8); test ah, 5;
+        // jp` -> the zero vector only when S < 1e-8 (a NaN S goes on); fstp qword, appSqrt [HP3 0x10118be0] (fsqrt),
+        // fdivr 1.0f; `fst dword` Scale: Z times the register Scale, Y and X times the stored float, fstp dword each.
+        // Original: Core.dll ?SafeNormal@FVector@@QBE?AV1@XZ [HP3 0x101337f0]
+        static Vector3 SafeNormalHp3(Vector3 v)
+        {
+            X87Ext sum = RW(RW(RW(E(v.x) * E(v.x)) + RW(E(v.y) * E(v.y))) + RW(E(v.z) * E(v.z)));
+            if ((X87Ext.Fcom(sum, X87Ext.From(1e-8)) & (X87Ext.C0 | X87Ext.C2)) == X87Ext.C0) return new Vector3(0f, 0f, 0f);
+            X87Ext root = RW(X87Ext.Sqrt64(sum.IsFinite ? X87Ext.From(sum.ToDouble()) : sum));
+            X87Ext scale = Window ? X87Ext.Div24(E(1f), root) : X87Ext.Div64(E(1f), root);
+            X87Ext sf = E(scale.ToFloat());
+            return new Vector3(RW(sf * E(v.x)).ToFloat(), RW(sf * E(v.y)).ToFloat(), RW(scale * E(v.z)).ToFloat());
+        }
 
         // execDivide_VectorFloat 0x1013b526 / execDivideEqual_VectorFloat 0x1013c49f: `fld B; fdivr 1.0f`, the
         // reciprocal stays in the register; X*rv, Y*rv, Z*rv each fstp dword. PC64 keeps the port's float division
@@ -131,6 +147,7 @@ namespace HP1.UEScript
         public static Vector3 Mirror(Vector3 a, Vector3 normal)
         {
             Vector3 n = SafeNormal(normal);
+            if (Hp3) return MirrorHp3(a, n);
             if (!Finite(a) || !Finite(n))
             {
                 float dd = RW(RW(RW(E(a.y) * E(n.y)) + RW(E(a.z) * E(n.z))) + RW(E(a.x) * E(n.x))).ToFloat();
@@ -153,6 +170,18 @@ namespace HP1.UEScript
             return new Vector3(x, y, z);
         }
 
+        // HP3's chain: 2Nx, 2Ny, 2Nz in the register (2Nz stored as a dword); d = fstp dword((Ay·Ny + Az·Nz) + Ax·Nx);
+        // 2Nx·d is stored as a dword, 2Ny·d and 2Nz·d stay in the register; X = Ax − stored, Y = Ay − 2Ny·d,
+        // Z = Az − 2Nz·d, fstp dword each.
+        // Original: Core.dll ?execMirrorVectorByNormal@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10126340]
+        static Vector3 MirrorHp3(Vector3 a, Vector3 n)
+        {
+            X87Ext d = E(RW(RW(RW(E(a.y) * E(n.y)) + RW(E(a.z) * E(n.z))) + RW(E(a.x) * E(n.x))).ToFloat());
+            float tx = RW(E(2f * n.x) * d).ToFloat();
+            return new Vector3(RW(E(a.x) - E(tx)).ToFloat(), RW(E(a.y) - RW(E(2f * n.y) * d)).ToFloat(),
+                RW(E(a.z) - RW(E(2f * n.z) * d)).ToFloat());
+        }
+
         // UInput::Exec, AXIS branches (Engine, disasm 0x103a547b..0x103a54bd):
         // fld Delta; fmul A; fmul B; fadd [Value]; fstp [Value] — products and
         // sum in the register, one rounding on store. Hold calls it with B = 1
@@ -172,7 +201,7 @@ namespace HP1.UEScript
         {
             if (!Finite(b)) return 0;                        // inf·a and NaN are indefinite
             X87Ext prod = X87Ext.From(a) * E(b);
-            return Ftol(Window ? X87Ext.Round24(prod) : prod);
+            return Ftol(RW(prod));   // exact at 64 bits (int32 x float24), rounded at HP3's 53
         }
 
         // execDivideEqual_IntFloat 0x10137c90..0x10137cc7: `fcomp 0.0f; test ah,0x40` (C3: B == 0 or NaN) ->
@@ -187,6 +216,14 @@ namespace HP1.UEScript
             return Ftol(Window ? X87Ext.Round24(q) : q);
         }
 
+        // HP3 rotator / float: `fld 1.0f; fdiv B` once (the reciprocal stays in the register), per component
+        // `fild A; fmul st, st(1)`, _ftol2 [HP3 0x10159950] (truncation; NaN, inf and outside int64 -> low dword 0).
+        public static int MulIntRecipFtol(int a, float b)
+        {
+            X87Ext p = RW(X87Ext.From(a) * (Window ? X87Ext.Div24(E(1f), E(b)) : X87Ext.Div64(E(1f), E(b))));
+            return p.IsFinite ? Ftol(p) : 0;
+        }
+
         // ── v030 area B: Core math natives with no shipped call site (bodies from the disassembly) ──
         // Every operation runs in X87Ext at the window's precision (RW); NaN/inf flow as on the FPU.
 
@@ -196,7 +233,9 @@ namespace HP1.UEScript
         {
             X87Ext d = RW(E(a) - E(b));
             if ((X87Ext.Fcom(d, X87Ext.From(0f)) & 1) != 0) d = -d;
-            return (X87Ext.Fcom(d, X87Ext.From(0.0001)) & 1) != 0;
+            // HP3 [0x10124450]: the same chain, the last compare `test ah, 5; jp` -> false when unordered.
+            int c = X87Ext.Fcom(d, X87Ext.From(0.0001));
+            return UEGameProfile.Current.Game == UEEdition.Game.HP3 ? (c & 0x45) == 1 : (c & 1) != 0;
         }
 
         // execSmerp 0x10139fd0 (native 248): a2 = α·α; h = a2·3.0f (0x1017eff4) − (a2·α + a2·α); fstp dword(A + (B − A)·h).
@@ -213,19 +252,151 @@ namespace HP1.UEScript
         // Inverse: RDet = 1.0f / ((Y.z·Z.x − Y.x·Z.z)·X.y + (Z.y·Y.x − Y.y·Z.x)·X.z + (Y.y·Z.z − Z.y·Y.z)·X.x) (fdivr,
         // kept in the register). Each result axis is a row (a, b, c)·RDet, a from the register, b and c stored as dwords
         // first; X' = row3, Y' = row2, Z' = row1 (stores 0x1014e74e..0x1014e842).
+        // Original: Core.dll ?Inverse@FCoords@@QBE?AV1@XZ [HP3 0x10133120]
         public static (Vector3 X, Vector3 Y, Vector3 Z) Invert(Vector3 x, Vector3 y, Vector3 z)
         {
             X87Ext P(float p, float q) => RW(E(p) * E(q));
             X87Ext D(float p, float q, float r, float s) => RW(P(p, q) - P(r, s));
-            X87Ext det = RW(RW(RW(D(y.z, z.x, y.x, z.z) * E(x.y)) + RW(D(z.y, y.x, y.y, z.x) * E(x.z)))
+            bool hp3 = Hp3;
+            X87Ext det = hp3
+                ? RW(RW(RW(D(z.y, y.x, y.y, z.x) * E(x.z)) + RW(D(z.x, y.z, y.x, z.z) * E(x.y))) + RW(D(y.y, z.z, z.y, y.z) * E(x.x)))
+                : RW(RW(RW(D(y.z, z.x, y.x, z.z) * E(x.y)) + RW(D(z.y, y.x, y.y, z.x) * E(x.z)))
                 + RW(D(y.y, z.z, z.y, y.z) * E(x.x)));
+            // HP3 Inverse [HP3 0x10133120]: the same rows and stores except b, kept in the register; the determinant in
+            // (X.z, X.y, X.x) order, `fcom 0.0f; test ah, 0x44; jp` -> an exact zero becomes 1.0f.
+            if (hp3 && X87Ext.Fcom(det, E(0f)) == X87Ext.C3) det = E(1f);
             X87Ext rdet = Window ? X87Ext.Div24(E(1f), det) : X87Ext.Div64(E(1f), det);
             Vector3 Row(X87Ext a, X87Ext b, X87Ext c) => new Vector3(RW(a * rdet).ToFloat(),
-                RW(E(b.ToFloat()) * rdet).ToFloat(), RW(E(c.ToFloat()) * rdet).ToFloat());
+                RW((hp3 ? b : E(b.ToFloat())) * rdet).ToFloat(), RW(E(c.ToFloat()) * rdet).ToFloat());
             Vector3 r1 = Row(D(z.y, y.x, y.y, z.x), D(z.x, x.y, x.x, z.y), D(x.x, y.y, y.x, x.y));
             Vector3 r2 = Row(D(y.z, z.x, z.z, y.x), D(z.z, x.x, x.z, z.x), D(x.z, y.x, y.z, x.x));
             Vector3 r3 = Row(D(z.z, y.y, y.z, z.y), D(x.z, z.y, z.z, x.y), D(y.z, x.y, x.z, y.y));
             return (r3, r2, r1);
+        }
+
+        // HP3 FQuat::operator* (A * B), every component one register chain, fstp dword:
+        // W = ((Aw·Bw − Bx·Ax) − Ay·By) − Az·Bz, Z = ((Bz·Aw + By·Ax) − Ay·Bx) + Az·Bw,
+        // Y = ((By·Aw − Bz·Ax) + Ay·Bw) + Az·Bx, X = ((Aw·Bx + Ax·Bw) + Ay·Bz) − Az·By.
+        // Original: Core.dll ??DFQuat@@QBE?AV0@ABV0@@Z [HP3 0x10107910]
+        public static (float X, float Y, float Z, float W) QuatProduct((float X, float Y, float Z, float W) a,
+            (float X, float Y, float Z, float W) b)
+        {
+            X87Ext P(float p, float q) => RW(E(p) * E(q));
+            float w = RW(RW(RW(P(a.W, b.W) - P(b.X, a.X)) - P(a.Y, b.Y)) - P(a.Z, b.Z)).ToFloat();
+            float z = RW(RW(RW(P(b.Z, a.W) + P(b.Y, a.X)) - P(a.Y, b.X)) + P(a.Z, b.W)).ToFloat();
+            float y = RW(RW(RW(P(b.Y, a.W) - P(b.Z, a.X)) + P(a.Y, b.W)) + P(a.Z, b.X)).ToFloat();
+            float x = RW(RW(RW(P(a.W, b.X) + P(a.X, b.W)) + P(a.Y, b.Z)) - P(a.Z, b.Y)).ToFloat();
+            return (x, y, z, w);
+        }
+
+        // HP3 FQuat::RotateVector: c = q × v in the register (cz stored as a dword); W2 = dword(2W); t1 = dword(cx·W2),
+        // t2 = cy·W2, t3 = dword(cz)·W2 in the register; k = dword(W·W − ((Z·Z + Y·Y) + X·X)); r1 = dword(vx·k + t1),
+        // r2 = dword(vy·k + t2), r3 = dword(dword(vz·k) + t3); d2 = 2((vz·Z + vy·Y) + vx·X) in the register and as a
+        // dword D2; out = (dword(dword(d2·X) + r1), dword(Y·D2 + r2), dword(Z·D2 + r3)).
+        // Original: Core.dll ?RotateVector@FQuat@@QAE?AVFVector@@V2@@Z [HP3 0x10107c40]
+        public static Vector3 QuatRotateVector((float X, float Y, float Z, float W) q, Vector3 v)
+        {
+            X87Ext cx = RW(RW(E(v.z) * E(q.Y)) - RW(E(v.y) * E(q.Z)));
+            X87Ext cy = RW(RW(E(q.Z) * E(v.x)) - RW(E(v.z) * E(q.X)));
+            float cz = RW(RW(E(v.y) * E(q.X)) - RW(E(q.Y) * E(v.x))).ToFloat();
+            X87Ext w2 = E(RW(E(q.W) + E(q.W)).ToFloat());
+            float t1 = RW(cx * w2).ToFloat();
+            X87Ext t2 = RW(cy * w2), t3 = RW(E(cz) * w2);
+            X87Ext k = E(RW(RW(E(q.W) * E(q.W)) - RW(RW(RW(E(q.Z) * E(q.Z)) + RW(E(q.Y) * E(q.Y))) + RW(E(q.X) * E(q.X)))).ToFloat());
+            float r1 = RW(RW(E(v.x) * k) + E(t1)).ToFloat();
+            float r2 = RW(RW(E(v.y) * k) + t2).ToFloat();
+            float r3 = RW(E(RW(E(v.z) * k).ToFloat()) + t3).ToFloat();
+            X87Ext d = RW(RW(RW(E(v.z) * E(q.Z)) + RW(E(v.y) * E(q.Y))) + RW(E(v.x) * E(q.X)));
+            X87Ext d2 = RW(d + d), d2f = E(d2.ToFloat());
+            return new Vector3(RW(E(RW(d2 * E(q.X)).ToFloat()) + E(r1)).ToFloat(), RW(RW(E(q.Y) * d2f) + E(r2)).ToFloat(),
+                RW(RW(E(q.Z) * d2f) + E(r3)).ToFloat());
+        }
+
+        // C = A ^ B (each component `fmul; fmul; fsubp` in the register, fstp dword); S = (Cz_reg·Cz + Cy·Cy) + Cx·Cx (Z
+        // keeps its register value: `fst dword` then `fmul dword`); L = appSqrt(qword S) (fsqrt), `fst dword` Lf;
+        // `fcomp qword 1e-4 [0x10167778]; test ah, 5; jp`: L < 1e-4 -> (0, 0, 0, 1). Otherwise a = appAsin(qword Lf) (msvcr70
+        // _CIasin); D = (Bz·Az + Ay·By) + Bx·Ax in the register; `fcomp dword 0.0f; jp`: D < 0 -> a = qword π [0x10169780] − a;
+        // h = a·0.5f, `fst dword` hf; s = appSin(qword h); r = 1.0f / Lf in the register; X = (Cx·r)·s from the register,
+        // Y = float(Cy·r)·s, Z = float(Cz·r)·s; W = appCos(qword hf). asin(±1) gives π/2 as 80 bits or as the double by the
+        // sticky PE; h reaches only a dword and a qword store (a·0.5 is exact, and π − either form rounds to the same
+        // double), so both give the same quaternion (toFloat).
+        // Original: Core.dll ?execQuatFindBetween@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127390]
+        public static (float X, float Y, float Z, float W) QuatFindBetween(Vector3 a, Vector3 b)
+        {
+            X87Ext cxr = RW(RW(E(b.z) * E(a.y)) - RW(E(a.z) * E(b.y)));
+            X87Ext cyr = RW(RW(E(a.z) * E(b.x)) - RW(E(b.z) * E(a.x)));
+            X87Ext czr = RW(RW(E(b.y) * E(a.x)) - RW(E(a.y) * E(b.x)));
+            float cx = cxr.ToFloat(), cy = cyr.ToFloat(), cz = czr.ToFloat();
+            X87Ext sum = RW(RW(RW(czr * E(cz)) + RW(E(cy) * E(cy))) + RW(E(cx) * E(cx)));
+            X87Ext len = RW(X87Ext.Sqrt64(sum.IsFinite ? X87Ext.From(sum.ToDouble()) : sum));
+            if ((X87Ext.Fcom(len, X87Ext.From(1e-4)) & (X87Ext.C0 | X87Ext.C2)) == X87Ext.C0) return (0f, 0f, 0f, 1f);
+            float lf = len.ToFloat();
+            X87Ext ang = UEX87Transcendental.CIasin(X87Ext.From((double)lf), Window, toFloat: true);
+            X87Ext dot = RW(RW(RW(E(b.z) * E(a.z)) + RW(E(a.y) * E(b.y))) + RW(E(b.x) * E(a.x)));
+            if ((X87Ext.Fcom(dot, X87Ext.From(0f)) & (X87Ext.C0 | X87Ext.C2)) == X87Ext.C0) ang = RW(X87Ext.From(Math.PI) - ang);
+            X87Ext half = RW(ang * E(0.5f));
+            float hf = half.ToFloat();
+            X87Ext s = UEX87Transcendental.Fsin(X87Ext.From(half.ToDouble()));
+            X87Ext r = Window ? X87Ext.Div24(E(1f), E(lf)) : X87Ext.Div64(E(1f), E(lf));
+            float qx = RW(RW(E(cx) * r) * s).ToFloat();
+            float ny = RW(E(cy) * r).ToFloat(), nz = RW(E(cz) * r).ToFloat();
+            return (qx, RW(E(ny) * s).ToFloat(), RW(E(nz) * s).ToFloat(), UEX87Transcendental.Fcos(X87Ext.From((double)hf)).ToFloat());
+        }
+
+        // HP3 FQuat(FCoords) (not exported: FUN_10120e10 [HP3 0x10120e10], the only callee of execQuatFromRotator
+        // [HP3 0x101276f1] after `UnitCoords / R`). tr = ((Z.z + Y.y) + X.x) + 1.0f; `fcom 0.0f; test ah, 0x41; jne`:
+        // tr > 0 -> s = 0.5 / appSqrt(qword tr) in the register, W = 0.25f / s, X = (Z.y − Y.z)·s, Y = (X.z − Z.x)·s,
+        // Z = (Y.x − X.y)·s; otherwise the largest diagonal (strict `>`, X.x before Y.y before Z.z): s = 0.5 /
+        // appSqrt(((D + 1.0f) − O1) − O2) and that component 0.5f·s, the others (sum of the off-diagonal pair)·s.
+        // Original: Core.dll not exported: FUN_10120e10 [HP3 0x10120e10] (FQuat::FQuat(FCoords), called by execQuatFromRotator)
+        public static (float X, float Y, float Z, float W) QuatFromCoords(Vector3 x, Vector3 y, Vector3 z)
+        {
+            X87Ext One = E(1f), Half = E(0.5f);
+            X87Ext S(X87Ext t)
+            {
+                X87Ext root = RW(X87Ext.Sqrt64(t.IsFinite ? X87Ext.From(t.ToDouble()) : t));
+                return Window ? X87Ext.Div24(X87Ext.From(0.5), root) : X87Ext.Div64(X87Ext.From(0.5), root);
+            }
+            float M(X87Ext a, X87Ext s) => RW(a * s).ToFloat();
+            X87Ext Sum(float p, float q) => RW(E(p) + E(q));
+            X87Ext tr = RW(RW(RW(E(z.z) + E(y.y)) + E(x.x)) + One);
+            if ((X87Ext.Fcom(tr, E(0f)) & (X87Ext.C0 | X87Ext.C3)) == 0)
+            {
+                X87Ext s = S(tr);
+                float w = (Window ? X87Ext.Div24(E(0.25f), s) : X87Ext.Div64(E(0.25f), s)).ToFloat();
+                return (M(RW(E(z.y) - E(y.z)), s), M(RW(E(x.z) - E(z.x)), s), M(RW(E(y.x) - E(x.y)), s), w);
+            }
+            static bool Gt(float a, float b) => (X87Ext.Fcom(E(a), E(b)) & (X87Ext.C0 | X87Ext.C3)) == 0;
+            if (Gt(x.x, y.y) && Gt(x.x, z.z))
+            {
+                X87Ext s = S(RW(RW(RW(E(x.x) + One) - E(y.y)) - E(z.z)));
+                return (M(Half, s), M(Sum(x.y, y.x), s), M(Sum(z.x, x.z), s), M(Sum(y.z, z.y), s));
+            }
+            if (Gt(y.y, z.z))
+            {
+                X87Ext s = S(RW(RW(RW(E(y.y) + One) - E(x.x)) - E(z.z)));
+                return (M(Sum(x.y, y.x), s), M(Half, s), M(Sum(y.z, z.y), s), M(Sum(z.x, x.z), s));
+            }
+            X87Ext s3 = S(RW(RW(RW(E(z.z) + One) - E(x.x)) - E(y.y)));
+            return (M(Sum(z.x, x.z), s3), M(Sum(y.z, z.y), s3), M(Half, s3), M(Sum(x.y, y.x), s3));
+        }
+
+        // HP3 FCoords(FQuat) (not exported: FUN_10120fd0 [HP3 0x10120fd0], the only callee of execQuatToRotator before
+        // FCoords::OrthoRotation): x2 = X+X, y2 = Y+Y in the register, z2 = dword(Z+Z); the dwords xx = X·x2, xy = X·y2,
+        // xz = z2·X, yy = Y·y2, yz = z2·Y, zz = Z·z2, wx = W·x2; wy = W·y2 and wz = W·z2 in the register. Axes:
+        // X = (1 − (zz + yy), xy − wz, wy + xz), Y = (wz + xy, 1 − (zz + xx), yz − wx), Z = (xz − wy, wx + yz, 1 − (yy + xx)).
+        // Original: Core.dll not exported: FUN_10120fd0 [HP3 0x10120fd0] (FCoords::FCoords(FQuat), called by execQuatToRotator)
+        public static (Vector3 X, Vector3 Y, Vector3 Z) CoordsFromQuat((float X, float Y, float Z, float W) q)
+        {
+            X87Ext x2 = RW(E(q.X) + E(q.X)), y2 = RW(E(q.Y) + E(q.Y)), z2 = E(RW(E(q.Z) + E(q.Z)).ToFloat());
+            X87Ext D(X87Ext v) => E(v.ToFloat());
+            X87Ext xx = D(RW(E(q.X) * x2)), xy = D(RW(E(q.X) * y2)), xz = D(RW(z2 * E(q.X))), yy = D(RW(E(q.Y) * y2));
+            X87Ext yz = D(RW(z2 * E(q.Y))), zz = D(RW(E(q.Z) * z2)), wx = D(RW(E(q.W) * x2));
+            X87Ext wy = RW(E(q.W) * y2), wz = RW(E(q.W) * z2), one = E(1f);
+            float F(X87Ext v) => v.ToFloat();
+            return (new Vector3(F(RW(one - RW(zz + yy))), F(RW(xy - wz)), F(RW(wy + xz))),
+                new Vector3(F(RW(wz + xy)), F(RW(one - RW(zz + xx))), F(RW(yz - wx))),
+                new Vector3(F(RW(xz - wy)), F(RW(wx + yz)), F(RW(one - RW(yy + xx)))));
         }
 
         // FCoords::OrthoRotation 0x1014ed10 (execOrthoRotation 0x1013e1b0, FCoords(0, X, Y, Z)). Its own scale
@@ -234,9 +405,14 @@ namespace HP1.UEScript
         // GMath.UnitCoords / (Pitch, Yaw, 0) (0x10103369, the GetAxes body); Roll = _ftol(appAtan2(Y'·Z, Y'·Y)·C), each
         // dot in (z, y, x) order stored as a qword. appAtan2 = fpatan (0x101260f0), _ftol 0x10176f72. Every register
         // operation at the window's precision.
+        // HP3 [HP3 0x10133590]: the same chain (the dots in (y, z) + x order: the same value) with its scale
+        // qword [0x1016a478] = 10430.378350470453 and HP3's GetAxes (its GMath table).
+        // Original: Core.dll ?OrthoRotation@FCoords@@QBE?AVFRotator@@XZ [HP3 0x10133590]
         static readonly X87Ext OrthoScale = X87Ext.From(BitConverter.Int64BitsToDouble(0x40C45F306446F9B4));
+        static readonly X87Ext OrthoScaleHp3 = X87Ext.From(BitConverter.Int64BitsToDouble(0x40C45F306DC9C883));
         public static UERotator OrthoRotation(Vector3 x, Vector3 y, Vector3 z)
         {
+            X87Ext OrthoScale = Hp3 ? OrthoScaleHp3 : X87.OrthoScale;
             static int FtolAny(X87Ext v) => v.IsNaN || v.IsInfinity ? 0 : Ftol(v);
             static X87Ext Q(X87Ext v) => v.IsNaN || v.IsInfinity ? v : X87Ext.From(v.ToDouble());   // fstp qword
             int yaw = FtolAny(RW(UEX87Transcendental.Fpatan(E(x.y), E(x.x)) * OrthoScale));

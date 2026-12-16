@@ -126,10 +126,14 @@ namespace HP1.UEScript
             foreach (var (button, slot) in JoySlots) yield return ("Joy" + slot, l[button]);
             yield return ("Joy" + JoyLeftTrigger, l[15]);
             yield return ("Joy" + JoyRightTrigger, l[16]);
-            yield return ("JoyPovUp", l[PadDPadUp]);
-            yield return ("JoyPovDown", l[PadDPadDown]);
-            yield return ("JoyPovLeft", l[PadDPadLeft]);
-            yield return ("JoyPovRight", l[PadDPadRight]);
+            // HP3's EInputKey has no JoyPov keys (KEYNAME 240..243 are JoyX/JoyY/JoyZ/JoyR): its d-pad sends no key
+            if (UEGameProfile.Current.Game != UEEdition.Game.HP3)
+            {
+                yield return ("JoyPovUp", l[PadDPadUp]);
+                yield return ("JoyPovDown", l[PadDPadDown]);
+                yield return ("JoyPovLeft", l[PadDPadLeft]);
+                yield return ("JoyPovRight", l[PadDPadRight]);
+            }
             yield return ("Joy" + JoyStickUp, "Left Stick Up");
             yield return ("Joy" + JoyStickDown, "Left Stick Down");
             yield return ("Joy" + JoyStickLeft, "Left Stick Left");
@@ -143,8 +147,12 @@ namespace HP1.UEScript
         // AltFire = cast (Alt), LookToggle (Enter), broom brake/boost (Z/A), the arrow keys' commands on the left stick
         // directions. The d-pad has none (author decision 2026-11-13: with it the movement rows did not fit the page's key
         // buttons); the player may bind it, and in menus it navigates.
-        public static (string Key, string Command)[] GamepadDefaultBindings
-            => UEGameProfile.Current.Game == UEEdition.Game.HP2 ? Hp2GamepadDefaultBindings : Hp1GamepadDefaultBindings;
+        public static (string Key, string Command)[] GamepadDefaultBindings => UEGameProfile.Current.Game switch
+        {
+            UEEdition.Game.HP2 => Hp2GamepadDefaultBindings,
+            UEEdition.Game.HP3 => Hp3GamepadDefaultBindings,
+            _ => Hp1GamepadDefaultBindings,
+        };
         static readonly (string Key, string Command)[] Hp1GamepadDefaultBindings =
         {
             ("Joy1", "Jump"),
@@ -188,6 +196,31 @@ namespace HP1.UEScript
             ("JoyPovRight", "Button bDuelExpelliarmus | Button bSpellLessonRight"),
             ("JoyPovUp", "Button bDrinkWiggenwell | button bDuelCycleSpell | Button bSpellLessonUp"),
         };
+        // HP3 (D-75 extended to HP3, author 2026-12-13; NOT ORIGINAL). The same rule over HP3's shipped defuser.ini [Engine.Input]
+        // and the actions of its own Controls page (Tab_OptionsInput Alias1: MoveForward, MoveBackward, TurnLeft, TurnRight,
+        // Jump, Fire, StrafeLeft, StrafeRight, ShowMap, BypassCutscene): the left stick directions carry W / S / A / D (the
+        // right stick is the mouse, so the stick strafes as the keyboard does; the hippogriff flight reads aForward and the
+        // mouse), A Space's command (jump, the Chocolate Frog card popup, the wing flap of the flight), X and RT the cast
+        // (LeftMouse / Alt: Fire), Back the map (Tab: ShowMap, HP2's Back too), LB Shift's walk (Walking = Button bRun). B is
+        // Enter in the game (Use | BypassCutscene | EndCreaturePossess: VirtualOf), Start Escape (ShowMenu). HP3 binds no
+        // spell selection (MouseWheelUp/Down's NextSkill / PrevSkill name no function in the shipped packages; the cast picks
+        // the spell), so the shoulders and the d-pad carry none; HP3's EInputKey has no JoyPov keys (KEYNAME 240..243 are
+        // JoyX/JoyY/JoyZ/JoyR), so the d-pad has no game key and only navigates the menus. LT is A's command too (the author
+        // 2026-12-16: "the left trigger as jump"; a trigger is a key past TriggerPressed, pressed / released like a button).
+        // Y, RB, LS, RS: no default.
+        static readonly (string Key, string Command)[] Hp3GamepadDefaultBindings =
+        {
+            ("Joy1", "Jump | EndCOMCPopup | WingFlap | bWingFlap"),
+            ("Joy3", "Fire"),
+            ("Joy5", "Walking"),
+            ("Joy7", "ShowMap"),
+            ("Joy11", "Jump | EndCOMCPopup | WingFlap | bWingFlap"),
+            ("Joy12", "Fire"),
+            ("Joy13", "MoveForward"),
+            ("Joy14", "MoveBackward"),
+            ("Joy15", "StrafeLeft"),
+            ("Joy16", "StrafeRight"),
+        };
         // The pad's keys are the EInputKey Joy* family (Joy1-16, JoyX..JoyV, JoyPov*); no other key name starts with "Joy".
         internal static bool IsPadKey(string key) => key is not null && key.StartsWith("Joy", StringComparison.OrdinalIgnoreCase);
         public const string GamepadDefaultsKey = "GamepadDefaults", GamepadLookSpeedKey = "GamepadLookSpeed",
@@ -195,7 +228,9 @@ namespace HP1.UEScript
         // HP1: full tilt hits harry's turn cap (baseHarry turnRate 1000 after PlayerMove's 0.24) from Sensitivity 2.4 up: 176
         // deg/s standing, 132 moving (UpdateRotation 32 / 24 x DeltaTime x aTurn); HP1_PROBE_PADTURN measures it. HP2 has no
         // such cap and turns linearly (2.97 deg/s per unit at Sensitivity 3; HP2_BOOT_PADTURN): 72 -> 214 deg/s.
-        static float DefaultLookSpeed => UEGameProfile.Current.Game == UEEdition.Game.HP2 ? 72f : 24f;
+        // HP3 (D-75 for HP3, chosen 2026-12-13, the author's tuning): 32 -> 214 deg/s standing (HP3_DungeonHUB, 30 Hz, the
+        // shipped MouseX binding; --hp3-pad RStickRight), HP2's rate; 24 gave 161.
+        static float DefaultLookSpeed => UEGameProfile.Current.Game switch { UEEdition.Game.HP2 => 72f, UEEdition.Game.HP3 => 32f, _ => 24f };
         // The menu cursor: 8 px per 1/60 s at the default (the 2026-11-13 speed) in both games.
         static float MenuLookFraction => 8f / DefaultLookSpeed;
 
@@ -211,12 +246,19 @@ namespace HP1.UEScript
         readonly string[] _padLatch = new string[15];
         uint _padPrev;
 
-        static string VirtualOf(int button, bool menu) => button switch
+        // HP1 story book (intro tale pages, NOT ORIGINAL, author 2026-12-16, D-75): the page has no clickable control, so A is Space
+        // there (FEStoryBookPage.KeyEvent skips to the next page, D-89 (7)); A elsewhere is LeftMouse.
+        static bool StoryBookShown(UEObject console)
+            => console?.GetProp("menuBook") is UEObject book && book.GetProp("curPage") is UEObject page
+               && UEInterpreter.ClassIsA(page.Class, "FEStoryBookPage");
+
+        static string VirtualOf(int button, bool menu, bool storyBook = false) => button switch
         {
-            PadSouth => menu ? "LeftMouse" : "",
+            PadSouth => menu ? (storyBook ? "Space" : "LeftMouse") : "",
             // HP2 (author decision 2026-11-16, NOT ORIGINAL): in the game B skips a cut-scene — the shipped skip key Enter
             // (DefUser.ini Enter=button bSkipCutScene; harry.PlayerInput -> HPConsole.StartFastForward); HP1's B is Space.
-            PadEast => menu ? "Escape" : UEGameProfile.Current.Game == UEEdition.Game.HP2 ? "Enter" : "Space",
+            // HP3 (D-75 for HP3, NOT ORIGINAL): Enter too — its binding is Use | BypassCutscene | EndCreaturePossess.
+            PadEast => menu ? "Escape" : UEGameProfile.Current.Game is UEEdition.Game.HP2 or UEEdition.Game.HP3 ? "Enter" : "Space",
             PadStart => "Escape",
             _ => "",
         };
@@ -298,17 +340,25 @@ namespace HP1.UEScript
         // Which device the player is using: the last key press or axis movement came from the gamepad's poll (_inPadPoll).
         bool _inPadPoll, _padLast;
         internal bool PadView => _gamepad is not null && _padConnected && _padLast;
+        // A key press or a moved axis names the device; the mouse (moves, clicks, wheel, trackpad) keeps it (author 2026-11-13:
+        // a click on the Controls page in the pad view flipped it to the keyboard view). HP1/HP2: UEInput.InputEvent; HP3:
+        // UEHp3Map.CauseInputEvent (every device event of the HP3 WinDrv path).
+        internal void NoteDevice(bool mouseKey, InputAction action, float delta)
+        {
+            if ((action == InputAction.Press || (action == InputAction.Axis && delta != 0f)) && (_inPadPoll || !mouseKey)) _padLast = _inPadPoll;
+        }
 
         // The Controls page's key list (FEOptionsPage.LoadExistingKeys asks KEYBINDING for all 255 keys): one device per
         // view. Pad view: the pad keys' effective bindings; keyboard view: the original list without the pad keys.
         UEObject _controlsPage;
         bool _controlsPad, _controlsLoading;
-        internal void ControlsLoad(UEObject page, Action shippedBody)
+        internal void ControlsLoad(UEObject page, Action shippedBody, bool? pad = null)
         {
-            _controlsPage = page; _controlsPad = PadView; _controlsLoading = true;
+            _controlsPage = page; _controlsPad = pad ?? PadView; _controlsLoading = true;
             try { shippedBody(); } finally { _controlsLoading = false; }
         }
         internal bool ControlsShowsPad(UEObject page) => ReferenceEquals(page, _controlsPage) && _controlsPad;
+        internal UEObject ControlsPage => _controlsPage;
         internal bool TryGetKeyBindingAnswer(string key, out string command)
         {
             if (!_controlsLoading) return TryGetBinding(key, out command);
@@ -337,6 +387,7 @@ namespace HP1.UEScript
                 Array.Clear(_padLatch);
                 _padPrev = 0;
                 _navDir = -1;
+                _lsF9 = _lsHeld = false;
                 return false;
             }
             bool Has(int b) => (g.Buttons & (1u << b)) != 0;
@@ -347,7 +398,7 @@ namespace HP1.UEScript
             {
                 bool was = (_padPrev & (1u << b)) != 0;
                 // B with a combo list open closes the list instead (UEInput.MenuNav.cs); "-" is no key.
-                if (Has(b) && !was) _padLatch[b] = b == PadEast && menu && CloseOpenList(interp, console) ? "-" : VirtualOf(b, menu);
+                if (Has(b) && !was) _padLatch[b] = b == PadEast && menu && CloseOpenList(interp, console) ? "-" : VirtualOf(b, menu, menu && StoryBookShown(console));
                 else if (!Has(b)) _padLatch[b] = null;
             }
             if (capture && Has(PadSouth) && (_padPrev & (1u << PadSouth)) == 0) _padLatch[PadSouth] = "";   // the page waits for a key: A is Joy1
@@ -360,6 +411,7 @@ namespace HP1.UEScript
             Virtual(interp, console, pawn, "Enter", 13, Latched("Enter"));
             Virtual(interp, console, pawn, "Escape", 27, Latched("Escape"));
             Virtual(interp, console, pawn, "Space", 32, Latched("Space"));
+            Virtual(interp, console, pawn, "F9", 120, BossStrafeKey(Has(PadLeftStick), menu));   // HP1: LS = F9 (P5)
 
             IReadOnlyList<string> names = KeyNamesByIndex();
             float look = (menu ? _lookSpeed * MenuLookFraction * MenuCursorSensitivity(pawn) : _lookSpeed) * 60f * _pollDelta;
@@ -384,6 +436,7 @@ namespace HP1.UEScript
             uint joy = 0;
             foreach (var (button, slot) in JoySlots)
                 if (Has(button) && (button != PadSouth || _padLatch[PadSouth] == "")) joy |= 1u << (slot - 1);
+            if (_lsF9) joy &= ~(1u << (JoyLeftStickClick - 1));   // LS sent as F9 is not also Joy9
             if (g.LeftTrigger > TriggerPressed) joy |= 1u << (JoyLeftTrigger - 1);
             if (g.RightTrigger > TriggerPressed) joy |= 1u << (JoyRightTrigger - 1);
             if (stickY > 0f) joy |= 1u << (JoyStickUp - 1);
@@ -407,6 +460,22 @@ namespace HP1.UEScript
             float def = UEInterpreter.AsFloat(UEObject.ClassDefaultScalar(pawn.Class, "MouseSensitivity")
                 ?? throw new InvalidOperationException($"gamepad: {pawn.Class?.Name} has no MouseSensitivity default"));
             return UEInterpreter.AsFloat(pawn.GetProp("MouseSensitivity")) / def;
+        }
+
+        // HP1 BOSS STRAFE TOGGLE ON LS — NOT ORIGINAL (pad proposals P5, author 2026-12-16 by the coordinator's recommendation;
+        // D-75). HP1's F9 is no binding (the shipped DefUser.ini has "F9=" empty): HPConsole.KeyEvent's IST_Press case 120
+        // (IK_F9) flips baseHarry.Cam.bUseStrafing and, while the camera is in BossState, calls harry.MovementMode with it. No
+        // pad control reached it. In the game LS click is a virtual F9 (an edge of the pad state, as B = Space) while Joy9 has
+        // no binding (no port default; a binding the player gives Joy9 wins and LS stays Joy9); in a menu, and in HP2 / HP3
+        // (other consoles; HP3 does not use this poll), LS is Joy9. Chosen when LS goes down, held until it is released.
+        const int JoyLeftStickClick = 9;
+        bool _lsF9, _lsHeld;
+        bool BossStrafeKey(bool held, bool menu)
+        {
+            if (held && !_lsHeld) _lsF9 = UEGameProfile.Current.Game == UEEdition.Game.HP1 && !menu && !TryGetDispatchBinding("Joy" + JoyLeftStickClick, out _);
+            else if (!held) _lsF9 = false;
+            _lsHeld = held;
+            return _lsF9;
         }
 
         void Virtual(UEInterpreter interp, UEObject console, UEObject pawn, string key, int ik, bool held)

@@ -307,6 +307,43 @@ namespace HP1.UEScript
             return f.ToString("F6", System.Globalization.CultureInfo.InvariantCulture);
         }
 
+        // The float text of FloatToString / VectorToString: HP3 formats "%.2f" (FloatToString [HP3 0x10128ed0],
+        // VectorToString [HP3 0x101295c0], appSprintf -> msvcr70 _vsnwprintf), HP1/HP2 "%f". msvcr70 rounds its
+        // special-value text like digits: "1.#INF"/"1.#IND" -> "1.#J", "1.#QNAN" -> "1.#R" (the letter after "1.#" + 1).
+        internal static string FloatText(float f)
+        {
+            if (UEGameProfile.Current.Game != UEEdition.Game.HP3) return PercentF(f);
+            if (!float.IsFinite(f))
+            {
+                // By the bits, as the CRT reads them: only 0xFFC00000 is the indefinite (not PercentF's ARM-host fold).
+                uint bits = (uint)BitConverter.SingleToInt32Bits(f);
+                string t = float.IsInfinity(f) ? "1.#I" : bits == 0xFFC00000u ? "1.#I" : "1.#Q";
+                return (float.IsNegative(f) ? "-" : "") + t[..3] + (char)(t[3] + 1);
+            }
+            // msvcr70 _cftof: the value's 17 significant digits (_fltout2), rounded half up at the second decimal when
+            // that lies within them, else padded with zeros (1e20f -> "100000002004087730000.00"; 0.125 -> "0.13").
+            string e = Math.Abs((double)f).ToString("E16", System.Globalization.CultureInfo.InvariantCulture);
+            var d = new System.Text.StringBuilder(e[0] + e.Substring(2, 16));
+            int exp = int.Parse(e.Substring(19), System.Globalization.CultureInfo.InvariantCulture);
+            if (f == 0) { d.Clear().Append('0', 17); exp = 0; }
+            int keep = exp + 3;                       // digits up to the second decimal
+            if (keep < 0) { d.Clear(); keep = 0; exp = -3; }
+            else if (keep < 17)
+            {
+                bool up = d[keep] >= '5';
+                d.Length = keep;
+                for (int k = keep - 1; up && k >= 0; k--) { up = d[k] == '9'; d[k] = up ? '0' : (char)(d[k] + 1); }
+                if (up) { d.Insert(0, '1'); exp++; keep++; }
+            }
+            while (d.Length < keep) d.Append('0');
+            string digits = d.ToString(0, keep);
+            int intLen = exp + 1;
+            string a = intLen > 0 ? digits[..intLen] + "." + digits[intLen..]
+                : "0." + new string('0', -intLen) + digits;
+            a = a[..(a.IndexOf('.') + 3)];
+            return (f < 0 ? "-" : "") + a;   // -0 prints "0.00", a negative that rounds to zero "-0.00"
+        }
+
         // ArrayDim of a static array from the array-expression token that comes
         // next in the stream ([ArrayElement, Key, Array]). 0 — a form where the
         // property is not visible from the token (then the bound is the list length).
@@ -343,6 +380,61 @@ namespace HP1.UEScript
         // write: idx < 0 — log and 0 WITHOUT growth; idx >= Num — grow to idx+1
         // zero-filled. The array is resolved as an lvalue so that a missing one
         // is created in its slot.
+        static bool Hp3 => UEGameProfile.Current.Game == UEEdition.Game.HP3;
+
+        // Original: Core.dll ?execDynArrayElement@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x101287c0]
+        // Index first, then the array (GProperty = 0, Result NULL: its address), GPropObject = this; no property or address:
+        // nothing. Index outside [0, Num): the lvalue form (Result NULL) with Index >= 0 grows the array to Index + 1
+        // (AddZeroed); otherwise Logf "Accessed array '%s' out of bounds (%i/%i)" (property name, Index, Num), GPropAddr = 0
+        // (a write through it is discarded by execLet's None path) and a read gives zero. HP1/HP2 grow on a read too.
+        internal (object Value, UELValueRef Ref) DynArrayElementHp3(UEFrame frame, bool lvalue)
+        {
+            int idx = ToInt(EvalNext(frame).Value);
+            var aref = EvalLValue(frame);
+            if (aref.Kind == UELValueKind.Invalid) return (null, default);
+            var list = ReadLValue(frame, aref) as List<object>;
+            int num = list?.Count ?? 0;
+            if (idx < 0 || idx >= num)
+            {
+                if (!lvalue || idx < 0)
+                {
+                    UEInterpreter.ScriptWarn(frame, $"Accessed array '{aref.Name}' out of bounds ({idx}/{num})");
+                    return (null, default);
+                }
+                if (list == null) { list = new List<object>(); WriteLValue(frame, aref, list); }
+                while (list.Count <= idx) list.Add(null);
+            }
+            return (list[idx], new UELValueRef { Kind = UELValueKind.ArrayIndex, ListTarget = list, IntIndex = idx });
+        }
+
+        // HP3 `Array.Length = N` (execLet [HP3 0x10121850] after execDynArrayLength [HP3 0x10121420] stepped with
+        // Result NULL set GRuntimeUCFlags bit 0): N > Num -> AddZeroed(N - Num); N < Num -> DestroyValue Num-1 down to N,
+        // Remove(N, Num - N). A negative N fails FArray::Remove's assert in the original: a loud stop here.
+        internal bool NextIsArrayLength(UEFrame frame)
+        {
+            int i = frame.Cursor;
+            while (i < frame.Tokens.Count && IsDebugInfoAt(frame, i)) i++;
+            return i < frame.Tokens.Count && frame.Tokens[i] is Tok.DynamicArrayLengthToken;
+        }
+
+        internal UEEvalResult LetArrayLengthHp3(UEFrame frame)
+        {
+            while (IsDebugInfoAt(frame, frame.Cursor)) frame.Cursor++;
+            frame.Cursor++;                                  // the DynArrayLength token; its array operand follows
+            var aref = EvalLValue(frame);
+            if (aref.Kind == UELValueKind.Invalid) UEInterpreter.ScriptWarn(frame, "Attempt to assign variable through None");
+            int n = ToInt(EvalNext(frame).Value);
+            if (aref.Kind == UELValueKind.Invalid) return new UEEvalResult { Result = UEStmtResult.Next };
+            if (n < 0)
+                throw new InvalidOperationException($"[VM] HP3: array length set to {n} (FArray::Remove asserts in the original) in "
+                    + $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
+            var list = ReadLValue(frame, aref) as List<object>;
+            if (list == null) { list = new List<object>(); WriteLValue(frame, aref, list); }
+            if (n > list.Count) list.AddRange(new object[n - list.Count]);
+            else if (n < list.Count) list.RemoveRange(n, list.Count - n);
+            return new UEEvalResult { Result = UEStmtResult.Next };
+        }
+
         List<object> DynArrayForElement(UEFrame frame, int idx, out int outIdx)
         {
             var arrRef = EvalLValue(frame);
@@ -483,6 +575,8 @@ namespace HP1.UEScript
                         return new UELValueRef { Kind = UELValueKind.StructMember, Name = fieldName, ParentRef = pref };
                     }
 
+                case Tok.DynamicArrayElementToken when Hp3:
+                    return DynArrayElementHp3(frame, lvalue: true).Ref;
                 case Tok.DynamicArrayElementToken:
                     // UnrealScript dynamic arrays AUTO-GROW on indexed assignment:
                     // `A[i] = x` with i >= Length resizes the array to i+1 (the
@@ -521,6 +615,40 @@ namespace HP1.UEScript
                         };
                     }
 
+                case Tok.ClassContextToken cct:
+                    // `Cls.default.X = v` (HP3 Tab_OptionsInput.TabOptionsInput_OnChange
+                    // `class'Engine.PlayerInput'.default.MouseSensitivity = Value`, HPPageLoadGame, GameInfo.InitGame;
+                    // HP1/HP2 only Engine.TestInfo.Test, placed in no shipped map). execClassContext runs the inner
+                    // expression with `this` = the class's Defaults data (HP3 0x101286b5 `mov ecx,[esi+0x4ec]`), so the
+                    // inner execDefaultVariable's GPropAddr = GetClass()->Defaults + Offset lands in the CONTEXT class's
+                    // defaults. Before this case the ContextToken path below took the class value as an object (null:
+                    // a UClass is no UEObject) and DefaultVariableToken fell back to the caller's class: the write was lost.
+                    // Original: Core.dll ?execClassContext@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10132090] [HP3 0x10128630]
+                    {
+                        var objR = EvalNext(frame);
+                        UClass cls = objR.Value as UClass ?? (objR.Value as UEObject)?.Class;
+                        if (cls is null)
+                        {
+                            // Null class: "Accessed null class context", Code += wSkip, GPropAddr = NULL: execLet writes nothing.
+                            string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
+                            if (_loggedAccessedNone.Add(anKey))
+                                UETrace.Info($"[VM] Accessed None in {anKey} (repeats suppressed)");
+                            if (frame.Cursor < frame.Tokens.Count)
+                            {
+                                int targetByte = frame.Tokens[frame.Cursor].Position + cct.SkipSize;
+                                while (frame.Cursor < frame.Tokens.Count && frame.Tokens[frame.Cursor].Position < targetByte)
+                                    frame.Cursor++;
+                            }
+                            return default;
+                        }
+                        var savedClass = frame.ClassContext;
+                        var savedCtx = frame.Context;
+                        frame.ClassContext = cls;
+                        frame.Context = ClassContextObject(cls);
+                        try { return EvalLValue(frame); }
+                        finally { frame.ClassContext = savedClass; frame.Context = savedCtx; }
+                    }
+
                 case Tok.ContextToken:
                     // Assignment through a context chain: `A.B = X`. Mirrors
                     // the read-side execContext (Core.dll.c:47177) but the
@@ -530,6 +658,23 @@ namespace HP1.UEScript
                     // `me.actorName.DesiredRotation = ...` etc.)
                     {
                         var objR = EvalNext(frame);
+                        objR.Value = MapObject(objR.Value);
+                        if (objR.Value is null)
+                        {
+                            // execContext on None, as on the read side: "Accessed None" is logged and the member
+                            // expression skipped (Code += wSkip), GPropAddr stays NULL, so execLet writes nothing.
+                            string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
+                            if (_loggedAccessedNone.Add(anKey))
+                                UETrace.Info($"[VM] Accessed None in {anKey} (repeats suppressed)");
+                            var ct = (Tok.ContextToken)tok;
+                            if (frame.Cursor < frame.Tokens.Count)
+                            {
+                                int targetByte = frame.Tokens[frame.Cursor].Position + ct.SkipSize;
+                                while (frame.Cursor < frame.Tokens.Count && frame.Tokens[frame.Cursor].Position < targetByte)
+                                    frame.Cursor++;
+                            }
+                            return default;
+                        }
                         var savedCtx = frame.Context;
                         // A texture reference uses the same proxy as reads
                         // (ContextToken above): `LogoTexture1.bMasked = true`

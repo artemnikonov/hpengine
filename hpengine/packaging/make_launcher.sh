@@ -25,6 +25,9 @@
 # HP2 in the launcher (Logic.cs / Launcher.swift Hp2Release): from 0.5.0 (author 2026-11-17) a release build has the HP2
 # tab on (the default, HPENGINE_HP2=1: -p:HPEngineHp2=true, Info.plist HPEngineHp2); HPENGINE_HP2=0 builds the HP2 tab
 # disabled, "Coming soon" (the 0.4.x release).
+# HP3 (Logic.cs / Launcher.swift Hp3Release, D-93): the HP3 port's line builds the working HP3 tab (the default, HPENGINE_HP3=1:
+# -p:HPEngineHp3=true, Info.plist HPEngineHp3; author 2026-12-13: on from 1.3.0); HPENGINE_HP3=0 builds the teaser (gold,
+# title, "Coming soon": the 1.2.2 release line, which has no HP3 switch here at all).
 # Needs .NET SDK 9 and network access for the pinned downloads (or a filled HPENGINE_TOOLS_CACHE); osx-* also needs
 # an Apple Silicon Mac with Rosetta, Xcode Command Line Tools (swiftc, lipo, codesign, ditto) and cmake.
 # Nothing of the game is packed: publish.sh --check refuses game files, and HP1Setup carries only SHA-1 hashes.
@@ -35,6 +38,7 @@ fail() { echo "FAILED: $*" >&2; exit 1; }
 # As publish.sh RELEASE_PROPS: no debug symbols, source paths mapped (publish.sh --check refuses both in the package).
 RELEASE_PROPS="-p:DebugType=none -p:DebugSymbols=false -p:PathMap=$REPO=/_/"
 HP2_PREVIEW=; [ "${HPENGINE_HP2:-1}" = 1 ] && HP2_PREVIEW=1 || echo "HPENGINE_HP2=0: the HP2 tab off (Coming soon)"
+HP3_PREVIEW=; [ "${HPENGINE_HP3:-1}" = 1 ] && HP3_PREVIEW=1 || echo "HPENGINE_HP3=0: the HP3 tab a teaser (Coming soon)"
 
 OUT="$REPO/.artifacts/hpengine-packages"; REUSE=0
 while [ $# -gt 0 ]; do
@@ -96,7 +100,7 @@ for rid in "$@"; do
     esac
     dotnet publish "$REPO/launcher/Desktop/HPEngineLauncher.csproj" -c Release -r "$rid" --self-contained true \
         -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true \
-        ${PUBKEY:+-p:HPEngineUpdateKey=$PUBKEY} ${HP2_PREVIEW:+-p:HPEngineHp2=true} $ICON_PROP $RELEASE_PROPS -o "$OUT/Launcher-$rid" -nologo -v q > "$OUT/launcher-$rid.log" 2>&1 \
+        ${PUBKEY:+-p:HPEngineUpdateKey=$PUBKEY} ${HP2_PREVIEW:+-p:HPEngineHp2=true} ${HP3_PREVIEW:+-p:HPEngineHp3=true} $ICON_PROP $RELEASE_PROPS -o "$OUT/Launcher-$rid" -nologo -v q > "$OUT/launcher-$rid.log" 2>&1 \
         || { tail -30 "$OUT/launcher-$rid.log"; fail "$rid: Launcher publish"; }
     stage="$OUT/archive-$rid"; rm -rf "$stage"; mkdir -p "$stage"
     cp -R "$dir" "$stage/HPEngine" || fail "$rid: staging"
@@ -171,7 +175,8 @@ case " $* " in *" osx-"*)
 	<key>CFBundleShortVersionString</key><string>${V%%-*}</string>
 	<key>HPEngineVersion</key><string>$V</string>${PUBKEY:+
 	<key>HPEngineUpdateKey</key><string>$PUBKEY</string>}${HP2_PREVIEW:+
-	<key>HPEngineHp2</key><true/>}
+	<key>HPEngineHp2</key><true/>}${HP3_PREVIEW:+
+	<key>HPEngineHp3</key><true/>}
 	<key>LSMinimumSystemVersion</key><string>13.0</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.games</string>
 	<key>NSHighResolutionCapable</key><true/>

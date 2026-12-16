@@ -60,12 +60,40 @@ namespace HP1.UEScript
             "Probe60", "Probe61", "Probe62", "All",
         };
 
-        static readonly Dictionary<string, int> _bit = Build();
+        // HP3: bit i is FName 300+i. UObject::IsProbing [HP3 Core 0x10103650] tests 300 <= name < 364 (`cmp eax, 0x12c`,
+        // `cmp eax, 0x16c`), and FName::StaticInit registers these names with those indices
+        // (`push 0x4000000; push index; push name; call AllocateNameEntry`, [HP3 Core 0x1013cf5d] for BeginState = 316).
+        // tools/hp3/state_judge.py reads the 64 names from the shipped Core.dll and compares them with this list.
+        static readonly string[] NamesHp3 =
+        {
+            "Spawned", "Destroyed", "GainedChild", "LostChild",
+            "Probe4", "Probe5", "Trigger", "UnTrigger",
+            "Timer", "HitWall", "Falling", "Landed",
+            "PhysicsVolumeChange", "Touch", "UnTouch", "Bump",
+            "BeginState", "EndState", "BaseChange", "Attach",
+            "Detach", "ActorEntered", "ActorLeaving", "ZoneChange",
+            "AnimEnd", "EndedRotation", "InterpolateEnd", "EncroachingOn",
+            "EncroachedBy", "NotifyTurningInPlace", "HeadVolumeChange", "PostTouch",
+            "PawnEnteredVolume", "MayFall", "CheckDirectionChange", "PawnLeavingVolume",
+            "Tick", "PlayerTick", "ModifyVelocity", "CheckMovementTransition",
+            "SeePlayer", "EnemyNotVisible", "HearNoise", "UpdateEyeHeight",
+            "SeeMonster", "SeeFriend", "SpecialHandling", "BotDesireability",
+            "NotifyBump", "NotifyPhysicsVolumeChange", "AIHearSound", "NotifyHeadVolumeChange",
+            "NotifyLanded", "NotifyHitWall", "PostNetReceive", "PreBeginPlay",
+            "BeginPlay", "PostBeginPlay", "Probe58", "PhysicsChangedFor",
+            "ActorEnteredVolume", "ActorLeavingVolume", "PrepareForMove", "All",
+        };
 
-        static Dictionary<string, int> Build()
+        static readonly Dictionary<string, int> _bitUe1 = Build(Names), _bitHp3 = Build(NamesHp3);
+        static Dictionary<string, int> _bit => UEGameProfile.Current.Game == UEEdition.Game.HP3 ? _bitHp3 : _bitUe1;
+
+        // The probe names of the current game, bit order (for judges).
+        internal static IReadOnlyList<string> ProbeNames => UEGameProfile.Current.Game == UEEdition.Game.HP3 ? NamesHp3 : Names;
+
+        static Dictionary<string, int> Build(string[] names)
         {
             var d = new Dictionary<string, int>(UEPropNameComparer.Instance);
-            for (int i = 0; i < Names.Length; i++) d[Names[i]] = i;
+            for (int i = 0; i < names.Length; i++) d[names[i]] = i;
             return d;
         }
 
@@ -75,7 +103,8 @@ namespace HP1.UEScript
         public static bool TryBit(string eventName, out int bit)
         {
             bit = 0;
-            return !string.IsNullOrEmpty(eventName) && _bit.TryGetValue(eventName, out bit);
+            return !string.IsNullOrEmpty(eventName)
+                && _bit.TryGetValue(eventName, out bit);
         }
 
         // State frame mask by the shipped formula. `state` == null means

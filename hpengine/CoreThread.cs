@@ -98,8 +98,21 @@ namespace HPEngine
             _go.Release();
         }
 
+        // macOS: the Core thread's quality of service is user-interactive (pthread_set_qos_class_self_np, QOS_CLASS_USER_INTERACTIVE
+        // 0x21). With the default class a thread that sleeps between paced ticks is clocked down or moved to an efficiency core:
+        // HP3 hidden 5120x2880 GroundsHub, ticks paced at 72/s, Core p50 7.6 / p90 14.3 ms against 5.2 / 6.0 ms when ticking
+        // back to back (DECISIONS 2026-12-13 "HP3 frame pacing on the display's refresh"). Scheduling only.
+        [System.Runtime.InteropServices.DllImport("libSystem.dylib")]
+        static extern int pthread_set_qos_class_self_np(int qos, int relativePriority);
+        public static void Interactive()
+        {
+            if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsIOS()) return;
+            try { pthread_set_qos_class_self_np(0x21, 0); } catch (Exception) { }
+        }
+
         void Run()
         {
+            Interactive();
             while (true)
             {
                 _go.Wait();

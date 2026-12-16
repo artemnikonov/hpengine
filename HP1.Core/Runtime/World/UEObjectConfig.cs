@@ -588,7 +588,7 @@ namespace HP1.UEScript
             return sb.ToString();
         }
 
-        // Original: Core.dll ?ImportText@UStructProperty@@UBEPBGPBGPAEH@Z [HP1 0x10171260] [HP2 0x101746d0]
+        // Original: Core.dll ?ImportText@UStructProperty@@UBEPBGPBGPAEH@Z [HP1 0x10171260] [HP2 0x101746d0] [HP3 0x10151240]
         //   '(' required. Loop: ')' -> done (index after it). A name of at most 63 chars (HP2: 127 — its name buffer is 128
         //   TCHARs, cmp ecx, 0x7f; the body is HP1's otherwise, native_match consts) up to '=' / '[' / end; "[digits]"
         //   (no ']' -> NULL) gives the index (appAtoi); '=' required. Every struct field (own, then super) with that FName,
@@ -623,11 +623,16 @@ namespace HP1.UEScript
                 }
                 if (At(p) != '=') return -1;
                 p++;
+                // HP3 [HP3 Core 0x10151240]: a negative index is NULL before the name lookup [0x10151359], and the field of that
+                // name (size non-zero, Port()) with index >= ArrayDim is NULL [0x101513d1] instead of the skip below.
+                bool hp3 = UEGameProfile.Current.Game == UEEdition.Game.HP3;
+                if (hp3 && index < 0) return -1;
                 bool found = false;
                 if (name.Length > 0 && !Eq(name, "None"))
                     for (UStruct s = st; s is not null; s = s.Super as UStruct)
                         foreach (UProperty f in s.EnumerateFields<UProperty>())
                         {
+                            if (hp3 && f is not null && Eq(f.Name.ToString(), name) && index >= f.ArrayDim && UELevelRuntime.Port(f)) return -1;
                             if (f is null || !Eq(f.Name.ToString(), name) || index < 0 || index >= f.ArrayDim
                                 || !UELevelRuntime.Port(f)) continue;
                             string fn = f.Name.ToString();
@@ -695,6 +700,9 @@ namespace HP1.UEScript
         //   The returned pointer: after "None" — the token's end; after the quoted form — past the closing quote; after
         //   the bare form — ONE char past the token's end and spaces (puVar5 = puVar1 + 1), so a bare object inside a
         //   struct swallows the next ',' and the struct import fails. NULL (-1) on a lookup miss, after the NULL write.
+        // HP3: the running level's StaticLoadObject (UEHp3Level.StaticLoadObject), null outside an HP3 level
+        public static Func<string, UClass, object> Hp3StaticLoadObject;
+
         static int ImportObjectText(UObjectProperty p, string text, ref object value, out bool wrote)
         {
             wrote = false;
@@ -720,9 +728,34 @@ namespace HP1.UEScript
                     throw new NotSupportedException("ImportText: " + OwnerName(p) + "." + p.Name + " — class token '" + tok
                         + "' is in no script package; the native-only class set is not modelled — STOP, §4");
             }
+            if (!Eq(kind, "Class") && UEGameProfile.Current.Game == UEEdition.Game.HP3 && Hp3StaticLoadObject is { } load && path.Contains('.'))
+            {
+                // HP3 [Core 0x10150060]: the quoted form's StaticFindObject(class, ANY_PACKAGE, path) [0x1013ece0] matches an object
+                // named by the leaf anywhere inside the resolved package (IsIn), so it finds only what StaticLoadObject(class, NULL,
+                // path, NULL, LOAD_NoWarn) would load: FindExportIndex with any outer. Nothing: NULL written, the import fails.
+                // A bad cast only logs (flags & 4) and the object is kept.
+                value = load(path, FindClassAnyPackage(tok));
+                wrote = true;
+                return value is null ? -1 : Math.Min(after, text.Length);
+            }
+            if (!Eq(kind, "Class") && UEGameProfile.Current.Game == UEEdition.Game.HP3 && !path.Contains('.')
+                && value is UEResourceRef held && Eq(held.Name, path) && FindClassAnyPackage(held.Class) is { } heldClass
+                && FindClassAnyPackage(kind) is { } want && Reg.IsChildOfClass(heldClass, want))
+            {
+                // HP3 StaticFindObject [Core 0x1013ece0] with ANY_PACKAGE and no dot: ResolveName leaves the outer NULL and the
+                // GObjHash chain of the leaf gives the first object of that name whose class IsA the property's: any object in
+                // memory. LoadConfig runs in UClass::Serialize [Core 0x1011ecf0] after the defaults' SerializeTaggedProperties
+                // (vtable +0x8c), whose object references the linker has already created and hashed; so the object the property
+                // holds from its defaults, named by the leaf, is in memory and found. (Spells.ini [HGame.RictusempraSpell]
+                // SpellIcon=Texture'RictusWet1' over the default WetTexture'HGame.SpellFX.RictusWet1'; the other object of that
+                // name, SpellShapes.SpellFX.RictusWet1, is imported by no shipped package.) Another same-named object in
+                // memory is not modelled: the STOP below.
+                wrote = true;
+                return Math.Min(after, text.Length);
+            }
             if (!Eq(kind, "Class"))
                 throw new NotSupportedException("ImportText: " + OwnerName(p) + "." + p.Name + " — finding an object of class "
-                    + kind + " by path is not modelled (only classes) — STOP, §4");
+                    + kind + " by path '" + path + "' is not modelled (only classes; HP3: a path without a package is found among the objects in memory) — STOP, §4");
             UClass found = FindClassAnyPackage(path);
             value = found;
             wrote = true;
@@ -844,7 +877,10 @@ namespace HP1.UEScript
                 if (sb.Length == max) return null;
                 if (i >= s.Length || s[i] != '"') return null;
                 end = i + 1;
-                return sb.ToString();
+                // a \XX of value 0 (non-hex digits read as 0) writes a NUL into the TCHAR buffer: every reader of the
+                // token (FName, FString) ends there [HP3 0x1014dacd] (tools/hp3/propertytext_judge.py)
+                string q = sb.ToString(); int nul = q.IndexOf('\0');
+                return nul < 0 ? q : q[..nul];
             }
             char c0 = s.Length > 0 ? s[0] : '\0';
             bool alnum = (c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || IsDigit(c0);

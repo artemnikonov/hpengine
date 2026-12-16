@@ -43,7 +43,8 @@
 // along the axis + 2 x distance across it); ties go to tree order. Nothing in that direction: nothing happens. (A strict
 // 45-degree cone first skipped Brightness going down the Options page: its centre is 49 px across, 41.5 px along.) If the
 // previous target is no longer a candidate (page change, first press), the press goes to the control nearest the cursor,
-// whatever the direction.
+// whatever the direction. Column first (pad proposals P3, 2026-12-16): the candidates in the current target's column (Up /
+// Down) or row (Left / Right) are preferred, by the same score (PickInDirection with `from`).
 // Sliders: while the cursor rests on a slider target, Left/Right change its value through UWindowHSliderControl.KeyDown
 // (IK_Left / IK_Right: SetValue(Value -/+ Step), the slider's keyboard path); Up/Down move on.
 // An open combo list is modal: Up/Down move the cursor onto the previous/next item, so UWindowComboList.MouseMove ->
@@ -72,22 +73,26 @@ namespace HP1.UEScript
         float _navRepeatIn;
         UEObject _navTarget;
 
-        // dir: 0 up, 1 right, 2 down, 3 left, -1 none (the POV order PollGamepad reports).
+        // dir: 0 up, 1 right, 2 down, 3 left, -1 none (the POV order PollGamepad / PollGamepadHp3 report).
         void MenuNavPoll(UEInterpreter interp, UEObject console, UEObject pawn, bool menu, int dir)
+            => MenuNavRepeat(menu, dir, d => NavStep(interp, console, pawn, d));
+
+        // The press and its repeat while held (HP1's UWindow menus and HP3's GUI menus, UEInput.Hp3Gamepad.cs).
+        void MenuNavRepeat(bool menu, int dir, Action<int> step, float interval = NavRepeatInterval)
         {
             if (!menu) { _navDir = dir; _navRepeatIn = float.PositiveInfinity; return; }
             if (dir != _navDir)
             {
                 _navDir = dir;
                 _navRepeatIn = NavRepeatDelay;
-                if (dir >= 0) NavStep(interp, console, pawn, dir);
+                if (dir >= 0) step(dir);
                 return;
             }
             if (dir < 0) return;
             _navRepeatIn -= _pollDelta;
             if (_navRepeatIn > 0f) return;
-            _navRepeatIn += NavRepeatInterval;
-            NavStep(interp, console, pawn, dir);
+            _navRepeatIn += interval;
+            step(dir);
         }
 
         // Once per poll in a menu, before the d-pad: a list that opened gets the cursor on the current value's item. Placed on
@@ -287,13 +292,22 @@ namespace HP1.UEScript
                     if (d < best) { best = d; pick = i; }
                 }
             }
-            else pick = PickInDirection(found, mx, my, dir);
+            else
+            {
+                // From the last target's centre while the cursor rests on it: the cursor reaches it through MouseScale*Delta in
+                // floats and may stop a hair short (448, 223.99998), which put the target itself ahead of the cursor and made
+                // the press pick it again (a dead press; pad audit 2026-12-16). HP3's GuiNavStep measures the same way.
+                var last = found.Find(c => ReferenceEquals(c.W, _navTarget));
+                if (Math.Abs(last.X - mx) < 0.5f && Math.Abs(last.Y - my) < 0.5f) (mx, my) = (last.X, last.Y);
+                pick = PickInDirection(found, mx, my, dir, mx == last.X && my == last.Y ? last.W : null);
+            }
+            Log($"pad_nav dir={dir} targets={found.Count} pick={(pick < 0 ? "none" : found[pick].W.GetProp("Name"))}");
             if (pick < 0) return;
             _navTarget = found[pick].W;
             MoveCursor(interp, console, pawn, found[pick].X, found[pick].Y);
         }
 
-        internal static int PickInDirection(List<(UEObject W, float X, float Y)> found, float mx, float my, int dir)
+        internal static int PickInDirection(List<(UEObject W, float X, float Y)> found, float mx, float my, int dir, Func<int, bool> lane = null)
         {
             var (ux, uy) = NavDirs[dir];
             int pick = -1;
@@ -302,12 +316,30 @@ namespace HP1.UEScript
             {
                 float vx = found[i].X - mx, vy = found[i].Y - my;
                 float along = vx * ux + vy * uy, across = Math.Abs(vx * uy - vy * ux);
-                if (along <= 0f) continue;
+                if (along <= 0f || (lane is not null && !lane(i))) continue;
                 float score = along + 2f * across;
                 if (score < best) { pick = i; best = score; }
             }
             return pick;
         }
+
+        // COLUMN FIRST — NOT ORIGINAL (pad proposals P3, author 2026-12-16 by the coordinator's recommendation; D-75). HP1 / HP2
+        // UWindow menus only (HP3's GuiNavStep keeps the plain pick): among the candidates in front, those whose span across the
+        // pressed direction overlaps the current target's (its column for Up / Down, its row for Left / Right; the cursor's
+        // point when it does not rest on a target) win, by the same score; with none in that lane, the whole half-plane as
+        // before. So Down from a key row goes to the next row of the same column, not to a nearer control beside it.
+        internal static int PickInDirection(List<(UEObject W, float X, float Y)> found, float mx, float my, int dir, UEObject from)
+        {
+            bool vertical = dir is 0 or 2;
+            float at = vertical ? mx : my, half = from is null ? 0f : HalfSpan(from, vertical);
+            int pick = PickInDirection(found, mx, my, dir, i => InLane(at, half, vertical ? found[i].X : found[i].Y, HalfSpan(found[i].W, vertical)));
+            return pick >= 0 ? pick : PickInDirection(found, mx, my, dir);
+        }
+
+        // Half the window's extent across a vertical (its width) or horizontal (its height) move; spans overlap when their
+        // centres are closer than the half extents together (touching edges do not overlap).
+        internal static float HalfSpan(UEObject w, bool vertical) => UEInterpreter.AsFloat(w.GetProp(vertical ? "WinWidth" : "WinHeight")) / 2f;
+        internal static bool InLane(float at, float half, float c, float cHalf) => Math.Abs(c - at) < half + cHalf;
 
         // The clickable controls of the shown UWindow tree with their centres in Root coordinates (rules in the header).
         internal static List<(UEObject W, float X, float Y)> MenuTargets(UEInterpreter interp, UEObject root)

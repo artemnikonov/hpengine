@@ -35,3 +35,9 @@ The original's main loop passes the raw clock difference, so the new level's fir
 
 - The author reconfirmed the fixed 60 Hz rate on 2026-11-08 after an attempt at variable-rate logic was removed. The record lists a presentation remainder (sprites, decals and vertex meshes at logic rate; light between ticks taken from the tick) judged by eye, and a live smoothness check is still open (D-05).
 - Engine field `UEngine+0x6c` (1/dt) is not written by the port; static and dynamic analysis of the original found no reader, so it is not observable (D-31).
+
+## Harry Potter 3
+
+HP3's own loop has no limiter either. HPEngine ticks it once per frame with the measured time, paced to whole display
+refreshes and capped at 90 logic ticks a second (not original: doors, see [original-bugs.md](original-bugs.md)), and
+can draw the frames between ticks at the display rate when `SmoothMotion=True` is set (off by default).

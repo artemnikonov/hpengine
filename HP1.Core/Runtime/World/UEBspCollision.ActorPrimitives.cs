@@ -267,6 +267,8 @@ namespace HP1.UEScript
         // no owner, and the hit back to the world (MakeHit). The worker's two branches are one function in both games:
         // HP2's body runs the same x87 operations (it inlines one 0.001·N product the HP1 body calls; fadd operands commuted).
         // Original: Engine.dll ?LineCheck@UBox@@UAEHAAUFCheckResult@@PAVAActor@@VFVector@@22K@Z [HP1 0x103FE620] [HP2 0x1040BCE0]
+        // Original: Engine.dll ?LineCheck@UCollBox@@UAEHAAUFCheckResult@@PAVAActor@@VFVector@@22KK@Z [HP3 0x1048E1A0] (the class is UCollBox in HP3)
+        // Original: not exported: FUN_1048dbe0 [HP3 0x1048DBE0] (thunk 0x1030825b, called by UCollBox::LineCheck at 0x1048e20e and by itself)
         // Original: not exported: FUN_103fc980 [HP1 0x103FC980] [HP2 0x1040A170] (UBox::LineCheck's worker: its only call, HP1 0x103fe68b via thunk 0x10303166, HP2 0x1040bd4b via 0x10303152)
         public static ActorHit LineCheck(Vector3 start, Vector3 end, Vector3 extent,
             Vector3 centre, Vector3 boxLo, Vector3 boxHi, UERotator rotation)
@@ -353,6 +355,11 @@ namespace HP1.UEScript
             Vector3 start, Vector3 end, Vector3 extent, Vector3 boxMin, Vector3 boxMax,
             ref float time, ref Vector3 location, ref Vector3 hitNormal)
         {
+            if (UEGameProfile.Current.Game == UEEdition.Game.HP3)
+            {
+                BoxFaceHp3(R(F(distA) - F(distB)).ToFloat(), R(F(deltaA) - F(deltaB)).ToFloat(), n, start, end, extent, boxMin, boxMax, ref time, ref location, ref hitNormal);
+                return;
+            }
             float delta = deltaA - deltaB;
             X87Ext dist87 = R(F(distA) - F(distB));
             float dist = dist87.ToFloat();
@@ -381,6 +388,38 @@ namespace HP1.UEScript
             hitNormal = n;
         }
 
+        // HP3's face test: the same steps as BoxFace, compiled otherwise - the distance and Δ arrive as floats, 1 − t and
+        // the pulled-back t stay in the register, and of each point's three products only some are stored before the sum.
+        // Original: Engine.dll not exported: FUN_1048d930 [HP3 0x1048d930] (thunk 0x1030b302; the six calls of the UCollBox
+        // line worker FUN_1048dbe0, 0x1048de99..0x1048dfcc)
+        private static void BoxFaceHp3(float dist, float delta, Vector3 n, Vector3 start, Vector3 end, Vector3 extent,
+            Vector3 boxMin, Vector3 boxMax, ref float time, ref Vector3 location, ref Vector3 hitNormal)
+        {
+            static float S(X87Ext v) => R(v).ToFloat();
+            static bool Lt(X87Ext a, X87Ext b) => (X87Ext.Fcom(a, b) & 5) == 1;
+            if (!Above(X87Ext.Fcom(F(dist), F(-0.003f)))) return;                          // [HP3 0x106758a4]
+            float clamped = Less(X87Ext.Fcom(F(0f), F(dist))) ? dist : 0f;
+            if (!Lt(F(clamped), R(F(delta) * F(time)))) return;
+            X87Ext q = X87Ext.Div53(F(dist), F(delta));
+            float t = Lt(q, F(0f)) ? 0f : q.ToFloat();
+            X87Ext tex = R(F(t) * F(end.x)), tey = R(F(t) * F(end.y)), s = R(F(1f) - F(t)), ssx = R(s * F(start.x));
+            float tez = S(F(t) * F(end.z)), ssy = S(s * F(start.y)), ssz = S(s * F(start.z));
+            X87Ext nx = R(F(n.x) * F(0.001f)), ny = R(F(n.y) * F(0.001f));
+            float px = S(F(S(ssx + tex)) - nx), py = S(R(F(ssy) + tey) - ny), pz = S(R(F(ssz) + F(tez)) - F(S(F(n.z) * F(0.001f))));
+            // FUN_1048c440 [HP3 0x1048c440] with a zero gap: strictly inside the widened box
+            if (!(Lt(F(boxMin.x), F(px)) && Above(X87Ext.Fcom(F(boxMax.x), F(px))) && Lt(F(boxMin.y), F(py)) && Above(X87Ext.Fcom(F(boxMax.y), F(py)))
+                  && Lt(F(boxMin.z), F(pz)) && Above(X87Ext.Fcom(F(boxMax.z), F(pz)))))
+                return;
+            X87Ext t2 = R(F(t) - F(0.001f));
+            if (Lt(t2, F(0f))) t2 = F(0f);
+            time = t2.ToFloat();
+            X87Ext s2 = R(F(1f) - t2);
+            float lx = S(R(s2 * F(start.x)) + F(S(t2 * F(end.x)))), ly = S(F(S(s2 * F(start.y))) + F(S(t2 * F(end.y)))), lz = S(F(S(s2 * F(start.z))) + F(S(t2 * F(end.z))));
+            X87Ext sup = R(R(R(F(extent.y) * F(n.y)) + R(F(extent.z) * F(n.z))) + R(F(n.x) * F(extent.x)));
+            location = new Vector3(S(F(lx) - R(sup * F(n.x))), S(F(ly) - F(S(sup * F(n.y)))), S(F(lz) - F(S(sup * F(n.z)))));
+            hitNormal = n;
+        }
+
         private static Vector3 PointAt(Vector3 start, Vector3 end, float t)
         {
             float s = 1f - t;                                    // fld 1; fsub t; fstp
@@ -392,6 +431,8 @@ namespace HP1.UEScript
         // (0x103fc2aa..0x103fc30a), the no-owner check on the local point, the hit back through MakeHit's inverse coords
         // (0x103fc383..0x103fc502).
         // Original: Engine.dll ?PointCheck@UBox@@UAEHAAUFCheckResult@@PAVAActor@@VFVector@@2K@Z [HP1 0x103FE590] [HP2 0x1040BC50]
+        // Original: Engine.dll ?PointCheck@UCollBox@@UAEHAAUFCheckResult@@PAVAActor@@VFVector@@2K@Z [HP3 0x1048E100]
+        // Original: not exported: FUN_1048d410 [HP3 0x1048D410] (thunk 0x10307bbc, called by UCollBox::PointCheck at 0x1048e163, by itself and by FUN_1048dbe0)
         // Original: not exported: FUN_103fc1d0 [HP1 0x103FC1D0] [HP2 0x10409A00] (UBox::PointCheck's worker: its call HP1 0x103fe5f0 via thunk 0x10302d6f, HP2 0x1040bcb0 via 0x10302d6a; also FUN_103fc980's start/end overlap checks)
         public static (bool Hit, Vector3 Location, Vector3 Normal) PointCheck(
             Vector3 point, Vector3 extent, Vector3 centre, float radius, float width,
@@ -405,13 +446,19 @@ namespace HP1.UEScript
             Vector3 point, Vector3 extent, Vector3 centre, Vector3 boxLo, Vector3 boxHi,
             UERotator rotation)
         {
+            ActorHit hit = PointCheckDepth(point, extent, centre, boxLo, boxHi, rotation);
+            return (hit.Blocked, hit.Location, hit.Normal);
+        }
+
+        // The same check with what the worker leaves in the result's Time: the depth along the chosen normal.
+        public static ActorHit PointCheckDepth(Vector3 point, Vector3 extent, Vector3 centre, Vector3 boxLo, Vector3 boxHi, UERotator rotation)
+        {
             BrushCoords local = ToLocal(centre, rotation);
             Vector3 localExtent = LocalExtent(extent, local);
             Vector3 localPoint = PointBy64(point, local);
-            if (!LocalPointCheck(localPoint, localExtent, boxLo, boxHi, out _, out Vector3 location, out Vector3 normal))
-                return (false, Vector3.zero, Vector3.zero);
-            ActorHit hit = MakeHit(0f, location, normal, local);
-            return (true, hit.Location, hit.Normal);
+            if (!LocalPointCheck(localPoint, localExtent, boxLo, boxHi, out float depth, out Vector3 location, out Vector3 normal))
+                return default;
+            return MakeHit(depth, location, normal, local);
         }
 
         // FUN_103fc1d0's no-owner branch [HP1 0x103fc525..0x103fc7ee]: P ± Extent stored; overlap unless a side is within

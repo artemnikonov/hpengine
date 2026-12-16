@@ -47,6 +47,23 @@ Optional keys in the `[HPEngine]` section of `<game folder>/HPEngineData/Default
 | `GamepadLookSpeed` | `24` (HP2 `72`) | right stick speed at full tilt, pixels per 1/60 s (camera; the menu cursor moves 8 at the default), before the Sensitivity slider |
 | `GamepadDefaults` | `True` | `False`: no default gamepad bindings, only the ones you bind |
 
+**Harry Potter 3.** The same pad defaults apply where the game has the action (A jumps, left trigger jumps too); the
+d-pad moves in menus, including the New Game and Load Game slots, steps sliders and drop-down lists, and the Controls
+page shows the pad's buttons while the pad is in use. Settings are in `HP3Data/HPEngineData/Default.ini` (location in
+[install](install.md#where-things-are)). Harry Potter 3 draws one frame per logic tick (at most 90 a second) unless you
+turn on smooth motion (improved, not original):
+
+```ini
+[HPEngine]
+SmoothMotion=True
+```
+
+Only `True` turns it on in Harry Potter 3 (in the first two games the default is on). It draws the frames between ticks
+(camera, characters, shadows, particles, lights; cut-scene camera cuts stay cuts) and changes nothing in the game logic.
+
+Pad extras in the first two games: in Harry Potter 1 the A button turns a story-book page, and a click of the left stick
+toggles the boss fight's strafe (the original's F9 key, unbound there).
+
 Linux: the game prefers X11 (XWayland) to native Wayland; set the environment variable `SDL_VIDEO_DRIVER=wayland` to
 choose Wayland.
 

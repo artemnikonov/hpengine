@@ -40,7 +40,7 @@ namespace HPEngine.Hud
         // Width of the 4:3 menu region in SCREEN pixels (NOT ORIGINAL): menu open and screen wider
         // than 4:3 -> H·4/3, otherwise 0. Core receives it in canvas units: SetConsoleRegion(width / CanvasScale).
         public static int ConsoleRegionWidth(bool menuActive, int screenW, int screenH)
-            => menuActive && screenW * 3 > screenH * 4 ? screenH * 4 / 3 : 0;
+            => menuActive ? HP1.UEScript.UEWideScreen.Region43Width(screenW, screenH) : 0;
 
         // HUD frame, order:
         //   1) [coronas are not here, the sprite subsystem draws them BEFORE this list];

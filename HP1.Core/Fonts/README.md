@@ -16,3 +16,26 @@ NONANTIALIASED_QUALITY pixels at the canvas resolution).
 
 Every other face a script asks for (mods, e.g. 25 Years HD's `CreateNativeFont('Philosopher', 42)`) gets the same
 font: author decision 2026-11-15, not original (the original's GDI font mapper substitutes on the user's Windows).
+
+HP3 (author decision 2026-12-13, NOT ORIGINAL; DECISIONS 2026-12-13 "HP3 text in the bundled font"): the product also draws
+the glyphs of HP3's shipped bitmap fonts (UFont pages) with this font, antialiased, into the same character cells at the
+interface scale; the layout and every metric stay the bitmap font's. RU EA's native strings are drawn antialiased too.
+
+## Belleza (NOT ORIGINAL)
+
+`Belleza-Regular.ttf` — Belleza Regular by Eduardo Tunni (https://github.com/etunni/belleza; file taken from
+https://github.com/google/fonts `ofl/belleza/Belleza-Regular.ttf`), unmodified, SHA-256
+`a88eb0fdf4e78687a40d3478e1c90d4d3079e8c0d7d3a2452488a3ba805bff1d`. License: SIL Open Font License 1.1
+(`Belleza-OFL.txt`; no Reserved Font Name).
+
+Use (author decision 2026-12-15, DECISIONS "HP3 fonts"): the second font of the bundled chain. Philosopher 2.001 (the only
+release, upstream and Google Fonts alike) has no Latin Extended-A letters the shipped Polish and Czech HP3 text uses
+(ą ć ę ł ń ś ź ż, č ď ě ň ř ť ů and their capitals); a character Philosopher lacks is drawn with Belleza (a humanist sans with
+Philosopher's cap height, 0.662 / 0.660 em, chosen beside it from a dozen OFL faces), at the same height. Every other character
+stays Philosopher's. Coverage of every shipped HP3 localization: `tools/hp3/font_coverage.py`.
+
+## CJK: the computer's own font, none bundled (NOT ORIGINAL)
+
+Chinese (HP3 ZH-CN `Language=Sim`, ZH-TW `Tra`) asks for `simsun` / `PMingLiU` (System/SAPFont.sim / .tra). The port uses that
+font when it is installed, else the platform's Song / Ming or sans CJK font (`HP1.Core/Runtime/VM/UESystemFonts.cs`); none is
+found: one `[Font] WARNING` line and the launcher's warning banner. Author decision 2026-12-15 (CJK through the system font).

@@ -86,7 +86,7 @@ namespace HP1.UEScript
         // StaticFindObject(NULL, Transient, name) in MakeUniqueObjectName.
         // The port has no garbage collection, so names are never released.
         internal readonly HashSet<string> TransientObjectNames = new(StringComparer.OrdinalIgnoreCase);
-        readonly System.Runtime.CompilerServices.ConditionalWeakTable<UEObject, HashSet<string>> _namesInOuter = new();
+        internal readonly System.Runtime.CompilerServices.ConditionalWeakTable<UEObject, HashSet<string>> _namesInOuter = new();
         internal sealed class ClassIdentity : IEqualityComparer<UClass>
         {
             public static readonly ClassIdentity Instance = new();
@@ -849,6 +849,13 @@ namespace HP1.UEScript
         // the trip. Depth is bounded by the same RecurseLimit, beyond which
         // execution never goes.
         readonly UEFrame[] _frameStack = new UEFrame[RecurseLimit + 8];
+        // Each entry's call number (one counter for every Run): tells two calls apart that reuse a pooled frame at the same depth.
+        readonly long[] _frameCall = new long[RecurseLimit + 8];
+        long _calls;
+        // The script call chain, read by the port's wide-screen HUD layout (UE2HudAnchor): its depth, the frame at a depth, its call number.
+        public int RunDepth => _runDepth;
+        public UEFrame FrameAt(int i) => i >= 0 && i < _runDepth && i < _frameStack.Length ? _frameStack[i] : null;
+        public long CallAt(int i) => i >= 0 && i < _runDepth && i < _frameCall.Length ? _frameCall[i] : 0;
 
         string FrameStackText()
         {
@@ -885,7 +892,7 @@ namespace HP1.UEScript
         {
             if (UEVmPool.Verify && frame.PoolReleased) UEVmPool.LateRead(frame, "Run");
             _runDepth++;
-            if (_runDepth <= _frameStack.Length) _frameStack[_runDepth - 1] = frame;
+            if (_runDepth <= _frameStack.Length) { _frameStack[_runDepth - 1] = frame; _frameCall[_runDepth - 1] = ++_calls; }
             if (_runDepth > RecurseLimit)
             {
                 _runDepth--;
@@ -1032,6 +1039,13 @@ namespace HP1.UEScript
         }
         static readonly Dictionary<UFunction, ParamDesc> _paramDescs = new(UERefComparer<UFunction>.Instance);
 
+        // A native that reads a parameter declared without `out` through GPropAddr (the argument's address) and writes
+        // into it: the port takes that argument as an lvalue and writes it back after the native, like an out-param.
+        // HP3 Object.LoadStringArray (native 2001): P_GET_TARRAY's GPropAddr is the array it fills
+        // [HP3 Core execLoadStringArray 0x1012c890: GPropAddr = 0, Step, the address kept; a temporary when none].
+        static bool IsAddressParam(UFunction fn, int index)
+            => index == 0 && fn.NativeToken == 2001 && fn.Name?.ToString() == "LoadStringArray";
+
         static ParamDesc ParamsOf(UFunction fn)
         {
             if (_paramDescs.TryGetValue(fn, out ParamDesc d)) return d;
@@ -1043,7 +1057,8 @@ namespace HP1.UEScript
                 if (!p.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.Parm)) continue;
                 if (p.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.ReturnParm)) continue;
                 names.Add(p.Name.ToString());
-                outs.Add(p.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.OutParm));
+                outs.Add(p.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.OutParm)
+                         || fn.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Native) && IsAddressParam(fn, names.Count - 1));
                 props.Add(p);
             }
             d = new ParamDesc(names.ToArray(), outs.ToArray(), props.ToArray());
@@ -1080,6 +1095,7 @@ namespace HP1.UEScript
             new(UERefComparer<List<Tok.Token>>.Instance);
         readonly Dictionary<EventFnKey, UFunction> _eventFnCache = new();
         readonly Dictionary<EventFnKey, UFunction> _globalFnCache = new();
+        readonly Dictionary<EventFnKey, UState> _stateCache = new();
 
         // `default.X` lookup — the default value of property X for a class.
         // Cached per class via a throwaway defaults object (LoadDefaults applies

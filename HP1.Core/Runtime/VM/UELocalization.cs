@@ -145,6 +145,7 @@ namespace HP1.UEScript
         // Size = 0x400 from Localize (Core.dll.c:11186); appStrncpy (Core.dll.c:
         // 42661) is wcsncpy(Dest, Src, Max) plus `Dest[Max-1] = 0`. A value longer
         // than 1023 characters is cut to 1023, a shorter one is returned whole.
+        // Original: Core.dll ?Localize@@YAPBGPBG000H@Z [HP3 0x101374b0] (same flow; literals "%s.%s", "int", "<?%s?%s.%s.%s?>" read from the HP3 image)
         public static string Localize(string section, string key, string package, bool optional = false)
         {
             section ??= ""; key ??= ""; package ??= "";
@@ -172,9 +173,29 @@ namespace HP1.UEScript
         // appPackage (Core.dll.c:6979, export 0x13ac): the executable's base name — HP.exe -> "HP".
         public const string AppPackage = "HP";
 
-        // The window caption: UWindowsViewport sets it from LocalizeGeneral("Product", appPackage()) (WinDrv.dll.c:1706-1708,
+        // The window caption: HP1 UWindowsViewport sets it from LocalizeGeneral("Product", appPackage()) (WinDrv.dll.c:1706-1708,
         // 11383-11385) — HP.<lang> [General] Product ("Harry Potter" in HP.int), falling back to int like any Localize.
-        public static string ViewportCaption() => Localize("General", "Product", AppPackage);
+        // HP2 reads Localize("All", "Main_Menu_0008", "HPMenu") instead (HP2 WinDrv.dll.c:1804-1806; strings at
+        // 0x1111e3bc/0x1111e3c8/0x1111e3ec read from the image); HP2 ships no HP.int, so HP1's key logged a miss and
+        // captioned the window with the "<?int?HP.General.Product?>" marker.
+        // HP3 (game, not editor): Localize("All", "gametitle_1", "HPMenu", NULL, 0) (strings 0x11154210/0x111541f8/
+        // 0x111541e8 read from the image), appSprintf into the caption buffer, Window->SetText (vtable +0x2c); OpenWindow
+        // creates the window with an empty caption first. The shipped values carry no '%' (EN HpMenu.int, RU HpMenu.Rus),
+        // so the appSprintf pass changes nothing.
+        // Original: WinDrv.dll ?UpdateWindowFrame@UWindowsViewport@@UAEXXZ [HP1 0x11108E90] [HP2 0x111092A0] [HP3 0x111036E0]
+        //   (HP3 export 0x11101091 is the jmp thunk)
+        public static string ViewportCaption()
+        {
+            var (section, key, package) = CaptionKey(UEGameProfile.Current.Game);
+            return Localize(section, key, package);
+        }
+
+        internal static (string Section, string Key, string Package) CaptionKey(UEEdition.Game game) => game switch
+        {
+            UEEdition.Game.HP2 => ("All", "Main_Menu_0008", "HPMenu"),
+            UEEdition.Game.HP3 => ("All", "gametitle_1", "HPMenu"),
+            _ => ("General", "Product", AppPackage),
+        };
 
         static Dictionary<string, Dictionary<string, string>> LoadFile(string name)
         {

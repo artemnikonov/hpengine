@@ -1,0 +1,798 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+#pragma clang diagnostic ignored "-Wmissing-braces"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+template<typename T, size_t Num>
+struct spvUnsafeArray
+{
+    T elements[Num ? Num : 1];
+    
+    thread T& operator [] (size_t pos) thread
+    {
+        return elements[pos];
+    }
+    constexpr const thread T& operator [] (size_t pos) const thread
+    {
+        return elements[pos];
+    }
+    
+    device T& operator [] (size_t pos) device
+    {
+        return elements[pos];
+    }
+    constexpr const device T& operator [] (size_t pos) const device
+    {
+        return elements[pos];
+    }
+    
+    constexpr const constant T& operator [] (size_t pos) const constant
+    {
+        return elements[pos];
+    }
+    
+    threadgroup T& operator [] (size_t pos) threadgroup
+    {
+        return elements[pos];
+    }
+    constexpr const threadgroup T& operator [] (size_t pos) const threadgroup
+    {
+        return elements[pos];
+    }
+};
+
+struct type_VU
+{
+    float4x4 World;
+    float4x4 View;
+    float4x4 Proj;
+    float4x4 TexM[8];
+    uint4 Tci[8];
+    float4x4 NrmM;
+    uint4 LitCtl;
+    uint4 LitCtl2;
+    float4 LitAmb;
+    uint4 LType[8];
+    float4 LDif[8];
+    float4 LPos[8];
+    float4 LDir[8];
+    float4 LAtt[8];
+    float4 LCos[8];
+};
+
+struct vs_main_out
+{
+    float4 out_var_TEXCOORD0 [[user(locn0)]];
+    float4 out_var_TEXCOORD1 [[user(locn1)]];
+    float4 out_var_TEXCOORD2 [[user(locn2)]];
+    float4 out_var_TEXCOORD3 [[user(locn3)]];
+    float4 out_var_TEXCOORD4 [[user(locn4)]];
+    float4 out_var_TEXCOORD5 [[user(locn5)]];
+    float out_var_TEXCOORD6 [[user(locn6)]];
+    float3 out_var_TEXCOORD7 [[user(locn7)]];
+    float4 out_var_TEXCOORD8 [[user(locn8)]];
+    float4 out_var_TEXCOORD9 [[user(locn9)]];
+    float4 gl_Position [[position]];
+};
+
+struct vs_main_in
+{
+    float3 in_var_TEXCOORD0 [[attribute(0)]];
+    float3 in_var_TEXCOORD1 [[attribute(1)]];
+    float4 in_var_TEXCOORD2 [[attribute(2)]];
+    float4 in_var_TEXCOORD3 [[attribute(3)]];
+    float4 in_var_TEXCOORD4 [[attribute(4)]];
+    float4 in_var_TEXCOORD5 [[attribute(5)]];
+    float4 in_var_TEXCOORD6 [[attribute(6)]];
+    float4 in_var_TEXCOORD7 [[attribute(7)]];
+    float4 in_var_TEXCOORD8 [[attribute(8)]];
+    float4 in_var_TEXCOORD9 [[attribute(9)]];
+    float4 in_var_TEXCOORD10 [[attribute(10)]];
+    float4 in_var_TEXCOORD11 [[attribute(11)]];
+};
+
+vertex vs_main_out vs_main(vs_main_in in [[stage_in]], constant type_VU& VU [[buffer(0)]])
+{
+    vs_main_out out = {};
+    float4 _125 = VU.View * (VU.World * float4(in.in_var_TEXCOORD0, 1.0));
+    float4 _128 = VU.Proj * _125;
+    float4 _132 = float4(in.in_var_TEXCOORD1, 0.0);
+    float3 _137 = fast::normalize((VU.View * (VU.World * _132)).xyz + float3(9.9999996826552253889678874634872e-21));
+    float4 _344;
+    if (VU.LitCtl.x != 0u)
+    {
+        float3 _144 = _125.xyz;
+        float3 _148 = (VU.NrmM * _132).xyz;
+        float _149 = dot(_148, _148);
+        float3 _156;
+        if (_149 > 0.0)
+        {
+            _156 = _148 * rsqrt(_149);
+        }
+        else
+        {
+            _156 = _148;
+        }
+        bool _163;
+        float4 _182;
+        do
+        {
+            _163 = VU.LitCtl.y == 0u;
+            if (_163)
+            {
+                _182 = float4(1.0);
+                break;
+            }
+            if (VU.LitCtl.z == 1u)
+            {
+                _182 = select(float4(1.0), in.in_var_TEXCOORD2, bool4(VU.LitCtl2.y != 0u));
+                break;
+            }
+            if (VU.LitCtl.z == 2u)
+            {
+                _182 = select(float4(1.0), in.in_var_TEXCOORD3, bool4(VU.LitCtl2.z != 0u));
+                break;
+            }
+            _182 = float4(1.0);
+            break;
+        } while(false);
+        float4 _205;
+        do
+        {
+            if (_163)
+            {
+                _205 = float4(1.0);
+                break;
+            }
+            if (VU.LitCtl.w == 1u)
+            {
+                _205 = select(float4(1.0), in.in_var_TEXCOORD2, bool4(VU.LitCtl2.y != 0u));
+                break;
+            }
+            if (VU.LitCtl.w == 2u)
+            {
+                _205 = select(float4(1.0), in.in_var_TEXCOORD3, bool4(VU.LitCtl2.z != 0u));
+                break;
+            }
+            _205 = float4(1.0);
+            break;
+        } while(false);
+        float4 _228;
+        do
+        {
+            if (_163)
+            {
+                _228 = float4(0.0);
+                break;
+            }
+            if (VU.LitCtl2.x == 1u)
+            {
+                _228 = select(float4(0.0), in.in_var_TEXCOORD2, bool4(VU.LitCtl2.y != 0u));
+                break;
+            }
+            if (VU.LitCtl2.x == 2u)
+            {
+                _228 = select(float4(0.0), in.in_var_TEXCOORD3, bool4(VU.LitCtl2.z != 0u));
+                break;
+            }
+            _228 = float4(0.0);
+            break;
+        } while(false);
+        float3 _237;
+        _237 = _228.xyz + (VU.LitAmb.xyz * _205.xyz);
+        float3 _238;
+        for (uint _240 = 0u; _240 < 8u; _237 = _238, _240++)
+        {
+            if ((VU.LitCtl2.w & (1u << (_240 & 31u))) == 0u)
+            {
+                _238 = _237;
+                continue;
+            }
+            float3 _324;
+            float _325;
+            float _326;
+            if (VU.LType[_240].x == 3u)
+            {
+                _324 = -fast::normalize(VU.LDir[_240].xyz);
+                _325 = 1.0;
+                _326 = 1.0;
+            }
+            else
+            {
+                float3 _267 = VU.LPos[_240].xyz - _144;
+                float _268 = length(_267);
+                if (_268 > VU.LPos[_240].w)
+                {
+                    _238 = _237;
+                    continue;
+                }
+                float3 _276 = _267 / float3(precise::max(_268, 9.9999996826552253889678874634872e-21));
+                float _323;
+                if (VU.LType[_240].x == 2u)
+                {
+                    float _297 = dot(fast::normalize(VU.LDir[_240].xyz), -_276);
+                    float _301 = cos(VU.LAtt[_240].w * 0.5);
+                    float _305 = cos(VU.LCos[_240].x * 0.5);
+                    float _322;
+                    if (_297 > _301)
+                    {
+                        _322 = 1.0;
+                    }
+                    else
+                    {
+                        float _321;
+                        if (_297 <= _305)
+                        {
+                            _321 = 0.0;
+                        }
+                        else
+                        {
+                            _321 = powr(fast::clamp((_297 - _305) / (_301 - _305), 0.0, 1.0), VU.LDir[_240].w);
+                        }
+                        _322 = _321;
+                    }
+                    _323 = _322;
+                }
+                else
+                {
+                    _323 = 1.0;
+                }
+                _324 = _276;
+                _325 = _323;
+                _326 = 1.0 / ((VU.LAtt[_240].x + (VU.LAtt[_240].y * _268)) + ((VU.LAtt[_240].z * _268) * _268));
+            }
+            _238 = _237 + (((_182.xyz * (_326 * _325)) * VU.LDif[_240].xyz) * precise::max(0.0, dot(_156, _324)));
+        }
+        _344 = float4(fast::clamp(_237, float3(0.0), float3(1.0)), _182.w);
+    }
+    else
+    {
+        _344 = in.in_var_TEXCOORD2;
+    }
+    spvUnsafeArray<float4, 8> _356;
+    float3 _345 = _125.xyz;
+    float3 _419;
+    do
+    {
+        float4 _385;
+        do
+        {
+            uint _355 = VU.Tci[0u].x >> 16u;
+            _356 = spvUnsafeArray<float4, 8>({ in.in_var_TEXCOORD4, in.in_var_TEXCOORD5, in.in_var_TEXCOORD6, in.in_var_TEXCOORD7, in.in_var_TEXCOORD8, in.in_var_TEXCOORD9, in.in_var_TEXCOORD10, in.in_var_TEXCOORD11 });
+            spvUnsafeArray<float4, 8> _103 = _356;
+            if (_355 == 1u)
+            {
+                _385 = float4(_137, 1.0);
+                break;
+            }
+            if (_355 == 2u)
+            {
+                _385 = float4(_125.xyz, 1.0);
+                break;
+            }
+            if (_355 == 3u)
+            {
+                float3 _374 = fast::normalize(_345);
+                _385 = float4(_374 - (_137 * (2.0 * dot(_137, _374))), 1.0);
+                break;
+            }
+            _385 = _103[VU.Tci[0u].x & 65535u];
+            break;
+        } while(false);
+        uint _386 = VU.Tci[0u].y & 255u;
+        if (_386 == 0u)
+        {
+            _419 = float3(_385.xy, 1.0);
+            break;
+        }
+        float4 _395 = VU.TexM[0u] * _385;
+        if ((VU.Tci[0u].y & 256u) != 0u)
+        {
+            float _412;
+            if (_386 == 2u)
+            {
+                _412 = _395.y;
+            }
+            else
+            {
+                float _411;
+                if (_386 == 3u)
+                {
+                    _411 = _395.z;
+                }
+                else
+                {
+                    _411 = _395.w;
+                }
+                _412 = _411;
+            }
+            _419 = float3(_395.xy, _412);
+            break;
+        }
+        _419 = float3(_395.xy, 1.0);
+        break;
+    } while(false);
+    float3 _492;
+    do
+    {
+        float4 _458;
+        do
+        {
+            uint _429 = VU.Tci[1u].x >> 16u;
+            spvUnsafeArray<float4, 8> _102 = _356;
+            if (_429 == 1u)
+            {
+                _458 = float4(_137, 1.0);
+                break;
+            }
+            if (_429 == 2u)
+            {
+                _458 = float4(_125.xyz, 1.0);
+                break;
+            }
+            if (_429 == 3u)
+            {
+                float3 _447 = fast::normalize(_345);
+                _458 = float4(_447 - (_137 * (2.0 * dot(_137, _447))), 1.0);
+                break;
+            }
+            _458 = _102[VU.Tci[1u].x & 65535u];
+            break;
+        } while(false);
+        uint _459 = VU.Tci[1u].y & 255u;
+        if (_459 == 0u)
+        {
+            _492 = float3(_458.xy, 1.0);
+            break;
+        }
+        float4 _468 = VU.TexM[1u] * _458;
+        if ((VU.Tci[1u].y & 256u) != 0u)
+        {
+            float _485;
+            if (_459 == 2u)
+            {
+                _485 = _468.y;
+            }
+            else
+            {
+                float _484;
+                if (_459 == 3u)
+                {
+                    _484 = _468.z;
+                }
+                else
+                {
+                    _484 = _468.w;
+                }
+                _485 = _484;
+            }
+            _492 = float3(_468.xy, _485);
+            break;
+        }
+        _492 = float3(_468.xy, 1.0);
+        break;
+    } while(false);
+    float3 _565;
+    do
+    {
+        float4 _531;
+        do
+        {
+            uint _502 = VU.Tci[2u].x >> 16u;
+            spvUnsafeArray<float4, 8> _101 = _356;
+            if (_502 == 1u)
+            {
+                _531 = float4(_137, 1.0);
+                break;
+            }
+            if (_502 == 2u)
+            {
+                _531 = float4(_125.xyz, 1.0);
+                break;
+            }
+            if (_502 == 3u)
+            {
+                float3 _520 = fast::normalize(_345);
+                _531 = float4(_520 - (_137 * (2.0 * dot(_137, _520))), 1.0);
+                break;
+            }
+            _531 = _101[VU.Tci[2u].x & 65535u];
+            break;
+        } while(false);
+        uint _532 = VU.Tci[2u].y & 255u;
+        if (_532 == 0u)
+        {
+            _565 = float3(_531.xy, 1.0);
+            break;
+        }
+        float4 _541 = VU.TexM[2u] * _531;
+        if ((VU.Tci[2u].y & 256u) != 0u)
+        {
+            float _558;
+            if (_532 == 2u)
+            {
+                _558 = _541.y;
+            }
+            else
+            {
+                float _557;
+                if (_532 == 3u)
+                {
+                    _557 = _541.z;
+                }
+                else
+                {
+                    _557 = _541.w;
+                }
+                _558 = _557;
+            }
+            _565 = float3(_541.xy, _558);
+            break;
+        }
+        _565 = float3(_541.xy, 1.0);
+        break;
+    } while(false);
+    float3 _638;
+    do
+    {
+        float4 _604;
+        do
+        {
+            uint _575 = VU.Tci[3u].x >> 16u;
+            spvUnsafeArray<float4, 8> _100 = _356;
+            if (_575 == 1u)
+            {
+                _604 = float4(_137, 1.0);
+                break;
+            }
+            if (_575 == 2u)
+            {
+                _604 = float4(_125.xyz, 1.0);
+                break;
+            }
+            if (_575 == 3u)
+            {
+                float3 _593 = fast::normalize(_345);
+                _604 = float4(_593 - (_137 * (2.0 * dot(_137, _593))), 1.0);
+                break;
+            }
+            _604 = _100[VU.Tci[3u].x & 65535u];
+            break;
+        } while(false);
+        uint _605 = VU.Tci[3u].y & 255u;
+        if (_605 == 0u)
+        {
+            _638 = float3(_604.xy, 1.0);
+            break;
+        }
+        float4 _614 = VU.TexM[3u] * _604;
+        if ((VU.Tci[3u].y & 256u) != 0u)
+        {
+            float _631;
+            if (_605 == 2u)
+            {
+                _631 = _614.y;
+            }
+            else
+            {
+                float _630;
+                if (_605 == 3u)
+                {
+                    _630 = _614.z;
+                }
+                else
+                {
+                    _630 = _614.w;
+                }
+                _631 = _630;
+            }
+            _638 = float3(_614.xy, _631);
+            break;
+        }
+        _638 = float3(_614.xy, 1.0);
+        break;
+    } while(false);
+    float3 _711;
+    do
+    {
+        float4 _677;
+        do
+        {
+            uint _648 = VU.Tci[4u].x >> 16u;
+            spvUnsafeArray<float4, 8> _99 = _356;
+            if (_648 == 1u)
+            {
+                _677 = float4(_137, 1.0);
+                break;
+            }
+            if (_648 == 2u)
+            {
+                _677 = float4(_125.xyz, 1.0);
+                break;
+            }
+            if (_648 == 3u)
+            {
+                float3 _666 = fast::normalize(_345);
+                _677 = float4(_666 - (_137 * (2.0 * dot(_137, _666))), 1.0);
+                break;
+            }
+            _677 = _99[VU.Tci[4u].x & 65535u];
+            break;
+        } while(false);
+        uint _678 = VU.Tci[4u].y & 255u;
+        if (_678 == 0u)
+        {
+            _711 = float3(_677.xy, 1.0);
+            break;
+        }
+        float4 _687 = VU.TexM[4u] * _677;
+        if ((VU.Tci[4u].y & 256u) != 0u)
+        {
+            float _704;
+            if (_678 == 2u)
+            {
+                _704 = _687.y;
+            }
+            else
+            {
+                float _703;
+                if (_678 == 3u)
+                {
+                    _703 = _687.z;
+                }
+                else
+                {
+                    _703 = _687.w;
+                }
+                _704 = _703;
+            }
+            _711 = float3(_687.xy, _704);
+            break;
+        }
+        _711 = float3(_687.xy, 1.0);
+        break;
+    } while(false);
+    float3 _784;
+    do
+    {
+        float4 _750;
+        do
+        {
+            uint _721 = VU.Tci[5u].x >> 16u;
+            spvUnsafeArray<float4, 8> _98 = _356;
+            if (_721 == 1u)
+            {
+                _750 = float4(_137, 1.0);
+                break;
+            }
+            if (_721 == 2u)
+            {
+                _750 = float4(_125.xyz, 1.0);
+                break;
+            }
+            if (_721 == 3u)
+            {
+                float3 _739 = fast::normalize(_345);
+                _750 = float4(_739 - (_137 * (2.0 * dot(_137, _739))), 1.0);
+                break;
+            }
+            _750 = _98[VU.Tci[5u].x & 65535u];
+            break;
+        } while(false);
+        uint _751 = VU.Tci[5u].y & 255u;
+        if (_751 == 0u)
+        {
+            _784 = float3(_750.xy, 1.0);
+            break;
+        }
+        float4 _760 = VU.TexM[5u] * _750;
+        if ((VU.Tci[5u].y & 256u) != 0u)
+        {
+            float _777;
+            if (_751 == 2u)
+            {
+                _777 = _760.y;
+            }
+            else
+            {
+                float _776;
+                if (_751 == 3u)
+                {
+                    _776 = _760.z;
+                }
+                else
+                {
+                    _776 = _760.w;
+                }
+                _777 = _776;
+            }
+            _784 = float3(_760.xy, _777);
+            break;
+        }
+        _784 = float3(_760.xy, 1.0);
+        break;
+    } while(false);
+    float3 _857;
+    do
+    {
+        float4 _823;
+        do
+        {
+            uint _794 = VU.Tci[6u].x >> 16u;
+            spvUnsafeArray<float4, 8> _97 = _356;
+            if (_794 == 1u)
+            {
+                _823 = float4(_137, 1.0);
+                break;
+            }
+            if (_794 == 2u)
+            {
+                _823 = float4(_125.xyz, 1.0);
+                break;
+            }
+            if (_794 == 3u)
+            {
+                float3 _812 = fast::normalize(_345);
+                _823 = float4(_812 - (_137 * (2.0 * dot(_137, _812))), 1.0);
+                break;
+            }
+            _823 = _97[VU.Tci[6u].x & 65535u];
+            break;
+        } while(false);
+        uint _824 = VU.Tci[6u].y & 255u;
+        if (_824 == 0u)
+        {
+            _857 = float3(_823.xy, 1.0);
+            break;
+        }
+        float4 _833 = VU.TexM[6u] * _823;
+        if ((VU.Tci[6u].y & 256u) != 0u)
+        {
+            float _850;
+            if (_824 == 2u)
+            {
+                _850 = _833.y;
+            }
+            else
+            {
+                float _849;
+                if (_824 == 3u)
+                {
+                    _849 = _833.z;
+                }
+                else
+                {
+                    _849 = _833.w;
+                }
+                _850 = _849;
+            }
+            _857 = float3(_833.xy, _850);
+            break;
+        }
+        _857 = float3(_833.xy, 1.0);
+        break;
+    } while(false);
+    float3 _930;
+    do
+    {
+        float4 _896;
+        do
+        {
+            uint _867 = VU.Tci[7u].x >> 16u;
+            spvUnsafeArray<float4, 8> _96 = _356;
+            if (_867 == 1u)
+            {
+                _896 = float4(_137, 1.0);
+                break;
+            }
+            if (_867 == 2u)
+            {
+                _896 = float4(_125.xyz, 1.0);
+                break;
+            }
+            if (_867 == 3u)
+            {
+                float3 _885 = fast::normalize(_345);
+                _896 = float4(_885 - (_137 * (2.0 * dot(_137, _885))), 1.0);
+                break;
+            }
+            _896 = _96[VU.Tci[7u].x & 65535u];
+            break;
+        } while(false);
+        uint _897 = VU.Tci[7u].y & 255u;
+        if (_897 == 0u)
+        {
+            _930 = float3(_896.xy, 1.0);
+            break;
+        }
+        float4 _906 = VU.TexM[7u] * _896;
+        if ((VU.Tci[7u].y & 256u) != 0u)
+        {
+            float _923;
+            if (_897 == 2u)
+            {
+                _923 = _906.y;
+            }
+            else
+            {
+                float _922;
+                if (_897 == 3u)
+                {
+                    _922 = _906.z;
+                }
+                else
+                {
+                    _922 = _906.w;
+                }
+                _923 = _922;
+            }
+            _930 = float3(_906.xy, _923);
+            break;
+        }
+        _930 = float3(_906.xy, 1.0);
+        break;
+    } while(false);
+    float3 _963;
+    _963 = float3(0.0);
+    float3 _964;
+    for (uint _966 = 0u; _966 < 8u; _963 = _964, _966++)
+    {
+        if (VU.Tci[_966].z != 0u)
+        {
+            float4 _1010;
+            do
+            {
+                uint _981 = VU.Tci[_966].x >> 16u;
+                spvUnsafeArray<float4, 8> _95 = _356;
+                if (_981 == 1u)
+                {
+                    _1010 = float4(_137, 1.0);
+                    break;
+                }
+                if (_981 == 2u)
+                {
+                    _1010 = float4(_125.xyz, 1.0);
+                    break;
+                }
+                if (_981 == 3u)
+                {
+                    float3 _999 = fast::normalize(_345);
+                    _1010 = float4(_999 - (_137 * (2.0 * dot(_137, _999))), 1.0);
+                    break;
+                }
+                _1010 = _95[VU.Tci[_966].x & 65535u];
+                break;
+            } while(false);
+            float3 _1023;
+            if ((VU.Tci[_966].y & 255u) == 0u)
+            {
+                _1023 = _1010.xyz;
+            }
+            else
+            {
+                _1023 = (VU.TexM[_966] * _1010).xyz;
+            }
+            _964 = _1023;
+        }
+        else
+        {
+            _964 = _963;
+        }
+    }
+    out.gl_Position = _128;
+    out.out_var_TEXCOORD0 = _344;
+    out.out_var_TEXCOORD1 = in.in_var_TEXCOORD3;
+    out.out_var_TEXCOORD2 = float4(_419.xy, _492.xy);
+    out.out_var_TEXCOORD3 = float4(_565.xy, _638.xy);
+    out.out_var_TEXCOORD4 = float4(_711.xy, _784.xy);
+    out.out_var_TEXCOORD5 = float4(_857.xy, _930.xy);
+    out.out_var_TEXCOORD6 = _128.w;
+    out.out_var_TEXCOORD7 = _963;
+    out.out_var_TEXCOORD8 = float4(_419.z, _492.z, _565.z, _638.z);
+    out.out_var_TEXCOORD9 = float4(_711.z, _784.z, _857.z, _930.z);
+    return out;
+}
+

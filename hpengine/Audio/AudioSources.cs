@@ -143,7 +143,7 @@ namespace HPEngine.Audio
             if (string.IsNullOrEmpty(songPath)) return null;
             try
             {
-                if (UEGameProfile.Current.Game == UEEdition.Game.HP2) return new OggStream(UEMusicCatalog.Shared.OpenOggStream(songPath));
+                if (UEGameProfile.Current.Game is UEEdition.Game.HP2 or UEEdition.Game.HP3) return new OggStream(UEMusicCatalog.Shared.OpenOggStream(songPath));
                 return new Stream(UEMusicCatalog.Shared.OpenStream(songPath));
             }
             catch (Exception e)

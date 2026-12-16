@@ -4,7 +4,7 @@
 //   FURL::FURL(Base, TextURL, Type) 147942-148420:
 //     TRAVEL_Relative (2): Protocol/Host/Map/Portal/Port are copied from Base;
 //     TRAVEL_Relative and TRAVEL_Partial (1): Base options are copied by PLAIN append, except PUSH/POP/PEER/LOAD
-//       (appStricmp, LAB_1042e4aa);
+//       (appStricmp, LAB_1042e4aa); HP3 also except QUIET;
 //     then the text: leading spaces are skipped; from the first '?' or '#' come segments — '?' -> AddOption,
 //       '#' -> Portal; a space inside a segment invalidates the URL; the remainder on the left is the map.
 //   FURL::AddOption: the key up to and including '=' (without '=' — the whole string with its terminator) is
@@ -45,8 +45,12 @@ namespace HP1.UEScript
 
         // Original: Engine.dll.c:95287 FURL::StaticInit (export 0x33b9), the [URL] keys the port reads.
         public static void StaticInit(UEConfig config)
+            => StaticInit(key => config.TryGetIni(UEConfig.ScopeSystem, "URL", key, out string v) ? v : null);
+
+        // urlKey: the system ini's [URL] key, null when absent (HP3: UEHp3Boot.IniKey over the run's ini).
+        public static void StaticInit(Func<string, string> urlKey)
         {
-            string Get(string key) => config.TryGetIni(UEConfig.ScopeSystem, "URL", key, out string v) ? v : "";
+            string Get(string key) => urlKey(key) ?? "";
             DefaultMap = Get("Map");
             DefaultMapExt = Get("MapExt");
             DefaultSaveExt = Get("SaveExt");
@@ -160,8 +164,12 @@ namespace HP1.UEScript
                 if (baseUrl is null)
                     throw new InvalidOperationException($"FURL: check(Base) — {(type == Relative ? "Relative" : "Partial")} URL \"{text}\" without a base");
                 if (type == Relative) { u.Map = baseUrl.Map; u.Portal = baseUrl.Portal; u.Host = baseUrl.Host; }
+                // HP3 also leaves out QUIET: a ?quiet travel (LoadMap without PaintProgress) does not make the next relative
+                // travel quiet. HP1 / HP2 copy it (their lists end at LOAD).
+                // Original: Engine.dll ??0FURL@@QAE@PAV0@PBGW4ETravelType@@@Z [HP3 thunk 0x10304241, body 0x10546b30; the Op copy 0x10546c76..0x10546d6f: appStricmp PUSH, POP, PEER, LOAD, QUIET 0x1075511c]
+                bool hp3 = UEGameProfile.Current.Game == UEEdition.Game.HP3;
                 foreach (string op in baseUrl.Ops)
-                    if (!IsOneOf(op, "PUSH", "POP", "PEER", "LOAD")) u.Ops.Add(op);
+                    if (!IsOneOf(op, "PUSH", "POP", "PEER", "LOAD") && !(hp3 && IsOneOf(op, "QUIET"))) u.Ops.Add(op);
             }
             string all = text.TrimStart(' ');
             string s = all;

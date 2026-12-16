@@ -3,8 +3,10 @@
 // - .iso / .img / .mdf / .bin of plain 2048-byte sectors;
 // - raw sectors (.bin / .img / .mdf, recognised by the sync pattern at byte 0): 2352 bytes, or 2448 with subchannel
 //   data; the user data is at byte 16 (mode 1) or 24 (mode 2 form 1), by each sector's own mode byte;
-// - .cue: the FILE of the first data track (MODE1/2048, MODE1/2352, MODE2/2352, MODE2/2336), from its INDEX 01;
-// - .mds: its .mdf beside it (the .mds itself is not read; the .mdf's layout is recognised as above).
+// - .cue: the FILE of the first data track (MODE1/2048, MODE1/2352, MODE2/2352, MODE2/2336), from its INDEX 01 (track and
+//   index numbers with or without the leading zero: "TRACK 1" / "INDEX 1", as the ZH-CN HP3 disc's .cue writes them);
+// - .mds: its .mdf beside it (the .mds itself is not read; the .mdf's layout is recognised as above);
+// - .ccd (CloneCD): its .img beside it (the .ccd itself is not read; a CloneCD .img holds raw sectors, recognised as above).
 // Not read: UDF-only images, mode 2 form 2 sectors in a file, interleaved and multi-extent files: all fail loudly
 // (InvalidDataException), as do truncated images, directory loops and names that are not plain file names. The PC
 // discs of the games (CD-ROMs, ISO 9660) need none of them. The image is opened read-only and nothing in it is run.
@@ -152,11 +154,11 @@ static class DiscImage
     {
         string ext = Path.GetExtension(image).ToLowerInvariant();
         if (ext == ".cue") return Cue(image);
-        if (ext == ".mds")
+        if (ext is ".mds" or ".ccd")
         {
-            string dir = Path.GetDirectoryName(Path.GetFullPath(image))!, mdf = Path.GetFileNameWithoutExtension(image) + ".mdf";
-            image = Directory.EnumerateFiles(dir).FirstOrDefault(f => Path.GetFileName(f).Equals(mdf, StringComparison.OrdinalIgnoreCase))
-                ?? throw new FileNotFoundException($"{mdf} (the data of {Path.GetFileName(image)}) is missing");
+            string dir = Path.GetDirectoryName(Path.GetFullPath(image))!, data = Path.GetFileNameWithoutExtension(image) + (ext == ".mds" ? ".mdf" : ".img");
+            image = Directory.EnumerateFiles(dir).FirstOrDefault(f => Path.GetFileName(f).Equals(data, StringComparison.OrdinalIgnoreCase))
+                ?? throw new FileNotFoundException($"{data} (the data of {Path.GetFileName(image)}) is missing");
         }
         var head = new byte[2448 + 12];
         using (var f = File.OpenRead(image)) f.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
@@ -184,7 +186,7 @@ static class DiscImage
                 case "TRACK" when mode is null && w.Length >= 3 && !w[2].Equals("AUDIO", StringComparison.OrdinalIgnoreCase):
                     mode = w[2].ToUpperInvariant();
                     break;
-                case "INDEX" when mode is not null && w.Length >= 3 && w[1] == "01":
+                case "INDEX" when mode is not null && w.Length >= 3 && int.TryParse(w[1], out int index) && index == 1:
                     if (file is null) throw new InvalidDataException("the .cue names no FILE");
                     string path = Path.Combine(dir, file);
                     if (!File.Exists(path))

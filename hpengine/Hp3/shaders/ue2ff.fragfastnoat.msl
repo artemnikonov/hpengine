@@ -1,0 +1,840 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct type_FU
+{
+    uint4 Op[8];
+    uint4 CArg[8];
+    uint4 AArg[8];
+    float4 TFactor;
+    float4 FogColor;
+    float4 Fog;
+    uint4 Misc;
+};
+
+struct fs_fastnoat_out
+{
+    float4 out_var_SV_Target [[color(0)]];
+};
+
+struct fs_fastnoat_in
+{
+    float4 in_var_TEXCOORD0 [[user(locn0)]];
+    float4 in_var_TEXCOORD2 [[user(locn2)]];
+    float4 in_var_TEXCOORD3 [[user(locn3)]];
+    float in_var_TEXCOORD6 [[user(locn6)]];
+    float3 in_var_TEXCOORD7 [[user(locn7)]];
+    float4 in_var_TEXCOORD8 [[user(locn8)]];
+};
+
+fragment fs_fastnoat_out fs_fastnoat(fs_fastnoat_in in [[stage_in]], constant type_FU& FU [[buffer(0)]], texture2d<float> T0 [[texture(0)]], texture2d<float> T1 [[texture(1)]], texture2d<float> T2 [[texture(2)]], texture2d<float> T3 [[texture(3)]], texturecube<float> T8 [[texture(8)]], sampler T0Smplr [[sampler(0)]], sampler T1Smplr [[sampler(1)]], sampler T2Smplr [[sampler(2)]], sampler T3Smplr [[sampler(3)]], sampler T8Smplr [[sampler(8)]])
+{
+    fs_fastnoat_out out = {};
+    uint _72;
+    float4 _85;
+    do
+    {
+        _72 = FU.Misc.w;
+        if (_72 == 1u)
+        {
+            _85 = T8.sample(T8Smplr, in.in_var_TEXCOORD7);
+            break;
+        }
+        _85 = T0.sample(T0Smplr, (in.in_var_TEXCOORD2.xy / float2(in.in_var_TEXCOORD8.x)));
+        break;
+    } while(false);
+    float4 _152;
+    do
+    {
+        uint _90 = FU.CArg[0u].w & 7u;
+        float4 _112;
+        if (_90 == 0u)
+        {
+            _112 = in.in_var_TEXCOORD0;
+        }
+        else
+        {
+            float4 _111;
+            if (_90 == 1u)
+            {
+                _111 = in.in_var_TEXCOORD0;
+            }
+            else
+            {
+                float4 _110;
+                if (_90 == 2u)
+                {
+                    _110 = _85;
+                }
+                else
+                {
+                    float4 _109;
+                    if (_90 == 3u)
+                    {
+                        _109 = FU.TFactor;
+                    }
+                    else
+                    {
+                        _109 = float4(1.0);
+                    }
+                    _110 = _109;
+                }
+                _111 = _110;
+            }
+            _112 = _111;
+        }
+        uint _114 = (FU.CArg[0u].w >> 3u) & 7u;
+        float4 _136;
+        if (_114 == 0u)
+        {
+            _136 = in.in_var_TEXCOORD0;
+        }
+        else
+        {
+            float4 _135;
+            if (_114 == 1u)
+            {
+                _135 = in.in_var_TEXCOORD0;
+            }
+            else
+            {
+                float4 _134;
+                if (_114 == 2u)
+                {
+                    _134 = _85;
+                }
+                else
+                {
+                    float4 _133;
+                    if (_114 == 3u)
+                    {
+                        _133 = FU.TFactor;
+                    }
+                    else
+                    {
+                        _133 = float4(1.0);
+                    }
+                    _134 = _133;
+                }
+                _135 = _134;
+            }
+            _136 = _135;
+        }
+        if ((FU.CArg[0u].w & 256u) != 0u)
+        {
+            _152 = (_112 * _85.w) + (_136 * (1.0 - _85.w));
+            break;
+        }
+        _152 = (_112 * _136) * float(1u << ((FU.CArg[0u].w >> 6u) & 3u));
+        break;
+    } while(false);
+    float _231;
+    if (FU.Op[0u].y == 1u)
+    {
+        _231 = in.in_var_TEXCOORD0.w;
+    }
+    else
+    {
+        float4 _227;
+        do
+        {
+            uint _165 = FU.AArg[0u].w & 7u;
+            float4 _187;
+            if (_165 == 0u)
+            {
+                _187 = in.in_var_TEXCOORD0;
+            }
+            else
+            {
+                float4 _186;
+                if (_165 == 1u)
+                {
+                    _186 = in.in_var_TEXCOORD0;
+                }
+                else
+                {
+                    float4 _185;
+                    if (_165 == 2u)
+                    {
+                        _185 = _85;
+                    }
+                    else
+                    {
+                        float4 _184;
+                        if (_165 == 3u)
+                        {
+                            _184 = FU.TFactor;
+                        }
+                        else
+                        {
+                            _184 = float4(1.0);
+                        }
+                        _185 = _184;
+                    }
+                    _186 = _185;
+                }
+                _187 = _186;
+            }
+            uint _189 = (FU.AArg[0u].w >> 3u) & 7u;
+            float4 _211;
+            if (_189 == 0u)
+            {
+                _211 = in.in_var_TEXCOORD0;
+            }
+            else
+            {
+                float4 _210;
+                if (_189 == 1u)
+                {
+                    _210 = in.in_var_TEXCOORD0;
+                }
+                else
+                {
+                    float4 _209;
+                    if (_189 == 2u)
+                    {
+                        _209 = _85;
+                    }
+                    else
+                    {
+                        float4 _208;
+                        if (_189 == 3u)
+                        {
+                            _208 = FU.TFactor;
+                        }
+                        else
+                        {
+                            _208 = float4(1.0);
+                        }
+                        _209 = _208;
+                    }
+                    _210 = _209;
+                }
+                _211 = _210;
+            }
+            if ((FU.AArg[0u].w & 256u) != 0u)
+            {
+                _227 = (_187 * _85.w) + (_211 * (1.0 - _85.w));
+                break;
+            }
+            _227 = (_187 * _211) * float(1u << ((FU.AArg[0u].w >> 6u) & 3u));
+            break;
+        } while(false);
+        _231 = fast::clamp(_227.w, 0.0, 1.0);
+    }
+    float4 _235 = float4(fast::clamp(_152.xyz, float3(0.0), float3(1.0)), _231);
+    float4 _745;
+    if (FU.Op[1].x != 1u)
+    {
+        float4 _255;
+        do
+        {
+            if (_72 == 2u)
+            {
+                _255 = T8.sample(T8Smplr, in.in_var_TEXCOORD7);
+                break;
+            }
+            _255 = T1.sample(T1Smplr, (in.in_var_TEXCOORD2.zw / float2(in.in_var_TEXCOORD8.y)));
+            break;
+        } while(false);
+        float4 _322;
+        do
+        {
+            uint _260 = FU.CArg[1u].w & 7u;
+            float4 _282;
+            if (_260 == 0u)
+            {
+                _282 = in.in_var_TEXCOORD0;
+            }
+            else
+            {
+                float4 _281;
+                if (_260 == 1u)
+                {
+                    _281 = _235;
+                }
+                else
+                {
+                    float4 _280;
+                    if (_260 == 2u)
+                    {
+                        _280 = _255;
+                    }
+                    else
+                    {
+                        float4 _279;
+                        if (_260 == 3u)
+                        {
+                            _279 = FU.TFactor;
+                        }
+                        else
+                        {
+                            _279 = float4(1.0);
+                        }
+                        _280 = _279;
+                    }
+                    _281 = _280;
+                }
+                _282 = _281;
+            }
+            uint _284 = (FU.CArg[1u].w >> 3u) & 7u;
+            float4 _306;
+            if (_284 == 0u)
+            {
+                _306 = in.in_var_TEXCOORD0;
+            }
+            else
+            {
+                float4 _305;
+                if (_284 == 1u)
+                {
+                    _305 = _235;
+                }
+                else
+                {
+                    float4 _304;
+                    if (_284 == 2u)
+                    {
+                        _304 = _255;
+                    }
+                    else
+                    {
+                        float4 _303;
+                        if (_284 == 3u)
+                        {
+                            _303 = FU.TFactor;
+                        }
+                        else
+                        {
+                            _303 = float4(1.0);
+                        }
+                        _304 = _303;
+                    }
+                    _305 = _304;
+                }
+                _306 = _305;
+            }
+            if ((FU.CArg[1u].w & 256u) != 0u)
+            {
+                _322 = (_282 * _255.w) + (_306 * (1.0 - _255.w));
+                break;
+            }
+            _322 = (_282 * _306) * float(1u << ((FU.CArg[1u].w >> 6u) & 3u));
+            break;
+        } while(false);
+        float _400;
+        if (FU.Op[1u].y == 1u)
+        {
+            _400 = _231;
+        }
+        else
+        {
+            float4 _397;
+            do
+            {
+                uint _335 = FU.AArg[1u].w & 7u;
+                float4 _357;
+                if (_335 == 0u)
+                {
+                    _357 = in.in_var_TEXCOORD0;
+                }
+                else
+                {
+                    float4 _356;
+                    if (_335 == 1u)
+                    {
+                        _356 = _235;
+                    }
+                    else
+                    {
+                        float4 _355;
+                        if (_335 == 2u)
+                        {
+                            _355 = _255;
+                        }
+                        else
+                        {
+                            float4 _354;
+                            if (_335 == 3u)
+                            {
+                                _354 = FU.TFactor;
+                            }
+                            else
+                            {
+                                _354 = float4(1.0);
+                            }
+                            _355 = _354;
+                        }
+                        _356 = _355;
+                    }
+                    _357 = _356;
+                }
+                uint _359 = (FU.AArg[1u].w >> 3u) & 7u;
+                float4 _381;
+                if (_359 == 0u)
+                {
+                    _381 = in.in_var_TEXCOORD0;
+                }
+                else
+                {
+                    float4 _380;
+                    if (_359 == 1u)
+                    {
+                        _380 = _235;
+                    }
+                    else
+                    {
+                        float4 _379;
+                        if (_359 == 2u)
+                        {
+                            _379 = _255;
+                        }
+                        else
+                        {
+                            float4 _378;
+                            if (_359 == 3u)
+                            {
+                                _378 = FU.TFactor;
+                            }
+                            else
+                            {
+                                _378 = float4(1.0);
+                            }
+                            _379 = _378;
+                        }
+                        _380 = _379;
+                    }
+                    _381 = _380;
+                }
+                if ((FU.AArg[1u].w & 256u) != 0u)
+                {
+                    _397 = (_357 * _255.w) + (_381 * (1.0 - _255.w));
+                    break;
+                }
+                _397 = (_357 * _381) * float(1u << ((FU.AArg[1u].w >> 6u) & 3u));
+                break;
+            } while(false);
+            _400 = fast::clamp(_397.w, 0.0, 1.0);
+        }
+        float4 _404 = float4(fast::clamp(_322.xyz, float3(0.0), float3(1.0)), _400);
+        float4 _744;
+        if (FU.Op[2].x != 1u)
+        {
+            float4 _424;
+            do
+            {
+                if (_72 == 3u)
+                {
+                    _424 = T8.sample(T8Smplr, in.in_var_TEXCOORD7);
+                    break;
+                }
+                _424 = T2.sample(T2Smplr, (in.in_var_TEXCOORD3.xy / float2(in.in_var_TEXCOORD8.z)));
+                break;
+            } while(false);
+            float4 _491;
+            do
+            {
+                uint _429 = FU.CArg[2u].w & 7u;
+                float4 _451;
+                if (_429 == 0u)
+                {
+                    _451 = in.in_var_TEXCOORD0;
+                }
+                else
+                {
+                    float4 _450;
+                    if (_429 == 1u)
+                    {
+                        _450 = _404;
+                    }
+                    else
+                    {
+                        float4 _449;
+                        if (_429 == 2u)
+                        {
+                            _449 = _424;
+                        }
+                        else
+                        {
+                            float4 _448;
+                            if (_429 == 3u)
+                            {
+                                _448 = FU.TFactor;
+                            }
+                            else
+                            {
+                                _448 = float4(1.0);
+                            }
+                            _449 = _448;
+                        }
+                        _450 = _449;
+                    }
+                    _451 = _450;
+                }
+                uint _453 = (FU.CArg[2u].w >> 3u) & 7u;
+                float4 _475;
+                if (_453 == 0u)
+                {
+                    _475 = in.in_var_TEXCOORD0;
+                }
+                else
+                {
+                    float4 _474;
+                    if (_453 == 1u)
+                    {
+                        _474 = _404;
+                    }
+                    else
+                    {
+                        float4 _473;
+                        if (_453 == 2u)
+                        {
+                            _473 = _424;
+                        }
+                        else
+                        {
+                            float4 _472;
+                            if (_453 == 3u)
+                            {
+                                _472 = FU.TFactor;
+                            }
+                            else
+                            {
+                                _472 = float4(1.0);
+                            }
+                            _473 = _472;
+                        }
+                        _474 = _473;
+                    }
+                    _475 = _474;
+                }
+                if ((FU.CArg[2u].w & 256u) != 0u)
+                {
+                    _491 = (_451 * _424.w) + (_475 * (1.0 - _424.w));
+                    break;
+                }
+                _491 = (_451 * _475) * float(1u << ((FU.CArg[2u].w >> 6u) & 3u));
+                break;
+            } while(false);
+            float _569;
+            if (FU.Op[2u].y == 1u)
+            {
+                _569 = _400;
+            }
+            else
+            {
+                float4 _566;
+                do
+                {
+                    uint _504 = FU.AArg[2u].w & 7u;
+                    float4 _526;
+                    if (_504 == 0u)
+                    {
+                        _526 = in.in_var_TEXCOORD0;
+                    }
+                    else
+                    {
+                        float4 _525;
+                        if (_504 == 1u)
+                        {
+                            _525 = _404;
+                        }
+                        else
+                        {
+                            float4 _524;
+                            if (_504 == 2u)
+                            {
+                                _524 = _424;
+                            }
+                            else
+                            {
+                                float4 _523;
+                                if (_504 == 3u)
+                                {
+                                    _523 = FU.TFactor;
+                                }
+                                else
+                                {
+                                    _523 = float4(1.0);
+                                }
+                                _524 = _523;
+                            }
+                            _525 = _524;
+                        }
+                        _526 = _525;
+                    }
+                    uint _528 = (FU.AArg[2u].w >> 3u) & 7u;
+                    float4 _550;
+                    if (_528 == 0u)
+                    {
+                        _550 = in.in_var_TEXCOORD0;
+                    }
+                    else
+                    {
+                        float4 _549;
+                        if (_528 == 1u)
+                        {
+                            _549 = _404;
+                        }
+                        else
+                        {
+                            float4 _548;
+                            if (_528 == 2u)
+                            {
+                                _548 = _424;
+                            }
+                            else
+                            {
+                                float4 _547;
+                                if (_528 == 3u)
+                                {
+                                    _547 = FU.TFactor;
+                                }
+                                else
+                                {
+                                    _547 = float4(1.0);
+                                }
+                                _548 = _547;
+                            }
+                            _549 = _548;
+                        }
+                        _550 = _549;
+                    }
+                    if ((FU.AArg[2u].w & 256u) != 0u)
+                    {
+                        _566 = (_526 * _424.w) + (_550 * (1.0 - _424.w));
+                        break;
+                    }
+                    _566 = (_526 * _550) * float(1u << ((FU.AArg[2u].w >> 6u) & 3u));
+                    break;
+                } while(false);
+                _569 = fast::clamp(_566.w, 0.0, 1.0);
+            }
+            float4 _573 = float4(fast::clamp(_491.xyz, float3(0.0), float3(1.0)), _569);
+            float4 _743;
+            if (FU.Op[3].x != 1u)
+            {
+                float4 _593;
+                do
+                {
+                    if (_72 == 4u)
+                    {
+                        _593 = T8.sample(T8Smplr, in.in_var_TEXCOORD7);
+                        break;
+                    }
+                    _593 = T3.sample(T3Smplr, (in.in_var_TEXCOORD3.zw / float2(in.in_var_TEXCOORD8.w)));
+                    break;
+                } while(false);
+                float4 _660;
+                do
+                {
+                    uint _598 = FU.CArg[3u].w & 7u;
+                    float4 _620;
+                    if (_598 == 0u)
+                    {
+                        _620 = in.in_var_TEXCOORD0;
+                    }
+                    else
+                    {
+                        float4 _619;
+                        if (_598 == 1u)
+                        {
+                            _619 = _573;
+                        }
+                        else
+                        {
+                            float4 _618;
+                            if (_598 == 2u)
+                            {
+                                _618 = _593;
+                            }
+                            else
+                            {
+                                float4 _617;
+                                if (_598 == 3u)
+                                {
+                                    _617 = FU.TFactor;
+                                }
+                                else
+                                {
+                                    _617 = float4(1.0);
+                                }
+                                _618 = _617;
+                            }
+                            _619 = _618;
+                        }
+                        _620 = _619;
+                    }
+                    uint _622 = (FU.CArg[3u].w >> 3u) & 7u;
+                    float4 _644;
+                    if (_622 == 0u)
+                    {
+                        _644 = in.in_var_TEXCOORD0;
+                    }
+                    else
+                    {
+                        float4 _643;
+                        if (_622 == 1u)
+                        {
+                            _643 = _573;
+                        }
+                        else
+                        {
+                            float4 _642;
+                            if (_622 == 2u)
+                            {
+                                _642 = _593;
+                            }
+                            else
+                            {
+                                float4 _641;
+                                if (_622 == 3u)
+                                {
+                                    _641 = FU.TFactor;
+                                }
+                                else
+                                {
+                                    _641 = float4(1.0);
+                                }
+                                _642 = _641;
+                            }
+                            _643 = _642;
+                        }
+                        _644 = _643;
+                    }
+                    if ((FU.CArg[3u].w & 256u) != 0u)
+                    {
+                        _660 = (_620 * _593.w) + (_644 * (1.0 - _593.w));
+                        break;
+                    }
+                    _660 = (_620 * _644) * float(1u << ((FU.CArg[3u].w >> 6u) & 3u));
+                    break;
+                } while(false);
+                float _738;
+                if (FU.Op[3u].y == 1u)
+                {
+                    _738 = _569;
+                }
+                else
+                {
+                    float4 _735;
+                    do
+                    {
+                        uint _673 = FU.AArg[3u].w & 7u;
+                        float4 _695;
+                        if (_673 == 0u)
+                        {
+                            _695 = in.in_var_TEXCOORD0;
+                        }
+                        else
+                        {
+                            float4 _694;
+                            if (_673 == 1u)
+                            {
+                                _694 = _573;
+                            }
+                            else
+                            {
+                                float4 _693;
+                                if (_673 == 2u)
+                                {
+                                    _693 = _593;
+                                }
+                                else
+                                {
+                                    float4 _692;
+                                    if (_673 == 3u)
+                                    {
+                                        _692 = FU.TFactor;
+                                    }
+                                    else
+                                    {
+                                        _692 = float4(1.0);
+                                    }
+                                    _693 = _692;
+                                }
+                                _694 = _693;
+                            }
+                            _695 = _694;
+                        }
+                        uint _697 = (FU.AArg[3u].w >> 3u) & 7u;
+                        float4 _719;
+                        if (_697 == 0u)
+                        {
+                            _719 = in.in_var_TEXCOORD0;
+                        }
+                        else
+                        {
+                            float4 _718;
+                            if (_697 == 1u)
+                            {
+                                _718 = _573;
+                            }
+                            else
+                            {
+                                float4 _717;
+                                if (_697 == 2u)
+                                {
+                                    _717 = _593;
+                                }
+                                else
+                                {
+                                    float4 _716;
+                                    if (_697 == 3u)
+                                    {
+                                        _716 = FU.TFactor;
+                                    }
+                                    else
+                                    {
+                                        _716 = float4(1.0);
+                                    }
+                                    _717 = _716;
+                                }
+                                _718 = _717;
+                            }
+                            _719 = _718;
+                        }
+                        if ((FU.AArg[3u].w & 256u) != 0u)
+                        {
+                            _735 = (_695 * _593.w) + (_719 * (1.0 - _593.w));
+                            break;
+                        }
+                        _735 = (_695 * _719) * float(1u << ((FU.AArg[3u].w >> 6u) & 3u));
+                        break;
+                    } while(false);
+                    _738 = fast::clamp(_735.w, 0.0, 1.0);
+                }
+                _743 = float4(fast::clamp(_660.xyz, float3(0.0), float3(1.0)), _738);
+            }
+            else
+            {
+                _743 = _573;
+            }
+            _744 = _743;
+        }
+        else
+        {
+            _744 = _404;
+        }
+        _745 = _744;
+    }
+    else
+    {
+        _745 = _235;
+    }
+    float4 _766;
+    if (FU.Fog.z != 0.0)
+    {
+        float3 _764 = mix(FU.FogColor.xyz, _745.xyz, float3(fast::clamp((FU.Fog.y - in.in_var_TEXCOORD6) / (FU.Fog.y - FU.Fog.x), 0.0, 1.0)));
+        _766 = float4(_764.x, _764.y, _764.z, _745.w);
+    }
+    else
+    {
+        _766 = _745;
+    }
+    out.out_var_SV_Target = _766;
+    return out;
+}
+

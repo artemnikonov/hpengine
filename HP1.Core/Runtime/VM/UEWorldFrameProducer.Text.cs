@@ -549,6 +549,7 @@ namespace HP1.UEScript
         {
             int nul = text.IndexOf('\0');
             if (nul >= 0) text = text.Substring(0, nul);
+            nf.EnsureOnPage(text);   // CJK and other characters outside the page's repertoire (NOT ORIGINAL, DECISIONS "HP2 disc editions")
             List<string> lines = nf.Lines(text, UELevelRuntime.Ftol(CanvasF(canvas, "ClipX")));
             int w = 0;
             foreach (string l in lines) w = Math.Max(w, nf.Width(l));
@@ -570,6 +571,8 @@ namespace HP1.UEScript
                     UENativeGlyph g = nf.Glyph(c);
                     int gx = pen + g.OffX, gy = lineTop + g.OffY, u = g.U, v = g.V, gw = g.W, gh = g.H;
                     pen += g.Advance;
+                    // Every glyph is on the page (EnsureOnPage above; a character no font has draws the page's .notdef).
+                    if (u < 0) throw new InvalidOperationException($"native font {nf.Name}: U+{(int)c:X4} is not on its glyph page");
                     // Clipped to the DrawText box.
                     if (gx < left) { u += left - gx; gw -= left - gx; gx = left; }
                     if (gy < top) { v += top - gy; gh -= top - gy; gy = top; }

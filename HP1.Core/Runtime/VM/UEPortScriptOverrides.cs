@@ -65,7 +65,7 @@ using UELib.Core;
 
 namespace HP1.UEScript
 {
-    public static class UEPortScriptOverrides
+    public static partial class UEPortScriptOverrides
     {
         // original — the original function body (bytecode), for before/after overrides.
         public delegate object Handler(UEInterpreter interp, UEObject self, object[] args, Func<object> original);
@@ -137,7 +137,189 @@ namespace HP1.UEScript
             ("FESoundVideoPage", "Notify", Hp2InterfaceSizeNotify),
         };
 
+        // The overrides of HP3's scripts (HGame.u), DECISIONS 2026-12-12 "HP3 Interface Size" (NOT ORIGINAL; D-44 as HP1/HP2): the
+        // Sound & Video tab's Color Depth combo (cbColorDepth, OptionLabel[5]) becomes "Interface Size", HP1's items
+        // (InterfaceSizeSteps of the viewport's height) saved as [HPEngine] UIScaleStep on a player change. The port draws 32-bit
+        // only, so the shipped page's other readers of the combo (CheckSupportedResolutions' BITDEPTH, ApplyChanges' "x16" /
+        // "x32") see the 32-bit branch: the text is never BitDepthText[0].
+        internal static readonly (string Class, string Function, Handler Body)[] HP3Table =
+        {
+            ("Tab_OptionsSoundVid", "TabOptions_OnLoadINI", Hp3VideoLoadIni),
+            ("Tab_OptionsSoundVid", "TabOptions_OnChange", Hp3VideoOnChange),
+            // DECISIONS 2026-12-13 "HP3 Options: the hidden settings" (UEPortScriptOverrides.Hp3Options.cs)
+            ("Tab_Options", "InitComponent", Hp3TabsInit),
+            ("Tab_Options", "InternalOnClick", Hp3TabsClick),
+            ("Tab_OptionsInput", "InitComponent", Hp3InputInit),
+            ("Tab_OptionsInput", "DisplayKeys", Hp3InputDisplayKeys),
+            ("Tab_OptionsInput", "RemoveKeyFromAllActions", Hp3InputRemoveKey),
+            ("Tab_OptionsInput", "TabOptionsInput_OnChange", Hp3InputChange),
+            // DECISIONS 2026-12-14 "HP3 Options: Restore Default Settings" (NOT ORIGINAL)
+            ("Tab_OptionsInput", "RestoreOriginalMapping", Hp3InputRestore),
+            // D-75 for HP3 (author 2026-12-16, NOT ORIGINAL): HP1/HP2's Controls pad view (UEPortScriptOverrides.Hp3Options.cs)
+            ("Tab_OptionsInput", "LocalizeKeyNames", Hp3InputLocalizeKeyNames),
+            ("Tab_OptionsInput", "LoadExistingKeys", Hp3InputLoadKeys),
+            ("Tab_OptionsInput", "ProcessKey", OptionsProcessKey),
+            ("Tab_OptionsSoundVid", "InitComponent", Hp3SoundVidInit),
+            ("Tab_OptionsSoundVid", "CheckSupportedResolutions", Hp3Resolutions),
+            ("VideoChangeOK", "Execute", Hp3VideoExecute),
+            ("Tab_OptionsAdvanced", "InitComponent", Hp3AdvancedInit),
+            ("Tab_OptionsAdvanced", "TabOptionsAdv_OnLoadINI", Hp3AdvancedLoadIni),
+            ("Tab_OptionsAdvanced", "TabOptionsAdv_OnChange", Hp3AdvancedChange),
+            // DECISIONS 2026-12-13 "HP3 HUD shadow text: 1 screen pixel"
+            ("Canvas", "DrawShadowText", Hp3DrawShadowText),
+            // DECISIONS 2026-12-16 "HP3 display interpolation, phase 3" (render only, PROPOSED): observers, the shipped body runs
+            // unchanged; they only note a camera snap for the display interpolation (UEHp3ViewCut)
+            ("FlyToDelegate", "StartFlyTo", Hp3ViewCutFlyTo),
+            ("BaseCam", "Transition", Hp3ViewCutTransition),
+            ("FOVController", "Finish", Hp3ViewCutFov),
+            // DECISIONS 2026-12-16 "HP3 portrait doors: a same-move Touch / UnTouch pair is not delivered" (author yes 2026-12-16,
+            // NOT ORIGINAL): bound to Engine.Trigger's bodies, acting only on an HGame.PortraitPasswordTrigger (Hp3PortraitTouch)
+            ("Trigger", "Touch", Hp3PortraitTouch),
+            ("Trigger", "UnTouch", Hp3PortraitUnTouch),
+        };
+
+        // NOT ORIGINAL (author 2026-12-16 «Да, чини двери-портреты»; DECISIONS 2026-12-16 "HP3 portrait doors"). ULevel::MoveActor
+        // sweeps 2 units past the move [HP3 0x1043172a] and raises BeginTouch for the hits along the sweep [0x10432513] before
+        // its Touching pass ends the touches the actor no longer overlaps where it stands [0x1043259c]. A walking step that
+        // ends <= 2 units short of a PortraitPasswordTrigger therefore delivers Touch (Trigger.ProcessTrigger ->
+        // HandleReTriggerDelay sets TriggerTime -> PortraitPasswordTrigger.Activate: the password line, the door's Trigger)
+        // and UnTouch (Deactivate: the door's UnTrigger, its closing sound) in the same move, and the next step's real Touch
+        // falls inside ReTriggerDelay (0.5 / 1.5 s on the bought-password portraits) and is dropped: Harry stands inside, the
+        // door shut. Here a PortraitPasswordTrigger's Touch that would open a ReTriggerDelay window (the shipped
+        // HandleReTriggerDelay test: not Level.TimeSeconds - TriggerTime < ReTriggerDelay with TriggerTime >= 0) and that
+        // this move's Touching pass ends (UEHp3MoveActor.TouchKept of Other against the trigger, false) is not delivered,
+        // nor the UnTouch that ends it in the same move: the pair is as if the sweep had not reached the trigger, and the
+        // next real Touch runs the shipped bodies once (one password line, the door's opening). Every other Touch / UnTouch,
+        // and every other Trigger, runs the shipped body unchanged (a re-entry inside the window stays ignored).
+        sealed record Hp3Pretouch(UEObject Other, float Time);
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UEObject, Hp3Pretouch> Hp3Pretouches = new();
+        // Whether `mover`, where it stands, still touches `touched` (the level's MoveActor Touching-pass test); set by the HP3
+        // level (the last level made owns it, one running level per boot). No world: no move delivers the Touch, so true.
+        public static Func<UEObject, UEObject, bool> Hp3TouchKept = (mover, touched) => true;
+
+        static object Hp3PortraitTouch(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            if (!UEInterpreter.ClassIsA(self.Class, "PortraitPasswordTrigger") || args.Length == 0 || args[0] is not UEObject other) return original();
+            Hp3Pretouches.Remove(self);
+            float now = UEValue.AsFloat((self.GetProp("Level") as UEObject)?.GetProp("TimeSeconds") ?? 0f);
+            float delay = UEValue.AsFloat(self.GetProp("ReTriggerDelay") ?? 0f), last = UEValue.AsFloat(self.GetProp("TriggerTime") ?? 0f);
+            bool opensWindow = delay > 0f && !(now - last < delay && last >= 0f);
+            if (!opensWindow || Hp3TouchKept(other, self)) return original();
+            Hp3Pretouches.Add(self, new Hp3Pretouch(other, now));
+            return null;
+        }
+
+        static object Hp3PortraitUnTouch(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            if (!Hp3Pretouches.TryGetValue(self, out Hp3Pretouch p)) return original();
+            Hp3Pretouches.Remove(self);
+            float now = UEValue.AsFloat((self.GetProp("Level") as UEObject)?.GetProp("TimeSeconds") ?? 0f);
+            return args.Length > 0 && ReferenceEquals(args[0], p.Other) && p.Time == now ? null : original();
+        }
+
+        // NOT ORIGINAL, render only (D-93, UEHp3ViewCut): FlyToDelegate.StartFlyTo(MoveType, TimeSpan, SplinePoint) with
+        // TimeSpan <= 0 snaps its Controlled (StateFlyTo.BeginState: ForceFinish) - noted after the shipped body ran.
+        static object Hp3ViewCutFlyTo(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            object r = original();
+            if (args.Length > 1 && !(UEValue.AsFloat(args[1]) > 0f)) HP1.UEScript.Render.UEHp3ViewCut.Snapped(self.GetProp("Controlled") as UEObject);
+            return r;
+        }
+        // FOVController.Finish sets the hero controller's FovAngle to FOVEnd at once: a snap when it ends the change early - a
+        // cutscene's "FOV Angle=n" without a time (FOVTime 0: the first stateUpdateFOV.Tick finishes), a bypass, a newer
+        // controller - not the last step of a timed change (CurTime >= FOVTime > 0). Read before the shipped body runs.
+        static object Hp3ViewCutFov(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            float time = UEValue.AsFloat(self.GetProp("FOVTime")), cur = UEValue.AsFloat(self.GetProp("CurTime"));
+            if (!(time > 0f) || cur < time) HP1.UEScript.Render.UEHp3ViewCut.FovSnapped();
+            return original();
+        }
+        // BaseCam.Transition(fTimeToTrans): bTransitioning = fTimeToTrans > 0; otherwise the camera takes its new target's view at once.
+        static object Hp3ViewCutTransition(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            object r = original();
+            if (args.Length > 0 && !(UEValue.AsFloat(args[0]) > 0f)) HP1.UEScript.Render.UEHp3ViewCut.Snapped(self);
+            return r;
+        }
+
+        // NOT ORIGINAL (author 2026-12-13: yes to the 1 screen pixel offset; DECISIONS "HP3 HUD shadow text: 1 screen
+        // pixel"). Engine.Canvas.DrawShadowText (script, HP3 Engine.u) draws the text twice: the shadow colour's RGB at
+        // (CurX + 1, CurY + 1), then the text colour's RGB at (CurX, CurY), alpha and the cursor kept, DrawColor restored.
+        // HPHud.GetHudTextColor returns the same brown for both, so the copy only thickens the digits; under the D-44
+        // interface scale its 1 canvas unit became `scale` screen pixels (a ghost at 3x). Here the copy is offset by one
+        // screen pixel (the canvas util's Nudge = 1 / scale: DrawText truncates CurX / CurY to whole canvas units, so the
+        // offset cannot go through the cursor); same calls, order and restore as the shipped body. Scale 1: the shipped body.
+        static object Hp3DrawShadowText(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            HP1.UEScript.Render.UE2CanvasUtil util = HP1.UEScript.Render.UE2ScriptCanvas.UtilOf(self);
+            if (util is null || util.Scale == 1) return original();
+            static uint Rgb(object c) => c is UEObject o
+                ? UEValue.AsByte(o.GetProp("B")) | (uint)UEValue.AsByte(o.GetProp("G")) << 8 | (uint)UEValue.AsByte(o.GetProp("R")) << 16 : 0u;
+            uint save = UE2Gui.ColorBits(self, "DrawColor");
+            object startX = self.GetProp("CurX"), startY = self.GetProp("CurY");
+            UE2Gui.SetColor(self, "DrawColor", (save & 0xff000000u) | Rgb(args[2]));
+            util.Nudge = 1f / util.Scale;
+            try { Call(interp, self, "DrawText", args[0]); }
+            finally { util.Nudge = 0f; }
+            UE2Gui.SetColor(self, "DrawColor", (save & 0xff000000u) | Rgb(args[1]));
+            self.SetProp("CurX", startX); self.SetProp("CurY", startY);
+            Call(interp, self, "DrawText", args[0]);
+            UE2Gui.SetColor(self, "DrawColor", save);
+            return null;
+        }
+
         static (string Class, string Function, Handler Body)[] Table => UEGameProfile.Current.Overrides;
+
+        // The label and items in the edition's language (the Russian edition's as its other Options texts, Hp3Options.cs Text):
+        // UIScaleStep -1 / 0 / +1.
+        static string Hp3InterfaceSizeText => Text(InterfaceSizeText, "\u0420\u0430\u0437\u043C\u0435\u0440 \u0438\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0430");
+        static string[] Hp3InterfaceSizes => new[] { Text(InterfaceSizes[0], "\u041C\u0435\u043B\u043A\u0438\u0439"), Text(InterfaceSizes[1], "\u041E\u0431\u044B\u0447\u043D\u044B\u0439"), Text(InterfaceSizes[2], "\u041A\u0440\u0443\u043F\u043D\u044B\u0439") };
+
+        static int Hp3ScreenHeight(UEObject page) => UEInterpreter.ToInt(UE2Gui.Viewport0(page)?.GetProp(UE2GuiViewport.SizeY)
+            ?? throw new InvalidOperationException("Tab_OptionsSoundVid: no Viewports(0)"));
+
+        // OnLoadINI of cbColorDepth: instead of the shipped case (16 / 32 bit from Use16bit), the label and the Interface Size
+        // items, the saved step selected (a step not offered at this height = Standard); then the shipped case's tail
+        // (CheckSupportedResolutions) and GetSettings. Any other sender: the shipped body.
+        static object Hp3VideoLoadIni(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            if (args.Length == 0 || args[0] is not UEObject sender || !ReferenceEquals(sender, self.GetProp("cbColorDepth"))) return original();
+            if (self.GetProp("OptionLabel") is List<object> labels && labels.Count > 5 && labels[5] is UEObject label) label.SetProp("Caption", Hp3InterfaceSizeText);
+            // the shipped hint (optionsmenu_29, "Select the maximum number of colours...") is the colour depth's: the combo's and
+            // its parts' (the components whose MenuOwner it is: the pointer over the edit box shows that one's)
+            string hint = Text("The size of the menu and HUD text.", "\u0420\u0430\u0437\u043C\u0435\u0440 \u0442\u0435\u043A\u0441\u0442\u0430 \u043C\u0435\u043D\u044E \u0438 \u0438\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0430.");
+            sender.SetProp("Hint", hint);
+            foreach (object part in System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(sender.Props, kv => kv.Value)))
+                if (part is UEObject c && ReferenceEquals(c.GetProp("MenuOwner"), sender)) c.SetProp("Hint", hint);
+            string[] names = Hp3InterfaceSizes;
+            int[] steps = InterfaceSizeSteps(Hp3ScreenHeight(self));
+            if (UEInterpreter.ToInt(Call(interp, sender, "ItemCount")) > 0) Call(interp, sender, "RemoveItem", 0, UEInterpreter.ToInt(Call(interp, sender, "ItemCount")));
+            foreach (int st in steps) Call(interp, sender, "AddItem", names[st + 1]);
+            int at = Array.IndexOf(steps, UEConfig.Global?.UIScaleStep ?? 0);
+            Call(interp, sender, "SetText", names[steps[at >= 0 ? at : Array.IndexOf(steps, 0)] + 1]);
+            Call(interp, self, "CheckSupportedResolutions");
+            Call(interp, self, "GetSettings");
+            return null;
+        }
+
+        // OnChange of cbColorDepth by the player (Controller.bCurMenuInitialized): the step saved at once, and the page's
+        // remembered value (HPHeroController.strColorDepth) follows it so Apply stays for a resolution change; then the shipped body.
+        static object Hp3VideoOnChange(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            if (args.Length > 0 && args[0] is UEObject sender && ReferenceEquals(sender, self.GetProp("cbColorDepth"))
+                && self.GetProp("Controller") is UEObject gc && UEInterpreter.ToBool(gc.GetProp("bCurMenuInitialized")))
+            {
+                UEConfig cfg = UEConfig.Global ?? throw new InvalidOperationException("Tab_OptionsSoundVid: config not initialized");
+                string text = Call(interp, sender, "GetText") as string;
+                int[] steps = InterfaceSizeSteps(Hp3ScreenHeight(self));
+                string[] names = Hp3InterfaceSizes;
+                int i = Array.FindIndex(steps, st => names[st + 1] == text);
+                if (i >= 0)
+                    cfg.Set(UEConfig.ScopeSystem, UEConfig.HPEngineSection, UEConfig.UIScaleStepKey, steps[i].ToString(System.Globalization.CultureInfo.InvariantCulture));
+                if (Call(interp, self, "PlayerOwner") is UEObject pc) pc.SetProp("strColorDepth", text);
+            }
+            return original();
+        }
 
         // HP2 FEInputPage.ShowWindow (author decision 2026-11-16, NOT ORIGINAL, improvement): the shipped body shows the
         // Difficulty label and combo only when HPConsole.bDebugMode is set (and hides them otherwise); Created gives them their
@@ -282,7 +464,8 @@ namespace HP1.UEScript
                 names[UEConsoleCommand.FindKeyName(key)] = name;
         }
 
-        static UEInput InputOf(UEInterpreter interp) => (interp.Natives as UEGameEngineNatives)?.Runtime?.Input;
+        static UEInput InputOf(UEInterpreter interp) => interp.Natives is UEHp3Natives hp3 ? hp3.Ticker.Level.Input
+            : (interp.Natives as UEGameEngineNatives)?.Runtime?.Input;
 
         // The Controls column shows ONE DEVICE AT A TIME (D-75, author decision 2026-11-13, NOT ORIGINAL; the model is at
         // the top of UEInput.Gamepad.cs). The shipped LoadExistingKeys (uc:440-520) asks KEYBINDING for all 255 keys and
@@ -300,13 +483,18 @@ namespace HP1.UEScript
         }
 
         // Key capture takes only the shown device's keys: any other key ends the wait as the keys the shipped body refuses
-        // do (Escape, digits, F1-F10: click sound, nothing bound; uc:787-793).
+        // do (Escape, digits, F1-F10: click sound, nothing bound; uc:787-793). HP3's Tab_OptionsInput.ProcessKey (KeyName[Key],
+        // the KEYNAME list) refuses without a sound ("cant assign this key" log only), after its caller's StopPolling; its
+        // Escape (the pad's B and Start in a menu) keeps the shipped body, which refuses it too and sets bIgnoreEscape, so the
+        // Escape's release does not close the page.
         static object OptionsProcessKey(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
             UEInput input = InputOf(interp);
-            string key = (self.GetProp("RealKeyName") as List<object>)?[UEInterpreter.ToInt(args[0])] as string;
-            if (input is null || string.IsNullOrEmpty(key) || UEInput.IsPadKey(key) == input.ControlsShowsPad(self)) return original();
-            Call(interp, self, "PlayClick");
+            bool hp3 = UEGameProfile.Current.Game == UEEdition.Game.HP3;
+            string key = (self.GetProp(hp3 ? "KeyName" : "RealKeyName") as List<object>)?[UEInterpreter.ToInt(args[0])] as string;
+            if (input is null || string.IsNullOrEmpty(key) || UEInput.IsPadKey(key) == input.ControlsShowsPad(self)
+                || (hp3 && key == "Escape")) return original();
+            if (!hp3) Call(interp, self, "PlayClick");
             return null;
         }
 
@@ -354,7 +542,7 @@ namespace HP1.UEScript
         // The table is printed by the tool (HP1_PROBE_OVERRIDES=1 on an unmodified install: `override_hash` lines);
         // one row per edition (UEEdition.DataSet name) and bound function. A recognised install is compared with ITS OWN
         // edition's rows only (UEEdition.OfSystem of the scripts directory); an unrecognised one (a mod's scripts, another
-        // release) with those of the unmodified editions (US153, UK11, RU_EA). The modified re-releases (VERSIONS.md R4 MODDED_EN, R5 CITY_PL) have rows of their
+        // release) with those of the unmodified editions (US153, UK11, RU_EA, ASIA_EA). The modified re-releases (VERSIONS.md R4 MODDED_EN, R5 CITY_PL) have rows of their
         // own, so their stock scripts are not reported as a mod's; that they change overridden functions is said once
         // (ReleaseChangedTargets). No mod or package is named in the comparison.
         static readonly (string Edition, string Target, string Hash)[] ShippedScriptHashes =
@@ -412,6 +600,24 @@ namespace HP1.UEScript
             ("RU_EA", "killbean.Tick", "7705e1c7b0f236c0"),
             ("RU_EA", "stateJump.HitWall", "2658214266400307"),
             ("RU_EA", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
+            ("ASIA_EA", "HPMenuOptionCheckBox.BeforePaint", "640ad1d86e3e9c29"),
+            ("ASIA_EA", "FEStoryBookPage.KeyEvent", "85aa17df40b5f021"),
+            ("ASIA_EA", "FEOptionsPage.LoadAvailableSettings", "6face598af5e3fab"),
+            ("ASIA_EA", "FEOptionsPage.LoadExistingKeys", "abf07bb1b46e42b5"),
+            ("ASIA_EA", "FEOptionsPage.ProcessKey", "c3c6be9e2d597dfe"),
+            ("ASIA_EA", "FEOptionsPage.BeforePaint", "a2f2c84cee974ed3"),
+            ("ASIA_EA", "FEBook.KeyEvent", "96a7f23e710f65e8"),
+            ("ASIA_EA", "FEBook.ChangePage", "347c82b260c97a42"),
+            ("ASIA_EA", "FEOptionsPage.IsSupportedResolution", "9e78cc9cd320187d"),
+            ("ASIA_EA", "FEOptionsPage.SettingsChanged", "7004e9f5fc323487"),
+            ("ASIA_EA", "HPMenuOptionComboList.BeforePaint", "fe6e3e900e8a42bb"),
+            ("ASIA_EA", "FEOptionsPage.LocalizeStrings", "fbdf0776c4750f3d"),
+            ("ASIA_EA", "HPMenuOptionHSlider.BeforePaint", "b9d30f390599db05"),
+            ("ASIA_EA", "FEOptionsPage.ObjectDetailChanged", "80b85efbe1882f29"),
+            ("ASIA_EA", "FEOptionsPage.SensitivityChanged", "559d0e814283eb7b"),
+            ("ASIA_EA", "killbean.Tick", "7705e1c7b0f236c0"),
+            ("ASIA_EA", "stateJump.HitWall", "2658214266400307"),
+            ("ASIA_EA", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
             // R4 modded EN re-release (its v3 and v4 share the .u files): its bound functions are the US ones recompiled, so
             // the compared form gives the US153 hashes (its raw export bytes differed for 16 of them)
             ("MODDED_EN", "HPMenuOptionCheckBox.BeforePaint", "640ad1d86e3e9c29"),
@@ -484,6 +690,167 @@ namespace HP1.UEScript
             ("HP2_RU_EA", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
             ("HP2_RU_EA", "harry.PlayerInput", "1559fc5be371927c"),
             ("HP2_RU_EA", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
+            // The retail discs of DECISIONS "HP2 disc editions" (HP2IMPR_OTHER_SYSTEM over their installs): EN's functions.
+            ("HP2_EN_RE", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_EN_RE", "HPMenuOptionCheckBox.BeforePaint", "634f695fbf467320"),
+            ("HP2_EN_RE", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
+            ("HP2_EN_RE", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
+            ("HP2_EN_RE", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
+            ("HP2_EN_RE", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
+            ("HP2_EN_RE", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
+            ("HP2_EN_RE", "FEInputPage.ProcessKey", "6508a442387d311d"),
+            ("HP2_EN_RE", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
+            ("HP2_EN_RE", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
+            ("HP2_EN_RE", "FEInputPage.BeforePaint", "355070a3b24bc824"),
+            ("HP2_EN_RE", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_EN_RE", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_EN_RE", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_EN_RE", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
+            ("HP2_EN_RE", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
+            ("HP2_EN_FR_DE_NL", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_EN_FR_DE_NL", "HPMenuOptionCheckBox.BeforePaint", "634f695fbf467320"),
+            ("HP2_EN_FR_DE_NL", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
+            ("HP2_EN_FR_DE_NL", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
+            ("HP2_EN_FR_DE_NL", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
+            ("HP2_EN_FR_DE_NL", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
+            ("HP2_EN_FR_DE_NL", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
+            ("HP2_EN_FR_DE_NL", "FEInputPage.ProcessKey", "6508a442387d311d"),
+            ("HP2_EN_FR_DE_NL", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
+            ("HP2_EN_FR_DE_NL", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
+            ("HP2_EN_FR_DE_NL", "FEInputPage.BeforePaint", "355070a3b24bc824"),
+            ("HP2_EN_FR_DE_NL", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_EN_FR_DE_NL", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_EN_FR_DE_NL", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_EN_FR_DE_NL", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
+            ("HP2_EN_FR_DE_NL", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
+            ("HP2_EN_JA", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_EN_JA", "HPMenuOptionCheckBox.BeforePaint", "634f695fbf467320"),
+            ("HP2_EN_JA", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
+            ("HP2_EN_JA", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
+            ("HP2_EN_JA", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
+            ("HP2_EN_JA", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
+            ("HP2_EN_JA", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
+            ("HP2_EN_JA", "FEInputPage.ProcessKey", "6508a442387d311d"),
+            ("HP2_EN_JA", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
+            ("HP2_EN_JA", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
+            ("HP2_EN_JA", "FEInputPage.BeforePaint", "355070a3b24bc824"),
+            ("HP2_EN_JA", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_EN_JA", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_EN_JA", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_EN_JA", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
+            ("HP2_EN_JA", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
+            ("HP2_EN_KO", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_EN_KO", "HPMenuOptionCheckBox.BeforePaint", "634f695fbf467320"),
+            ("HP2_EN_KO", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
+            ("HP2_EN_KO", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
+            ("HP2_EN_KO", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
+            ("HP2_EN_KO", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
+            ("HP2_EN_KO", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
+            ("HP2_EN_KO", "FEInputPage.ProcessKey", "6508a442387d311d"),
+            ("HP2_EN_KO", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
+            ("HP2_EN_KO", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
+            ("HP2_EN_KO", "FEInputPage.BeforePaint", "355070a3b24bc824"),
+            ("HP2_EN_KO", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_EN_KO", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_EN_KO", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_EN_KO", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
+            ("HP2_EN_KO", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
+            ("HP2_EN_FI_DA", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_EN_FI_DA", "HPMenuOptionCheckBox.BeforePaint", "634f695fbf467320"),
+            ("HP2_EN_FI_DA", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
+            ("HP2_EN_FI_DA", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
+            ("HP2_EN_FI_DA", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
+            ("HP2_EN_FI_DA", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
+            ("HP2_EN_FI_DA", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
+            ("HP2_EN_FI_DA", "FEInputPage.ProcessKey", "6508a442387d311d"),
+            ("HP2_EN_FI_DA", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
+            ("HP2_EN_FI_DA", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
+            ("HP2_EN_FI_DA", "FEInputPage.BeforePaint", "355070a3b24bc824"),
+            ("HP2_EN_FI_DA", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_EN_FI_DA", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_EN_FI_DA", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_EN_FI_DA", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
+            ("HP2_EN_FI_DA", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
+            ("HP2_EN_SV_NO", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_EN_SV_NO", "HPMenuOptionCheckBox.BeforePaint", "634f695fbf467320"),
+            ("HP2_EN_SV_NO", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
+            ("HP2_EN_SV_NO", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
+            ("HP2_EN_SV_NO", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
+            ("HP2_EN_SV_NO", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
+            ("HP2_EN_SV_NO", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
+            ("HP2_EN_SV_NO", "FEInputPage.ProcessKey", "6508a442387d311d"),
+            ("HP2_EN_SV_NO", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
+            ("HP2_EN_SV_NO", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
+            ("HP2_EN_SV_NO", "FEInputPage.BeforePaint", "355070a3b24bc824"),
+            ("HP2_EN_SV_NO", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_EN_SV_NO", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_EN_SV_NO", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_EN_SV_NO", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
+            ("HP2_EN_SV_NO", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
+            ("HP2_EN_ES_IT_PT", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_EN_ES_IT_PT", "HPMenuOptionCheckBox.BeforePaint", "634f695fbf467320"),
+            ("HP2_EN_ES_IT_PT", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
+            ("HP2_EN_ES_IT_PT", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
+            ("HP2_EN_ES_IT_PT", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
+            ("HP2_EN_ES_IT_PT", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
+            ("HP2_EN_ES_IT_PT", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
+            ("HP2_EN_ES_IT_PT", "FEInputPage.ProcessKey", "6508a442387d311d"),
+            ("HP2_EN_ES_IT_PT", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
+            ("HP2_EN_ES_IT_PT", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
+            ("HP2_EN_ES_IT_PT", "FEInputPage.BeforePaint", "355070a3b24bc824"),
+            ("HP2_EN_ES_IT_PT", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_EN_ES_IT_PT", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_EN_ES_IT_PT", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_EN_ES_IT_PT", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
+            ("HP2_EN_ES_IT_PT", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
+            ("HP2_EN_ZH_CN", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_EN_ZH_CN", "HPMenuOptionCheckBox.BeforePaint", "634f695fbf467320"),
+            ("HP2_EN_ZH_CN", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
+            ("HP2_EN_ZH_CN", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
+            ("HP2_EN_ZH_CN", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
+            ("HP2_EN_ZH_CN", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
+            ("HP2_EN_ZH_CN", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
+            ("HP2_EN_ZH_CN", "FEInputPage.ProcessKey", "6508a442387d311d"),
+            ("HP2_EN_ZH_CN", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
+            ("HP2_EN_ZH_CN", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
+            ("HP2_EN_ZH_CN", "FEInputPage.BeforePaint", "355070a3b24bc824"),
+            ("HP2_EN_ZH_CN", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_EN_ZH_CN", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_EN_ZH_CN", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_EN_ZH_CN", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
+            ("HP2_EN_ZH_CN", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
+            ("HP2_EN_ZH_TW", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_EN_ZH_TW", "HPMenuOptionCheckBox.BeforePaint", "634f695fbf467320"),
+            ("HP2_EN_ZH_TW", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
+            ("HP2_EN_ZH_TW", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
+            ("HP2_EN_ZH_TW", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
+            ("HP2_EN_ZH_TW", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
+            ("HP2_EN_ZH_TW", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
+            ("HP2_EN_ZH_TW", "FEInputPage.ProcessKey", "6508a442387d311d"),
+            ("HP2_EN_ZH_TW", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
+            ("HP2_EN_ZH_TW", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
+            ("HP2_EN_ZH_TW", "FEInputPage.BeforePaint", "355070a3b24bc824"),
+            ("HP2_EN_ZH_TW", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_EN_ZH_TW", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_EN_ZH_TW", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_EN_ZH_TW", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
+            ("HP2_EN_ZH_TW", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
+            ("HP2_EN_PL", "harry.PlayerInput", "1559fc5be371927c"),
+            ("HP2_EN_PL", "HPMenuOptionCheckBox.BeforePaint", "634f695fbf467320"),
+            ("HP2_EN_PL", "HPMenuOptionHSlider.BeforePaint", "78a32b08095ea006"),
+            ("HP2_EN_PL", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
+            ("HP2_EN_PL", "FESoundVideoPage.SettingsChanged", "64b6d4f7b0eac176"),
+            ("HP2_EN_PL", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),
+            ("HP2_EN_PL", "HPMenuOptionComboList.BeforePaint", "090ab08587f244e2"),
+            ("HP2_EN_PL", "FEInputPage.ProcessKey", "6508a442387d311d"),
+            ("HP2_EN_PL", "FESoundVideoPage.LoadAvailableSettings", "c6660162f025d6fe"),
+            ("HP2_EN_PL", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
+            ("HP2_EN_PL", "FEInputPage.BeforePaint", "355070a3b24bc824"),
+            ("HP2_EN_PL", "FEInputPage.Created", "b5955090370fab1e"),
+            ("HP2_EN_PL", "FEInputPage.ShowWindow", "57c4f29b4950ad9f"),
+            ("HP2_EN_PL", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
+            ("HP2_EN_PL", "UWindowWindow.PaintClients", "16a84e55917cbaf8"),
+            ("HP2_EN_PL", "UWindowVScrollBar.Paint", "81d8b2a37bc6ba69"),
             ("HP2_MODIFIED", "FEInputPage.BeforePaint", "355070a3b24bc824"),
             ("HP2_MODIFIED", "FEInputPage.LoadExistingKeys", "b4778f4a3cfdd758"),
             ("HP2_MODIFIED", "FEInputPage.LocalizeStrings", "735bb7b13e5f428b"),

@@ -42,7 +42,7 @@ static partial class T
         }
         if (args.Length == 2 && args[0] == "--override-warning")
         {
-            Console.WriteLine(EngineError.OverrideWarning(File.ReadAllLines(args[1])) ?? "-");
+            Console.WriteLine(EngineError.RunWarning(File.ReadAllLines(args[1])) ?? "-");
             return 0;
         }
         if (args.Length == 3 && args[0] == "--edition-label")
@@ -77,6 +77,7 @@ static partial class T
             foreach (var l in StartMap.Labels(StartMap.Added(args[1]))) Console.WriteLine(l);
             return 0;
         }
+        if (args.Length == 2 && args[0] == "--hp3-scope") { foreach (var l in Hp3ScopeTable(args[1])) Console.WriteLine(l); return 0; }
         if (args.Length == 2 && args[0] == "--game-scope") { foreach (var l in ScopeTable(args[1])) Console.WriteLine(l); return 0; }
         if (args.Length == 1 && args[0] == "--pad-map") { foreach (var l in PadTable()) Console.WriteLine(l); return 0; }
         if (args.Length == 3 && args[0] == "--engine-error")
@@ -86,7 +87,7 @@ static partial class T
         }
         // The checks below run the preview build's HP2 tab; Hp2Off checks the release switch off.
         bool releaseDefault = Hp2Release.Available; Hp2Release.Available = true;
-        Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); InstallDirCases(); Hp3Teaser(); ReadOnlyInstall();
+        Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); Hp3Tab(); Hp3Install(); InstallDirCases(); Hp3Teaser(); ReadOnlyInstall(); DiscLanguages();
         Console.WriteLine("branches: " + string.Join(" ", fired.OrderBy(x => x)));
         if (fails > 0) return 1;
         foreach (var b in new[] { "language:overlay", "language:window", "language:missing", "language:stale", "language:default", "language:readonly", "language:edition" })
@@ -96,9 +97,10 @@ static partial class T
         foreach (var b in new[] { "upd:signed-good", "upd:refused", "upd:zip", "upd:apply", "upd:rollback", "upd:rollback-backup", "upd:rollback-incomplete", "upd:marker-shown", "upd:log-denied", "upd:helper-cleanup", "upd:helper", "upd:helper-waits", "upd:helper-timeout", "upd:install-error", "upd:pick" })
             if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         if (!OperatingSystem.IsWindows() && !Environment.IsPrivilegedProcess && !fired.Contains("upd:cleanup-denied")) { Console.WriteLine("NOVERDICT: branch did not execute: upd:cleanup-denied"); return 3; }
-        foreach (var b in new[] { "hp2:tab", "hp2:hp1-unchanged", "hp2:mods", "mods:add", "hp2:newer-engine" })
+        foreach (var b in new[] { "hp2:tab", "hp2:hp1-unchanged", "hp2:mods", "mods:add", "hp2:newer-engine", "hp3:folder", "hp3:off", "hp3:tab", "hp3:menu", "hp3:remove", "hp3:chosen-hp1", "hp3:own" })
             if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
-        foreach (var b in new[] { "hp2:play-args", "hp2:install" })
+        if (!fired.Contains("disclang:default")) { Console.WriteLine("NOVERDICT: branch did not execute: disclang:default"); return 3; }
+        foreach (var b in new[] { "hp2:play-args", "hp2:install", "hp3:play", "hp3:install", "hp3:install-dir", "hp3:setup-error", "hp3:remove-copy", "disclang:TabHp3", "disclang:TabHp1", "disclang:TabHp2" })
             if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         foreach (var b in new[] { "banner:run-log", "banner:console", "banner:dismiss" })
             if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
@@ -1013,6 +1015,46 @@ static partial class T
             w = Show(new MainWindow(game, tmp, "0.4.0", false));
             Click(w, "TabHp3");
             Save(w, "desktop_hp3_teaser.png");   // Hp3Release off: the teaser
+            // Hp3Release on: the working tab, not set up and then with a chosen HP3 folder (an install layout, nothing of the game)
+            Hp3Release.Available = true;
+            w = Show(new MainWindow(game, tmp, "0.4.0", false));
+            Click(w, "TabHp3");
+            Save(w, "desktop_hp3_not_set_up.png");
+            // the HP3 setup (as HP2's): files chosen, installing (a stand-in HP1Setup), another game's copy refused (HP1Setup's text)
+            w = Show(new MainWindow(game, tmp, "0.4.0", false));
+            Click(w, "TabHp3"); w.Add(Path.Combine(tmp, "HPPOA_RU.iso"));
+            Save(w, "desktop_hp3_files_chosen.png");
+            if (!OperatingSystem.IsWindows())
+            {
+                var setup3 = Path.Combine(tmp, "HPEngine", "HP1Setup"); Directory.CreateDirectory(Path.GetDirectoryName(setup3));
+                File.WriteAllText(setup3, "#!/bin/sh\necho STEP find; echo STEP unpack; echo STEP check; echo 'EDITION HP3_RU_EA RU EA: supported'; echo STEP copy; echo PROGRESS 64; exec sleep 30\n");
+                File.SetUnixFileMode(setup3, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                w = Show(new MainWindow(game, tmp, "0.4.0", false));
+                Click(w, "TabHp3"); w.Add(Path.Combine(tmp, "HPPOA_RU.iso"));
+                Click(w, "InstallButton");
+                for (int i = 0; i < 250 && Find<ProgressBar>(w, "ProgressBar").Value < 0.6; i++) { Thread.Sleep(20); Dispatcher.UIThread.RunJobs(); }
+                Save(w, "desktop_hp3_installing.png");
+                File.Delete(setup3);
+            }
+            w = Show(new MainWindow(game, tmp, "0.4.0", false));
+            Click(w, "TabHp3"); w.Add(Path.Combine(tmp, "HARRY_POTTER"));
+            foreach (var l in new[] { "STEP find", "STEP check", "ERROR other_game This is Harry Potter and the Philosopher's Stone (2001). Install it on the launcher's Harry Potter 1 tab; here Harry Potter and the Prisoner of Azkaban (PC, 2004) is installed." })
+                w.Handle(l, new List<string>());
+            Frame(); w.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault()?.ScrollToEnd(); Settle();   // the banner below the steps in view, its entrance done
+            Save(w, "desktop_hp3_install_failed.png");
+            var h3 = Path.Combine(tmp, "Harry Potter and the Prisoner of Azkaban");
+            foreach (var d in new[] { "System", "Maps" }) Directory.CreateDirectory(Path.Combine(h3, d));
+            File.WriteAllText(Path.Combine(h3, "System", "hppoa.exe"), "x"); File.WriteAllText(Hp3Scope.RootFile(game), h3);
+            w = Show(new MainWindow(game, tmp, "0.4.0", false));
+            Click(w, "TabHp3");
+            Save(w, "desktop_hp3_ready.png");
+            // the installed copy (HP1Setup's marker in <HP3Data>/game): played from there
+            var h3i = DataDir.Hp3(game); foreach (var d in new[] { "System", "Maps" }) Directory.CreateDirectory(Path.Combine(h3i, d));
+            File.WriteAllText(Path.Combine(h3i, ".hp1-installed"), "data=HP3_RU_EA\nedition=RU EA: supported\n");
+            w = Show(new MainWindow(game, tmp, "0.4.0", false));
+            Click(w, "TabHp3");
+            Save(w, "desktop_hp3_ready_installed.png");
+            Hp3Release.Available = false;
             // Interaction states (headless pointer on the real controls): hover, press, keyboard focus, and each list open at
             // its control with an item under the pointer. Each shot waits out the 150-200 ms transitions and entrances.
             Hp2Release.Available = false;

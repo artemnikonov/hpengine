@@ -4,6 +4,12 @@ using UELib.Core;
 
 namespace HP1.UEScript
 {
+    // A delegate value (HP3, UE2 package 129): the 8 bytes {UObject* Object; FName Function} of a UDelegateProperty
+    // (execDelegateProperty [HP3 Core 0x10121d30], execDelegateFunction [HP3 0x10121c20]). The zero value {None, None}
+    // is null, as every zero in the VM.
+    // Object is a UEObject at run time; the property loader (UETaggedProperties) puts the archive's object reference there.
+    public sealed record UEDelegate(object Object, string FunctionName);
+
     // Distinguishes UnrealScript 'name' from 'string' at runtime. The text is the spelling of the process's name table
     // (UENameTable): an FName prints as it was first registered, whatever package the reference came from.
     public class UEName
@@ -164,13 +170,18 @@ namespace HP1.UEScript
         // (catalog, epoch, value) record, published whole so a reader on another thread sees all or nothing.
         internal object MeshMemo, AnimMemo;
 
+        // The package of the export's class (HP3 DynamicLoadObject sets it): the IsA of a class with no script export walks
+        // its native SuperField chain by (package, name) identity (UEClassRegistry.Hp3IsA). null — the source did not say.
+        public readonly string ClassPackage;
+
         public UEResourceRef(string resourceClass, string name, string objectPath = null,
-            string identityKey = null)
+            string identityKey = null, string classPackage = null)
         {
             Class = resourceClass;
             Name = name;
             ObjectPath = objectPath;
             IdentityKey = identityKey;
+            ClassPackage = classPackage;
         }
 
         public override string ToString() => $"{Class}'{ObjectPath ?? Name}'";

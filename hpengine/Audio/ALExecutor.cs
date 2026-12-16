@@ -6,8 +6,8 @@
 // front: OpenAL executor"): OpenAL 1.1 source semantics (Play resumes a paused source, restarts any other at 0; Pause,
 // Stop, Rewind; AL_PITCH > 0 only), AL_INVERSE_DISTANCE_CLAMPED (the model UALAudioSubsystem::Init sets) with
 // AL_MAX_DISTANCE infinite, the shipped OpenAL32.dll's Doppler pitch (DopplerPitch, alDopplerFactor), the stereo pan of mono
-// data as the shipped OpenAL32.dll's software device computes it (Spatial; NOT the OpenAL 1.1 at x up right axis), stereo
-// data unspatialised, linear resampling.
+// data as the shipped OpenAL32.dll's software device computes it (Spatial; HP2: NOT the OpenAL 1.1 at x up right axis; HP3's
+// DefOpenAL32.dll: at x up, a linear pan), stereo data unspatialised, linear resampling.
 using HP1.UEScript;
 
 namespace HPEngine.Audio
@@ -37,6 +37,9 @@ namespace HPEngine.Audio
         public UEVector ListenerPosition, ListenerVelocity;
         public UEVector ListenerAt = new(0, 0, -1), ListenerUp = new(0, 1, 0);
         public float DopplerFactor = 1f;
+        // The device's OpenAL implementation, by the game: HP3 ALAudio Init (UseDefaultDriver True) loads HP3's own
+        // DefOpenAL32.dll (Creative 0.993), whose software panner differs from HP2's OpenAL32.dll (0.987); see Spatial.
+        public bool Hp3 = UEGameProfile.Current.Game is UEEdition.Game.HP3;
         public readonly int Rate;
         readonly ISoundSource _sounds;
         readonly IMusicSource _music;
@@ -87,6 +90,7 @@ namespace HPEngine.Audio
                     case "Relative": s.Relative = c.A != 0f; break;
                     case "Buffer": Attach(s, c.A != 0f ? c.Sound : null, stream: false, ogg: false, loops: false); break;
                     case "QueueBuffers": Attach(s, c.Sound, stream: true, c.Ogg, c.DataLoops); break;
+                    case "Refill": break;   // HP3: the stream's next chunk queued; the reader streams on by itself
                     default: throw new InvalidDataException("ALExecutor: unknown source call " + c.Op);
                 }
             }
@@ -160,13 +164,24 @@ namespace HPEngine.Audio
 
         // Original: not exported: FUN_100112c0 [HP2 OpenAL32 0x100112c0] (the software mixer's per-source gain/pan; called at
         // 0x10011bcc with mode 2; reads the listener through alGetListenerfv 0x10003810) — the pan; the gain part as before.
+        // Original: not exported: FUN_10014b80 [HP3 DefOpenAL32 0x10014b80] (the same role in HP3's DefOpenAL32.dll; called by
+        // the software mixer at 0x10015742 with mode 2; found by its only push 0x100f (AL_ORIENTATION) at 0x10014bfb).
         // Gains (L, R) and the pitch after Doppler of one source, from the listener as Core last set it.
         public (float L, float R, float Pitch) Spatial(Source s)
         {
             float g = Math.Clamp(s.Gain, 0f, 1f);
             if (s.Reader is { Channels: 2 }) return (g, g, s.Pitch);
             UEVector rel = s.Relative ? s.Position : Sub(s.Position, ListenerPosition);
-            float dist = Len(rel);
+            // HP3's panner turns the offset into its listener basis first: rows r = at x up, u = up, -a (each normalised,
+            // 0x10014d8b..0x10014e25), v = (r.rel, u.rel, -a.rel); the distance the gain reads is |v| (0x10014eb7), which is
+            // |rel| for the orthonormal frames ALAudio Update sends.
+            UEVector v = default;
+            if (Hp3)
+            {
+                UEVector r = Norm(Cross(ListenerAt, ListenerUp)), u = Norm(ListenerUp), a = Norm(ListenerAt);
+                v = new UEVector(Dot(r, rel), Dot(u, rel), -Dot(a, rel));
+            }
+            float dist = Len(Hp3 ? v : rel);
             float rd = s.ReferenceDistance;
             float d = Math.Max(dist, rd);
             float ad = rd + s.Rolloff * (d - rd);
@@ -179,12 +194,18 @@ namespace HPEngine.Audio
             // L = sqrt(1 - p), R = sqrt(p). Relative sources are panned too (only the listener offset is skipped).
             // ALAudio's listener frame (Update, UseEAX False) is built for this panner: an OpenAL 1.1 (at x up) panner
             // swaps left and right for a camera facing world +-X. Judge: tools/hp2/openal_pan_oracle.py (AudioTests [al]).
-            UEVector atp = Norm(new UEVector(ListenerAt.x, ListenerAt.y, -ListenerAt.z));
-            UEVector r1 = Norm(Cross(ListenerUp, atp)), r2 = Norm(Cross(atp, r1));
-            UEVector v = new(r1.x * rel.x + r2.x * rel.y + atp.x * rel.z, r1.y * rel.x + r2.y * rel.y + atp.y * rel.z,
-                r1.z * rel.x + r2.z * rel.y + atp.z * rel.z);
+            // HP3's DefOpenAL32.dll (the "DirectSound" device of UseEAX False, Use3DSound False) pans linearly by x of the
+            // normalised v: p = (x + 1) * 0.5 (0x10015179..0x1001518c), L = sqrt(1 - p), R = sqrt(p) — the OpenAL 1.1 right
+            // axis at x up, for which HP3's ALAudio Update builds its listener frame. Judge: tools/hp3/openal_pan_oracle.py.
+            if (!Hp3)
+            {
+                UEVector atp = Norm(new UEVector(ListenerAt.x, ListenerAt.y, -ListenerAt.z));
+                UEVector r1 = Norm(Cross(ListenerUp, atp)), r2 = Norm(Cross(atp, r1));
+                v = new(r1.x * rel.x + r2.x * rel.y + atp.x * rel.z, r1.y * rel.x + r2.y * rel.y + atp.y * rel.z,
+                    r1.z * rel.x + r2.z * rel.y + atp.z * rel.z);
+            }
             float vl = Len(v), x = vl > 0f ? v.x / vl : 0f;
-            float p = 0.5f + (x >= 0f ? 0.4f * MathF.Sqrt(x) : -0.4f * MathF.Sqrt(-x));
+            float p = Hp3 ? (x + 1f) * 0.5f : 0.5f + (x >= 0f ? 0.4f * MathF.Sqrt(x) : -0.4f * MathF.Sqrt(-x));
             return (gain * MathF.Sqrt(1f - p), gain * MathF.Sqrt(p), DopplerPitch(s, rel, d));
         }
 

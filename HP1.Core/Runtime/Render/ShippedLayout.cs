@@ -38,7 +38,9 @@ namespace HP1.UEScript.Render
 
     public static class ShippedLayout
     {
-        public const int ObjectSize = 0x28;   // sizeof(UObject), Core.dll.c:4213
+        // sizeof(UObject): HP1/HP2 0x28 (Core.dll.c:4213); HP3 0x2c — UClass::Serialize asserts GetPropertiesSize() >=
+        // sizeof(UObject) with `cmp eax, 0x2c` [HP3 Core 0x1011edea] (Core.Object declares LastStateName after Class).
+        public static int ObjectSize => UEGameProfile.Current.Game == UEEdition.Game.HP3 ? 0x2c : 0x28;
 
         static readonly Dictionary<string, ShippedStructLayout> _structs = new(StringComparer.OrdinalIgnoreCase);
         static readonly Dictionary<UClass, ShippedStructLayout> _classes = new(UERefComparer<UClass>.Instance);
@@ -104,6 +106,9 @@ namespace HP1.UEScript.Render
             "UByteProperty" => (1, 1),
             "UIntProperty" or "UFloatProperty" or "UNameProperty" or "UObjectProperty" or "UClassProperty" => (4, 4),
             "UStrProperty" or "UArrayProperty" => (12, 4),
+            // HP3 only (no HP1/HP2 package declares one): ElementSize 8, Offset aligned to 4.
+            // Original: Core.dll ?Link@UDelegateProperty@@UAEXAAVFArchive@@PAVUProperty@@@Z [HP3 0x1014e0a0]
+            "UDelegateProperty" => (8, 4),
             _ => (0, 0),
         };
 

@@ -73,6 +73,7 @@ namespace HP1.UEScript
 
         public enum GotoStateResult { NotFound = 0, Success = 1, Preempted = 2 }
 
+        // Original: Core.dll ?GotoState@UObject@@UAE?AW4EGotoState@@VFName@@@Z [HP3 0x101283e0] (same logic plus LastStateName)
         // UObject::GotoState (Core.dll.c:58247-58388):
         //   * LatentAction = 0 at entry, Code = NULL after EndState — state code does
         //     not run until the caller sets a label (GotoLabel);
@@ -92,11 +93,12 @@ namespace HP1.UEScript
 
             // "Auto" → the class's auto-state: UObject::GotoState (Core.dll.c:58247)
             // with name == _Names[0x68] takes the first UState with StateFlags & 2
-            // while iterating the class fields (TFieldIterator).
-            if (string.Equals(stateName, "Auto", StringComparison.OrdinalIgnoreCase))
-                stateName = FindAutoState(obj.Class)?.Name?.ToString();
-
-            UState newState = string.IsNullOrEmpty(stateName) ? null
+            // while iterating the class fields (TFieldIterator). That field IS the new
+            // node (Core.dll.c:58310 `pUVar10 = pUStack_24`, [HP3 Core 0x10128495] `mov edi, eax`):
+            // it is not looked up again by name, so an ancestor's auto state wins over a
+            // same-named state of the class that is not marked auto.
+            UState newState = string.Equals(stateName, "Auto", StringComparison.OrdinalIgnoreCase) ? FindAutoState(obj.Class)
+                            : string.IsNullOrEmpty(stateName) ? null
                             : FindState(obj.Class, stateName);
             string oldStateName = obj.CurrentStateName;
             string newStateName = newState?.Name?.ToString();
@@ -149,6 +151,7 @@ namespace HP1.UEScript
             }
 
             obj.CurrentStateName = newStateName;
+            obj.StateNode = newState;
             sf.ProbeMask = UEProbe.MaskFor(obj.Class, newState);
             sf.Func = newState;
             sf.Tokens = newState is null ? null : LoadTokens(newState);
@@ -156,7 +159,14 @@ namespace HP1.UEScript
             sf.ResetVariables();
             sf.LatentState = LatentRunState.Stop;          // Code = NULL
             sf.Cursor = sf.Tokens?.Count ?? 0;
-            if (newState == null) return GotoStateResult.NotFound;
+            // HP3 only: Object.LastStateName takes the state left, after BeginState and unless that preempted, also when
+            // the new state is None or the same one (`mov [esi+0x28], edx` at [HP3 Core 0x101285c8]).
+            bool hp3 = UEGameProfile.Current.Game == UEEdition.Game.HP3;
+            if (newState == null)
+            {
+                if (hp3) obj.SetProp("LastStateName", new UEName(oldStateName ?? "None"));
+                return GotoStateResult.NotFound;
+            }
 
             if (changing && IsProbing(obj, "BeginState"))
             {
@@ -164,6 +174,7 @@ namespace HP1.UEScript
                 UELifecycle.CallEvent(this, obj, "BeginState");   // ProcessEvent, 0x10131d73
                 if (obj.StateChangedFlag) return GotoStateResult.Preempted;
             }
+            if (hp3) obj.SetProp("LastStateName", new UEName(oldStateName ?? "None"));
             obj.StateChangedFlag = true;
             return GotoStateResult.Success;
         }
@@ -211,9 +222,7 @@ namespace HP1.UEScript
             // transition — the search still starts at StateNode. Found in another
             // node — the frame switches to that node's code.
             var obj = frame.Object;
-            UState node = (obj != null && !string.IsNullOrEmpty(obj.CurrentStateName)
-                           ? FindState(obj.Class, obj.CurrentStateName) : null)
-                          ?? frame.Func as UState;
+            UState node = StateNodeOf(obj) ?? frame.Func as UState;
             for (UState st = node; st != null; st = CanonicalSuperState(st))
             {
                 var pm = GetLabelMap(st);
@@ -347,17 +356,31 @@ namespace HP1.UEScript
         }
 
         // Walk the class hierarchy for a state by name.
+        // FStateFrame::StateNode (+0x1c) of an object in a state; null when it has none (the node is then the class).
+        public UState StateNodeOf(UEObject obj)
+        {
+            if (obj is null || string.IsNullOrEmpty(obj.CurrentStateName)) return null;
+            if (obj.StateNode is { } n && string.Equals(n.Name?.ToString(), obj.CurrentStateName, StringComparison.OrdinalIgnoreCase)) return n;
+            return FindState(obj.Class, obj.CurrentStateName);
+        }
+
+        // Memoised like FindEventFunction (a pure function of (class, name); the walk on a miss is unchanged): an object whose
+        // StateNode is not its CurrentStateName's (a restored save sets the name only) walked the hierarchy on every event.
         public UState FindState(UClass cls, string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
-            for (var c = cls; c != null; c = CanonicalSuper(c))
+            var key = new EventFnKey(cls, null, name);
+            if (_stateCache.TryGetValue(key, out UState cached)) return cached;
+            UState result = null;
+            for (var c = cls; c != null && result is null; c = CanonicalSuper(c))
                 foreach (var st in c.EnumerateFields<UState>())
                 {
                     if (st is UClass) continue;
                     if (string.Equals(st.Name?.ToString(), name, StringComparison.OrdinalIgnoreCase))
-                        return st;
+                    { result = st; break; }
                 }
-            return null;
+            _stateCache[key] = result;
+            return result;
         }
 
         // Find the class's auto-state (StateFlag.Auto, bit 0x2 in the UE1
@@ -386,15 +409,15 @@ namespace HP1.UEScript
         // ToLowerInvariant, so no strings are allocated per call.
         readonly struct EventFnKey : IEquatable<EventFnKey>
         {
-            public readonly UClass Cls; public readonly string State, Name;
-            public EventFnKey(UClass cls, string state, string name) { Cls = cls; State = state ?? ""; Name = name; }
+            public readonly UClass Cls; public readonly UState State; public readonly string Name;
+            public EventFnKey(UClass cls, UState state, string name) { Cls = cls; State = state; Name = name; }
             public bool Equals(EventFnKey o) => ReferenceEquals(Cls, o.Cls)
-                && string.Equals(State, o.State, StringComparison.OrdinalIgnoreCase)
+                && ReferenceEquals(State, o.State)
                 && string.Equals(Name, o.Name, StringComparison.OrdinalIgnoreCase);
             public override bool Equals(object o) => o is EventFnKey k && Equals(k);
             public override int GetHashCode() => HashCode.Combine(
                 System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Cls),
-                StringComparer.OrdinalIgnoreCase.GetHashCode(State),
+                System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(State),
                 StringComparer.OrdinalIgnoreCase.GetHashCode(Name));
         }
 
@@ -402,16 +425,16 @@ namespace HP1.UEScript
         {
             if (obj?.Class == null || string.IsNullOrEmpty(name)) return null;
 
-            string stateName = obj.CurrentStateName;
+            UState stateNode = StateNodeOf(obj);
             int h = (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj.Class) * 31
-                     + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(stateName ?? "")) * 31
+                     + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(stateNode)) * 31
                     + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(name);
             ref EventFnHit m = ref _eventFnMemo[h & (EventFnMemoSize - 1)];
-            if (ReferenceEquals(m.Cls, obj.Class) && ReferenceEquals(m.State, stateName) && ReferenceEquals(m.Name, name)) return m.Fn;
-            var key = new EventFnKey(obj.Class, stateName, name);
+            if (m.Cls is not null && ReferenceEquals(m.Cls, obj.Class) && ReferenceEquals(m.State, stateNode) && ReferenceEquals(m.Name, name)) return m.Fn;
+            var key = new EventFnKey(obj.Class, stateNode, name);
             if (_eventFnCache.TryGetValue(key, out UFunction cached))
             {
-                m = new EventFnHit { Cls = obj.Class, State = stateName, Name = name, Fn = cached };
+                m = new EventFnHit { Cls = obj.Class, State = stateNode, Name = name, Fn = cached };
                 return cached;
             }
             UFunction result = null;
@@ -424,9 +447,8 @@ namespace HP1.UEScript
             // PlayerPawn.PlayerWalking). So the walk follows the state Super chain,
             // not only same-named class states: otherwise inherited
             // Fly.BeginState was not found for BEATER/Chaser.
-            if (!string.IsNullOrEmpty(stateName))
             {
-                for (UState st = FindState(obj.Class, stateName); st != null && result is null;
+                for (UState st = stateNode; st != null && result is null;
                      st = CanonicalSuperState(st))
                     foreach (var fn in st.EnumerateFields<UFunction>())
                         if (string.Equals(fn.Name?.ToString(), name,
@@ -441,14 +463,14 @@ namespace HP1.UEScript
                                           StringComparison.OrdinalIgnoreCase))
                         { result = fn; break; }
             _eventFnCache[key] = result;
-            m = new EventFnHit { Cls = obj.Class, State = stateName, Name = name, Fn = result };
+            m = new EventFnHit { Cls = obj.Class, State = stateNode, Name = name, Fn = result };
             return result;
         }
 
-        // Port (CPU only): direct-mapped memo in front of _eventFnCache by reference identity of the class and the two
-        // strings (the state name an object holds, the event name literal): equal references are equal keys, so a hit is
-        // the dictionary's answer without hashing the strings. Cleared with _eventFnCache (ForgetReleasedClasses).
-        struct EventFnHit { public UClass Cls; public string State, Name; public UFunction Fn; }
+        // Port (CPU only): direct-mapped memo in front of _eventFnCache by reference identity of the class, the state node
+        // (_eventFnCache's key) and the event name literal: equal references are equal keys, so a hit is the dictionary's
+        // answer without hashing the name. Cleared with _eventFnCache (ForgetReleasedClasses).
+        struct EventFnHit { public UClass Cls; public UState State; public string Name; public UFunction Fn; }
         const int EventFnMemoSize = 4096;
         readonly EventFnHit[] _eventFnMemo = new EventFnHit[EventFnMemoSize];
 

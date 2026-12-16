@@ -24,6 +24,16 @@ namespace HPEngine
         static int Run(string[] args)
         {
             HarnessEnv.WarnUnread();   // harness probes do not affect the engine: loud
+            // HP3 stage 4: Core's finished frames drawn offscreen by the frame executor's GPU device (Hp3/UE2GpuReplay.cs)
+            int hp3Gpu = Array.IndexOf(args, "--hp3-gpu");
+            if (hp3Gpu >= 0)
+            {
+                SDL_SetHint("SDL_VIDEO_ALLOW_SCREENSAVER", "1");
+                if (!SDL_Init(SDL_InitFlags.SDL_INIT_VIDEO)) { Console.Error.WriteLine(SDL_GetError()); return 2; }
+                var rest = args.Skip(hp3Gpu + 3).ToList();
+                bool standIns = rest.Remove("standins");
+                return Hp3.UE2GpuReplay.Run(args[hp3Gpu + 1], args[hp3Gpu + 2], standIns, rest.Count > 0 ? int.Parse(rest[0]) : 40);
+            }
             // macOS: a held key repeats its character (WM_CHAR repeat, as Windows gives the original) instead of opening the
             // system accent menu over the game (held W on a Russian layout showed a numbered popup of its Cyrillic letter). Before the first SDL_Init
             // (the splash): Cocoa reads it when the app registers.
@@ -32,7 +42,7 @@ namespace HPEngine
             // native Wayland stops presenting after setres + fullscreen toggles; XWayland does not, and Game Mode runs on it
             // anyway. The SDL_VIDEO_DRIVER environment variable still wins (the hint yields to it).
             if (OperatingSystem.IsLinux()) SDL_SetHint("SDL_VIDEO_DRIVER", "x11,wayland");
-            string root = null, map = null, shot = null, video = null, selftest = null, visual = null, hp2CmdLine = null, hp2SaveDir = null;
+            string root = null, map = null, shot = null, video = null, selftest = null, visual = null, hp2CmdLine = null, hp2SaveDir = null, hp3Data = null, hp3SaveDir = null;
             int videoFrames = 300;
             string lookAt = null;
             int warm = 50, bench = 300, w = 1280, h = 720, post = 0, probeSettle = 0, kill = -1; bool sizeFromArgs = false, warmFromArgs = false;
@@ -42,7 +52,8 @@ namespace HPEngine
             var iniSeeds = new List<(string, string, string, string)>();   // --ini <Section>:<Key>=<Value>: snapshot/probe system-scope seed
             var consoleCmds = new List<string>();   // --console "<command>": same entry as the menu ConsoleCommand (UEConsoleCommand.Execute)
             var books = new List<(int Tick, string Page)>();
-            var keys = new List<(int Tick, string Key)>();   // --key <post tick>:<EInputKey name>: Press before that post tick, Release before the next (CoreInputSink, the window's route)
+            var keys = new List<(int Tick, string Key)>();
+            var hp3Checks = new Hp3.Hp3Game.Checks();   // --key <post tick>:<EInputKey name>: Press before that post tick, Release before the next (CoreInputSink, the window's route)
             PerfTitle = FramePacer.PerfTitleFromArgs(args);   // --perf-title: fps/timings in the window title
             for (int i = 0; i < args.Length; i++)
                 switch (args[i])
@@ -50,7 +61,9 @@ namespace HPEngine
                     case "--root": root = args[++i]; break;
                     case "--map": map = args[++i]; break;
                     case "--hp2-cmdline": hp2CmdLine = args[++i]; break;
+                    case "--hp3-data": hp3Data = args[++i]; break;   // the launcher's HP3 tab: <HP1 data dir's parent>/HP3Data, the port's HP3 settings and logs (HPEngineData under it); the HP3 install is never written
                     case "--hp2-savedir": hp2SaveDir = args[++i]; break;   // the port's HP2 save directory (the launcher's <HP1 data dir's parent>/HP2Data/Save)   // HP2 Game.exe's own command line (the launcher's HP2 tab): map, -SAVESLOT=, -LOADGAME=
+                    case "--hp3-savedir": hp3SaveDir = args[++i]; break;   // overrides the port's HP3 save directory (default: Save in the HP3 data directory, <HP3Data>/HPEngineData/Save)
                     case "--shot": shot = args[++i]; break;
                     case "--selftest-gpu": selftest = args[++i]; break;
                     case "--video": video = args[++i]; break;      // directory of PNG frames (no window)
@@ -71,6 +84,26 @@ namespace HPEngine
                     case "--console-at": var ca = args[++i]; int cc = ca.IndexOf(':'); consoleAt.Add((int.Parse(ca[..cc]), ca[(cc + 1)..])); break;   // <post tick>:<command>, before that post tick
                     case "--drawlog": DrawLog.Path = args[++i]; break;   // snapshot draw-call log (DrawLog.cs)
                     case "--probe-settle": probeSettle = int.Parse(args[++i]); break;   // snapshot camera only for the last N warm-up ticks
+                    case "--hp3-key": var hk = args[++i].Split(':'); hp3Checks.Keys.Add((int.Parse(hk[0]), hk[1], int.Parse(hk[2]))); break;   // HP3: <tick>:<EInputKey>:<ticks held>
+                    case "--hp3-mouse": var hm = args[++i].Split(':'); hp3Checks.Mouse.Add((int.Parse(hm[0]), int.Parse(hm[1]), int.Parse(hm[2]))); break;   // HP3: <tick>:<dx>:<dy>
+                    case "--hp3-cursor": var hcu = args[++i].Split(':'); hp3Checks.Cursor.Add((int.Parse(hcu[0]), int.Parse(hcu[1]), int.Parse(hcu[2]))); break;   // HP3: <tick>:<x>:<y>, the OS cursor's client point (WM_MOUSEMOVE)
+                    case "--hp3-pad-graph": hp3Checks.PadGraph = true; break;   // HP3: the pad's menu graph with each pad log line
+                    case "--hp3-pad-type": hp3Checks.PadType = args[++i]; break;   // HP3: the synthetic pad's SDL_GamepadType name
+                    case "--hp3-pad": var hpd = args[++i].Split(':'); hp3Checks.Pad.Add((int.Parse(hpd[0]), hpd[1], int.Parse(hpd[2]))); break;   // HP3: <tick>:<pad control>:<ticks held> (a synthetic gamepad, D-75)
+                    case "--hp3-ticks": hp3Checks.Ticks = int.Parse(args[++i]); break;   // HP3: stop after n ticks
+                    case "--hp3-benchmark": hp3Checks.Benchmark = true; break;   // HP3: the fixed -BENCHMARK step 1/30 s instead of the frame time
+                    case "--hp3-varstep": hp3Checks.VarStep = true; break;   // HP3 (a measurement aid): the frame time as DeltaTime with tick-addressed checks
+                    case "--hp3-click": var hc = args[++i].Split(':'); hp3Checks.Buttons.Add((int.Parse(hc[0]), hc.Length > 2 ? Convert.ToInt32(hc[2], 16) : 0xc, int.Parse(hc[1]))); break;   // HP3: <tick>:<ticks held>[:<DIMOFS hex, default c = left>]
+                    case "--hp3-sdl": var hq = args[++i].Split(':'); hp3Checks.Sdl.Add((int.Parse(hq[0]), hq[1])); break;   // HP3: <tick>:quit|close|resize=WxH|keydown=<key>|keyup=<key>, pushed to SDL's queue
+                    case "--hp3-input-window": hp3Checks.InputWindow = true; break;   // HP3 hidden run: a hidden SDL window for the input device's OS half
+                    case "--hp3-sdl-midtick": var hqm = args[++i].Split(':'); hp3Checks.SdlMidTick.Add((int.Parse(hqm[0]), hqm[1])); break;   // HP3: <tick>:<--hp3-sdl event>, arriving while Core runs that tick
+                    case "--hp3-exec": var hx = args[++i]; int hxi = hx.IndexOf(':'); hp3Checks.Exec.Add((int.Parse(hx[..hxi]), hx[(hxi + 1)..])); break;   // HP3: <tick>:<console line>
+                    case "--hp3-touch": var ht = args[++i]; int hti = ht.IndexOf(':'); hp3Checks.Touch.Add((int.Parse(ht[..hti]), ht[(hti + 1)..])); break;   // HP3: <tick>:<actor name> (its Touch(player pawn))
+                    case "--hp3-trigger": var htr = args[++i]; int htri = htr.IndexOf(':'); hp3Checks.Trigger.Add((int.Parse(htr[..htri]), htr[(htri + 1)..])); break;   // HP3: <tick>:<actor name> (its Trigger(player pawn, player pawn))
+                    case "--hp3-shot-at": var hs = args[++i]; int hsi = hs.IndexOf(':'); hp3Checks.Shots.Add((int.Parse(hs[..hsi]), hs[(hsi + 1)..])); break;   // HP3: <tick>:<png>
+                    case "--hp3-between-shot-at": var hbs = args[++i]; int hbsi = hbs.IndexOf(':'); hp3Checks.BetweenShots.Add((int.Parse(hbs[..hbsi]), hbs[(hbsi + 1)..])); break;   // HP3: <tick>:<png>, the display frame halfway before that tick's frame (D-93 display interpolation)
+                    case "--hp3-state-digest": hp3Checks.StateDigest = true; break;   // HP3: the logic state's digest at the end (Core idle)
+                    case "--hp3-present-shot-at": var hps = args[++i]; int hpsi = hps.IndexOf(':'); hp3Checks.PresentShots.Add((int.Parse(hps[..hpsi]), hps[(hpsi + 1)..])); break;   // HP3: <tick>:<png>, as the display shows it (the device gamma ramp)
                     case "--key": var kp = args[++i].Split(':'); keys.Add((int.Parse(kp[0]), kp[1])); break;
                     case "--open-book-at": var ob = args[++i]; int obi = ob.IndexOf(':'); books.Add((int.Parse(ob[..obi]), ob[(obi + 1)..])); break;   // <post tick>:<page>, FEBook.OpenBook(page) (UEGameEngine.OpenBookProbe)
                     case "--post": post = int.Parse(args[++i]); break;   // ticks after --console (snapshot after loading a save etc.)
@@ -130,6 +163,18 @@ namespace HPEngine
             // A judge/bench window (hidden, or a scripted session) is no player session: no run log, mods, splash or saved settings.
             bool judgeWindow = Script is not null || OffscreenWindow;
             bool windowedGame = HPEngine.Packaging.FatalDialog.WindowedGame(args);
+            // HP3 (D-93): its own game loop over Core's HP3 boot (Hp3/Hp3Game.cs); nothing of the HP1/HP2 start below runs. The
+            // windowed game first starts its run log in logs/ of the port's HP3 data directory: <HP3Data>/HPEngineData (the launcher's
+            // --hp3-data), <install>/HPEngineData (a direct run), the hidden run's temporary directory (--hidden-game); other modes write none.
+            bool hp3 = UEEdition.Of(root).Game == UEEdition.Game.HP3;
+            string hp3DataDir = null;
+            if (hp3)
+            {
+                try { hp3DataDir = Hp3.Hp3Game.DataDir(root, HiddenGame, hp3Data is null ? null : HPEngine.Packaging.InstallRoot.DataDir(Path.GetFullPath(hp3Data))); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return StartFailed($"[HP3] the port's data directory: {e.Message}", dialog); }
+            }
+            if (hp3 && !windowedGame)
+                return Hp3.Hp3Game.Run(root, map, HiddenGame, QuitAfter, shot, sizeFromArgs ? (w, h) : null, hp3Checks, hp3DataDir, hp3SaveDir);
             // The player's settings overlay, run logs and mod working copy: <install>/HPEngineData; HP2 (the launcher's HP2 tab):
             // <HP2Data>/HPEngineData beside --hp2-savedir, never the HP2 install (DECISIONS 2026-11-16, HP2 ini overlay).
             if (windowedGame && hp2CmdLine is not null && hp2SaveDir is null)
@@ -139,7 +184,8 @@ namespace HPEngine
                 if (dialog) FatalBox(noData);
                 return HPEngine.Packaging.InstallRoot.ExitCode;
             }
-            string DataDir(string dir) => hp2SaveDir is not null && hp2CmdLine is not null
+            string DataDir(string dir) => hp3 ? hp3DataDir
+                : hp2SaveDir is not null && hp2CmdLine is not null
                 ? HPEngine.Packaging.InstallRoot.Hp2DataDir(hp2SaveDir) : HPEngine.Packaging.InstallRoot.DataDir(dir);
             if (windowedGame)   // only the windowed game
             {
@@ -163,13 +209,14 @@ namespace HPEngine
             }
             // NOT ORIGINAL (issue #19): an install from a read-only source made by HPEngine 1.2.2 or older is made writable once,
             // as an InstallShield install is (InstallRoot.RepairReadOnlyOnce: only HPEngine's own folders). A failure is not fatal.
-            if (windowedGame)
+            if (windowedGame && !hp3)   // HP3 installs (1.3.0) are made writable by HP1Setup itself; none from 1.2.2 exist
                 try
                 {
                     int fixedFiles = HPEngine.Packaging.InstallRoot.RepairReadOnlyOnce(root, DataDir(root), hp2CmdLine is not null ? hp2SaveDir : null);
                     if (fixedFiles > 0) Console.Error.WriteLine($"[Install] {fixedFiles} read-only files made writable");
                 }
                 catch (Exception e) when (e is UnauthorizedAccessException or IOException) { Console.Error.WriteLine("[Install] read-only repair: " + e.Message); }
+            if (hp3) return Hp3.Hp3Game.Run(root, map, HiddenGame, QuitAfter, shot, sizeFromArgs ? (w, h) : null, hp3Checks, hp3DataDir, hp3SaveDir);
             // An edition UEEdition does not recognise runs, with its warning in the console and the run log.
             if (UEEdition.Of(root).Warning is string editionWarning) Console.Error.WriteLine("[Edition] " + editionWarning);
             // A game Core recognises but cannot play yet (HP2): refused before Boot, which would run it to its first STOP.
@@ -1182,13 +1229,19 @@ namespace HPEngine
             // The icon file the game ships beside its exe: HP1 System/hp.ico, HP2 System/Game.ico.
             string ico = UEEdition.Of(root).Game == UEEdition.Game.HP2 ? "Game.ico" : "hp.ico";
             string path = UEInstallPath.File(Path.Combine(root, "System", ico)) ?? Path.Combine(root, "System", ico);
+            SetWindowIcon(r.Window, path);
+        }
+
+        // The icon of an .ico file (largest entry) on a window; HP3's own window calls it with its Help/hppoa.ico (Hp3Game).
+        internal static void SetWindowIcon(SDL_Window* window, string path)
+        {
             try
             {
                 var (w, h, rgba) = HPEngine.Packaging.GameIcon.DecodeLargest(File.ReadAllBytes(path));
                 fixed (byte* px = rgba)
                 {
                     SDL_Surface* s = SDL_CreateSurfaceFrom(w, h, SDL_PixelFormat.SDL_PIXELFORMAT_ABGR8888, (IntPtr)px, w * 4);
-                    if (s == null || !SDL_SetWindowIcon(r.Window, s)) Console.Error.WriteLine($"[Icon] {path}: {SDL_GetError()}");
+                    if (s == null || !SDL_SetWindowIcon(window, s)) Console.Error.WriteLine($"[Icon] {path}: {SDL_GetError()}");
                     else Console.WriteLine($"[Icon] {path} {w}x{h}");
                     if (s != null) SDL_DestroySurface(s);
                 }

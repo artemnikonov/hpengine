@@ -561,14 +561,21 @@ namespace HP1.UEScript
             => int.TryParse(Get(ScopeSystem, HPEngineSection, MsaaKey), out int v) && v is 1 or 2 or 4 or 8 ? v
                 : 8;
 
-        // NOT ORIGINAL (D-44): the interface scale. Standard = the
-        // integer max(1, H/480) (640x480 proportions); the Options item "Interface Size" (the Object Detail frame,
-        // UEPortScriptOverrides) saves a step: Smaller -1 / Standard 0 / Larger +1, never below 1 — integer only, pixels
-        // stay crisp. Missing or any other value = 0. Core owns the choice and the formula; the frontend only reads the scale.
+        // NOT ORIGINAL (D-44): the interface scale, an integer (pixels stay crisp). Standard = max(1, H/480) (a canvas of
+        // about 480 rows, 640x480 proportions); the Options item "Interface Size" (the Object Detail frame,
+        // UEPortScriptOverrides) saves a step: Smaller -1 = a canvas of at least 640 rows (H/640, below Standard, never
+        // below 1), Larger +1 = a canvas of at least 360 rows (H/360, above Standard) — DECISIONS 2026-12-13 "Interface Size steps":
+        // at 2880 px 4 / 6 / 8 instead of Standard -1 / +1 (5 / 6 / 7, barely different); up to 1600 px the same as -1 / +1.
+        // Missing or any other value = 0. Core owns the choice and the formula; the frontend only reads the scale.
         public const string UIScaleStepKey = "UIScaleStep";
         public int UIScaleStep
             => Get(ScopeSystem, HPEngineSection, UIScaleStepKey) switch { "-1" => -1, "1" => 1, _ => 0 };
-        public static int UIScaleFor(int screenHeight, int step) => Math.Max(1, Math.Max(1, screenHeight / 480) + step);
+        public static int UIScaleFor(int screenHeight, int step)
+        {
+            int standard = Math.Max(1, screenHeight / 480);
+            return step < 0 ? Math.Max(1, Math.Min(standard - 1, screenHeight / 640))
+                 : step > 0 ? Math.Max(standard + 1, screenHeight / 360) : standard;
+        }
 
         // NOT ORIGINAL (author 2026-12-11): HP2 "Move While Casting" on the Controls page (UEPortScriptOverrides
         // Hp2MoveWhileCasting*). On by default (author 2026-12-11): missing or any value but "False" = harry.bMoveWhileCasting

@@ -1,0 +1,201 @@
+// HP3 (D-93, stage 5 audio): the USound a script sees through AActor::execGetSoundDuration — USound::GetDuration and
+// FSoundData::GetPeriod of the HP3 Engine.dll. The HP3 USound is not HP1's or HP2's: FileType "BIK" (Bink audio), "WAV",
+// "PS2"; the duration cache +0x5c is -1.0 from the constructor (USound::USound [HP3 0x103eb6xx], 0xbf800000) and never
+// serialized (USound::Serialize [HP3 0x103eb9b0]: tags, FileType FName +0x48, the lazy data array +0x2c, int +0x68
+// (2 or 1: an object that serializes itself next), int +0x70 when Ver > 0x80). x87 at 53 bits (FPCW 0x027F).
+// Judge: tools/hp3/sound_period_judge.py (BinkGetSummary / BinkOpenTrack of the real binkw32.dll under unicorn, the
+// GetPeriod arithmetic recomputed from the disassembly).
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace HP1.UEScript
+{
+    public static class UEHp3Sound
+    {
+        // USound+0x5c per sound object (the port's one object per export path).
+        static readonly Dictionary<string, float> _duration = new(StringComparer.OrdinalIgnoreCase);
+
+        // Original: Engine.dll ?execGetSoundDuration@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d5d80]
+        // None -> 0.0; else the virtual USound::GetDuration (+0x6c), stored as float.
+        public static float GetSoundDuration(object sound) => sound switch
+        {
+            null => 0f,
+            UEResourceRef r when string.Equals(r.Class, "Sound", StringComparison.OrdinalIgnoreCase) => GetDuration(r.ObjectPath),
+            _ => throw new NotSupportedException($"HP3 GetSoundDuration: {sound} is not a package Sound (no other USound reaches script)"),
+        };
+
+        // Original: Engine.dll ?GetDuration@USound@@UAEMXZ [HP3 0x1033bb80] (thunk 0x10304fe8)
+        // +0x5c below 0.0: +0x5c = FSoundData::GetPeriod(+0x2c); return +0x5c.
+        public static float GetDuration(string objectPath, string package = null, int export = 0)
+        {
+            lock (_duration)
+            {
+                if (_duration.TryGetValue(objectPath, out float d) && !(d < 0f)) return d;
+                var (fileType, data, size, _) = ReadAll(objectPath, package, export);
+                return _duration[objectPath] = GetPeriod(fileType, data, size, objectPath);
+            }
+        }
+
+        // Original: Engine.dll ?GetPeriod@FSoundData@@QAEMXZ [HP3 0x103e9bf0] (thunk 0x103097f5)
+        // FileType (FName, case-insensitive) "BIK": UEBinkAudio.Period; "WAV": ReadWaveInfo, then (fild qword DataSize;
+        // fmul 8.0f; fidiv dword (BitsPerSample * Channels * SamplesPerSec, imul: 32-bit wrap); fstp dword) when the read
+        // succeeds and the product is not 0, else 0.0; "PS2": the float at data+4; any other type 0.0.
+        public static float GetPeriod(string fileType, byte[] data, int size, string what)
+        {
+            if (string.Equals(fileType, "BIK", StringComparison.OrdinalIgnoreCase)) return UEBinkAudio.Period(data, size, what);
+            if (string.Equals(fileType, "WAV", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!ReadWaveInfo(data, what, out uint rate, out ushort bits, out ushort channels, out uint dataSize)) return 0f;
+                int product = unchecked(bits * channels * (int)rate);
+                return product == 0 ? 0f : (float)(dataSize * 8.0 / product);
+            }
+            if (string.Equals(fileType, "PS2", StringComparison.OrdinalIgnoreCase))
+                throw new NotSupportedException($"{what}: a PS2 sound (GetPeriod reads the float at data+4; no shipped PC sound has this type)");
+            return 0f;
+        }
+
+        // Original: Engine.dll ?ReadWaveInfo@FWaveModInfo@@QAEHAAV?$TArray@E@@@Z [HP3 0x103e93d0] (thunk 0x1030b762)
+        // The fields GetPeriod reads. "WAVE" at +8, else 0. Then "fmt " and "data" each searched from +12 on its own, chunk by
+        // chunk while chunk + 8 < end (unsigned pointer compare), step 8 + Pad16Bit(size); the chunk the loop stops at must
+        // carry the id, else 0. fmt: SamplesPerSec at body+4, Channels body+2, BitsPerSample body+14; data: its size dword.
+        // The smpl walk after them sets loop fields only (GetPeriod reads none); the answer is 1.
+        static bool ReadWaveInfo(byte[] d, string what, out uint rate, out ushort bits, out ushort channels, out uint dataSize)
+        {
+            rate = 0; bits = channels = 0; dataSize = 0;
+            uint U(int at) => at >= 0 && at + 4 <= d.Length ? BitConverter.ToUInt32(d, at)
+                : throw new InvalidDataException($"{what}: the WAV walk reads past the data at {at} (the original reads heap bytes: STOP)");
+            if (U(8) != 0x45564157) return false;
+            int Find(uint id)
+            {
+                long p = 12;
+                while (p + 8 < d.Length && U((int)p) != id) p += 8 + ((U((int)p + 4) + 1L) & ~1L);   // Pad16Bit
+                return U(checked((int)p)) == id ? (int)p : -1;
+            }
+            int fmt = Find(0x20746d66);
+            if (fmt < 0) return false;
+            int data = Find(0x61746164);
+            if (data < 0) return false;
+            rate = U(fmt + 12);
+            channels = (ushort)(U(fmt + 8) >> 16);
+            bits = (ushort)(U(fmt + 20) >> 16);
+            dataSize = U(data + 4);
+            return true;
+        }
+
+        // What ALAudio's RegisterSound reads of a package USound (UEHp3Audio.SoundOf): FileType (upper case), whether a WAV has
+        // sample loops (the buffer's handle flags 2: FWaveModInfo's smpl loop count, the RIFF smpl chunk's cSampleLoops at
+        // body +28, chunk walk as ReadWaveInfo's — owed: a judge of ReadWaveInfo's smpl walk), and Serialize's +0x68 (a
+        // lip-sync object follows: USound +0x6c; 2: FLipGenLipSync, read here; 1: FAmplitudeLipSync, refused).
+        public static (string FileType, bool Loops, (int F1c, int Fps, int First, int Last, float[] Weights)? LipGen) RegisterInfo(string objectPath, string package = null, int export = 0)
+        {
+            var (fileType, data, _, lip) = ReadAll(objectPath, package, export);
+            bool loops = false;
+            if (string.Equals(fileType, "WAV", StringComparison.OrdinalIgnoreCase) && data.Length >= 12)
+            {
+                long q = 12;
+                while (q + 8 <= data.Length && BitConverter.ToUInt32(data, (int)q) != 0x6c706d73) q += 8 + ((BitConverter.ToUInt32(data, (int)q + 4) + 1L) & ~1L);
+                loops = q + 8 + 32 <= data.Length && BitConverter.ToUInt32(data, (int)q + 8 + 28) != 0;
+            }
+            return (fileType.ToUpperInvariant(), loops, lip);
+        }
+
+        // The PCM the frontend mixes (the OpenAL buffer's data): a WAV sound's data chunk; a BIK sound's USound::Decompress
+        // (UEBinkAudio.Decompress, with the size field +0x70), which RegisterSound [HP3 ALAudio 0x100077e0] hands to
+        // alBufferData as 16-bit mono (0x1101) / stereo (0x1103) at the track's rate. Judge: tools/hp3/bink_audio_judge.py
+        // (its port side, HeadlessHp3Bink, reads every shipped BIK sound through this method).
+        public static UEPcm LoadPcm(string objectPath, string package = null, int export = 0) => PcmDecoder(objectPath, package, export)();
+
+        // LoadPcm in two parts: the export's data is read now (the package file, the class registry), the decode is returned; it
+        // reads nothing shared, so a host may run several at once on other threads (the frontend's batch of a tick's new sounds).
+        public static Func<UEPcm> PcmDecoder(string objectPath, string package = null, int export = 0)
+        {
+            var (fileType, data, size, _) = ReadAll(objectPath, package, export);
+            return () => DecodePcm(objectPath, fileType, data, size);
+        }
+
+        static UEPcm DecodePcm(string objectPath, string fileType, byte[] data, int size)
+        {
+            if (string.Equals(fileType, "BIK", StringComparison.OrdinalIgnoreCase))
+            {
+                var pcm = UEBinkAudio.Decompress(data, size, "HP3 USound " + objectPath);
+                if (pcm.Bits != 16 || pcm.Channels is not (1 or 2))
+                    throw new NotSupportedException($"HP3 USound {objectPath}: a {pcm.Bits}-bit {pcm.Channels}-channel Bink track (RegisterSound's other buffer formats are not ported; no shipped sound has one)");
+                var s = new short[pcm.Data.Length / 2];
+                Buffer.BlockCopy(pcm.Data, 0, s, 0, s.Length * 2);
+                return new UEPcm { SampleRate = pcm.Rate, Channels = pcm.Channels, Samples = s };
+            }
+            if (!string.Equals(fileType, "WAV", StringComparison.OrdinalIgnoreCase))
+                throw new NotSupportedException($"HP3 USound {objectPath}: {fileType} audio data is not ported");
+            return UESoundPcm.Decode(data, fileType, "HP3 USound " + objectPath);
+        }
+
+        // The USound export as Serialize reads it: no tagged property (a lone None), FileType, the lazy array (int SeekPos,
+        // compact count, bytes), the size field +0x70 = the export's last int.
+        static (string FileType, byte[] Data, int Size) Read(string objectPath)
+        {
+            var (t, d, size, _) = ReadAll(objectPath);
+            return (t, d, size);
+        }
+
+        // ... and Serialize's int +0x68 right after the lazy array: 2 -> FLipGenLipSync::Serialize [HP3 0x103eb750] (four ints
+        // +0x1c..+0x28, then TArray<float> +0x2c: compact count, floats [HP3 0x103eac40]); 1 -> FAmplitudeLipSync (TArray<BYTE>
+        // [HP3 0x103ea550]): not ported, no shipped carrier, refused; another value makes no object (+0x6c stays NULL).
+        // `package` / `export`: a sound of the map package (a UEMapRef), read from that file; else by its path.
+        static (string FileType, byte[] Data, int Size, (int F1c, int Fps, int First, int Last, float[] Weights)? LipGen) ReadAll(string objectPath, string package = null, int export = 0)
+        {
+            if (package is null)
+            {
+                if (HP1.Core.UEClassRegistry.Shared.ResolveResourceExport(objectPath, "Sound") is not { } at || at.PackagePath is null)
+                    throw new InvalidDataException($"HP3 USound {objectPath}: no single Sound export at this path");
+                (package, export) = (at.PackagePath, at.ExportIndex);
+            }
+            var pkg = UEPackageOpen.Load(package, FileAccess.Read);
+            var e = pkg.Exports[export - 1];
+            byte[] b = new byte[e.SerialSize];
+            using (var f = File.OpenRead(package)) { f.Position = e.SerialOffset; f.ReadExactly(b); }
+            int p = 0;
+            if (pkg.Names[Compact(b, ref p)].Name != "None") throw new InvalidDataException($"HP3 USound {objectPath}: tagged properties (not ported)");
+            string fileType = pkg.Names[Compact(b, ref p)].Name;
+            p += 4;
+            int count = Compact(b, ref p);
+            byte[] data = b.AsSpan(p, count).ToArray();
+            // the tail by the package's version [HP3 0x103eba75..0x103ebc1f]: 0x7f an unused int; from 0x80 the +0x68 int (and its
+            // lip sync); from 0x81 +0x70. An older package (ExecDemo.uax, version 126) ends at the lazy array, +0x68 and +0x70 stay 0.
+            int q = p + count, ver = (int)pkg.Version, kind = 0;
+            if (ver < 0x7f)
+            {
+                if (q != b.Length) throw new InvalidDataException($"HP3 USound {objectPath}: version {ver} Serialize ends at {q} of {b.Length} bytes");
+                return (fileType, data, 0, null);
+            }
+            if (ver >= 0x80) kind = BitConverter.ToInt32(b, q);
+            q += 4;
+            (int, int, int, int, float[])? lip = null;
+            if (kind == 1) throw new NotSupportedException($"HP3 USound {objectPath}: an FAmplitudeLipSync (+0x68 = 1) is not ported (no shipped sound carries one)");
+            if (kind == 2)
+            {
+                int I() { int v = BitConverter.ToInt32(b, q); q += 4; return v; }
+                int f1c = I(), fps = I(), first = I(), last = I(), n = Compact(b, ref q);
+                var w = new float[n];
+                for (int i = 0; i < n; i++) w[i] = BitConverter.ToSingle(b, q + 4 * i);
+                q += 4 * n;
+                lip = (f1c, fps, first, last, w);
+            }
+            if (ver < 0x81)
+            {
+                if (q != b.Length) throw new InvalidDataException($"HP3 USound {objectPath}: version {ver} Serialize ends at {q} of {b.Length} bytes");
+                return (fileType, data, 0, lip);
+            }
+            if (q + 4 != b.Length) throw new InvalidDataException($"HP3 USound {objectPath}: Serialize ends at {q + 4} of {b.Length} bytes");
+            return (fileType, data, BitConverter.ToInt32(b, b.Length - 4), lip);
+        }
+
+        static int Compact(byte[] b, ref int p)
+        {
+            int b0 = b[p++], v = b0 & 0x3F;
+            if ((b0 & 0x40) != 0)
+                for (int sh = 6; ; sh += 7) { int x = b[p++]; v |= (x & 0x7F) << sh; if ((x & 0x80) == 0 || sh >= 27) break; }
+            return (b0 & 0x80) != 0 ? -v : v;
+        }
+    }
+}

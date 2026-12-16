@@ -1,7 +1,11 @@
 # Harry Potter and the Chamber of Secrets (2002) PC, EN retail (InstallShield CD, build HPCos_021009_1205-1): SHA-1, size and path of every file the port loads by
 # package name from the install root (System/*.u *.dll and the text *.int *.usa *.rus, Maps/*.unr, Textures/*.utx *.<lang>_utx, Sounds/*.uax
 # *.<lang>_uax, Music/*.ogg; top level only; not DrvMgt.dll, the SafeDisc driver loader the port never loads).
-# Taken from the EN retail CD installed in English (data1.cab + data2.cab, with setup/hgame.u in System).
+# Taken from the EN retail CD installed in each of its languages (setup/Setup.ini [Languages] 0x0009 English, 0x040c French,
+# 0x000a Spanish), with setup/hgame.u in System. The lines before the first [<Language>] are every language's; a
+# [<Language>] section (Default.ini [Engine.Engine] Language of the install, any case) holds that language's own files:
+# 0x0009 -> [usa], 0x040c -> [fre], 0x000a -> [spa]. An install of another Language is checked against [usa] with its
+# language files renamed (HP1Setup Localize).
 52632cb33a355377b132df0fecfd2d4a949d8e81 2806462 Maps/Adv11aCorridor.unr
 b38feca2b42380437eb9e58877711dae78c730ca 1818400 Maps/Adv11bSecrets.unr
 d522bf1070b02abd00bc101acd06e584e79cc079 401916 Maps/Adv12Chamber.unr
@@ -185,10 +189,8 @@ c867025c1472e53339dac1aac599990a7d7ffe04 59656 Music/sm_wwa_willowLevel2hitp_01.
 9a5a7b2799daf3748c0a24b3b4ef625182544b1b 1254429 Music/sm_wwa_willowLevel3_02.ogg
 44a4a4bf7f43aec988ca2b6dc94d08583e70fb96 31086 Music/sm_wwa_willowLevel3hitp_01.ogg
 061cc18c0baa21ce0d04580dfb7e69d765e41346 65847 Music/sm_wwa_willowLevel3Transp_01.ogg
-08fca1f8ea7fe84f5119f7d0fb0b822cefeffc44 94262976 Sounds/AllDialog.USA_uax
 3e74a60dc7f771308bb3704f818b527774c1d8c5 69632 System/ALAudio.dll
 e2dd15173af5bc458cc135cd16684cfeac612ab9 33616 System/BumpDialog.int
-4e5a7bf19b570f7723fe9114c2ca0a5626680ec0 36005 System/BumpDialog.usa
 293e1902dde7004337f24d27f08213952f008f7d 67135 System/BumpSet.int
 f35ea6eb182af5a48cc2191d3e65b987ef3effb5 925696 System/Core.dll
 8653ef33e31f531c5ecc9c88bee352af079f1f7c 3239 System/Core.int
@@ -210,12 +212,9 @@ a43751ffbb310c5f1602df5678ecdb65dfd997cb 6612 System/Fire.u
 8efd685bcb73c29e47bfd9d93337357802faecf5 227 System/Game.int
 f96ef903731c8efdbed2a21cadba0be30a612b39 17559707 System/hgame.u
 d39b52644b15ee0e2123e59e41918053ed2eea37 8361 System/hpcredits.int
-d39b52644b15ee0e2123e59e41918053ed2eea37 8361 System/hpcredits.usa
 8cf07d7425def892f2e7e93e84dc81a1568f0c40 157356 System/hpdialog.int
-f4a4ccb84d156f421ff40f7c5521c19e369a4a63 159940 System/HpDialog.usa
 4ec6b48956a4f8ca4ad42d954bb7dff220d8f09d 57945 System/HPDialogKeys.int
 4c22daeeeeccd769f0c184586ba072bcf5cd0bc1 28127 System/HPMenu.int
-9fa2bee4aa1b7d08de129f177f4d9a32209dab73 27985 System/HpMenu.usa
 33f707e861d294ef85eeb2eb1a5d60befee18017 36725690 System/HPModels.u
 0461d246c37fa10f3d99288a668ba77d0414117a 2335723 System/HPParticle.u
 bf75296cfbc64ccd57fc0a0bb6a95aebac3d4bd5 14765296 System/HProps.u
@@ -315,3 +314,23 @@ a196c0715a854655c0b888175222f270b674eb52 1755486 Textures/UWindowFonts.utx
 8177839053af4031a1d7c72c5d11cf86a3acfb8c 2886751 Textures/WhompingWillow.utx
 4d37368a389c99131b783bdb1a35d3179665d79f 888729 Textures/Wizard.utx
 669ae46df1794b8347008cd45d68f48dd6229cbc 1231124 Textures/WizardDuel.utx
+[usa]
+08fca1f8ea7fe84f5119f7d0fb0b822cefeffc44 94262976 Sounds/AllDialog.USA_uax
+4e5a7bf19b570f7723fe9114c2ca0a5626680ec0 36005 System/BumpDialog.usa
+d39b52644b15ee0e2123e59e41918053ed2eea37 8361 System/hpcredits.usa
+f4a4ccb84d156f421ff40f7c5521c19e369a4a63 159940 System/HpDialog.usa
+9fa2bee4aa1b7d08de129f177f4d9a32209dab73 27985 System/HpMenu.usa
+[fre]
+1294a1948e2d379359c2df77d52d82ae2162929d 95572261 Sounds/AllDialog.fre_uax
+fa7709eb03520781d73bceac0ad10c3e45a1e227 37795 System/BumpDialog.fre
+3168160842657d85fbb73945a29a753762176996 19200 System/hpcredits.fre
+9c6b17be6bb4cfedbbd094052c0932c7de046988 172609 System/HpDialog.fre
+1f691181b574f730c34191a5902198f189ad56ab 30231 System/HpMenu.fre
+133c1c9946602acacfe144109b6979b84eb081a4 7191 System/Startup.fre
+[spa]
+d887b12bb561d2d7dd5f33236df3426441b84335 91875720 Sounds/AllDialog.spa_uax
+0231ec64efbfe81b6e689117adbc7db57ab87030 34575 System/BumpDialog.spa
+0985653c65941a95a9380d2be091c3b0afa99fcb 19272 System/hpcredits.spa
+573ab6b070e76079a8e4378d7682ff5e6a70d01c 161012 System/HpDialog.spa
+b58af5e536bb1aa1016cfde1813cd1c01d331dff 30197 System/HpMenu.spa
+6f87f0d3273d96f0dee2227d49b0f1794be53940 6866 System/Startup.spa

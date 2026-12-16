@@ -311,6 +311,18 @@ namespace HP1.UEScript
             ActorEntry entry, UnrealPackage package, UEPackageReader reader,
             IReadOnlyDictionary<int, ActorEntry> byExport, UEInterpreter interp, List<UClass> classRefs = null)
         {
+            if (UEGameProfile.Current.Game == UEEdition.Game.HP3)
+            {
+                // HP3: one reader, HP3's SerializeTaggedProperties (values by their property, never by the tag size).
+                var d = HP1.Core.UETaggedProperties.Export(reader, reader.Exports[entry.ExportIndex - 1], entry.Runtime.Class,
+                    idx => ResolveObjectRef(idx, package, byExport));
+                foreach (var w in d.Writes)
+                {
+                    if (w.Value is UClass c) classRefs?.Add(c);
+                    HP1.Core.UETaggedProperties.Apply(entry.Runtime, w);
+                }
+                return;
+            }
             // Byte-exact tag list from OUR OWN format reader. The patched UELib tag parser silently
             // DROPS some entries ("PropertyTag value size error: Expected N, Actual 0" family —
             // mainly indexed struct tags: on Lev_Tut1b movers KeyRot(1) is listed but KeyPos(1..)

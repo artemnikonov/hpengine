@@ -820,13 +820,7 @@ namespace HP1.UEScript
                     UEInterpreter.AsRotator(args.Length > 0 ? args[0] : null),
                     bTest: false, bIgnorePawns: false, bIgnoreBases: false, bNoFail: false);
             });
-            // Color operators (Engine.Actor 549-552). Add 0x10413410 / Sub 0x104134b0: R,G,B bytewise with 8-bit wrap,
-            // A kept from the FIRST operand. Color*Float 0x10413230 / Float*Color 0x10413320: per R,G,B channel
-            // `fild dword(byte); fmul dword f; call _ftol 0x10459c18`, low byte stored; A kept from the color.
-            Pair(551, "Add_ColorColor", (interp, frame, args) => ColorOp(args[0], args[1], (a, b) => a + b));
-            Pair(549, "Subtract_ColorColor", (interp, frame, args) => ColorOp(args[0], args[1], (a, b) => a - b));
-            Pair(552, "Multiply_ColorFloat", (interp, frame, args) => ColorScale(args[0], UEInterpreter.AsFloat(args[1])));
-            Pair(550, "Multiply_FloatColor", (interp, frame, args) => ColorScale(args[1], UEInterpreter.AsFloat(args[0])));
+            RegisterEngineSelfContainedOps();   // the Color operators (549-552) and HP3's self-contained Engine natives
 
             // Original: Engine.dll ?execPlayMusic@AActor@@QAEXAAUFFrame@@QAX@Z [HP2 0x10418ee0] (HP1: none)
             // Original: Engine.dll ?execStopAllMusic@AActor@@QAEXAAUFFrame@@QAX@Z [HP2 0x10419210] (HP1: none)

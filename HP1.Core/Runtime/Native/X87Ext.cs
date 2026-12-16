@@ -135,8 +135,8 @@ namespace HP1.Core
             return _sp == 0 && _bigBox is null && _hi == 0;
         }
 
-        public int Sign => _sp == 2 ? throw new ArithmeticException("X87Ext.Sign: NaN")
-            : _sp == 1 ? (_neg ? -1 : 1) : IsBig ? BigBox.Sign : (_hi | _lo) == 0 ? 0 : _neg ? -1 : 1;
+        public int Sign => _sp == 0 && _bigBox is null ? ((_hi | _lo) == 0 ? 0 : _neg ? -1 : 1)
+            : _sp == 2 ? throw new ArithmeticException("X87Ext.Sign: NaN") : _sp == 1 ? (_neg ? -1 : 1) : BigBox.Sign;
 
         // fcom: sign of the difference, exact. Ordered values only (NaN is a loud failure: use Fcom).
         public int CompareTo(X87Ext other)
@@ -145,6 +145,7 @@ namespace HP1.Core
             if (_sp == 1 && other._sp == 1) return _neg == other._neg ? 0 : _neg ? -1 : 1;
             if (_sp == 1) return _neg ? -1 : 1;
             if (other._sp == 1) return other._neg ? 1 : -1;
+            if (TryExactDouble(out double x) && other.TryExactDouble(out double y)) return x < y ? -1 : x > y ? 1 : 0;
             if (!IsBig && !other.IsBig) return CompareSmall(this, other);
             return (this - other).Sign;
         }
@@ -241,14 +242,16 @@ namespace HP1.Core
             BigInteger s = ISqrt(m);
             bool exact = s * s == m;
             BigInteger r = exact ? s << 1 : (s << 1) | BigInteger.One;
-            return RoundBits(new X87Ext(r, e / 2 - 1), 64);
+            return RoundBits(new X87Ext(r, e / 2 - 1), RegBits);
         }
 
         // fdiv in PC64: quotient rounded to nearest even at 64 bits
         // (with a sticky bit).
-        public static X87Ext Div64(X87Ext a, X87Ext b) => Div(a, b, 64);
+        public static X87Ext Div64(X87Ext a, X87Ext b) => Div(a, b, RegBits);
         // fdiv in PC24: the exact quotient rounded ONCE to 24 bits (the sticky bit keeps it a single rounding).
         public static X87Ext Div24(X87Ext a, X87Ext b) => Div(a, b, 24);
+        // fdiv in PC53 (the Windows default control word 0x027F, HP3's game thread): rounded once to 53 bits.
+        public static X87Ext Div53(X87Ext a, X87Ext b) => Div(a, b, 53);
 
         static X87Ext Div(X87Ext a, X87Ext b, int bits)
         {
@@ -345,8 +348,8 @@ namespace HP1.Core
                 if (a._sp == 1 && b._sp == 1) return a._neg == b._neg ? a : Indefinite;
                 return a._sp == 1 ? a : b;
             }
-            if (a.Sign == 0) return b.Sign == 0 ? Zero(a._neg && b._neg) : b;
-            if (b.Sign == 0) return a;
+            if (a.IsZero) return b.IsZero ? Zero(a._neg && b._neg) : b;
+            if (b.IsZero) return a;
             int e = Math.Min(a._e, b._e);
             if (!a.IsBig && !b.IsBig)
             {
@@ -386,7 +389,7 @@ namespace HP1.Core
             if ((a._sp | b._sp) != 0)
                 return a._sp == 2 || b._sp == 2 ? PickNaN(a, b)
                     : a.Sign == 0 || b.Sign == 0 ? Indefinite : Inf((a.Sign < 0) != (b.Sign < 0));
-            if (a.Sign == 0 || b.Sign == 0) return Zero(a.IsNegative != b.IsNegative);
+            if (a.IsZero || b.IsZero) return Zero(a.IsNegative != b.IsNegative);
             if (!a.IsBig && !b.IsBig && BitLen(a._hi, a._lo) + BitLen(b._hi, b._lo) <= 128)
             {
                 // The product fits in 128 bits, so the high words are not both nonzero.
@@ -400,7 +403,17 @@ namespace HP1.Core
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         static X87Ext MulBig(X87Ext a, X87Ext b) => new X87Ext(a.Big * b.Big, a._e + b._e);
 
-        public static X87Ext Round64(X87Ext v) => RoundBits(v, 64);
+        // The precision of one register operation outside the render window. HP1/HP2: 64 (their game thread's control
+        // word). HP3: 53 — the live original runs script natives, tick and render at 0x027F (measured by the probe before
+        // and after D3D device creation; D3DDrv passes D3DCREATE_FPU_PRESERVE), so every body written with Round64 /
+        // Div64 / Sqrt64 rounds to 53 bits under the HP3 profile.
+        static int RegBits => HP1.UEScript.UEGameProfile.Current.Game == HP1.UEScript.UEEdition.Game.HP3 ? 53 : 64;
+        public static X87Ext Round64(X87Ext v) => RoundBits(v, RegBits);
+        // PC53 (control word 0x027F, what the live HP3 runs with): the register rounds the mantissa to 53 bits, the
+        // exponent stays 15 bits wide.
+        public static X87Ext Round53(X87Ext v) => RoundBits(v, 53);
+        // fsqrt in PC53 of a register value (53 bits, so a double holds it): the correctly rounded double root.
+        public static X87Ext Sqrt53(X87Ext v) => From(Math.Sqrt(v.ToDouble()));
         // PC24 (render window): the register rounds the mantissa to 24 bits, the exponent stays 15 bits wide.
         public static X87Ext Round24(X87Ext v) => RoundBits(v, 24);
 
@@ -426,8 +439,9 @@ namespace HP1.Core
 
         static X87Ext RoundBits(X87Ext v, int bits)
         {
-            if (v._sp != 0 || v.Sign == 0) return v;
+            if (v._sp != 0) return v;
             if (v.IsBig) return RoundBig(v, bits);
+            if ((v._hi | v._lo) == 0) return v;
             if (v._hi == 0)
             {
                 // The same integers in one word (the common case: a product or sum of 64-bit and 24-bit mantissas).
@@ -506,11 +520,7 @@ namespace HP1.Core
         }
         static void Mul64(ulong a, ulong b, out ulong hi, out ulong lo)
         {
-            ulong a0 = (uint)a, a1 = a >> 32, b0 = (uint)b, b1 = b >> 32;
-            ulong p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
-            ulong mid = (p00 >> 32) + (uint)p01 + (uint)p10;
-            lo = (mid << 32) | (uint)p00;
-            hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+            hi = Math.BigMul(a, b, out lo);
         }
 
         // fstp dword: ONE rounding (nearest even) of the exact value to the float grid — 24 bits for a normal result,
@@ -518,8 +528,22 @@ namespace HP1.Core
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         bool IsPowerOfTwoMagnitude() => BigInteger.Abs(Big).IsPowerOfTwo;
 
+        // A finite value of at most 53 significant bits whose top bit lies in the normal double range: the double holding
+        // it exactly (a conversion or compare of it is then the double's own, one IEEE rounding / an exact compare).
+        bool TryExactDouble(out double d)
+        {
+            d = 0;
+            if (_sp != 0 || _bigBox is not null || _hi != 0 || _lo >= 1UL << 53) return false;
+            if (_lo == 0) { d = _neg ? -0.0 : 0.0; return true; }
+            int top = _e + BitLen64(_lo) - 1;
+            if (top < -1022 || top > 1023) return false;
+            d = Math.ScaleB(_neg ? -(double)_lo : (double)_lo, _e);
+            return true;
+        }
+
         public float ToFloat()
         {
+            if (TryExactDouble(out double exact)) return (float)exact;   // the same single rounding to the float grid
             if (_sp == 2) return BitConverter.Int32BitsToSingle((_neg ? int.MinValue : 0) | 0x7F800000 | (int)((_lo >> 40) & 0x7FFFFF));
             if (_sp == 1) return _neg ? float.NegativeInfinity : float.PositiveInfinity;
             if (Sign == 0) return _neg ? -0f : 0f;

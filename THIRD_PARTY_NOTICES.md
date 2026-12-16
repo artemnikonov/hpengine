@@ -196,8 +196,16 @@ SOFTWARE.
 
 `HP1.Core/Fonts/Philosopher-Regular.ttf`, unmodified, embedded in HP1.Core. Copyright 2011 The Philosopher Project
 Authors. It stands in for the Windows system font "MS Sans Serif" that the game asks for and that no game install
-contains (not original). The full license text is in `HP1.Core/Fonts/` next to the font.
+contains (not original), and draws the glyphs of HP3's bitmap fonts (not original). The full license text is in
+`HP1.Core/Fonts/` next to the font.
 https://github.com/alexeiva/philosopher
+
+## Belleza — SIL Open Font License 1.1
+
+`HP1.Core/Fonts/Belleza-Regular.ttf`, unmodified, embedded in HP1.Core. Copyright 2012 The Belleza Project Authors. It draws
+the Latin Extended-A letters (Polish, Czech) that Philosopher lacks (not original). The full license text is in
+`HP1.Core/Fonts/` next to the font.
+https://github.com/etunni/belleza
 
 ## Cormorant Garamond Bold (Cormorant v4.002) — SIL Open Font License 1.1
 

@@ -81,7 +81,22 @@ namespace HP1.UEScript
                 "WaitForLanding", "Warn", "Warp", "Xor_IntInt", "XorXor_BoolBool", "ZoneActors"
             });
 
-        public static UEGameProfile Of(UEEdition.Game game) => game == UEEdition.Game.HP2 ? HP2 : HP1;
+        // HP3 (D-93, stage 1 loader): packages and their properties only. CorePackages null: hppoa.exe's code is encrypted and
+        // its startup load set is not read (UEGameEngine.Boot refuses it by name). PackageBuild Unset: UELib detects every HP3
+        // package as the stock UE2 build (v129/0), whose token map parses all shipped HP3 bytecode to the exact ScriptSize
+        // (audit/hp3_recon_2026-12-05.md). Natives empty: no HP3 native body is matched yet, every call is the loud STOP.
+        public static readonly UEGameProfile HP3 = new(UEEdition.Game.HP3, null,
+            System.Array.Empty<(string, string, UEPortScriptOverrides.Handler)>(),
+            UELib.UnrealPackage.GameBuild.BuildName.Unset,
+            "Harry Potter and the Prisoner of Azkaban (HP3) is being ported (D-93): only its packages and properties load",
+            new System.Collections.Generic.HashSet<string>());
+
+        public static UEGameProfile Of(UEEdition.Game game) => game switch
+        {
+            UEEdition.Game.HP2 => HP2,
+            UEEdition.Game.HP3 => HP3,
+            _ => HP1,
+        };
 
         // The newest package file version the port's readers read for this game; a newer package is refused by name
         // (UEPackageOpen.RefuseNewer) before a reader parses it. NOT ORIGINAL (coordinator 2026-11-21, author to confirm;
@@ -89,7 +104,8 @@ namespace HP1.UEScript
         // data (en and ru_ea ship 61, 68, 69, 76, 79); the published HP2 mods of Metallicafan212's later engine (86..110)
         // made the surface/model readers throw mid-load. HP1: none, unchanged (HP1 mods carrying 79 and 126 load).
         // MIRROR: hpengine/packaging/ModOverlay.cs Hp2PackageVersion (selftest game_profile_selected_from_install).
-        public int? MaxPackageVersion => Game == UEEdition.Game.HP2 ? 79 : null;
+        // HP3: 129, the version of every shipped HP3 script package and map (texture packages ship 99..129).
+        public int? MaxPackageVersion => Game switch { UEEdition.Game.HP2 => 79, UEEdition.Game.HP3 => 129, _ => null };
 
         // The profile of this process's install (set by UELevelRuntime.AppInit; HP1 until then, as before HP2 existed).
         public static UEGameProfile Current { get; internal set; } = HP1;

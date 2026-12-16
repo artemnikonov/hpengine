@@ -61,8 +61,15 @@ namespace HPEngine
         public const int SurfaceNoEffect = NotSolid | Semisolid | BigWavy | LowShadowDetail | NoMerge | DirtyShadows
             | HighLedge | HighShadowDetail | unchecked((int)0xf3000000);
 
-        public static void Surface(string carrier, int eff, string example)
-            => Bits(carrier, eff & ~SurfaceHandled & ~SurfaceNoEffect, example);
+        // HP2 Lumos carrier of the level BSP (the surface's own PolyFlags & 0x800040): PF_Gouraud is read by Core, not here —
+        // URender::DrawFrame's Lumos lines [HP2 Render 0x10b25da1..0x10b260ca] decide from it the record's draw/skip, PolyFlags
+        // and alpha (UELumosSurfaces.Fades), which WorldMesh.Select / SdlRenderer.DrawLumos execute (DrawnWorld.Lumos; a
+        // carrier in an unlit batch is counted loudly as LumosUnported). The skip is the SpanBased branch only.
+        public const int Gouraud = 0x200000;
+
+        public static void Surface(string carrier, int eff, string example, int surfFlags = 0)
+            => Bits(carrier, eff & ~SurfaceHandled & ~SurfaceNoEffect
+                & ~(carrier == "bsp" && HP1.UEScript.UELumosSurfaces.IsCarrier(surfFlags) ? Gouraud : 0), example);
 
         // Mesh material: ActorOpacity.Resolve reads Masked/Translucent/Modulated, SdlActors reads TwoSided.
         public const int MeshMaterialHandled = Masked | Translucent | Modulated | TwoSided;

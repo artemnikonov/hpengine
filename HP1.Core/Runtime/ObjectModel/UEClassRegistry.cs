@@ -474,6 +474,145 @@ namespace HP1.Core
             return hits;
         }
 
+        // HP3 UObject::StaticLoadObject(ObjectClass, NULL, Name, NULL, Flags, NULL) as execDynamicLoadObject calls it, up to the
+        // object it hands back: the package table, the export index (from 1) and the export's full path; null = None.
+        // ResolveName(&Outer, &Name, Create 1, Throw 1) [HP3 Core 0x10148440]: an "ini:"/"usr:" name is a config lookup (not
+        // ported: loud); every part before the last '.' becomes a package (CreatePackage), the last is the object's name.
+        // The top-level Outer's linker (GetPackageLinker with LOAD_Throw [0x10149ea3]): no package file -> the throw is caught
+        // and SafeLoadError (Catch_10149fa1) only logs under LOAD_NoWarn -> None. Linker->Create (FUN_101320f0, Checked 0):
+        // FindExportIndex(ObjectClass->Name, ObjectClass->Outer->Name, Name, INDEX_NONE) -> CreateExport, which makes nothing
+        // for an export whose flags miss the client/server context (LOAD_Verify 0x10 is not passed). Not found: StaticFindObject
+        // (ObjectClass, Outer, Name) [0x10149f1f]: the objects of a package with a file are made only by its one linker, so a
+        // file package's object the linker did not find is not in memory either -> ObjectNotFound throw, caught -> None.
+        // The catch's GObjPackageRemap retry (only UnrealI -> UnrealShare) is not ported: loud.
+        // Original: Core.dll ?StaticLoadObject@UObject@@SAPAV1@PAVUClass@@PAV1@PBG2KPAVUPackageMap@@@Z [HP3 0x10149e40]
+        // Original: Core.dll ?ResolveName@UObject@@CAHAAPAV1@AAPBGHH@Z [HP3 0x10148440]
+        // Original: not exported: FUN_101320f0 [HP3 Core 0x101320f0] (ULinkerLoad::Create; UnwindF "ULinkerLoad::Create" in Catch_101321d5)
+        public (UnrealPackage Table, int Export, string Path)? Hp3StaticLoadObject(string name, string classPackage, string className)
+        {
+            name ??= "";
+            if (name.StartsWith("ini:", StringComparison.OrdinalIgnoreCase) || name.StartsWith("usr:", StringComparison.OrdinalIgnoreCase))
+                throw new NotSupportedException($"HP3 StaticLoadObject '{name}': a config-key name (ResolveName's GConfig lookup) is not ported");
+            string[] parts = name.Split('.');
+            if (parts.Length < 2) return null;   // Outer NULL: GetPackageLinker throws PackageResolveFailed [HP3 Core 0x10149920 body] -> None
+            if (Array.Exists(parts[..^1], p => p.Length == 0)) throw new NotSupportedException($"HP3 StaticLoadObject '{name}': an empty package name part is not ported");
+            // An empty object name ("AllDialog." $ "", harry's GlaciusSounds_Talk_String[1]): FName::FName(L"", FNAME_Add)
+            // is NAME_None (`cmp word ptr [ebx], 0` -> Index 0 at 0x1013ae71), the name Linker->Create looks for; a miss then
+            // ends in StaticFindObject's FName(Name, FNAME_Find) == NAME_None -> NULL [0x1013ed57] -> ObjectNotFound -> None.
+            string leaf = parts[^1].Length == 0 ? "None" : parts[^1];
+            if (string.Equals(parts[0], "UnrealI", StringComparison.OrdinalIgnoreCase))
+                throw new NotSupportedException("HP3 StaticLoadObject: package UnrealI (the GObjPackageRemap retry) is not ported");
+            UnrealPackage table = FindPackage(parts[0]) ?? ResourceExportTable(parts[0]);
+            // no file: GetPackageLinker returns NULL without a throw only for a package with a DLL handle (+0x2c, LOAD_AllowDll),
+            // then StaticFindObject looks among its native objects (not ported: loud); otherwise PackageNotFound -> None
+            if (table?.Exports is null && _packages.Count > 0 && UEInstallPath.File(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(_packages[0].FullPackageName), parts[0] + ".dll")) is not null)
+                throw new NotSupportedException($"HP3 StaticLoadObject '{name}': a package with a DLL and no file is not ported");
+            if (table?.Exports is null) return null;
+            if (ResourcePackageFile(parts[0]) is { } file && file.EndsWith(".unr", StringComparison.OrdinalIgnoreCase))
+                throw new NotSupportedException($"HP3 StaticLoadObject '{name}': an object of a map package is not ported");
+            int k = Hp3FindExportIndex(table, parts[0], className, classPackage, leaf, -1);
+            if (k < 0) return null;
+            UExportTableItem e = table.Exports[k];
+            if ((e.ObjectFlags & 0x30000) == 0) return null;   // CreateExport: RF_LoadForClient | RF_LoadForServer missing
+            var chain = new List<string> { e.ObjectName.ToString() };
+            for (UObjectTableItem o = e.Outer; o is not null; o = o.Outer) chain.Insert(0, o.ObjectName.ToString());
+            return (table, k + 1, parts[0] + "." + string.Join(".", chain));
+        }
+
+        // ObjectClass->GetOuter()->Name and ObjectClass->Name. A class with no script export (Core.Class) is an import stub of the
+        // package whose bytecode named it; its Outer is the import of its own package.
+        public (string Package, string Name) Hp3ClassPath(UClass objectClass)
+        {
+            UClass cls = Canonical(objectClass ?? throw new InvalidOperationException("HP3 StaticLoadObject: ObjectClass NULL (appFailAssert UnObj.cpp 0x9ad)"));
+            return ((IsImportStub(cls) ? cls.Outer?.Name : cls.Package?.PackageName) ?? throw new System.IO.InvalidDataException($"class {cls.Name}: no package"), cls.Name);
+        }
+
+        // ULinkerLoad::FindExportIndex(ClassName, ClassPackage, ObjectName, PackageIndex), index from 0 or -1. The hash walk: an
+        // export of that name, outer (any at INDEX_NONE), class package and class name; the chain is built head-first in export
+        // order (ULinkerLoad ctor FUN_10132200, the ExportHash loop after appMD5Final), so the LAST such export wins. HP3 only (not
+        // in HP2's 0x1014b9b0): then every export in table order of that name and outer whose class (IndexToObject FUN_10131630;
+        // a UClass) has ClassName on its SuperField chain. Neither: ClassName Mesh is retried once as LodMesh.
+        // Original: not exported: FUN_10131f10 [HP3 Core 0x10131f10] (ULinkerLoad::FindExportIndex; UnwindF "ULinkerLoad::FindExportIndex" in Catch_101320d0, called by ULinkerLoad::Create 0x101320f0)
+        public int Hp3FindExportIndex(UnrealPackage table, string packageName, string className, string classPackage, string objectName, int packageIndex)
+        {
+            bool Eq(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+            bool Here(UExportTableItem e) => Eq(e.ObjectName.ToString(), objectName) && (packageIndex == -1 || (int)e.OuterIndex == packageIndex);
+            while (true)
+            {
+                for (int k = table.Exports.Count - 1; k >= 0; k--)
+                {
+                    var e = table.Exports[k];
+                    if (Here(e) && Eq(ExportClassPackage(e, packageName), classPackage) && Eq(e.Class?.ObjectName.ToString() ?? "Class", className)) return k;
+                }
+                for (int k = 0; k < table.Exports.Count; k++)
+                {
+                    var e = table.Exports[k];
+                    if (!Here(e) || e.Class is null) continue;   // ClassIndex 0: IndexToObject(0) is NULL
+                    string cp = ExportClassPackage(e, packageName), cn = e.Class.ObjectName.ToString();
+                    UClass c;
+                    // a native class with no script export: its static UClass's SuperField (Hp3NativeSuper)
+                    while ((c = ExactClass(cp, cn)) is null)
+                    {
+                        if (Eq(cn, className)) return k;
+                        string sup = Hp3NativeSuper.GetValueOrDefault(cp + "." + cn)
+                            ?? throw new NotSupportedException($"HP3 FindExportIndex: class {cp}.{cn} of {packageName}.{objectName} has no script export and no native super here (asked {classPackage}.{className})");
+                        (cp, cn) = (sup[..sup.IndexOf('.')], sup[(sup.IndexOf('.') + 1)..]);
+                    }
+                    for (; c is not null; c = CanonicalSuper(c))
+                        if (Eq(c.Name, className)) return k;
+                }
+                if (!Eq(className, "Mesh")) return -1;
+                className = "LodMesh";
+            }
+        }
+
+        // HP3 Engine classes with no script export, as the export classes of the packages DynamicLoadObject reads: the SuperClass
+        // argument of each IMPLEMENT_CLASS UClass::UClass call (IAT [0x10965460], this in ecx) in Engine.dll's static
+        // initializers; UObject::StaticClass() where the push is eax.
+        static readonly Dictionary<string, string> Hp3NativeSuper = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Engine.SkeletalMesh"] = "Engine.LodMesh",    // push 0x107edb08 at 0x10649f1b, call 0x10649f2e
+            ["Engine.VertMesh"] = "Engine.LodMesh",        // push 0x107edb08 at 0x1064b56b, call 0x1064b57e
+            ["Engine.LodMesh"] = "Engine.Mesh",            // push 0x107f94d0 at 0x1064561b, call 0x1064562e
+            ["Engine.Mesh"] = "Engine.Primitive",          // push 0x109313a0 at 0x1064705b, call 0x1064706b
+            ["Engine.StaticMesh"] = "Engine.Primitive",    // push 0x109313a0 at 0x1064a9ca, call 0x1064a9e0
+            ["Engine.Primitive"] = "Core.Object",          // UObject::StaticClass(), call 0x10647ccd
+            ["Engine.Sound"] = "Core.Object",              // UObject::StaticClass(), call 0x1063ecbc
+            ["Engine.MeshAnimation"] = "Core.Object",      // UObject::StaticClass(), call 0x10649d6d
+        };
+
+        // UObject::IsA(Class) for an object whose class has no script export (a SkeletalMesh DynamicLoadObject returned): the
+        // Class (+0x24) / SuperField (+0x2c) walk by pointer identity of execDynamicCast [HP3 Core 0x10121ed0, the loop
+        // 0x10121f0d..], here by (package, name) along Hp3NativeSuper until a class with a script export, then IsChildOfClass.
+        // A native class missing from Hp3NativeSuper is refused (its super is not read from the disassembly yet).
+        public bool Hp3IsA(string classPackage, string className, UClass target)
+        {
+            if (target is null) return false;
+            var (tp, tn) = Hp3ClassPath(target);
+            string cp = classPackage, cn = className;
+            UClass c;
+            while ((c = ExactClass(cp, cn)) is null)
+            {
+                if (string.Equals(cp, tp, StringComparison.OrdinalIgnoreCase) && string.Equals(cn, tn, StringComparison.OrdinalIgnoreCase)) return true;
+                string sup = Hp3NativeSuper.GetValueOrDefault(cp + "." + cn)
+                    ?? throw new NotSupportedException($"HP3 IsA: class {cp}.{cn} has no script export and no native super here (asked {tp}.{tn})");
+                (cp, cn) = (sup[..sup.IndexOf('.')], sup[(sup.IndexOf('.') + 1)..]);
+            }
+            return IsChildOfClass(c, target);
+        }
+
+        // The package of an export's class as ULinkerLoad names it (ClassIndex 0: Core.Class; an export class: this package).
+        public static string Hp3ExportClassPackage(UExportTableItem e, string sourcePackage) => ExportClassPackage(e, sourcePackage);
+
+        UClass ExactClass(string packageName, string name)
+        {
+            if (FindPackage(packageName) is { } package)
+                foreach (var export in package.Exports)
+                    if (export.Object is UClass cls && !IsImportStub(cls) && string.Equals(cls.Name, name, StringComparison.OrdinalIgnoreCase))
+                        return cls;
+            return null;
+        }
+
         // EXACT resource resolution by full path "Package.Group....Name" and class: package,
         // the whole outer chain of the export table, export name and class must all match. No
         // "first by leaf" or other heuristics: no unique match means null. Returns the package
@@ -767,6 +906,10 @@ namespace HP1.Core
 
         public void NoteClassLoaded(UClass cls)
         {
+            // HP3: no rank. The rank's only reader is UESpriteSort (the UE1 Render.dll DrawFrame sprite key), and HP3 has no
+            // Render.dll; nothing in level load, spawn or script reads class load order. What the UE2 renderer sorts by
+            // is read at the frame stage.
+            if (UEGameProfile.Current.Game == UEEdition.Game.HP3) return;
             UClass c = Canonical(cls);
             if (c is null || _loadRank.ContainsKey(c.Name) || IsNativeClass(c)) return;
             if (Linker is { } sim)

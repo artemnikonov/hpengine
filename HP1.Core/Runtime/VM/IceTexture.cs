@@ -158,7 +158,13 @@ namespace HP1.UEScript
             }
         }
 
-        static X87Ext R(X87Ext v) => X87Ext.Round24(v);
+        // HP3: the device keeps the game's FPCW 0x027F (D3DCREATE_FPU_PRESERVE [HP3 D3DDrv 0x10016aaf]): PC53 (Round64 is
+        // the profile's register width). HP3 MoveIcePosition [HP3 Fire 0x10502870] has the same register chain as HP1's.
+        static bool Hp3 => UEGameProfile.Current.Game == UEEdition.Game.HP3;
+        static X87Ext R(X87Ext v) => Hp3 ? X87Ext.Round64(v) : X87Ext.Round24(v);
+        // HP1: fstp dword; fld; fistp (to even). HP3: the dword goes to Core's appRound (floor(F + 0.5), the call at
+        // [HP3 Fire 0x10502987] etc.), and RenderIce [HP3 Fire 0x1050d630] / the blits round +0x104 / +0x108 the same way.
+        static int Round(float f) => Hp3 ? HP1.UEScript.Render.UE2Math.AppRound(f) : (int)Math.Round(f, MidpointRounding.ToEven);
         // fild F; fmul [M]; fmul c; fstp qword — appSin/appCos argument (double).
         double Arg(int f, float c) => R(R(X87Ext.From(f) * X87Ext.From(MasterCount)) * X87Ext.From(c)).ToDouble();
         // appSin / appCos (bare fsin / fcos, UEX87Transcendental, D-71); the caller stores the result as a qword.
@@ -170,7 +176,7 @@ namespace HP1.UEScript
             X87Ext k = X87Ext.From(a);
             if (half) k = R(k * X87Ext.From(0.5f));
             float s = R(k * X87Ext.From(trig)).ToFloat();
-            int n = (int)Math.Round(s, MidpointRounding.ToEven);
+            int n = Round(s);
             return R(X87Ext.From(n) + X87Ext.From(pos)).ToFloat();
         }
 
@@ -211,6 +217,10 @@ namespace HP1.UEScript
         // Time does not call Update. Then RenderIce: Mip0 is redrawn only when the rounded offsets
         // changed (+0x104/+0x108). Returns true if Mip0 was redrawn ("changed" flag for upload).
         RenderCadence _cadence;
+        // HP3: UTexture::Update [HP3 Engine 0x10538d50] already ticks once per new viewport time (UE2ProceduralTextures.Update),
+        // and UIceTexture::Tick [HP3 Fire 0x1050eec0] with TimeMethod 0 calls UTexture::Tick [HP3 Engine 0x10538ef0] every
+        // time: no 60 Hz cadence (D-35 is HP1's).
+        public bool EveryUpdate;
 
         public bool Update(double nowSeconds, int frame)
         {
@@ -220,15 +230,15 @@ namespace HP1.UEScript
                 _lastUpdateFrame = frame;
                 // Time-independent step (TimeMethod=0) — at 60 Hz regardless of draw rate (D-35);
                 // a skipped frame leaves LastUpdateTime untouched, so time accumulates.
-                if (nowSeconds != LastUpdateTime && (TimeMethod != 0 || _cadence.Due(nowSeconds)))
+                if (nowSeconds != LastUpdateTime && (TimeMethod != 0 || EveryUpdate || _cadence.Due(nowSeconds)))
                 {
                     float dt = (float)(nowSeconds - LastUpdateTime);
                     LastUpdateTime = nowSeconds;
                     Updates++;
                     if (TimeMethod != 0) { MoveIcePosition(dt); RealTicks++; }
                     else TextureTick(dt);
-                    _ud = (int)Math.Round(UDisplace, MidpointRounding.ToEven);
-                    _vd = (int)Math.Round(VDisplace, MidpointRounding.ToEven);
+                    _ud = Round(UDisplace);
+                    _vd = Round(VDisplace);
                 }
             }
             if (LocalSource) return false;                          // +0x114: blit exits immediately (header)
@@ -236,6 +246,12 @@ namespace HP1.UEScript
             Blit(_ud, _vd);
             return true;
         }
+
+        // HP3: UIceTexture's OldUDisplace / OldVDisplace (+0x110 / +0x114) and ForceRefresh (+0x124) as loaded and as
+        // UIceTexture::PostLoad [HP3 Fire, ?PostLoad@UIceTexture@@UAEXXZ] leaves them (1 when SourceTexture / GlassTexture
+        // differ from OldSourceTex / OldGlassTex): RenderIce blits only when the rounded offsets differ from them or
+        // ForceRefresh is set, so a texture loaded with matching Old* keeps its zeroed mip until the offsets move.
+        public void SetRefresh(int oldU, int oldV, bool forceRefresh) { _blitU = oldU; _blitV = oldV; _blitted = !forceRefresh; }
 
         // RenderIce: branch by MoveIce (Fire.dll.c:6785).
         //   MoveIce=False -> BlitIceTex (:3136):  dest[y][x] = Src[(y+VD)&VM][(x+UD+Glass[y][x])&UM]

@@ -25,6 +25,13 @@ namespace HP1.UEScript
         public static void Calculate(byte[] mip, byte[] src, byte[] rt, byte[] wt, int w, int h, int parity)
         {
             int w2 = w >> 1, p = parity & 1, wm = w - 1;
+            // HP3 Fire.dll's CalculateWater [HP3 Fire ?CalculateWater@UWaterTexture@@QAEXXZ] is compiled C (unrolled, not
+            // HP1's self-modifying code); the field step and the single row are HP1's, the pair row is not halved first:
+            //   d_k = S(r,k+1) - S(r,k-1) + S(r+2,k+1) - S(r+2,k-1); pixel (2k+2-p) = RT[0x200 + d_k],
+            //   the next = RT[0x200 + (d_k + d_{k+1}) / 2] (a signed C division: toward zero)
+            // (read from its decompile; checked against the real body under unicorn on random fields and tables, 256 x 256,
+            // both parities, 3 seeds; tools/hp3/proctex_judge.py judges it inside the shipped ticks)
+            bool hp3 = UEGameProfile.Current.Game == UEEdition.Game.HP3;
             System.Span<int> hs = w2 <= 512 ? stackalloc int[w2] : new int[w2];
             System.Span<int> hp = w2 <= 512 ? stackalloc int[w2] : new int[w2];
             for (int r = 1 - p; r < h; r += 2)
@@ -34,14 +41,15 @@ namespace HP1.UEScript
                 {
                     int kn = (k + 1) % w2, kp = (k - 1 + w2) % w2;
                     hs[k] = src[a + kn] - src[a + kp];
-                    hp[k] = (hs[k] + src[b + kn] - src[b + kp]) >> 1;
+                    hp[k] = hp3 ? hs[k] + src[b + kn] - src[b + kp] : (hs[k] + src[b + kn] - src[b + kp]) >> 1;
                 }
                 int single = ((r - 1 + h) % h) * w, pair = r * w;
                 for (int k = 0; k < w2; k++)
                 {
                     int kn = (k + 1) % w2, x = (2 * k + 2 - p) & wm, x1 = (x + 1) & wm;
                     mip[single + x] = rt[0x200 + 2 * hs[k]]; mip[single + x1] = rt[0x200 + hs[k] + hs[kn]];
-                    mip[pair + x] = rt[0x200 + 2 * hp[k]]; mip[pair + x1] = rt[0x200 + hp[k] + hp[kn]];
+                    if (hp3) { mip[pair + x] = rt[0x200 + hp[k]]; mip[pair + x1] = rt[0x200 + (hp[k] + hp[kn]) / 2]; }
+                    else { mip[pair + x] = rt[0x200 + 2 * hp[k]]; mip[pair + x1] = rt[0x200 + hp[k] + hp[kn]]; }
                 }
             }
             for (int y = p; y < h; y += 2)

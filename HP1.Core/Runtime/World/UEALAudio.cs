@@ -1,4 +1,5 @@
 // HP2 AUDIO DEVICE — UALAudioSubsystem (HP2 ALAudio.dll), the source table and the script-visible decisions.
+// The HP3 device (a different ALAudio.dll) is the other half of this class: UEALAudio.Hp3.cs.
 //
 // HP2's audio device is ALAudio (OpenAL), not Galaxy: a different UAudioSubsystem implementation, so it is its own
 // class beside UEGalaxyAudio (HP1), as the two DLLs are. Core owns the table (which source a sound gets, its priority,
@@ -25,7 +26,7 @@ using HP1.Core;
 
 namespace HP1.UEScript
 {
-    public sealed class UEALAudio : IUEAudioDevice
+    public sealed partial class UEALAudio : IUEAudioDevice
     {
         public sealed class Sound
         {
@@ -39,6 +40,15 @@ namespace HP1.UEScript
             public double Length = double.NaN;
             public bool Ogg;                  // FileType "ogg" (an FFileStream file stream; music)
             public LipSyncData LipSync;       // +0x44 FLipSyncData (DataFlags & 0x80), from the caller's registry
+            // HP3 (UEALAudio.Hp3.cs): Flags is USound +0x64; Registered +0x60; RegisterFails: RegisterSound refuses the data
+            // (input); Hp3Lip: the USound's lip-sync object (+0x6c, from +0x68 at Serialize; null: none).
+            public bool Registered, RegisterFails;
+            public UEHp3LipGen Hp3Lip;
+            // HP3 stream (RegisterSound's OGG branch): the seconds one 0x10000-byte chunk plays (16-bit PCM at the file's rate
+            // and channels) and the chunk FFileStream::Read meets the end of the data in (floor(PCM bytes / 0x10000); never
+            // for a looping stream, type 2). Set when the sound registers (Hp3StreamInfo).
+            public double Hp3ChunkSeconds = double.NaN;
+            public long Hp3EofChunk = long.MaxValue;
             // The order the ambient rescan groups sounds in: the original sorts by the USound* address, which the port does
             // not have; the creation order stands in for it (STOP, DECISIONS.md "HP2 ALAudio ambient group order").
             public readonly int Order;
@@ -79,6 +89,9 @@ namespace HP1.UEScript
             public float AlPitch = 1f;
             public bool AlLooping, AlDataLoops;
             public LipSyncPlayer Lip;         // +0x58
+            public double Time;               // HP3 +0x2c: the viewport time of the play / last radius change
+            // HP3 stream: the AL queue (buffers queued since the play, unqueued by the refill; OpenAL's queue counts)
+            public int Hp3Queued, Hp3Unqueued;
         }
 
         // FLipSyncData (HP2 Engine) as the device reads it: the amplitudes (TLazyArray<BYTE> +0xc/+0x10), the owner sound's
@@ -375,12 +388,14 @@ namespace HP1.UEScript
             Source s = Sources[slot];
             Sound data = op == "QueueBuffers" || (op == "Buffer" && a != 0f) ? s.Sound : null;
             Commands.Add(new Command(slot, op, a, b, c, d, e, f, data?.Path, data?.Ogg ?? false,
-                op == "QueueBuffers" && (s.HandleFlags & (data.Ogg ? 8u : 2u)) != 0));
+                op == "QueueBuffers" && (Hp3 ? (s.HandleFlags & 0x108) == 8 : (s.HandleFlags & (data.Ogg ? 8u : 2u)) != 0)));
             switch (op)
             {
                 case "Play":
                     AlAdvance(s);
-                    if (s.AlState != AlPaused) s.AlPos = 0;
+                    // a stopped / initial source plays from the first buffer still queued (OpenAL: the queue's processed
+                    // buffers become pending again); a buffer source from its start
+                    if (s.AlState != AlPaused) s.AlPos = Hp3 && s.Hp3Queued != 0 ? s.Hp3Unqueued * s.Sound.Hp3ChunkSeconds : 0;
                     s.AlState = AlPlaying; s.AlMark = Clock;
                     break;
                 case "Pause": AlAdvance(s); if (s.AlState == AlPlaying) s.AlState = AlPaused; break;
@@ -391,10 +406,21 @@ namespace HP1.UEScript
                 case "Buffer":
                     s.AlLength = a != 0f ? s.Sound.Length : double.NaN;
                     s.AlDataLoops = false;
+                    s.Hp3Queued = s.Hp3Unqueued = 0;
                     break;
                 case "QueueBuffers":
                     s.AlLength = s.Sound.Length;
-                    s.AlDataLoops = (s.HandleFlags & (s.Sound.Ogg ? 8u : 2u)) != 0;
+                    // HP3: an OGG stream loops when its flags have 8 and not 0x100 (RegisterSound [HP3 0x100077e0]: type 2).
+                    s.AlDataLoops = Hp3 ? (s.HandleFlags & 0x108) == 8 : (s.HandleFlags & (s.Sound.Ogg ? 8u : 2u)) != 0;
+                    // HP3 PlaySound queues the stream's 4 buffers [0x1000a2e7]: the queue plays 4 chunks until refilled
+                    if (Hp3) { s.Hp3Queued = 4; s.Hp3Unqueued = 0; s.AlLength = 4 * s.Sound.Hp3ChunkSeconds; }
+                    break;
+                case "Refill":
+                    // HP3 Update's refill [0x1000b3c8..0x1000b409]: alSourceUnqueueBuffers(1), alBufferData(the next chunk),
+                    // alSourceQueueBuffers(1) — one processed buffer out, one chunk in
+                    AlAdvance(s);
+                    s.Hp3Unqueued++; s.Hp3Queued++;
+                    s.AlLength = s.Hp3Queued * s.Sound.Hp3ChunkSeconds;
                     break;
             }
         }
@@ -1064,9 +1090,11 @@ namespace HP1.UEScript
         static int ByPriority(Entry a, Entry b) => b.Priority >= a.Priority ? 1 : -1;
 
         // Original: not exported: FUN_100080d0 [HP2 ALAudio 0x100080d0] (called only by Update, 0x10005bea and 0x10005c49)
+        // Original: not exported: FUN_10007370 [HP3 ALAudio 0x10007370] (Update's ambient sort; the same template with the
+        // priority comparator inlined: fld B.Priority; fsub A.Priority; compare with 0)
         // The engine's in-place quicksort: up to 8 items a selection pass (the largest by the comparator to the end),
         // above the middle item as the pivot, the bigger half saved on a stack of 32, the smaller looped on.
-        static void Sort(Entry[] a, int first, int num, Func<Entry, Entry, int> cmp)
+        static void Sort<T>(T[] a, int first, int num, Func<T, T, int> cmp)
         {
             if (num < 2) return;
             var stack = new (int Min, int Max)[32];

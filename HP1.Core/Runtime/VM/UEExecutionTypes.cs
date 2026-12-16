@@ -17,6 +17,7 @@ namespace HP1.UEScript
         TurnTo,
         TurnToward,
         WaitForLanding,
+        Hp3Latent,   // HP3: a latent polled by UEHp3Tick.PollLatent (UELevelRuntime.Hp3LatentPoll)
     }
 
     // Internal statement outcome code in the port's Run. Shipped has no separate structure: ProcessInternal

@@ -472,9 +472,7 @@ namespace HP1.UEScript
         public float HorPlusFov(float fov)
         {
             // the aspect of the world frame (WorldFrameSize: the window), not of the rounded-up (D-44) canvas
-            if (!HorPlus || !(fov > 0f) || !(fov < 180f) || (long)_screenX * 3 <= (long)_screenY * 4) return fov;
-            double t = Math.Tan(fov * 0.5 * Math.PI / 180.0) * (_screenX * 3.0) / (_screenY * 4.0);
-            return (float)(2.0 * Math.Atan(t) * 180.0 / Math.PI);
+            return HorPlus ? UEWideScreen.HorPlusFov(fov, _screenX, _screenY) : fov;
         }
         public void SetConsoleRegion(int width) => _consoleRegionX = width;
         public bool ConsoleRegionActive => _consoleRegionX > 0 && _consoleRegionX < _viewportX;

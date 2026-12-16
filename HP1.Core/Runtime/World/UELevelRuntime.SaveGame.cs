@@ -108,6 +108,8 @@ namespace HP1.UEScript
             Vector = 7, Rotator = 8, Plane = 9, ObjRef = 10, Struct = 11, List = 12,
             Resource = 13, Class = 14, PackageObject = 15, Double = 16, Long = 17,
             ObjArray = 18, StringList = 19, ModelRef = 20, ClassIn = 21,
+            MapRef = 22,   // HP3: a raw object index of the map package (UEMapRef); the HP3 save only
+            Delegate = 23, // a bound delegate property (UDelegateProperty: its object and function name), then the object's value
         }
 
         // ── SAVE ───────────────────────────────────────────────────────────
@@ -230,7 +232,7 @@ namespace HP1.UEScript
             }
         }
 
-        static void CleanupDestroyedStruct(UEObject bag, UStruct st)
+        internal static void CleanupDestroyedStruct(UEObject bag, UStruct st)
         {
             foreach (var (key, objRef, inner) in CleanupPlan(bag, st))
             {
@@ -270,6 +272,8 @@ namespace HP1.UEScript
                 && hit.Packages == reg.Packages.Count && hit.IsStruct == bag.IsStruct)
                 return hit.Fields;
             var fields = new List<(string, bool, UStruct)>();
+            string KeyOf(UProperty p) => bag.IsStruct ? p.Name.ToString()
+                : UEObject.PropKey(bag.Class, (p.Outer as UClass)?.Name ?? p.Outer?.Name.ToString(), p.Name.ToString());
             for (UStruct s = st; s is not null;
                  s = s is UClass c ? reg.CanonicalSuper(c) : s.Super as UStruct)
                 foreach (UProperty p in s.EnumerateFields<UProperty>())
@@ -278,10 +282,13 @@ namespace HP1.UEScript
                     bool objRef = p.Type == UELib.Types.PropertyType.ObjectProperty
                                || p.Type == UELib.Types.PropertyType.ClassProperty;
                     bool strukt = p.Type == UELib.Types.PropertyType.StructProperty;
+                    // HP3: a dynamic array cleans every element through its inner property
+                    // (UArrayProperty::CleanupDestroyed [HP3 Core 0x1014f2xx], UObjectProperty's nulls the slot in place).
+                    UProperty arrayInner = UEGameProfile.Current.Game == UEEdition.Game.HP3 ? (p as UArrayProperty)?.InnerProperty : null;
+                    if (arrayInner is UObjectProperty) { fields.Add((KeyOf(p), true, null)); continue; }
+                    if (arrayInner is UStructProperty asp) { fields.Add((KeyOf(p), false, asp.Struct)); continue; }
                     if (!objRef && !strukt) continue;
-                    string key = bag.IsStruct ? p.Name.ToString()
-                        : UEObject.PropKey(bag.Class, (p.Outer as UClass)?.Name ?? p.Outer?.Name.ToString(), p.Name.ToString());
-                    fields.Add((key, objRef, objRef ? null : (p as UStructProperty)?.Struct));
+                    fields.Add((KeyOf(p), objRef, objRef ? null : (p as UStructProperty)?.Struct));
                 }
             var plan = new CleanupPlanEntry { Registry = reg, Packages = reg.Packages.Count, IsStruct = bag.IsStruct, Fields = fields.ToArray() };
             _cleanupPlans.AddOrUpdate(st, plan);
@@ -522,30 +529,42 @@ namespace HP1.UEScript
         {
             if (cls is null) return NoTransientProps;
             if (_transientProps.TryGetValue(cls, out var cached)) return cached;
+            return _transientProps[cls] = TransientPropsOf(cls);
+        }
+        internal static HashSet<string> TransientPropsOf(UClass cls)
+        {
             var set = new HashSet<string>(UEPropNameComparer.Instance);
             // The instance class is real (import stubs occur among ancestors — CanonicalSuper substitutes them).
             for (UClass c = cls; c is not null; c = UEInterpreter.CanonicalSuper(c))
                 foreach (UProperty p in c.EnumerateFields<UProperty>())
                     if (p is not null && p.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.Transient))
                         set.Add(p.Name.ToString());
-            return _transientProps[cls] = set;
+            return set;
         }
 
         void WriteProps(BinaryWriter w, Dictionary<string, object> props, Dictionary<UEObject, int> index, UEObject owner, string where)
-            => WriteProps(w, props.Count, props, index, owner, where);
+            => WriteProps(w, props.Count, props, index, owner, where, SaveDepsSink);
         void WriteProps(BinaryWriter w, UEProps props, Dictionary<UEObject, int> index, UEObject owner, string where)
-            => WriteProps(w, props.Count, props, index, owner, where);
+            => WriteProps(w, props.Count, props, index, owner, where, SaveDepsSink);
         void WriteProps(BinaryWriter w, int count, IEnumerable<KeyValuePair<string, object>> props, Dictionary<UEObject, int> index, UEObject owner, string where)
+            => WriteProps(w, count, props, index, owner, where, SaveDepsSink);
+        void WriteValue(BinaryWriter w, object v, Dictionary<UEObject, int> index, UEObject owner, string prop)
+            => WriteValue(w, v, index, owner, prop, SaveDepsSink);
+        Action<UClass> _saveDepsSink;
+        Action<UClass> SaveDepsSink => _saveDepsSink ??= AddSaveDeps;
+
+        // The value encoding, shared with the HP3 save (UEHp3Save): deps receives every class a value names.
+        internal static void WriteProps(BinaryWriter w, int count, IEnumerable<KeyValuePair<string, object>> props, Dictionary<UEObject, int> index, UEObject owner, string where, Action<UClass> deps)
         {
             w.Write(count);
             foreach (var kv in props)
             {
                 w.Write(kv.Key);
-                WriteValue(w, kv.Value, index, owner, kv.Key);
+                WriteValue(w, kv.Value, index, owner, kv.Key, deps);
             }
         }
 
-        void WriteValue(BinaryWriter w, object v, Dictionary<UEObject, int> index, UEObject owner, string prop)
+        internal static void WriteValue(BinaryWriter w, object v, Dictionary<UEObject, int> index, UEObject owner, string prop, Action<UClass> deps)
         {
             switch (v)
             {
@@ -568,13 +587,15 @@ namespace HP1.UEScript
                     {
                         // An import stub (a class literal of another package) stands for the class of its import's package.
                         UClass real = UEClassRegistry.IsImportStub(c) ? UEClassRegistry.Shared.FindForStub(c) ?? c : c;
-                        AddSaveDeps(real);
+                        deps(real);
                         w.Write((byte)V.ClassIn); w.Write(real.Package?.PackageName ?? ""); w.Write(real.Name.ToString()); return;
                     }
                 case UEModelRef mr: w.Write((byte)V.ModelRef); w.Write(mr.Name ?? ""); w.Write(mr.ExportIndex); return;
+                case UEDelegate dg: w.Write((byte)V.Delegate); w.Write(dg.FunctionName ?? ""); WriteValue(w, dg.Object, index, owner, prop, deps); return;
+                case UEMapRef map: w.Write((byte)V.MapRef); w.Write(map.Index); return;
                 case UEObject u when u.IsStruct:
                     w.Write((byte)V.Struct); w.Write(u.Class?.Name?.ToString() ?? "");
-                    WriteProps(w, u.Props, index, u, prop); return;
+                    WriteProps(w, u.Props.Count, u.Props, index, u, prop, deps); return;
                 case UEObject u:
                     w.Write((byte)V.ObjRef);
                     w.Write(index.TryGetValue(u, out int id) ? id : -1); return;
@@ -588,7 +609,7 @@ namespace HP1.UEScript
                     w.Write((byte)V.StringList); w.Write(sl.Count); foreach (string s in sl) w.Write(s ?? ""); return;
                 case System.Collections.IList list:
                     w.Write((byte)V.List); w.Write(list.Count);
-                    foreach (object e in list) WriteValue(w, e, index, owner, prop); return;
+                    foreach (object e in list) WriteValue(w, e, index, owner, prop, deps); return;
             }
             throw new NotSupportedException(
                 $"SaveGame: property {owner?.GetProp(PK.Name)}.{prop} holds a value of type {v.GetType().FullName}, no encoding exists for it");
@@ -800,6 +821,7 @@ namespace HP1.UEScript
                 case V.Plane: r.ReadSingle(); r.ReadSingle(); r.ReadSingle(); r.ReadSingle(); return;
                 case V.Resource: r.ReadString(); r.ReadString(); r.ReadString(); r.ReadString(); return;
                 case V.ModelRef: r.ReadString(); r.ReadInt32(); return;
+                case V.Delegate: r.ReadString(); SkipValue(r, total, owner, sc); return;
                 case V.Struct: r.ReadString(); SkipProps(r, total, owner, sc); return;
                 case V.ObjRef:
                     {
@@ -1011,18 +1033,29 @@ namespace HP1.UEScript
         string _loadingSaveMapPath;   // the map of the save LoadSavedWorld is reading (ResolveSavedClass finds System/ from it)
 
         Dictionary<string, object> ReadProps(BinaryReader r, UEObject[] table, UEInterpreter interp, string where)
+            => ReadProps(r, table, interp, where, SavedClassIn, _tolerantRead);
+        object ReadValue(BinaryReader r, UEObject[] table, UEInterpreter interp, string where)
+            => ReadValue(r, table, interp, where, SavedClassIn, _tolerantRead);
+        Func<string, string, UClass> _savedClassIn;
+        Func<string, string, UClass> SavedClassIn => _savedClassIn ??= (pkg, name) => UEActorGraphLoader.ResolveSavedClass(pkg, name, _loadingSaveMapPath);
+
+        // The value decoding, shared with the HP3 save (UEHp3Save): classIn resolves a ClassIn value (package, name), throwing
+        // InvalidDataException when it cannot; tolerant: an unresolved class or package object becomes a SaveUnresolved.
+        internal static Dictionary<string, object> ReadProps(BinaryReader r, UEObject[] table, UEInterpreter interp, string where,
+            Func<string, string, UClass> classIn, bool tolerant)
         {
             int n = r.ReadInt32();
             var props = new Dictionary<string, object>(UEPropNameComparer.Instance);
             for (int i = 0; i < n; i++)
             {
                 string key = r.ReadString();
-                props[key] = ReadValue(r, table, interp, where + "." + key);
+                props[key] = ReadValue(r, table, interp, where + "." + key, classIn, tolerant);
             }
             return props;
         }
 
-        object ReadValue(BinaryReader r, UEObject[] table, UEInterpreter interp, string where)
+        internal static object ReadValue(BinaryReader r, UEObject[] table, UEInterpreter interp, string where,
+            Func<string, string, UClass> classIn, bool tolerant)
         {
             var tag = (V)r.ReadByte();
             switch (tag)
@@ -1047,22 +1080,24 @@ namespace HP1.UEScript
                 case V.ClassIn:
                     {
                         string pkg = r.ReadString(), name = r.ReadString();
-                        try { return UEActorGraphLoader.ResolveSavedClass(pkg, name, _loadingSaveMapPath); }
-                        catch (InvalidDataException) when (_tolerantRead) { return new SaveUnresolved($"class {pkg}.{name}"); }
+                        try { return classIn(pkg, name); }
+                        catch (InvalidDataException) when (tolerant) { return new SaveUnresolved($"class {pkg}.{name}"); }
                     }
                 case V.Class:   // versions 1..3
                     {
                         string name = r.ReadString();
                         return (object)UEClassRegistry.Shared.Find(name)
-                            ?? (_tolerantRead ? new SaveUnresolved($"class {name}") : null)
+                            ?? (tolerant ? new SaveUnresolved($"class {name}") : null)
                             ?? throw new InvalidDataException($"LoadSavedWorld: {where}: class {name} not found");
                     }
                 case V.ModelRef: { string n = r.ReadString(); return new UEModelRef(n, r.ReadInt32()); }
+                case V.MapRef: return new UEMapRef(r.ReadInt32());
+                case V.Delegate: { string fn = r.ReadString(); return new UEDelegate(ReadValue(r, table, interp, where, classIn, tolerant), fn); }
                 case V.Struct:
                     {
                         string cls = r.ReadString();
                         var s = new UEObject { Class = cls.Length == 0 ? null : UEClassRegistry.Shared.Find(cls), Interp = interp, IsStruct = true };
-                        foreach (var kv in ReadProps(r, table, interp, where)) s.Props[kv.Key] = kv.Value;
+                        foreach (var kv in ReadProps(r, table, interp, where, classIn, tolerant)) s.Props[kv.Key] = kv.Value;
                         return s;
                     }
                 case V.ObjRef:
@@ -1078,7 +1113,7 @@ namespace HP1.UEScript
                         string path = r.ReadString();
                         // Not in a catalogued package: the package the linker opens from disk (UEClassRegistry.ResourceObjectRef).
                         return (object)UEClassRegistry.Shared.FindExport(path) ?? (object)UEClassRegistry.Shared.ResourceObjectRef(path)
-                            ?? (_tolerantRead ? new SaveUnresolved($"package object {path}") : null)
+                            ?? (tolerant ? new SaveUnresolved($"package object {path}") : null)
                             ?? throw new InvalidDataException($"LoadSavedWorld: {where}: package object {path} not found");
                     }
                 case V.ObjArray:
@@ -1097,7 +1132,7 @@ namespace HP1.UEScript
                 case V.List:
                     {
                         int n = r.ReadInt32(); var l = new List<object>(n);
-                        for (int i = 0; i < n; i++) l.Add(ReadValue(r, table, interp, where + "[" + i + "]"));
+                        for (int i = 0; i < n; i++) l.Add(ReadValue(r, table, interp, where + "[" + i + "]", classIn, tolerant));
                         return l;
                     }
             }

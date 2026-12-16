@@ -5,7 +5,7 @@ Back to the [README](../README.md).
 You need your own copy of the game: see [Editions](editions.md). HPEngine never changes it: it only reads it and
 copies the game data into a folder of its own.
 
-The launcher installs both games, each from its own tab, and each tab refuses the other game's copy:
+The launcher installs all three games, each from its own tab, and each tab refuses the other game's copy:
 
 - **Harry Potter 1** takes the CD, the game's installer, an installed game folder, a `.zip` of the game folder (and, on
   macOS, a disc image).
@@ -13,6 +13,9 @@ The launcher installs both games, each from its own tab, and each tab refuses th
   (unpacked, never run). A disc in another installer format: install the game with the disc's `Setup.exe` first (on
   Linux or the Steam Deck through Proton or Wine) and add the installed folder. Then start a **New Game** or
   **Load Game** from the tab.
+
+- **Harry Potter 3** takes the same: CD, disc image, installer, installed folder or `.zip`. Multi-language discs ask
+  which language to install.
 
 Pick your system. The launcher is the easy way; the last ways are for people who prefer the terminal.
 
@@ -104,6 +107,7 @@ missing and exits with code 4.
 | HP1 settings and logs | `<game folder>/HPEngineData/` (logs in `logs/`) | same | same |
 | HP1 mods | `<game folder>/Mods/` | same | same |
 | HP2 mods | `<HP2 game folder>/Mods/` (default `HP2Data/game/Mods/`; list: `HP2Data/HPEngineData/Mods.ini`) | same | same |
+| HP3 (launcher): game, saves, settings, logs | `~/Library/Application Support/HPEngine/HP3Data/` (`game/`, `HPEngineData/`) | `%LOCALAPPDATA%\HPEngine\HP3Data\` | `~/.local/share/HPEngine/HP3Data/` |
 | HP2 (launcher) | `~/Library/Application Support/HPEngine/HP2Data/` | `%LOCALAPPDATA%\HPEngine\HP2Data\` | `~/.local/share/HPEngine/HP2Data/` |
 
 **Install location…** (in the drop zone on each game's tab before that game is installed) takes an empty folder; a

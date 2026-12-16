@@ -1,5 +1,63 @@
 # Game editions and how they differ
 
+## Supported retail editions (1.3.0), all three games
+
+The launcher recognises these discs (and copies installed from them), installs the language you choose and prints no
+warning. "Languages" are the ones the disc itself offers. You need your own copy; HPEngine contains none of the games' files.
+
+**Harry Potter and the Philosopher's Stone (2001)**
+
+| edition | languages |
+|---|---|
+| US 1.53 CD and its 2003 re-release | English, Spanish |
+| Polish CD (US 1.53 build) | Polish |
+| Brazilian CD (US 1.53 build) | Spanish, Portuguese (Brazil) |
+| European Spanish-Italian-Portuguese re-release (US 1.53 build) | Spanish, Italian, Portuguese |
+| UK 1.1, European disc | English, French, German |
+| UK 1.1, Scandinavian disc | English, Swedish, Norwegian, Danish, Finnish |
+| Russian EA release | Russian |
+| EA international discs (EN-FR-NL, Japanese, Korean, Traditional Chinese) | English, French, Dutch; Japanese; Korean; Chinese (Traditional) |
+| Asian build, Simplified Chinese disc | Chinese (Simplified) |
+
+**Harry Potter and the Chamber of Secrets (2002)**
+
+| edition | languages |
+|---|---|
+| English CD and US re-release | English, French, Spanish |
+| European EN-FR-DE-NL | English, French, German, Dutch |
+| Spanish-Italian-Portuguese re-release | Spanish, Italian, Portuguese |
+| Japanese; Korean | English and Japanese; English and Korean text |
+| Finnish-Danish; Swedish-Norwegian | English, Finnish, Danish; English, Swedish, Norwegian |
+| Chinese (Simplified); Chinese (Traditional) | English and Chinese text (English voice) |
+| Polish | English, Polish |
+| Russian EA (Hit-Parade) release | Russian |
+
+**Harry Potter and the Prisoner of Azkaban (2004)**
+
+| edition | languages |
+|---|---|
+| English | English |
+| EN-DA-NO | English, Danish, Norwegian |
+| EN-NL-SV | English, Dutch, Swedish |
+| PL-CS | English, Polish, Czech |
+| FR-DE-IT | French, German, Italian |
+| ES-PT (Spanish and Portuguese releases) | Spanish, Portuguese (Brazil), Portuguese |
+| Japanese; Chinese (Simplified); Chinese (Traditional) | Japanese; Chinese; Chinese |
+| Russian EA release | Russian |
+
+**Not supported yet**
+
+- Thai. The only Harry Potter 2 Thai dump we could find is damaged (files do not unpack). The Harry Potter 1 Thai disc
+  installs as a known edition, but its text needs Thai shaping and a Thai font, so it is drawn as boxes (planned).
+- Console discs. A Harry Potter 2 image listed as "(Europe) (En,Fr,De)" in some collections is the PlayStation game,
+  not the PC one; the PC disc is the EN-FR-DE-NL one above.
+- Fan patches and modified re-releases install and run, but are classified "modified" (see below).
+
+Japanese, Korean and Chinese text is drawn with a font of your system (not original; the original asks Windows for
+one). Prisoner of Azkaban draws Polish and Czech letters with the bundled Belleza. The launcher's own text is English.
+
+## Harry Potter 1: how editions differ
+
 Harry Potter and the Philosopher's Stone (PC, 2001) shipped in several releases whose DLLs and scripts are not identical.
 HPEngine treats **US 1.53** as the reference and identifies the install it is given from SHA-1 hashes, so that Core can select
 the matching native behaviour. UK 1.1 and the Russian EA release

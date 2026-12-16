@@ -1,4 +1,5 @@
-// Shaders: blobs from shaders/classic.hlsl (shaders/build.sh) and Hud/shaders/hud.hlsl (Hud/shaders/build.sh),
+// Shaders: blobs from shaders/classic.hlsl (shaders/build.sh), Hud/shaders/hud.hlsl (Hud/shaders/build.sh) and
+// Hp3/shaders/ue2ff.hlsl (Hp3/shaders/build.sh),
 // embedded in the assembly: SPIR-V (Vulkan), DXIL (D3D12), MSL (Metal). The device picks the format (Renderer.Create).
 // The fragment formula and bindings are described in classic.hlsl itself.
 using System.Reflection;
@@ -19,7 +20,7 @@ namespace HPEngine
             return 0;
         }
 
-        // set: "classic" (shaders/) | "hud" (Hud/shaders/); stage: "vert" | "frag".
+        // set: "classic" (shaders/) | "hud" (Hud/shaders/) | "ue2ff", "ue2gamma" (Hp3/shaders/); stage: "vert" | "frag".
         // For MSL: source text (SDL compiles it itself).
         public static byte[] Load(string set, string stage, SDL_GPUShaderFormat fmt)
         {

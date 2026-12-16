@@ -94,6 +94,9 @@ namespace HP1.UEScript
         // LoadMap spawns GameInfo BEFORE bBegunPlay (247382), so in shipped its spawn events are
         // lost, and it gets Pre/Post/BeginPlay and SetInitialState from the common pass after
         // InitGame. An actor without Level (synthetic fixtures) is not gated.
+        // HP3: the same gate on LevelInfo +0x520 bit 0x8, then GIsGarbageCollecting == 0 (the port sends no event during a
+        // garbage collection: it runs none of the purge-time bodies); tools/hp3/processevent_judge.py.
+        // Original: Engine.dll ?ProcessEvent@AActor@@UAEXPAVUFunction@@PAX1@Z [HP1 0x10379a60] [HP3 0x103da380]
         public static bool ActorEventsBlocked(UEObject obj)
             => obj?.GetProp(PK.Level) is UEObject level
                && UEInterpreter.ClassIsA(obj.Class, "Actor")

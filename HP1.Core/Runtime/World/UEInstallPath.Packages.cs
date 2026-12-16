@@ -22,10 +22,19 @@ namespace HP1.UEScript
         // Core.dll. The case-insensitive directory-listing pass after it (0x101542b2..) tries no language name.
         // Every reader that resolves a package name or lists the packages of a directory goes through here
         // (lock: runtime_poc/verify_architecture.py "package file owner").
-        public static readonly string[] PackagePaths =
+        // HP3: appFindPackageFile [HP3 Core 0x1013a2f0] is the same rule (per path entry the <lang>_ name first unless
+        // GLanguage is "int", constants "int" 0x1019d344, "*" 0x1019d360, "." 0x1019d368, "_" 0x1019d36c); only the
+        // [Core.System] Paths of its Default.ini differ (identical in the Russian and the English copy).
+        public static string[] PackagePaths => UEGameProfile.Current.Game == UEEdition.Game.HP3 ? PackagePathsHp3 : PackagePathsUe1;
+        static readonly string[] PackagePathsUe1 =
         {
             "System/{0}.u", "Maps/{0}.unr", "Textures/{0}.utx",
             "Sounds/{0}.uax", "Music/{0}.umx", "save/{0}.usa",
+        };
+        static readonly string[] PackagePathsHp3 =
+        {
+            "System/{0}.u", "Maps/{0}.unr", "TestMaps/{0}.unr", "Textures/{0}.utx", "Sounds/{0}.uax",
+            "Music/{0}.umx", "StaticMeshes/{0}.usx", "Animations/{0}.ukx", "Saves/{0}.uvx",
         };
 
         public static string PackageFile(string root, string name) => Resolve(root, name, out _);

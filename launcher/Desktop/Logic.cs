@@ -28,10 +28,11 @@ public static class EditionLabel
     }
 }
 
-public enum SetupKind { Step, Progress, Error, Warning, Edition, Report, Done, Malformed }
+public enum SetupKind { Step, Progress, Error, Warning, Edition, Report, Done, Language, Malformed }
 
 // One line of HP1Setup's stdout (launcher/HP1Setup/Program.cs header). Key: ERROR/WARNING key, EDITION id, STEP key;
-// Text: the player's text, DONE root. Malformed: Text holds the reason, Raw the line; the caller shows it, never drops it.
+// Text: the player's text, DONE root; LANGUAGE: Key the code, Text the name. Malformed: Text holds the reason, Raw the line;
+// the caller shows it, never drops it.
 public sealed record SetupLine(SetupKind Kind, string Key, string Text, int Index, double Progress, string Raw);
 
 public static class SetupProtocol
@@ -64,16 +65,66 @@ public static class SetupProtocol
                 return arg.StartsWith("https://", StringComparison.Ordinal) ? new(SetupKind.Report, "", arg, -1, 0, line) : Bad("REPORT without an https link");
             case "DONE":
                 return arg.Length == 0 ? Bad("DONE without a root") : new(SetupKind.Done, "", arg, -1, 0, line);
+            case "LANGUAGE":   // "<code> <name>": a language of a disc with several, before ERROR choose_language (DiscLanguage)
+                var c = arg.IndexOf(' ');
+                return c <= 0 || c == arg.Length - 1 ? Bad("LANGUAGE without '<code> <name>'") : new(SetupKind.Language, arg[..c], arg[(c + 1)..], -1, 0, line);
             default:
                 return Bad("unknown line");
         }
     }
 }
 
+// A disc with the game in several languages (HP1Setup: LANGUAGE <code> <name> lines, then ERROR choose_language; the HP3
+// EN-DA-NO and PL-CS discs): the launcher asks the player and runs the setup again with --language <code>, on every tab.
+// The list's default: the system's language if the disc has it (nb/nn = no; zh-Hant, TW, HK, MO = zh-tw, other zh = zh-cn;
+// two of one language: the system's region, GB = uk), else English, else the first. Mirrored by Launcher.swift
+// (discLanguageDefault).
+public static class DiscLanguage
+{
+    public const string ErrorKey = "choose_language";
+
+    public static string Default(IReadOnlyList<(string Code, string Name)> langs, string system)
+    {
+        if (langs.Count == 0) return null;
+        var p = (system ?? "").Split('.', '@')[0].Replace('_', '-').ToLowerInvariant().Split('-');
+        string lang = p[0] is "nb" or "nn" ? "no" : p[0];
+        string region = p.Skip(1).FirstOrDefault(x => x.Length == 2) ?? "";
+        static string Lang(string code) => code.Split('-')[0].ToLowerInvariant();
+        var same = langs.Where(l => Lang(l.Code) == lang).ToList();
+        if (lang == "zh")
+        {
+            string want = p.Contains("hant") || region is "tw" or "hk" or "mo" ? "zh-tw" : "zh-cn";
+            if (same.Any(l => l.Code.Equals(want, StringComparison.OrdinalIgnoreCase))) same = same.Where(l => l.Code.Equals(want, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        string r = region == "gb" ? "uk" : region;
+        var pick = same.FirstOrDefault(l => r != "" && l.Code.EndsWith("-" + r, StringComparison.OrdinalIgnoreCase)).Code
+            ?? same.FirstOrDefault().Code ?? langs.FirstOrDefault(l => Lang(l.Code) == "en").Code ?? langs[0].Code;
+        return pick;
+    }
+
+    // The system's UI language: Windows' user UI language, else LC_ALL / LC_MESSAGES / LANG ("da_DK.UTF-8"). The Launcher runs
+    // with invariant globalization, so CultureInfo does not know it.
+    public static string SystemName()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var b = new char[85];
+            int n = LCIDToLocaleName(GetUserDefaultUILanguage(), b, b.Length, 0);
+            return n > 1 ? new string(b, 0, n - 1) : "";
+        }
+        foreach (var v in new[] { "LC_ALL", "LC_MESSAGES", "LANG" })
+            if (Environment.GetEnvironmentVariable(v) is { Length: > 0 } s && s is not ("C" or "POSIX")) return s;
+        return "";
+    }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern ushort GetUserDefaultUILanguage();
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int LCIDToLocaleName(uint lcid, char[] name, int size, uint flags);
+}
+
 // The game's title by installed edition (HP1Setup's EDITION text "<name>: <tier>", kept in the marker; names: HP1Setup Program.cs
 // Editions and its unlisted-set names), by the DLL set the name stands for (UEEdition.Sets): US 1.53 and the two re-releases on
 // its DLLs (City, Modded) are "Sorcerer's Stone", UK 1.1 "Philosopher's Stone"; the Russian EA release keeps the title the Launcher
-// always showed (Philosopher's). A game not identified (nothing installed, a game folder without the Launcher's marker, a
+// always showed (Philosopher's), and so do EA's EN-FR-NL / JA / KO discs of that build ("EA"). A game not identified (nothing installed, a game folder without the Launcher's marker, a
 // "Modified release" or "Unknown release", whose text does not say which DLL set it has): the neutral "Harry Potter".
 // Same in Launcher.swift gameTitle.
 public static class GameTitle
@@ -82,7 +133,7 @@ public static class GameTitle
     public static string For(string edition) => edition == null ? Neutral : edition.Split(": ")[0] switch
     {
         "US 1.53" or "City re-release" or "Modded re-release" => Sorcerer,
-        "UK 1.1" or "RU EA" => Philosopher,
+        "UK 1.1" or "RU EA" or "EA" => Philosopher,
         _ => Neutral,
     };
 }
@@ -317,8 +368,9 @@ public static class EngineError
         Func<string, bool> Is(string prefix) => l => l.StartsWith(prefix, StringComparison.Ordinal);
         if (code == 5) return lines.LastOrDefault(Is("[Mods] "));
         if (code == 6) return lines.LastOrDefault(Is("[Map] "));
-        if (code == 4) return lines.LastOrDefault(l => l.Contains("not a game install") || l.StartsWith("game install not found", StringComparison.Ordinal) || l.StartsWith("[Edition] ", StringComparison.Ordinal));
-        return lines.LastOrDefault(Is("[Crash] ")) ?? lines.LastOrDefault(Is("Unhandled exception. "));
+        // HP3 (Hp3/Hp3Game.cs): its refusals ("[HP3] the port's user ini: ...", code 4) and its stops ("[HP3] STOP ...")
+        if (code == 4) return lines.LastOrDefault(l => l.Contains("not a game install") || l.StartsWith("game install not found", StringComparison.Ordinal) || l.StartsWith("[Edition] ", StringComparison.Ordinal) || l.StartsWith("[HP3] ", StringComparison.Ordinal));
+        return lines.LastOrDefault(Is("[Crash] ")) ?? lines.LastOrDefault(Is("Unhandled exception. ")) ?? lines.LastOrDefault(Is("[HP3] STOP "));
     }
 
     // The banner (author 2026-11-17): what happened in plain words, then the engine's line on its own line when there is one.
@@ -332,6 +384,23 @@ public static class EngineError
         var miss = lines.Where(l => l.StartsWith(prefix, StringComparison.Ordinal) && l.Contains(" is not in the loaded scripts"))
             .Select(l => l[prefix.Length..].Split(' ')[0]).ToList();
         return miss.Count == 0 ? null : $"{miss.Count} of the port's fixes do not apply to this copy of the game ({string.Join(", ", miss)}), so those parts may not work as intended. The log has the details.";
+    }
+
+    // DECISIONS 2026-12-15 "HP3 fonts": the game logs "[Font] WARNING: no <language> font on this computer: ..." when a CJK
+    // language's text has no font of this computer to draw with (it draws as boxes). Mirrored by Launcher.fontWarning.
+    public static string FontWarning(IEnumerable<string> lines)
+    {
+        var m = lines.Select(l => System.Text.RegularExpressions.Regex.Match(l, @"^\[Font\] WARNING: no (.+?) font on this computer"))
+            .FirstOrDefault(x => x.Success);
+        return m == null ? null : $"No {m.Groups[1].Value} font was found on this computer, so the game's {m.Groups[1].Value} text shows as boxes. "
+            + "Install a font for it (for example Noto Sans CJK) and start the game again. The log has the details.";
+    }
+
+    // The warning banner after a run (every tab): the override miss and the missing font, each on its own line.
+    public static string RunWarning(IEnumerable<string> lines)
+    {
+        var w = new[] { OverrideWarning(lines), FontWarning(lines) }.Where(x => x != null).ToList();
+        return w.Count == 0 ? null : string.Join("\n", w);
     }
 
     public static string Banner(IEnumerable<string> lines, int code) =>
@@ -393,13 +462,44 @@ public static class Hp2Release
 
 // HP3 in the launcher (author 2026-12-13), the release switch as Hp2Release: off (the release build, 1.2.2) = the HP3 tab as a
 // teaser: its gold palette, its title and "Coming soon"; nothing to set up, play or remove, no Menu items of its own, a
-// neutral status; on (1.3.0: make_launcher.sh -p:HPEngineHp3=true, assembly metadata HPEngineHp3) = the working HP3 tab.
+// neutral status; on (1.3.0: make_launcher.sh -p:HPEngineHp3=true, assembly metadata HPEngineHp3) = the working HP3 tab (Hp3Scope, MainWindow.Hp3.cs).
 // MIRROR: launcher/Launcher.swift Hp3Release (Info.plist HPEngineHp3).
 public static class Hp3Release
 {
     public static bool Available = typeof(Hp3Release).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Any(m => m.Key == "HPEngineHp3" && m.Value == "true");
     public const string Title = "Harry Potter and the Prisoner of Azkaban";
     public const string Soon = "Coming soon", SoonText = "Harry Potter and the Prisoner of Azkaban is coming to HPEngine. Wait for updates.";
+}
+
+// The HP3 tab's game (MIRROR: launcher/Launcher.swift Hp3Scope; launcher/test_update.sh compares --hp3-scope). As HP2's: a copy
+// HP1Setup --game hp3 installs (DataDir.Hp3: <HP3Data>/game or the chosen install location; the tab's setup view), else an
+// installed HP3 folder the player chose (Menu "Change game folder…"), kept in hp3-root.txt beside the HP1 data directory (as
+// HP2's hp2-root.txt) and never written. Its settings and logs: <HP3Data>/HPEngineData beside the HP1 data directory (the
+// engine's --hp3-data: run_*.log in its logs/); the launcher's console capture HPEngine-HP3.log.
+public static class Hp3Scope
+{
+    public const string Title = Hp3Release.Title;
+    static string Beside(string hp1Game) => Path.GetDirectoryName(Path.GetFullPath(hp1Game)) ?? hp1Game;
+    public static string RootFile(string hp1Game) => Path.Combine(Beside(hp1Game), "hp3-root.txt");
+    public static string Data(string hp1Game) => Path.Combine(Beside(hp1Game), "HP3Data");
+    public static string DataDir(string hp1Game) => Path.Combine(Data(hp1Game), "HPEngineData");
+    public static string LogsDir(string hp1Game) => Path.Combine(DataDir(hp1Game), "logs");
+    public static string SaveDir(string hp1Game) => Path.Combine(DataDir(hp1Game), "Save");   // the engine's HP3 saves (beside its User.ini)
+    public static string ConsoleLog(string hp1Log) => hp1Log[..^4] + "-HP3.log";
+    // null: an installed HP3 the engine starts (the engine's own check, InstallRoot: System/ and Maps/, here in any case); else why not.
+    public static string Why(string r) =>
+        string.IsNullOrEmpty(r) ? "no folder" : HPEngine.Packaging.InstallRoot.Missing(r) is string why ? why
+        : HPEngine.Packaging.InstallRoot.IsHp3(r) ? null : $"no System/{HPEngine.Packaging.InstallRoot.Hp3Exe}";
+    // The chosen folder while it is still an HP3 install; else null (the tab shows "Choose game folder…").
+    public static string Root(string hp1Game)
+    {
+        try { var f = RootFile(hp1Game); var r = File.Exists(f) ? File.ReadAllText(f).Trim() : null; return Why(r) == null ? r : null; }
+        catch (IOException) { return null; }
+    }
+    // The banner on the HP3 tab: the launcher's own error, else HP3's; the × clears the one shown.
+    public static string Error(string hp3, string launcher) => launcher ?? hp3;
+    public static (string Hp3, string Launcher) Dismiss(string hp3, string launcher) => launcher != null ? (hp3, null) : (null, null);
+    public static List<string> PlayArgs(string root, string hp1Game) => new() { "--root", root, "--launched-by-launcher", "--hp3-data", Data(hp1Game) };
 }
 
 // Per game (author 2026-11-16): what one game's run writes and shows belongs to that game's tab. MIRROR: launcher/Launcher.swift
@@ -509,9 +609,12 @@ public static class DataDir
     // MIRROR: launcher/Launcher.swift chosenGameURL, hp2GameURL.
     public static string Hp1File(string dataGame) => Beside(dataGame, "hp1-dir.txt");
     public static string Hp2File(string dataGame) => Beside(dataGame, "hp2-dir.txt");
+    // HP3's install root the same way: hp3-dir.txt, else <HP3Data>/game beside HP3's saves and settings (Hp3Scope.DataDir).
+    public static string Hp3File(string dataGame) => Beside(dataGame, "hp3-dir.txt");
     static string Beside(string dataGame, string name) => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dataGame)), name);
     public static string Hp1(string dataGame) => Chosen(Hp1File(dataGame), dataGame);
     public static string Hp2(string dataGame) => Chosen(Hp2File(dataGame), Path.Combine(Path.GetDirectoryName(Hp2FrontEnd.SaveDir(dataGame)), "game"));
+    public static string Hp3(string dataGame) => Chosen(Hp3File(dataGame), Path.Combine(Hp3Scope.Data(dataGame), "game"));
     static string Chosen(string file, string fallback)
     {
         try { var p = File.ReadAllText(file).Trim(); return Path.IsPathRooted(p) ? p : fallback; }
@@ -519,6 +622,7 @@ public static class DataDir
     }
     public static void SetHp1(string dataGame, string dir) => Save(Hp1File(dataGame), dir);
     public static void SetHp2(string dataGame, string dir) => Save(Hp2File(dataGame), dir);
+    public static void SetHp3(string dataGame, string dir) => Save(Hp3File(dataGame), dir);
     static void Save(string file, string dir)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(file));
@@ -535,9 +639,10 @@ public static class DataDir
         HPEngine.Packaging.InstallRoot.Missing(launcherDir) is null && HasSystemFile(launcherDir, "HPBase.u")
         && !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(launcherDir)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataGame)),
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
-    // The Launcher was unpacked into the player's own HP2 folder (System/hgame.u): the HP2 tab plays that copy in place.
+    // The Launcher was unpacked into the player's own HP2 folder (System/hgame.u): the HP2 tab plays that copy in place. Not an
+    // HP3 folder (System/hppoa.exe, InstallRoot.IsHp3): HP3 ships System/HGame.u too, and it is the HP3 tab's own (OwnHp3).
     public static bool OwnHp2(string launcherDir) =>
-        HPEngine.Packaging.InstallRoot.Missing(launcherDir) is null && HasSystemFile(launcherDir, "hgame.u");
+        HPEngine.Packaging.InstallRoot.Missing(launcherDir) is null && HasSystemFile(launcherDir, "hgame.u") && !HPEngine.Packaging.InstallRoot.IsHp3(launcherDir);
 
     // A file of the game's System folder, any case (some HP2 copies ship system/hgame.u in lower case).
     static bool HasSystemFile(string dir, string file)

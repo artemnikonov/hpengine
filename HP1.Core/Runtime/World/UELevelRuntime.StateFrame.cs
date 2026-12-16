@@ -43,6 +43,10 @@ namespace HP1.UEScript
         //
         // So the entry gate reads literally: a destroyed actor's state does NOT
         // run — no latent poll, not a single token.
+        // HP3: GNatives[LatentAction] for the latents of UEHp3Tick; true = still pending
+        public Func<UEObject, float, bool> Hp3LatentPoll;
+
+        // Original: Engine.dll ?ProcessState@AActor@@UAEXM@Z [HP3 0x104d1d10] (same logic as HP1/HP2; HP3's own polls are in UEHp3Tick)
         public void ProcessState(UEInterpreter interp, UEObject actor, float dt, int role)
         {
             UEFrame frame = actor.StateFrame;
@@ -61,8 +65,7 @@ namespace HP1.UEScript
             if (role <= 3)
             {
                 WarnLowRoleStateFrame(actor, role);
-                UState stateNode = string.IsNullOrEmpty(actor.CurrentStateName)
-                    ? actor.Class : interp.FindState(actor.Class, actor.CurrentStateName);
+                UState stateNode = string.IsNullOrEmpty(actor.CurrentStateName) ? actor.Class : interp.StateNodeOf(actor);
                 if (!(stateNode is not null && stateNode.StateFlags.HasFlags(0x00000004U)))
                     return;
             }
@@ -133,6 +136,9 @@ namespace HP1.UEScript
                     // execPollTurnToward (Engine.dll.c:53949). The turn itself happens
                     // ONLY in physicsRotation, at the tail of performPhysics.
                     if (!UEPawnMovement.PollTurnToward(actor)) goto PollPending;
+                    break;
+                case LatentRunState.Hp3Latent:
+                    if (Hp3LatentPoll(actor, dt)) goto PollPending;
                     break;
                 case LatentRunState.Stop:
                     return;

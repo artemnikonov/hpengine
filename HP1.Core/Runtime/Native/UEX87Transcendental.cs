@@ -122,8 +122,15 @@ namespace HP1.Core
         // 0x780289e3 NaN -> NaN (a signalling one quieted by fadd qword [0x78030018]); ±inf -> the indefinite NaN.
         // The error paths (_87except, _matherr, errno) only change the value through a user _matherr: none modelled,
         // the value is NaN.
+        // HP3 ships msvcr70.dll; its _CIacos [HP3 msvcr70 0x7c007e94] is the same instruction sequence (0x7c009dd7 classify,
+        //   0x7c009d64 fldcw (cw & 0x300) | 0x7f, fld1/fadd/fld1/fsub/fmulp/fsqrt/fxch/fpatan, 0x7c009dfa the sticky-PE
+        //   rounding to double, [0x7c04f64c] never written, fld tbyte [0x7c04e990] the indefinite) and has NO SSE2 body
+        //   (only atan/exp/log/log10/pow/ceil/floor/modf test __sse2_available [0x7c04b14c]).
+        // toFloat: the caller stores the result as a float (HP3 execAcos [HP3 0x10124990]: fstp dword). acos(−1) is then
+        //   float(π) whether the sticky PE rounded fldpi's 80-bit π to double or not (both are 0x40490fdb).
         // Original: MSVCRT.dll _CIacos (system msvcrt 6.00.8337.0, 0x78028905; not shipped, called from Core 0x101260c0)
-        public static X87Ext CIacos(X87Ext x, bool pc24)
+        // Original: msvcr70.dll _CIacos [HP3 0x7c007e94] (called from Core ?appAcos@@YANN@Z [HP3 0x10118ba0])
+        public static X87Ext CIacos(X87Ext x, bool pc24, bool toFloat = false)
         {
             if (x.IsNaN) return x;                              // fld quieted it; fadd of a number keeps it
             if (x.IsInfinity) return X87Ext.Indefinite;
@@ -136,7 +143,8 @@ namespace HP1.Core
                 // fldpi sets no precision flag: the result is the 80-bit π or the double π depending on the caller's
                 // sticky PE, which the port does not model. Unreachable (an invariant, not a gap): the only caller is
                 // SlerpQuat (Core 0x1014f5a0), which passes |cos| after fchs (0x1014f5da) and only when |cos| < 1, and
-                // Core.u declares no Acos native, so no script reaches _CIacos.
+                // Core.u declares no Acos native, so no script reaches _CIacos (HP3's does: toFloat).
+                if (toFloat) return X87Ext.From(Math.PI);
                 throw new NotSupportedException("_CIacos(-1): result depends on the caller's sticky x87 precision flag (not modelled)");
             }
             X87Ext R(X87Ext v) => pc24 ? X87Ext.Round24(v) : X87Ext.Round64(v);
@@ -145,6 +153,51 @@ namespace HP1.Core
             X87Ext s = R(X87Ext.Sqrt64(R(b * a)));
             X87Ext r = Fpatan(s, x);
             return X87Ext.From(r.ToDouble());                   // 0x7802c277 fstp qword; 0x7802c29a fld qword
+        }
+
+        // ── _CIasin, msvcr70 [HP3 0x7c007f5f] (HP3 execAsin [HP3 0x10124900] -> appAsin [HP3 0x10118b80]) ─────────────
+        // The twin of _CIacos above (same classify / control word / sticky-PE exit, edx = 0xe, ecx = "asin"):
+        // 0x7c007f97 fld1; fadd st,st(1) (1 + x); fld1; fsub st,st(2) (1 − x); fmulp st(1); fsqrt; fpatan (NO fxch)
+        //   -> atan2(x, sqrt((1 − x)(1 + x))), each arithmetic step at the caller's PC;
+        // 0x7c007fc2 |x| > 1 -> the indefinite (error type 1); |x| == 1 -> fld tbyte [0x7c04e99a] (π/2), fchs for −1,
+        //   then the sticky-PE exit: float(π/2) is the same either way, so only a float-storing caller is served (toFloat);
+        // 0x7c007ff0 NaN -> NaN (a signalling one quieted), ±inf -> the indefinite.
+        // Original: msvcr70.dll _CIasin [HP3 0x7c007f5f] (called from Core ?appAsin@@YANN@Z [HP3 0x10118b80])
+        public static X87Ext CIasin(X87Ext x, bool pc24, bool toFloat)
+        {
+            if (x.IsNaN) return x;
+            if (x.IsInfinity) return X87Ext.Indefinite;
+            double d = x.ToDouble();
+            X87Ext one = X87Ext.From(1f);
+            if (Math.Abs(d) >= 1.0)
+            {
+                if (Math.Abs(d) != 1.0) return X87Ext.Indefinite;
+                if (!toFloat) throw new NotSupportedException("_CIasin(±1): result depends on the caller's sticky x87 precision flag (not modelled)");
+                return X87Ext.From(d > 0 ? Math.PI / 2 : -Math.PI / 2);
+            }
+            X87Ext R(X87Ext v) => pc24 ? X87Ext.Round24(v) : X87Ext.Round64(v);
+            X87Ext a = R(one + x);
+            X87Ext b = R(one - x);
+            X87Ext root = R(X87Ext.Sqrt64(R(b * a)));
+            return X87Ext.From(Fpatan(x, root).ToDouble());     // fpatan inexact (x != 0) or exact ±0: the double either way
+        }
+
+        // ── _CIfmod, msvcr70 [HP3 0x7c0082cf] (HP3 execPercent_FloatFloat [HP3 0x10123f00] -> appFmod [HP3 0x10118b60]) ──
+        // mov edx, 0x7c04e1f0 (the fmod class table); jmp 0x7c00a205, the CRT's two-operand dispatcher: fldcw 0x133f-class
+        // control word, fxam of both operands, jump through the table by their classes; two finite nonzero operands reach
+        // 0x7c0082d9: fxch; fprem until C2 = 0 (fprem's partial remainders end at the EXACT remainder x − trunc(x/y)·y with
+        // x's sign; _adj_fprem only for the Pentium FDIV flag [0x7c04923c]); fstp st(1). fmod is exact, so no PE, and the
+        // exit restores the caller's control word. The special classes are the table's, as the real body answers them
+        // (tools/hp3/core_native_judge.py Percent_FloatFloat, every class pair): a NaN operand -> the x87 NaN of the
+        // pair (faddp: the larger significand, a tie the positive one); x infinite, y zero or y infinite -> the
+        // indefinite (NOT x for an infinite y, unlike C99); x = ±0 with y finite nonzero -> +0 (fldz: the sign is lost).
+        // Original: msvcr70.dll _CIfmod [HP3 0x7c0082cf] (called from Core ?appFmod@@YANNN@Z [HP3 0x10118b60])
+        public static double CIfmod(double x, double y)
+        {
+            if (double.IsNaN(x) || double.IsNaN(y)) return (X87Ext.From(x) + X87Ext.From(y)).ToDouble();
+            if (double.IsInfinity(x) || double.IsInfinity(y) || y == 0) return X87Ext.Indefinite.ToDouble();
+            if (x == 0) return 0.0;
+            return x % y;   // .NET's double % is C fmod: the exact remainder, x's sign (a zero remainder keeps it)
         }
 
         // ── fast path: 127-bit fixed point ───────────────────────────────────────────────────────────────────────

@@ -746,7 +746,7 @@ namespace HP1.UEScript
         // object's vtable +0x40 call, `saveConfig` SaveConfig(Defaults, CPF_Config, NULL). tools/hp2/console_set_judge.py
         // runs it through runtime_poc --hp2-setcase.
         internal static string ExecSet(string command, UEInterpreter interp, IEnumerable<UEObject> liveActors,
-            Action<UEObject> postEditChange, Action<UEObject> saveConfig)
+            Action<UEObject> postEditChange, Action<UEObject> saveConfig, bool nonActorLive = false)
         {
             ParseCommand(command, "SET", out string setTail);
             int spos = 0;
@@ -759,7 +759,7 @@ namespace HP1.UEScript
             UELib.Core.UProperty prop = propTok.Length == 0 ? null : FindProperty(cls, propTok, out _);
             if (prop is null) return UnrecognizedProperty + propTok;
             while (spos < setTail.Length && setTail[spos] == ' ') spos++;
-            GlobalSetProperty(setTail.Substring(spos), cls, prop, liveActors, interp.ClassDefaultsBag(cls), postEditChange, saveConfig);
+            GlobalSetProperty(setTail.Substring(spos), cls, prop, liveActors, interp.ClassDefaultsBag(cls), postEditChange, saveConfig, nonActorLive);
             return "";
         }
 
@@ -786,6 +786,9 @@ namespace HP1.UEScript
         // SkyZoneInfo, WarpZoneInfo), AMover's, AParticleFX's — the vtables of HP1 1.53 and HP2 Engine.dll (every other
         // exported actor vtable holds ?PostEditChange@AActor@@UAEXXZ). Their bodies are not ported.
         static readonly string[] OwnPostEditChange = { "ZoneInfo", "Mover", "ParticleFX" };
+        // HP3: the Engine.dll / KWGame.dll actor vtables whose +0x44 is not ?PostEditChange@AActor@@UAEXXZ [HP3 0x103e5d20]
+        static readonly string[] OwnPostEditChangeHp3 = { "Brush", "FluidSurfaceInfo", "FluidSurfaceOscillator", "InterpolationPoint",
+            "KConstraint", "KVehicle", "Mover", "Projector", "SVehicle", "SceneManager", "TerrainInfo", "ZoneInfo", "PathMarker" };
 
         // Original: Core.dll ?GlobalSetProperty@UObject@@SAXPBGPAVUClass@@PAVUProperty@@HH@Z [HP1 0x1015bf40] [HP2 0x1015f300]
         //   bNotify (always 1 from StaticExec): for every GObjObjects entry that IsA(Class): Property->ImportText(Value,
@@ -796,17 +799,19 @@ namespace HP1.UEScript
         //   in the game: nothing), and the RF flag only under GIsEditor — no effect, so the walk order is unobservable. The
         //   port's live objects of a class are its actors (the game level's and Entry's); a non-actor class stops.
         internal static void GlobalSetProperty(string value, UELib.Core.UClass cls, UELib.Core.UProperty prop,
-            IEnumerable<UEObject> liveActors, UEObject defaults, Action<UEObject> postEditChange, Action<UEObject> saveConfig)
+            IEnumerable<UEObject> liveActors, UEObject defaults, Action<UEObject> postEditChange, Action<UEObject> saveConfig,
+            bool nonActorLive = false)
         {
             var reg = HP1.Core.UEClassRegistry.Shared;
-            if (!reg.IsChildOfClass(cls, reg.Find("Actor")))
+            // nonActorLive: the caller's live objects are every object of this non-actor class (HP3 PlayerInput: UEHp3Settings)
+            if (!nonActorLive && !reg.IsChildOfClass(cls, reg.Find("Actor")))
                 throw new NotSupportedException("SET " + cls.Name + " " + prop.Name + ": live objects of a non-actor class are not "
                     + "enumerable in the port (GlobalSetProperty walks GObjObjects) — STOP, §4");
             string owner = (prop.Outer as UELib.Core.UClass)?.Name ?? prop.Outer?.Name.ToString();
             foreach (UEObject a in liveActors)
             {
                 if (a?.Class is null || !reg.IsChildOfClass(a.Class, cls)) continue;
-                foreach (string n in OwnPostEditChange)
+                foreach (string n in UEGameProfile.Current.Game == UEEdition.Game.HP3 ? OwnPostEditChangeHp3 : OwnPostEditChange)
                     if (reg.Find(n) is { } k && reg.IsChildOfClass(a.Class, k))
                         throw new NotSupportedException("SET " + cls.Name + " " + prop.Name + ": " + a.GetProp(PK.Name)
                             + " is a " + n + ", whose native PostEditChange is not ported — STOP, §4");
@@ -944,7 +949,7 @@ namespace HP1.UEScript
         // the names of enum EInputKey. -1 if no such name.
         public static int FindKeyName(string name)
         {
-            IReadOnlyList<string> names = HP1.Core.UEClassRegistry.Shared?.EnumNames("EInputKey", "Actor");
+            IReadOnlyList<string> names = HP1.Core.UEClassRegistry.Shared?.EnumNames("EInputKey", UEInput.KeyEnumOuter);
             if (names is null)
                 throw new InvalidOperationException(
                     "KEYBINDING: enum EInputKey not found in the loaded packages");
@@ -959,7 +964,7 @@ namespace HP1.UEScript
         public static string KeyName(int key)
         {
             if (key < 0 || key >= 0xFF) return "";
-            IReadOnlyList<string> names = HP1.Core.UEClassRegistry.Shared?.EnumNames("EInputKey", "Actor");
+            IReadOnlyList<string> names = HP1.Core.UEClassRegistry.Shared?.EnumNames("EInputKey", UEInput.KeyEnumOuter);
             // LOUD, NOT AN EMPTY STRING: an empty answer here is indistinguishable
             // from an honest "this index has no name", and the menu would silently
             // lose key names.

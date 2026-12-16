@@ -1,0 +1,1039 @@
+// HP3 (UE2) frame executor, GPU side: an IUE2Device over SDL_GPU that draws each device draw of UE2Executor (one per
+// material pass) into an offscreen target, as the D3D8 device HP3's D3DDrv drives would: the pass's render / texture-stage
+// states (UE2PassState, from SetMaterialBlending [HP3 D3DDrv 0x10019eb0]) become pipeline state and the fixed-function
+// emulation of Hp3/shaders/ue2ff.hlsl; terrain passes (pass dword 0 = EPixelShader 1 / 2) run D3DDrv's terrain pixel
+// shaders in the same blob. Texture pixels come from Core (UE2TextureData: the bytes FD3DTexture::Cache uploads) through
+// the host's resolver; a lightmap stage samples EnableLighting's lightmap, whose texels Core composed (UE2LightMaps). The
+// device never writes Core state (CLAUDE.md §2); it only reads the executor's state and the pass.
+// D3D lighting: the executor's device lights (UE2D3DLight, D3DDrv's SetLight) through ue2ff.hlsl's fixed-function vertex
+// lighting. Not drawn, counted in Refused (CLAUDE.md §4: no stand-in behaviour): a lit draw with a light set from an
+// object without FDynamicLight data, more than one cube texture in a pass, a projected cube stage, texture ops 17/22/23, vertex
+// components other than Float3 / Float2 / Color. Device states from the SetRes body FUN_100162b0 [HP3 D3DDrv 0x100162b0]:
+// ZENABLE 1, fog table mode LINEAR, per stage MAGFILTER / MINFILTER LINEAR (LevelOfAnisotropy=1), MIPFILTER LINEAR
+// (UseTrilinear=True), mip bias = the pass's (device +0x4150 DefaultTexMipBias for "default").
+// Not judged here: the frame judge is the live original's drawlog; these images are for the author to look at.
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using HP1.Core;
+using HP1.UEScript;
+using HP1.UEScript.Render;
+using SDL;
+using static SDL.SDL3;
+
+namespace HPEngine.Hp3
+{
+    public sealed unsafe class UE2GpuDevice : IUE2Device, IDisposable
+    {
+        const int VFloats = 46;   // pos 3, normal 3, diffuse 4, specular 4, 8 texcoord sets x 4 (ue2ff.hlsl VIn)
+        SDL_GPUDevice* _dev;   // null after Dispose
+        readonly SDL_GPUShader* _vs;
+        // the fragment entry points of ue2ff.hlsl by [two stages at most, alpha test]: fs_main, fs_noat, fs_two, fs_twonoat, then
+        // the fixed cascade (FastWords) by alpha test: fs_fastnoat, fs_fast
+        readonly SDL_GPUShader*[] _fsVariant = new SDL_GPUShader*[6];
+        readonly SDL_GPUTexture* _black, _blackCube, _standIn;
+        SDL_GPUTexture* _color, _depth;
+        SDL_GPUTransferBuffer* _download;
+        public int Width { get; private set; }
+        public int Height { get; private set; }
+        readonly Func<object, UE2TextureImage> _textures;
+        readonly Dictionary<object, nint> _texCache = new(ReferenceEqualityComparer.Instance);
+        readonly Dictionary<object, UE2TextureImage> _texImage = new(ReferenceEqualityComparer.Instance);   // the pixels uploaded per object
+        readonly HashSet<nint> _cubes = new();   // the uploaded cube textures
+        readonly Dictionary<object, (UE2TextureImage Img, nint Gt)> _bled = new(ReferenceEqualityComparer.Instance);   // canvas copies, see Bled (Gt 0: nothing to bleed)
+        readonly Dictionary<(uint, uint, uint, int), nint> _samplers = new();
+        readonly Dictionary<string, nint> _pipes = new();
+        readonly Dictionary<object, (int rev, float[] data)> _streamCache = new();
+        readonly Dictionary<object, (int rev, ushort[] idx)> _indexCache = new();
+        public readonly SortedDictionary<string, int> Refused = new(StringComparer.Ordinal);
+        public int Draws, StandInStages;
+        public int FixedCascadeDraws;   // draws given the fixed cascade's fragment entry (ue2ff.hlsl ShadeFast)
+        // NOT ORIGINAL (D-53 for HP3, DECISIONS 2026-12-13 "HP3: HP1/HP2 improvements"): anisotropic filtering of the 3D world's
+        // textures ([HPEngine] Anisotropy, UEConfig.Anisotropy: 16 by default, 0 off). The shipped device samples LINEAR
+        // (LevelOfAnisotropy=1); like HP1's, not on canvas draws (HUD, GUI, movies), lightmaps, render targets or cube maps.
+        public int Anisotropy;
+
+        // One recorded draw: expanded vertices (triangle / line / point list), its states and its uniforms.
+        sealed class Pending
+        {
+            // VOff: the draw's first float in the frame's vertex buffer (-1: a Clear)
+            public int VOff = -1; public int Count; public string Pipe; public nint[] Tex = new nint[9]; public nint[] Smp = new nint[9];
+            public byte[] VU, FU; public float[] World, View, Proj; public bool DebugCamera;
+            public int ClearFlags; public uint ClearColor; public float ClearZ;   // a Clear between draws (Count 0)
+            public object Target;                                                // SetRenderTarget's target (null: the frame's)
+        }
+        // Core's render targets (UE2TextureImage.RenderTarget): a colour texture that is also sampled, and its depth buffer;
+        // kept across frames by the target object's identity, as D3DDrv keeps the render target texture.
+        readonly Dictionary<object, (nint color, nint depth)> _targets = new(ReferenceEqualityComparer.Instance);
+        object _target;
+        public void SetRenderTarget(object target) => _target = target;
+        (nint color, nint depth) Target(object t)
+        {
+            if (_targets.TryGetValue(t, out var r)) return r;
+            var img = _textures(t);
+            if (img is not { RenderTarget: true }) throw new InvalidOperationException("SetRenderTarget of an object that is not a render target from Core: " + t);
+            var color = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, img.Width, img.Height, 1,
+                SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER);
+            var depth = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_D32_FLOAT, img.Width, img.Height, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
+            return _targets[t] = ((nint)color, (nint)depth);
+        }
+        readonly List<Pending> _frame = new();
+        // The frame's expanded vertices, the draws' in order (one buffer reused across frames, not an array per draw)
+        float[] _verts = new float[1 << 16];
+        int _vertsUsed;
+        // The frame's GPU vertex buffer and its upload buffer, kept across frames and grown when a frame needs more (render
+        // scheduling only): mapped and uploaded with cycling, so a frame still in flight keeps the buffer it read and the new
+        // frame writes another (SDL_GPU's own rotation), as a buffer made per frame would.
+        SDL_GPUBuffer* _vb; SDL_GPUTransferBuffer* _vtb; uint _vbCap;
+
+        public static string Error;
+        // standIns: the judges' lists (their objects have no pixels: a labelled checker, and a debug camera for a list with no
+        // view); false for a game frame, where a texture without pixels and a draw without a view are refused.
+        public static UE2GpuDevice Create(int w, int h, Func<object, UE2TextureImage> textures, bool standIns)
+        {
+            var dev = SDL_CreateGPUDevice(Shaders.Supported, false, (byte*)null);
+            if (dev == null) { Error = "SDL_CreateGPUDevice: " + SDL_GetError(); return null; }
+            return new UE2GpuDevice(dev, w, h, textures, standIns);
+        }
+        readonly bool _standIns;
+
+        UE2GpuDevice(SDL_GPUDevice* dev, int w, int h, Func<object, UE2TextureImage> textures, bool standIns)
+        {
+            _dev = dev; Width = w; Height = h; _textures = textures; _standIns = standIns;
+            var fmt = Shaders.Pick(SDL_GetGPUShaderFormats(dev));
+            _vs = Shader(fmt, "vs_main", SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+            string[] fe = { "fs_noat", "fs_main", "fs_twonoat", "fs_two", "fs_fastnoat", "fs_fast" }, fb = { "fragnoat", "frag", "fragtwonoat", "fragtwo", "fragfastnoat", "fragfast" };
+            bool missing = _vs == null;
+            for (int i = 0; i < 6; i++) missing |= (_fsVariant[i] = Shader(fmt, fe[i], SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_FRAGMENT, 9, 1, fb[i])) == null;
+            if (missing) throw new InvalidOperationException("ue2ff shaders: " + SDL_GetError());
+            Surfaces(w, h);
+            // A NULL stage texture: opaque black (what D3D8 drivers return for a stage without a texture).
+            _black = Upload(new UE2TextureImage { D3DFormat = UE2TextureData.D3DFMT_A8R8G8B8, Width = 1, Height = 1, Mips = new[] { new byte[] { 0, 0, 0, 255 } } });
+            // the cube slot (sampler 8) of a pass without a cube stage: bound, never sampled (Misc.w 0)
+            _blackCube = Upload(new UE2TextureImage { D3DFormat = UE2TextureData.D3DFMT_A8R8G8B8, Width = 1, Height = 1, Faces = 6, Mips = System.Linq.Enumerable.Repeat(new byte[] { 0, 0, 0, 255 }, 6).ToArray() });
+            // A stage whose texture has no pixels in the replayed list (a judge's stand-in object): a magenta / black checker,
+            // so it cannot be taken for a game texture. Counted in StandInStages.
+            var ck = new byte[8 * 8 * 4];
+            for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) { int i = (y * 8 + x) * 4; bool m = ((x / 2 + y / 2) & 1) == 0; ck[i] = (byte)(m ? 255 : 0); ck[i + 1] = 0; ck[i + 2] = (byte)(m ? 255 : 0); ck[i + 3] = 255; }
+            _standIn = Upload(new UE2TextureImage { D3DFormat = UE2TextureData.D3DFMT_A8R8G8B8, Width = 8, Height = 8, Mips = new[] { ck } });
+        }
+
+        // The frame's colour and depth targets and the download buffer at w x h (the viewport's size).
+        void Surfaces(int w, int h)
+        {
+            Width = w; Height = h;
+            _color = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, w, h, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER);
+            _depth = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_D32_FLOAT, w, h, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
+            var tb = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, size = (uint)(w * h * 4) };
+            _download = SDL_CreateGPUTransferBuffer(_dev, &tb);
+        }
+
+        // The viewport resized (Core's ResizeViewport: Alt+Enter): the frame's targets are made again at the new size, as D3D's
+        // Reset makes the back buffer at the new mode; textures, render targets and pipelines stay. Between frames only.
+        public void Resize(int w, int h)
+        {
+            if (w == Width && h == Height) return;
+            if (_frame.Count != 0) throw new InvalidOperationException("UE2GpuDevice.Resize inside a frame");
+            SDL_WaitForGPUIdle(_dev);
+            SDL_ReleaseGPUTexture(_dev, _color); SDL_ReleaseGPUTexture(_dev, _depth); SDL_ReleaseGPUTransferBuffer(_dev, _download);
+            _movie = null;
+            Surfaces(w, h);
+        }
+
+        SDL_GPUShader* Shader(SDL_GPUShaderFormat fmt, string entry, SDL_GPUShaderStage stage, uint samplers, uint uniforms, string blob = null)
+        {
+            byte[] code = Shaders.Load("ue2ff", blob ?? (stage == SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_VERTEX ? "vert" : "frag"), fmt);
+            byte[] e = System.Text.Encoding.UTF8.GetBytes(entry + "\0");
+            fixed (byte* c = code) fixed (byte* pe = e)
+            {
+                var ci = new SDL_GPUShaderCreateInfo { code_size = (nuint)code.Length, code = c, entrypoint = pe, format = fmt, stage = stage, num_samplers = samplers, num_uniform_buffers = uniforms };
+                return SDL_CreateGPUShader(_dev, &ci);
+            }
+        }
+
+        SDL_GPUTexture* Tex(SDL_GPUTextureFormat f, int w, int h, int levels, SDL_GPUTextureUsageFlags usage, bool cube = false)
+        {
+            var ci = new SDL_GPUTextureCreateInfo { type = cube ? SDL_GPUTextureType.SDL_GPU_TEXTURETYPE_CUBE : SDL_GPUTextureType.SDL_GPU_TEXTURETYPE_2D, format = f, usage = usage, width = (uint)w, height = (uint)h, layer_count_or_depth = cube ? 6u : 1u, num_levels = (uint)levels, sample_count = SDL_GPUSampleCount.SDL_GPU_SAMPLECOUNT_1 };
+            return SDL_CreateGPUTexture(_dev, &ci);
+        }
+
+        static SDL_GPUTextureFormat Fmt(int d3d) => d3d switch
+        {
+            UE2TextureData.D3DFMT_A8R8G8B8 => SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
+            UE2TextureData.D3DFMT_DXT1 => SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM,
+            UE2TextureData.D3DFMT_DXT3 => SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM,
+            UE2TextureData.D3DFMT_DXT5 => SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM,
+            _ => throw new NotSupportedException($"D3D texture format 0x{d3d:x}"),
+        };
+
+        // A copy of an A8R8G8B8 image whose every alpha-0 texel next to (8-neighbourhood, edges clamped) a texel with alpha
+        // takes those neighbours' mean colour, per mip; alpha unchanged. Cached per object and pixel array; 0 when no texel
+        // changes (the draw keeps the plain upload). NOT ORIGINAL, canvas draws only (Draw).
+        nint Bled(object tex, UE2TextureImage img)
+        {
+            if (_bled.TryGetValue(tex, out var b) && ReferenceEquals(b.Img, img)) return b.Gt;
+            if (b.Gt != 0) SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)b.Gt);
+            bool any = false;
+            var mips = new byte[img.Mips.Length][];
+            for (int i = 0; i < mips.Length; i++)
+            {
+                byte[] a = img.Mips[i], o = mips[i] = (byte[])a.Clone();
+                int w = Math.Max(1, img.Width >> i), h = Math.Max(1, img.Height >> i);
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        if (a[(y * w + x) * 4 + 3] != 0) continue;
+                        int n = 0, sb = 0, sg = 0, sr = 0;
+                        for (int dy = -1; dy <= 1; dy++)
+                            for (int dx = -1; dx <= 1; dx++)
+                            {
+                                int q = (Math.Clamp(y + dy, 0, h - 1) * w + Math.Clamp(x + dx, 0, w - 1)) * 4;
+                                if (a[q + 3] == 0) continue;
+                                n++; sb += a[q]; sg += a[q + 1]; sr += a[q + 2];
+                            }
+                        if (n == 0) continue;
+                        int z = (y * w + x) * 4;
+                        o[z] = (byte)(sb / n); o[z + 1] = (byte)(sg / n); o[z + 2] = (byte)(sr / n);
+                        any |= o[z] != a[z] || o[z + 1] != a[z + 1] || o[z + 2] != a[z + 2];
+                    }
+            }
+            nint gt = any ? (nint)Upload(new UE2TextureImage { D3DFormat = img.D3DFormat, Width = img.Width, Height = img.Height, Mips = mips }) : 0;
+            _bled[tex] = (img, gt);
+            return gt;
+        }
+
+        SDL_GPUTexture* Upload(UE2TextureImage img)
+        {
+            var f = Fmt(img.D3DFormat);
+            bool cube = img.Faces == 6;
+            if (!SDL_GPUTextureSupportsFormat(_dev, f, cube ? SDL_GPUTextureType.SDL_GPU_TEXTURETYPE_CUBE : SDL_GPUTextureType.SDL_GPU_TEXTURETYPE_2D, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER))
+                throw new NotSupportedException($"the GPU has no {f}{(cube ? " cube" : "")}");
+            int levels = img.Mips.Length / img.Faces;
+            var tex = Tex(f, img.Width, img.Height, levels, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER, cube);
+            int total = 0; foreach (var m in img.Mips) total += m.Length;
+            var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = (uint)total };
+            var tb = SDL_CreateGPUTransferBuffer(_dev, &tci);
+            byte* map = (byte*)SDL_MapGPUTransferBuffer(_dev, tb, false);
+            int off = 0;
+            foreach (var m in img.Mips) { m.CopyTo(new Span<byte>(map + off, m.Length)); off += m.Length; }
+            SDL_UnmapGPUTransferBuffer(_dev, tb);
+            var cmd = SDL_AcquireGPUCommandBuffer(_dev);
+            var cp = SDL_BeginGPUCopyPass(cmd);
+            off = 0;
+            for (int i = 0; i < img.Mips.Length; i++)
+            {
+                int w = Math.Max(1, img.Width >> i % levels), h = Math.Max(1, img.Height >> i % levels);
+                var info = new SDL_GPUTextureTransferInfo { transfer_buffer = tb, offset = (uint)off };
+                var reg = new SDL_GPUTextureRegion { texture = tex, mip_level = (uint)(i % levels), layer = (uint)(i / levels), w = (uint)w, h = (uint)h, d = 1 };
+                SDL_UploadToGPUTexture(cp, &info, &reg, false);
+                off += img.Mips[i].Length;
+            }
+            SDL_EndGPUCopyPass(cp);
+            SDL_SubmitGPUCommandBuffer(cmd);
+            SDL_ReleaseGPUTransferBuffer(_dev, tb);
+            return tex;
+        }
+
+        void Refuse(string why) => Refused[why] = Refused.GetValueOrDefault(why) + 1;
+
+        // D3DTADDRESS 1 WRAP, 2 MIRROR, 3 CLAMP (4 BORDER, 5 MIRRORONCE refused by the caller)
+        static SDL_GPUSamplerAddressMode Addr(uint a) => a switch
+        {
+            1 => SDL_GPUSamplerAddressMode.SDL_GPU_SAMPLERADDRESSMODE_REPEAT,
+            2 => SDL_GPUSamplerAddressMode.SDL_GPU_SAMPLERADDRESSMODE_MIRRORED_REPEAT,
+            _ => SDL_GPUSamplerAddressMode.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+        };
+
+        nint Sampler(uint u, uint v, uint bias, int anisotropy = 0)
+        {
+            if (_samplers.TryGetValue((u, v, bias, anisotropy), out nint s)) return s;
+            var ci = new SDL_GPUSamplerCreateInfo
+            {
+                min_filter = SDL_GPUFilter.SDL_GPU_FILTER_LINEAR,
+                mag_filter = SDL_GPUFilter.SDL_GPU_FILTER_LINEAR,
+                mipmap_mode = SDL_GPUSamplerMipmapMode.SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,
+                address_mode_u = Addr(u),
+                address_mode_v = Addr(v),
+                address_mode_w = Addr(u),
+                mip_lod_bias = BitConverter.UInt32BitsToSingle(bias),
+                min_lod = 0,
+                max_lod = 1000,
+                enable_anisotropy = anisotropy > 1,
+                max_anisotropy = anisotropy > 1 ? anisotropy : 0,
+            };
+            var made = SDL_CreateGPUSampler(_dev, &ci);
+            if (made == null && anisotropy > 1)
+            {
+                // a device that refuses anisotropy: said once, the plain sampler instead (as HP1's renderer)
+                Console.Error.WriteLine("[HP3] anisotropic sampler refused: " + SDL_GetError());
+                Anisotropy = 0;
+                return Sampler(u, v, bias);
+            }
+            return _samplers[(u, v, bias, anisotropy)] = (nint)made;
+        }
+
+        // D3DBLEND 1..10 (SRCALPHASAT and the BOTH* factors refused by the caller)
+        static SDL_GPUBlendFactor Factor(uint d) => d switch
+        {
+            1 => SDL_GPUBlendFactor.SDL_GPU_BLENDFACTOR_ZERO,
+            2 => SDL_GPUBlendFactor.SDL_GPU_BLENDFACTOR_ONE,
+            3 => SDL_GPUBlendFactor.SDL_GPU_BLENDFACTOR_SRC_COLOR,
+            4 => SDL_GPUBlendFactor.SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_COLOR,
+            5 => SDL_GPUBlendFactor.SDL_GPU_BLENDFACTOR_SRC_ALPHA,
+            6 => SDL_GPUBlendFactor.SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+            7 => SDL_GPUBlendFactor.SDL_GPU_BLENDFACTOR_DST_ALPHA,
+            8 => SDL_GPUBlendFactor.SDL_GPU_BLENDFACTOR_ONE_MINUS_DST_ALPHA,
+            9 => SDL_GPUBlendFactor.SDL_GPU_BLENDFACTOR_DST_COLOR,
+            10 => SDL_GPUBlendFactor.SDL_GPU_BLENDFACTOR_ONE_MINUS_DST_COLOR,
+            _ => throw new NotSupportedException("D3DBLEND " + d),
+        };
+
+        // Pipeline per (primitive class, blending, Z, cull, fill, z-bias). D3D culls by screen winding: D3DCULL_CW (2) removes
+        // clockwise triangles, D3DCULL_CCW (3) counter-clockwise ones; SDL_GPU's front face is the winding in the same
+        // (D3D-like, y-up NDC) convention, so "cull CW" = front face CCW + cull back.
+        nint Pipeline(string key, int primClass, bool blend, uint src, uint dst, uint zfunc, bool zwrite, uint cull, uint fill, int zbias, int fsVariant)
+        {
+            if (_pipes.TryGetValue(key, out nint p)) return p;
+            var attrs = stackalloc SDL_GPUVertexAttribute[12];
+            int[] sizes = { 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4 };
+            uint off = 0;
+            for (int i = 0; i < 12; i++)
+            {
+                attrs[i] = new SDL_GPUVertexAttribute
+                {
+                    location = (uint)i,
+                    buffer_slot = 0,
+                    offset = off,
+                    format = sizes[i] switch { 2 => SDL_GPUVertexElementFormat.SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 3 => SDL_GPUVertexElementFormat.SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, _ => SDL_GPUVertexElementFormat.SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4 }
+                };
+                off += (uint)sizes[i] * 4;
+            }
+            var vbd = new SDL_GPUVertexBufferDescription { slot = 0, pitch = VFloats * 4, input_rate = SDL_GPUVertexInputRate.SDL_GPU_VERTEXINPUTRATE_VERTEX };
+            var bs = new SDL_GPUColorTargetBlendState();
+            if (blend)
+            {
+                bs.enable_blend = true;
+                bs.color_blend_op = bs.alpha_blend_op = SDL_GPUBlendOp.SDL_GPU_BLENDOP_ADD;
+                bs.src_color_blendfactor = bs.src_alpha_blendfactor = Factor(src);
+                bs.dst_color_blendfactor = bs.dst_alpha_blendfactor = Factor(dst);
+            }
+            var ctd = new SDL_GPUColorTargetDescription { format = SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, blend_state = bs };
+            var ci = new SDL_GPUGraphicsPipelineCreateInfo
+            {
+                vertex_shader = _vs,
+                fragment_shader = _fsVariant[fsVariant],
+                vertex_input_state = new SDL_GPUVertexInputState { vertex_buffer_descriptions = &vbd, num_vertex_buffers = 1, vertex_attributes = attrs, num_vertex_attributes = 12 },
+                primitive_type = primClass switch { 1 => SDL_GPUPrimitiveType.SDL_GPU_PRIMITIVETYPE_LINELIST, 2 => SDL_GPUPrimitiveType.SDL_GPU_PRIMITIVETYPE_POINTLIST, _ => SDL_GPUPrimitiveType.SDL_GPU_PRIMITIVETYPE_TRIANGLELIST },
+                rasterizer_state = new SDL_GPURasterizerState
+                {
+                    fill_mode = fill == 2 ? SDL_GPUFillMode.SDL_GPU_FILLMODE_LINE : SDL_GPUFillMode.SDL_GPU_FILLMODE_FILL,
+                    front_face = cull == 2 ? SDL_GPUFrontFace.SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE : SDL_GPUFrontFace.SDL_GPU_FRONTFACE_CLOCKWISE,
+                    cull_mode = cull is 2 or 3 ? SDL_GPUCullMode.SDL_GPU_CULLMODE_BACK : SDL_GPUCullMode.SDL_GPU_CULLMODE_NONE,
+                    // D3DRS_ZBIAS 0..16 pulls toward the viewer; its depth scale is driver-defined: one depth unit per step here.
+                    enable_depth_bias = zbias != 0,
+                    depth_bias_constant_factor = -zbias,
+                },
+                depth_stencil_state = new SDL_GPUDepthStencilState
+                {
+                    enable_depth_test = true,
+                    enable_depth_write = zwrite,
+                    compare_op = zfunc == 8 ? SDL_GPUCompareOp.SDL_GPU_COMPAREOP_ALWAYS : SDL_GPUCompareOp.SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
+                },
+                target_info = new SDL_GPUGraphicsPipelineTargetInfo { color_target_descriptions = &ctd, num_color_targets = 1, depth_stencil_format = SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_D32_FLOAT, has_depth_stencil_target = true },
+            };
+            p = (nint)SDL_CreateGPUGraphicsPipeline(_dev, &ci);
+            if (p == 0) throw new InvalidOperationException("pipeline " + key + ": " + SDL_GetError());
+            return _pipes[key] = p;
+        }
+
+        static readonly HashSet<uint> Ops = new() { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 24, 25, 26 };
+
+        public void Draw(UE2ExecState s, UE2PassState ps, in UE2DrawCall call)
+        {
+            uint R(int k, uint d = 0) => ps.RS.TryGetValue(k, out uint v) ? v : d;
+            bool blend = R(UE2PassState.ALPHABLENDENABLE) != 0;
+            uint src = R(UE2PassState.SRCBLEND, 2), dst = R(UE2PassState.DESTBLEND, 1);
+            if (blend && (src is < 1 or > 10 || dst is < 1 or > 10)) { Refuse($"D3DBLEND {src}/{dst}"); return; }
+            if (ps.PixelShader is not (0 or 1 or 2)) { Refuse("EPixelShader " + ps.PixelShader); return; }
+
+            // stages: textures, samplers, ops
+            var p = new Pending();
+            var fu = new uint[8 * 4 * 3 + 4 * 4];
+            int stages = 0, cubeStage = -1;
+            bool world = !(s.Streams.Length == 1 && s.Streams[0].Kind == "CanvasUtil");
+            for (int k = 0; k < 8; k++)
+            {
+                var t = ps.TSS[k];
+                uint cop = t.GetValueOrDefault(UE2PassState.COLOROP, 1u), aop = t.GetValueOrDefault(UE2PassState.ALPHAOP, 1u);
+                if (ps.PixelShader == 0 && cop == 1) break;
+                if (ps.PixelShader == 0 && (!Ops.Contains(cop) || !Ops.Contains(aop))) { Refuse($"texture op {cop}/{aop}"); return; }
+                uint au = t.GetValueOrDefault(UE2PassState.ADDRESSU, 1u), av = t.GetValueOrDefault(UE2PassState.ADDRESSV, 1u);
+                if (au is < 1 or > 3 || av is < 1 or > 3) { Refuse($"D3DTADDRESS {au}/{av}"); return; }
+                object tex = ps.Texture[k];
+                bool lightmap = ReferenceEquals(tex, UEMaterialPass.LightmapTexture), target = false;
+                // the lightmap stage samples EnableLighting's lightmap (its texels Core composed into the frame)
+                if (lightmap && (tex = s.Lightmap) is null) { Refuse("lightmap stage without an EnableLighting lightmap"); return; }
+                nint gt;
+                if (tex is null) gt = (nint)_black;
+                else if (!_texCache.TryGetValue(tex, out gt) || !ReferenceEquals(_textures(tex), _texImage.GetValueOrDefault(tex)))
+                {
+                    // first use, or Core handed new pixels for the object (a procedural texture's tick): upload them
+                    if (gt != 0 && gt != (nint)_standIn) { _cubes.Remove(gt); SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)gt); }
+                    _texCache.Remove(tex);   // a refusal below must not leave the released texture cached (released again by Dispose)
+                    UE2TextureImage img = _textures(tex);
+                    if (img is { RenderTarget: true }) { gt = Target(tex).color; target = true; goto bound; }
+                    _texImage[tex] = img;
+                    if (img is null && !_standIns) { Refuse("stage texture without pixels from Core: " + tex); return; }
+                    gt = img is null ? (nint)_standIn : (nint)Upload(img);
+                    if (img?.Faces == 6) _cubes.Add(gt);
+                    _texCache[tex] = gt;
+                }
+            bound:
+                if (gt == (nint)_standIn) StandInStages++;
+                if (_cubes.Contains(gt))
+                {
+                    // a cube texture: sampled through the cube slot with the stage's 3D coordinate (the face by the
+                    // coordinate's major axis, D3D's rule, which SDL_GPU's backends share)
+                    if (cubeStage >= 0) { Refuse("two cube textures in one pass"); return; }
+                    if ((t.GetValueOrDefault(UE2PassState.TEXTURETRANSFORMFLAGS, 0u) & 0x100) != 0) { Refuse("a projected cube stage"); return; }
+                    cubeStage = k; p.Tex[8] = gt; p.Smp[8] = Sampler(au, av, t.GetValueOrDefault(UE2PassState.MIPMAPLODBIAS, 0u));
+                    gt = (nint)_black;
+                }
+                p.Tex[k] = gt;
+                p.Smp[k] = Sampler(au, av, t.GetValueOrDefault(UE2PassState.MIPMAPLODBIAS, 0u), world && !lightmap && !target && tex is not null && k != cubeStage ? Anisotropy : 0);
+                fu[4 * k] = cop; fu[4 * k + 1] = aop; fu[4 * k + 2] = t.GetValueOrDefault(UE2PassState.RESULTARG, 1u);
+                fu[32 + 4 * k] = t.GetValueOrDefault(UE2PassState.COLORARG0, 1u); fu[32 + 4 * k + 1] = t.GetValueOrDefault(UE2PassState.COLORARG1, 2u); fu[32 + 4 * k + 2] = t.GetValueOrDefault(UE2PassState.COLORARG2, 1u);
+                fu[64 + 4 * k] = t.GetValueOrDefault(UE2PassState.ALPHAARG0, 1u); fu[64 + 4 * k + 1] = t.GetValueOrDefault(UE2PassState.ALPHAARG1, 2u); fu[64 + 4 * k + 2] = t.GetValueOrDefault(UE2PassState.ALPHAARG2, 1u);
+                stages = k + 1;
+            }
+            for (int k = stages; k < 8; k++) { fu[4 * k] = 1; fu[4 * k + 1] = 1; p.Tex[k] = (nint)_black; p.Smp[k] = Sampler(1, 1, 0); }
+            if (cubeStage < 0) { p.Tex[8] = (nint)_blackCube; p.Smp[8] = Sampler(1, 1, 0); }
+            bool fast = FastWords(ps.PixelShader, stages, fu);   // before the words are copied into the uniforms
+            var fuf = new float[16];
+            Color(R(UE2PassState.TEXTUREFACTOR), fuf, 0);
+            Color(R(UE2PassState.FOGCOLOR), fuf, 4);
+            fuf[8] = s.FogStart; fuf[9] = s.FogEnd; fuf[10] = R(UE2PassState.FOGENABLE) != 0 ? 1 : 0;
+            var fub = new byte[fu.Length * 4];
+            Buffer.BlockCopy(fu, 0, fub, 0, 96 * 4);
+            Buffer.BlockCopy(fuf, 0, fub, 96 * 4, 12 * 4);
+            uint[] misc = { (uint)ps.PixelShader, R(UE2PassState.ALPHATESTENABLE), R(UE2PassState.ALPHAREF), (uint)(cubeStage + 1) };
+            Buffer.BlockCopy(misc, 0, fub, 108 * 4, 16);
+            p.FU = fub;
+
+            // vertex uniforms: world / view / projection, texture matrices, texcoord index and transform flags, lighting
+            var vu = new float[16 * 11 + 32 + 16 + 12 + 8 * 4 * 6];
+            if (!Lighting(s, ps, vu, out string lwhy)) { Refuse(lwhy); return; }
+            p.World = s.World; p.View = s.View; p.Proj = s.Projection;
+            p.DebugCamera = IsIdentity(s.View) && IsIdentity(s.Projection);
+            if (p.DebugCamera && !_standIns) { Refuse("draw with no view / projection set"); return; }
+            for (int k = 0; k < 8; k++)
+            {
+                float[] m = ps.TexMatrix[k] ?? Identity;
+                Array.Copy(m, 0, vu, 48 + 16 * k, 16);
+                var t = ps.TSS[k];
+                uint tci = t.GetValueOrDefault(UE2PassState.TEXCOORDINDEX, (uint)k), ttff = t.GetValueOrDefault(UE2PassState.TEXTURETRANSFORMFLAGS, 0u);
+                if (k < stages && (tci >> 16) > 3) { Refuse("TEXCOORDINDEX generation " + (tci >> 16)); return; }
+                vu[176 + 4 * k] = BitConverter.UInt32BitsToSingle(tci); vu[176 + 4 * k + 1] = BitConverter.UInt32BitsToSingle(ttff);
+                vu[176 + 4 * k + 2] = BitConverter.UInt32BitsToSingle(k == cubeStage ? 1u : 0u);
+            }
+            p.VU = new byte[vu.Length * 4]; Buffer.BlockCopy(vu, 0, p.VU, 0, p.VU.Length);
+
+            // vertices: the draw's primitives expanded into a list
+            if (!Vertices(s, call, out p.VOff, out p.Count, out int primClass, out string why)) { Refuse(why); return; }
+            // NOT ORIGINAL (author 2026-12-13, DECISIONS "HP3 canvas tiles: CLAMP inside the texture"): a canvas batch
+            // (FCanvasUtil's stream) samples a WRAP axis with CLAMP when every vertex's coordinate on it lies in [0,1] (no
+            // repetition), so a magnified tile's edge pixel does not blend the opposite texture edge in. Sampling only.
+            // And a one-stage SRCALPHA/INVSRCALPHA canvas draw whose alpha is the texture's (MODULATE / SELECTARG1 TEXTURE)
+            // samples a copy whose transparent texels carry their opaque neighbours' colour (Bled), so bilinear filtering at
+            // a masked tile's alpha edge does not blend the transparent texels' black in (the dark outline of the menu logo).
+            if (s.Streams.Length == 1 && s.Streams[0].Kind == "CanvasUtil")
+                for (int k = 0; k < stages; k++)
+                {
+                    var t = ps.TSS[k];
+                    uint tci = t.GetValueOrDefault(UE2PassState.TEXCOORDINDEX, (uint)k);
+                    if (k == cubeStage || tci > 7 || ps.TexMatrix[k] != null || t.GetValueOrDefault(UE2PassState.TEXTURETRANSFORMFLAGS, 0u) != 0) continue;
+                    uint au = t.GetValueOrDefault(UE2PassState.ADDRESSU, 1u), av = t.GetValueOrDefault(UE2PassState.ADDRESSV, 1u);
+                    bool inU = true, inV = true;
+                    for (int i = 0, o = p.VOff + 14 + 4 * (int)tci; i < p.Count; i++, o += VFloats) { inU &= _verts[o] is >= 0f and <= 1f; inV &= _verts[o + 1] is >= 0f and <= 1f; }
+                    if (au == 1 && inU) au = 3;
+                    if (av == 1 && inV) av = 3;
+                    p.Smp[k] = Sampler(au, av, t.GetValueOrDefault(UE2PassState.MIPMAPLODBIAS, 0u));
+                    uint aop = fu[4 * k + 1], aa1 = fu[64 + 4 * k + 1], aa2 = fu[64 + 4 * k + 2];
+                    if (stages == 1 && blend && src == 5 && dst == 6 && ps.PixelShader == 0 && (aop == 4 && (aa1 == 2 || aa2 == 2) || aop == 2 && aa1 == 2)
+                        && ps.Texture[k] is { } tex && _texImage.GetValueOrDefault(tex) is { D3DFormat: UE2TextureData.D3DFMT_A8R8G8B8, Faces: 1, RenderTarget: false } img
+                        && Bled(tex, img) is var bt and not 0)
+                        p.Tex[k] = bt;
+                }
+            p.Target = _target;
+            int fsv = (fast ? 4 : ps.PixelShader != 0 || stages <= 2 ? 2 : 0) + (misc[1] != 0 ? 1 : 0);   // the fragment entry (_fsVariant)
+            p.Pipe = $"{primClass}|{(blend ? 1 : 0)}|{src}|{dst}|{R(UE2PassState.ZFUNC, 4)}|{R(UE2PassState.ZWRITEENABLE, 1)}|{R(UE2PassState.CULLMODE, 1)}|{R(UE2PassState.FILLMODE, 3)}|{s.ZBias}|{fsv}";
+            Pipeline(p.Pipe, primClass, blend, src, dst, R(UE2PassState.ZFUNC, 4), R(UE2PassState.ZWRITEENABLE, 1) != 0, R(UE2PassState.CULLMODE, 1), R(UE2PassState.FILLMODE, 3), s.ZBias, fsv);
+            _frame.Add(p);
+            if (fast) FixedCascadeDraws++;
+            Draws++;
+        }
+
+        // The fixed cascade (ue2ff.hlsl ShadeFast) when the pass's stages allow it: no terrain pixel shader, one to four stages,
+        // each stage's result into CURRENT and its colour / alpha op SELECTARG1 (2), SELECTARG2 (3), MODULATE (4), MODULATE2X (5),
+        // MODULATE4X (6), BLENDTEXTUREALPHA (13) (alpha also DISABLE, 1) of the sources DIFFUSE / CURRENT / TEXTURE / TFACTOR
+        // (D3DTA 0..3) without COMPLEMENT / ALPHAREPLICATE. Then each stage's words (FU CArg[k].w / AArg[k].w): argument,
+        // argument (4 = one), log2 of the scale, bit 8 BLENDTEXTUREALPHA. Which entry runs is render scheduling: the value is the
+        // one Stage computes (ue2ff.hlsl).
+        static bool FastWords(int pixelShader, int stages, uint[] fu)
+        {
+            if (pixelShader != 0 || stages is < 1 or > 4) return false;
+            for (int k = 0; k < stages; k++)
+                if (fu[4 * k + 2] != 1 || FastWord(fu[4 * k], fu, 32 + 4 * k) is not uint cw
+                    || (fu[4 * k + 1] == 1 ? 0u : FastWord(fu[4 * k + 1], fu, 64 + 4 * k)) is not uint aw) return false;
+                else { fu[32 + 4 * k + 3] = cw; fu[64 + 4 * k + 3] = aw; }
+            return true;
+        }
+        // one op's word from its arguments at fu[at + 0..2] (ARG0, ARG1, ARG2); null when the op or an argument it reads is not
+        // in the fixed cascade
+        static uint? FastWord(uint op, uint[] fu, int at)
+        {
+            uint a1 = fu[at + 1], a2 = fu[at + 2];
+            return op switch
+            {
+                2 when a1 <= 3 => a1 | 4u << 3,
+                3 when a2 <= 3 => 4u | a2 << 3,
+                4 or 5 or 6 when a1 <= 3 && a2 <= 3 => a1 | a2 << 3 | (op - 4) << 6,
+                13 when a1 <= 3 && a2 <= 3 => a1 | a2 << 3 | 0x100u,
+                _ => null,
+            };
+        }
+
+        // The lighting part of the vertex uniforms (ue2ff.hlsl LitCtl..LCos, from float 208): D3DRS_LIGHTING / COLORVERTEX /
+        // AMBIENT and the material sources from the pass state, the enabled device lights in camera space (View), and the
+        // normal matrix (inverse transpose of World * View). A lit draw with a light whose SetLight carried no FDynamicLight
+        // data is refused.
+        bool Lighting(UE2ExecState s, UE2PassState ps, float[] vu, out string why)
+        {
+            why = null;
+            uint R(int k) => ps.RS.TryGetValue(k, out uint v) ? v : 0;
+            bool on = R(UE2PassState.LIGHTING) != 0;
+            void U(int at, uint v) => vu[at] = BitConverter.UInt32BitsToSingle(v);
+            float[] wv = Mul(s.World, s.View);
+            Array.Copy(InverseTranspose3(wv), 0, vu, 208, 16);
+            U(224, on ? 1u : 0u); U(225, R(UE2PassState.COLORVERTEX)); U(226, R(UE2PassState.DIFFUSEMATERIALSOURCE)); U(227, R(UE2PassState.AMBIENTMATERIALSOURCE));
+            bool hasDif = false, hasSpe = false;
+            foreach (var st in s.Streams) if (st.Components != null) foreach (var c in st.Components) { hasDif |= c.Function == 2; hasSpe |= c.Function == 3; }
+            uint mask = 0;
+            if (on)
+                foreach (var (i, l) in s.Lights)
+                {
+                    if (l is null) { why = $"lit draw: device light {i} was set from an object without FDynamicLight data"; return false; }
+                    mask |= 1u << i;
+                    U(236 + 4 * i, (uint)l.Type);
+                    vu[268 + 4 * i] = l.R; vu[268 + 4 * i + 1] = l.G; vu[268 + 4 * i + 2] = l.B; vu[268 + 4 * i + 3] = l.A;
+                    float[] p = Xf(s.View, l.PosX, l.PosY, l.PosZ, 1), d = Xf(s.View, l.DirX, l.DirY, l.DirZ, 0);
+                    vu[300 + 4 * i] = p[0]; vu[300 + 4 * i + 1] = p[1]; vu[300 + 4 * i + 2] = p[2]; vu[300 + 4 * i + 3] = l.Range;
+                    vu[332 + 4 * i] = d[0]; vu[332 + 4 * i + 1] = d[1]; vu[332 + 4 * i + 2] = d[2]; vu[332 + 4 * i + 3] = l.Falloff;
+                    vu[364 + 4 * i] = l.Att0; vu[364 + 4 * i + 1] = l.Att1; vu[364 + 4 * i + 2] = l.Att2; vu[364 + 4 * i + 3] = l.Theta;
+                    vu[396 + 4 * i] = l.Phi;
+                }
+            U(228, R(UE2PassState.EMISSIVEMATERIALSOURCE)); U(229, hasDif ? 1u : 0u); U(230, hasSpe ? 1u : 0u); U(231, mask);
+            var amb = new float[4]; Color(R(UE2PassState.AMBIENT), amb, 0);
+            Array.Copy(amb, 0, vu, 232, 4);
+            return true;
+        }
+        static float[] Mul(float[] a, float[] b)
+        {
+            var r = new float[16];
+            for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { float v = 0; for (int k = 0; k < 4; k++) v += a[4 * i + k] * b[4 * k + j]; r[4 * i + j] = v; }
+            return r;
+        }
+        static float[] Xf(float[] m, float x, float y, float z, float w)
+            => new[] { x * m[0] + y * m[4] + z * m[8] + w * m[12], x * m[1] + y * m[5] + z * m[9] + w * m[13], x * m[2] + y * m[6] + z * m[10] + w * m[14] };
+        // the upper 3x3 of m inverted and transposed, as a 4x4 for row vectors (a singular matrix gives zeros)
+        static float[] InverseTranspose3(float[] m)
+        {
+            double a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], k = m[10];
+            double det = a * (e * k - f * h) - b * (d * k - f * g) + c * (d * h - e * g);
+            double q = det == 0 ? 0 : 1 / det;
+            // cofactor matrix / det = (inverse)^T
+            return new[] { (float)((e * k - f * h) * q), (float)(-(d * k - f * g) * q), (float)((d * h - e * g) * q), 0,
+                           (float)(-(b * k - c * h) * q), (float)((a * k - c * g) * q), (float)(-(a * h - b * g) * q), 0,
+                           (float)((b * f - c * e) * q), (float)(-(a * f - c * d) * q), (float)((a * e - b * d) * q), 0, 0, 0, 0, 1 };
+        }
+
+        static readonly float[] Identity = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+        static bool IsIdentity(float[] m) { for (int i = 0; i < 16; i++) if (m[i] != Identity[i]) return false; return true; }
+        static void Color(uint c, Span<float> o, int at) { o[at] = (c >> 16 & 0xff) / 255f; o[at + 1] = (c >> 8 & 0xff) / 255f; o[at + 2] = (c & 0xff) / 255f; o[at + 3] = (c >> 24) / 255f; }
+
+        public void Flush(object cacheId) { _streamCache.Remove(cacheId); _indexCache.Remove(cacheId); }
+        // The movie surface of the frame (D3DDrv's RenderToNative after the list: Core's UE2RenderList.MovieSurface, w x h
+        // X8R8G8B8 rows) that EndFrame writes over the drawn frame: at the frame's size it replaces the frame as given; another
+        // size is scaled into Core's rect (UE2RenderList.MovieRect, the 4:3 region) over black. Executed as given.
+        byte[] _movie; int _movieW, _movieH; (int X, int Y, int W, int H) _movieRect;
+        public void ReplaceFrame(byte[] x8r8g8b8, int w, int h, (int X, int Y, int W, int H) rect)
+        {
+            if (x8r8g8b8.Length != w * h * 4) throw new InvalidOperationException($"movie surface of {x8r8g8b8.Length} bytes for {w}x{h}");
+            if ((w != Width || h != Height || rect != (0, 0, Width, Height)) && (rect.W <= 0 || rect.H <= 0 || rect.X < 0 || rect.Y < 0 || rect.X + rect.W > Width || rect.Y + rect.H > Height))
+                throw new InvalidOperationException($"movie rect {rect} outside the {Width}x{Height} frame");
+            _movie = x8r8g8b8; _movieW = w; _movieH = h; _movieRect = rect;
+        }
+        public void Clear(int flags, uint color, float z) => _frame.Add(new Pending { ClearFlags = flags, ClearColor = color, ClearZ = z, Target = _target });
+
+        float[] StreamData(UE2VertexStream st)
+        {
+            if (st.CacheId is null) return st.Data;
+            // a cached stream: the device keeps what it uploaded at the last revision change (FD3DVertexStream::Cache)
+            // (a new Upload array is a new upload too: the replay's ordinals restart when a judge unit resets its pool)
+            if (!_streamCache.TryGetValue(st.CacheId, out var c) || c.rev != st.Revision || (st.Upload != null && !ReferenceEquals(st.Upload, c.data)))
+                _streamCache[st.CacheId] = c = (st.Revision, st.Upload ?? st.Data);
+            return c.data;
+        }
+        ushort[] IndexData(UE2IndexBuffer ib)
+        {
+            if (ib.CacheId is null) return ib.Indices;
+            if (!_indexCache.TryGetValue(ib.CacheId, out var c) || c.rev != ib.Revision || (ib.Indices != null && !ReferenceEquals(ib.Indices, c.idx)))
+                _indexCache[ib.CacheId] = c = (ib.Revision, ib.Indices);
+            return c.idx;
+        }
+
+        // A vertex before its streams: no diffuse component is opaque white, and D3D expands a texture coordinate of n < 4
+        // components with 1 after the last and 0 after that: a set starts as (0, 0, 1, 0), a Float2 leaves (u, v, 1, 0), a
+        // Float3 (the projector batch's projective (u, v, q)) gets w = 1
+        static readonly float[] VertexStart = MakeVertexStart();
+        static float[] MakeVertexStart()
+        {
+            var v = new float[VFloats];
+            v[6] = v[7] = v[8] = v[9] = 1;
+            for (int t = 0; t < 8; t++) v[14 + 4 * t + 2] = 1;
+            return v;
+        }
+        int[] _vtx = new int[256];   // the draw's vertex indices in list order (reused)
+
+        // primitive -> vertex sequence in list order (D3DPT 4 list, 5 strip with alternating winding, 6 fan, 1 points, 2 lines)
+        static int SeqAt(int type, int i)
+        {
+            int t = i / 3, j = i % 3;
+            return type switch
+            {
+                5 => (t & 1) == 0 ? t + j : t + (j == 0 ? 1 : j == 1 ? 0 : 2),
+                6 => j == 0 ? 0 : t + j,
+                _ => i,
+            };
+        }
+
+        bool Vertices(UE2ExecState s, in UE2DrawCall call, out int voff, out int count, out int primClass, out string why)
+        {
+            voff = -1; count = 0; primClass = 0; why = null;
+            int n = call.PrimCount;
+            int len = call.Type switch { 4 or 5 or 6 => 3 * n, 1 => n, 2 => 2 * n, _ => -1 };
+            if (len < 0) { why = "D3DPRIMITIVETYPE " + call.Type; return false; }
+            primClass = call.Type == 2 ? 1 : call.Type == 1 ? 2 : 0;
+            if (_vtx.Length < len) _vtx = new int[Math.Max(len, 2 * _vtx.Length)];
+            int[] vtx = _vtx;
+            if (call.Indexed)
+            {
+                ushort[] idx = s.IndexBuffer is null ? null : IndexData(s.IndexBuffer);
+                if (idx is null) { why = "index buffer without indices"; return false; }
+                int first = call.Start - s.IndexStart, bas = s.IndexBase - s.StreamBase;
+                for (int i = 0; i < len; i++)
+                {
+                    int k = first + SeqAt(call.Type, i);
+                    if ((uint)k >= (uint)idx.Length) { why = "index past the index buffer"; return false; }
+                    vtx[i] = idx[k] + bas;
+                }
+            }
+            else for (int i = 0; i < len; i++) vtx[i] = call.Start - s.StreamBase + SeqAt(call.Type, i);
+
+            // the draw's vertices at the end of the frame's buffer (kept only when the draw is not refused)
+            int need = _vertsUsed + len * VFloats;
+            if (need > _verts.Length) Array.Resize(ref _verts, Math.Max(need, 2 * _verts.Length));
+            var verts = new Span<float>(_verts, _vertsUsed, len * VFloats);
+            for (int i = 0; i < len; i++) VertexStart.CopyTo(verts.Slice(i * VFloats, VFloats));
+            foreach (var st in s.Streams)
+            {
+                float[] d = StreamData(st);
+                if (d is null) { why = $"stream {st.Kind} without data"; return false; }
+                if (st.Components is null) { why = $"stream {st.Kind} without components"; return false; }
+                int sf = st.Stride / 4;
+                for (int i = 0; i < len; i++)
+                {
+                    int b = vtx[i] * sf;
+                    if (b < 0 || b + sf > d.Length) { why = $"vertex {vtx[i]} past stream {st.Kind}"; return false; }
+                    int o = i * VFloats, at = b;
+                    foreach (var c in st.Components)
+                    {
+                        int dst = c.Function switch { 0 => 0, 1 => 3, 2 => 6, 3 => 10, >= 4 and < 12 => 14 + 4 * (c.Function - 4), _ => -1 };
+                        if (dst < 0) { why = "vertex component function " + c.Function; return false; }
+                        switch (c.Type)
+                        {
+                            case 1: verts[o + dst] = d[at]; verts[o + dst + 1] = d[at + 1]; verts[o + dst + 2] = d[at + 2]; if (dst >= 14) verts[o + dst + 3] = 1; at += 3; break;
+                            case 2: verts[o + dst] = d[at]; verts[o + dst + 1] = d[at + 1]; at += 2; break;
+                            case 4:
+                                {
+                                    uint col = BitConverter.SingleToUInt32Bits(d[at]); at++;
+                                    Color(col, verts, o + dst);
+                                    break;
+                                }
+                            default: why = "vertex component type " + c.Type; return false;
+                        }
+                    }
+                }
+            }
+            count = len;
+            voff = _vertsUsed; _vertsUsed += len * VFloats;
+            return true;
+        }
+
+        // Debug camera for lists that never set a view / projection (an emitter's or a mesh's list alone: the scene sets the
+        // camera, not the list): looks at the bounds of the frame's world-space positions. Not the game's camera.
+        (float[] view, float[] proj) DebugCamera()
+        {
+            float[] lo = { float.MaxValue, float.MaxValue, float.MaxValue }, hi = { float.MinValue, float.MinValue, float.MinValue };
+            foreach (var p in _frame)
+                if (p.DebugCamera && p.VOff >= 0)
+                    for (int i = 0; i < p.Count; i++)
+                    {
+                        float x = _verts[p.VOff + i * VFloats], y = _verts[p.VOff + i * VFloats + 1], z = _verts[p.VOff + i * VFloats + 2], w = p.World[3] * x + p.World[7] * y + p.World[11] * z + p.World[15];
+                        for (int a = 0; a < 3; a++)
+                        {
+                            float v = (x * p.World[a] + y * p.World[4 + a] + z * p.World[8 + a] + p.World[12 + a]) / (w == 0 ? 1 : w);
+                            if (float.IsFinite(v)) { lo[a] = Math.Min(lo[a], v); hi[a] = Math.Max(hi[a], v); }
+                        }
+                    }
+            float[] c = { (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2 };
+            float r = MathF.Max(1, MathF.Sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2])) / 2);
+            float[] f = Norm(new[] { 1f, 0.6f, -0.5f });
+            float[] eye = { c[0] - f[0] * 2.2f * r, c[1] - f[1] * 2.2f * r, c[2] - f[2] * 2.2f * r };
+            float[] up = { 0, 0, 1 };
+            float[] xa = Norm(Cross(up, f)), ya = Cross(f, xa);
+            float[] view = { xa[0], ya[0], f[0], 0, xa[1], ya[1], f[1], 0, xa[2], ya[2], f[2], 0, -Dot(xa, eye), -Dot(ya, eye), -Dot(f, eye), 1 };
+            float zn = r * 0.05f, zf = r * 10f, ys = 1f /* 90-degree debug fov: cot(45) */, xs = ys * Height / Width;
+            float[] proj = { xs, 0, 0, 0, 0, ys, 0, 0, 0, 0, zf / (zf - zn), 1, 0, 0, -zn * zf / (zf - zn), 0 };
+            return (view, proj);
+        }
+        static float[] Cross(float[] a, float[] b) => new[] { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+        static float Dot(float[] a, float[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        static float[] Norm(float[] a) { float l = MathF.Sqrt(Dot(a, a)); return new[] { a[0] / l, a[1] / l, a[2] / l }; }
+
+        // The game window: the finished frame is blitted (scaled) onto its swapchain; VSYNC, so presenting paces the caller at
+        // the display rate.
+        SDL_Window* _window;
+        public bool ClaimWindow(SDL_Window* window)
+        {
+            if (!SDL_ClaimWindowForGPUDevice(_dev, window)) { Error = "SDL_ClaimWindowForGPUDevice: " + SDL_GetError(); return false; }
+            SDL_SetGPUSwapchainParameters(_dev, window, SDL_GPUSwapchainComposition.SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPUPresentMode.SDL_GPU_PRESENTMODE_VSYNC);
+            _window = window;
+            return true;
+        }
+        void Blit(SDL_GPUCommandBuffer* cmd)
+        {
+            SDL_GPUTexture* sc; uint sw, sh;
+            if (_window == null || !SDL_WaitAndAcquireGPUSwapchainTexture(cmd, _window, &sc, &sw, &sh) || sc == null) return;   // minimized: nothing to show
+            Present(cmd, sc, sw, sh, SDL_GetGPUSwapchainTextureFormat(_dev, _window));
+        }
+
+        // The device gamma ramp the display shows (Core's UEHp3Map.PresentedGammaRamp: 256 entries, the same for R, G and B),
+        // null for none. It changes only what is presented, never the frame (EndFrame's pixels: the back buffer the original's
+        // SHOT and ReadPixels read).
+        public ushort[] GammaRamp;
+        ushort[] _rampShown;
+        readonly float[] _rampUniform = new float[256];
+        SDL_GPUShader* _gammaVs, _gammaFs;
+        SDL_GPUSampler* _gammaSampler;
+        readonly Dictionary<SDL_GPUTextureFormat, nint> _gammaPipes = new();
+        bool _gammaFailSaid;
+
+        // The finished frame onto dst (w x h, stretched, linear): a plain blit, or with a gamma ramp the ue2gamma pass, which
+        // maps each channel of the stretched frame through the ramp (hpengine/Hp3/shaders/ue2gamma.hlsl).
+        void Present(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* dst, uint w, uint h, SDL_GPUTextureFormat fmt)
+        {
+            if (GammaRamp is { } ramp && GammaPipe(fmt) is var pipe && pipe != 0)
+            {
+                if (!ReferenceEquals(ramp, _rampShown))
+                {
+                    for (int i = 0; i < 256; i++) _rampUniform[i] = ramp[i] / 65535f;
+                    _rampShown = ramp;
+                }
+                var ct = new SDL_GPUColorTargetInfo { texture = dst, load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_DONT_CARE, store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE };
+                var pass = SDL_BeginGPURenderPass(cmd, &ct, 1, null);
+                SDL_BindGPUGraphicsPipeline(pass, (SDL_GPUGraphicsPipeline*)pipe);
+                var tsb = new SDL_GPUTextureSamplerBinding { texture = _color, sampler = _gammaSampler };
+                SDL_BindGPUFragmentSamplers(pass, 0, &tsb, 1);
+                fixed (float* u = _rampUniform) SDL_PushGPUFragmentUniformData(cmd, 0, (nint)u, 256 * 4);
+                SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+                SDL_EndGPURenderPass(pass);
+                return;
+            }
+            var bi = new SDL_GPUBlitInfo
+            {
+                source = new SDL_GPUBlitRegion { texture = _color, w = (uint)Width, h = (uint)Height },
+                destination = new SDL_GPUBlitRegion { texture = dst, w = w, h = h },
+                load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_DONT_CARE,
+                filter = SDL_GPUFilter.SDL_GPU_FILTER_LINEAR,
+            };
+            SDL_BlitGPUTexture(cmd, &bi);
+        }
+
+        // The ue2gamma pipeline for a target format (made once per format); 0 when the device refuses it (said once: the
+        // ramp is then not shown).
+        nint GammaPipe(SDL_GPUTextureFormat fmt)
+        {
+            if (_gammaPipes.TryGetValue(fmt, out nint p)) return p;
+            if (_gammaVs == null)
+            {
+                var sf = Shaders.Pick(SDL_GetGPUShaderFormats(_dev));
+                _gammaVs = GammaShader(sf, "vert", SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
+                _gammaFs = GammaShader(sf, "frag", SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+                var sci = new SDL_GPUSamplerCreateInfo
+                {
+                    min_filter = SDL_GPUFilter.SDL_GPU_FILTER_LINEAR,
+                    mag_filter = SDL_GPUFilter.SDL_GPU_FILTER_LINEAR,
+                    mipmap_mode = SDL_GPUSamplerMipmapMode.SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,
+                    address_mode_u = SDL_GPUSamplerAddressMode.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+                    address_mode_v = SDL_GPUSamplerAddressMode.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+                    address_mode_w = SDL_GPUSamplerAddressMode.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+                };
+                _gammaSampler = SDL_CreateGPUSampler(_dev, &sci);
+            }
+            if (_gammaVs != null && _gammaFs != null && _gammaSampler != null)
+            {
+                var ctd = new SDL_GPUColorTargetDescription { format = fmt };
+                var ci = new SDL_GPUGraphicsPipelineCreateInfo
+                {
+                    vertex_shader = _gammaVs,
+                    fragment_shader = _gammaFs,
+                    primitive_type = SDL_GPUPrimitiveType.SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+                    target_info = new SDL_GPUGraphicsPipelineTargetInfo { color_target_descriptions = &ctd, num_color_targets = 1 },
+                };
+                p = (nint)SDL_CreateGPUGraphicsPipeline(_dev, &ci);
+            }
+            if (p == 0 && !_gammaFailSaid) { _gammaFailSaid = true; Console.Error.WriteLine("[HP3] gamma pass refused (the device gamma ramp is not shown): " + SDL_GetError()); }
+            return _gammaPipes[fmt] = p;
+        }
+        SDL_GPUShader* GammaShader(SDL_GPUShaderFormat fmt, string stage, SDL_GPUShaderStage st, uint samplers, uint uniforms)
+        {
+            byte[] code = Shaders.Load("ue2gamma", stage, fmt);
+            byte[] e = System.Text.Encoding.UTF8.GetBytes((st == SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_VERTEX ? "vs_main" : "fs_main") + "\0");
+            fixed (byte* c = code) fixed (byte* pe = e)
+            {
+                var ci = new SDL_GPUShaderCreateInfo { code_size = (nuint)code.Length, code = c, entrypoint = pe, format = fmt, stage = st, num_samplers = samplers, num_uniform_buffers = uniforms };
+                return SDL_CreateGPUShader(_dev, &ci);
+            }
+        }
+
+        // The last finished frame as the display shows it (Present into a frame-sized target, GammaRamp applied), RGBA8 rows:
+        // the check of the presented picture (--hp3-present-shot-at). Call after EndFrame.
+        public byte[] PresentedPixels()
+        {
+            var t = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, Width, Height, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+            var cmd = SDL_AcquireGPUCommandBuffer(_dev);
+            Present(cmd, t, (uint)Width, (uint)Height, SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+            var cp = SDL_BeginGPUCopyPass(cmd);
+            var reg = new SDL_GPUTextureRegion { texture = t, w = (uint)Width, h = (uint)Height, d = 1 };
+            var info = new SDL_GPUTextureTransferInfo { transfer_buffer = _download };
+            SDL_DownloadFromGPUTexture(cp, &reg, &info);
+            SDL_EndGPUCopyPass(cp);
+            var fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+            SDL_WaitForGPUFences(_dev, true, &fence, 1);
+            SDL_ReleaseGPUFence(_dev, fence);
+            var rgba = new byte[Width * Height * 4];
+            new ReadOnlySpan<byte>((void*)SDL_MapGPUTransferBuffer(_dev, _download, false), rgba.Length).CopyTo(rgba);
+            SDL_UnmapGPUTransferBuffer(_dev, _download);
+            SDL_ReleaseGPUTexture(_dev, t);
+            return rgba;
+        }
+        // Waits until the GPU has finished every submitted command buffer (HP3_PERF: the frame's GPU time).
+        public void WaitIdle() => SDL_WaitForGPUIdle(_dev);
+        // The last finished frame again (between Core frames: the display's rate).
+        public void PresentLast()
+        {
+            if (_window == null) return;
+            var cmd = SDL_AcquireGPUCommandBuffer(_dev);
+            Blit(cmd);
+            SDL_SubmitGPUCommandBuffer(cmd);
+        }
+
+        // Draws the recorded frame into the target (cleared to clearRgba, depth 1.0), presents it on the claimed window and
+        // returns its RGBA8 rows when download (else null); true when any draw used the debug camera.
+        public byte[] EndFrame(uint clearRgba, out bool debugCamera, bool download = true)
+        {
+            debugCamera = _frame.Exists(p => p.DebugCamera);
+            var (dv, dp) = debugCamera ? DebugCamera() : (null, null);
+            int total = 0; foreach (var p in _frame) total += p.Count * VFloats * 4;
+            _frame.RemoveAll(p => p.ClearFlags == 0 && p.VOff < 0);
+            _target = null;   // each frame starts on the viewport (UD3DRenderDevice::Lock)
+            SDL_GPUBuffer* vb = null;
+            var cmd = SDL_AcquireGPUCommandBuffer(_dev);
+            if (total > 0)
+            {
+                if ((uint)total > _vbCap)
+                {
+                    if (_vb != null) { SDL_ReleaseGPUBuffer(_dev, _vb); SDL_ReleaseGPUTransferBuffer(_dev, _vtb); }
+                    _vbCap = Math.Max((uint)total, 2 * _vbCap);
+                    var bci = new SDL_GPUBufferCreateInfo { usage = SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_VERTEX, size = _vbCap };
+                    _vb = SDL_CreateGPUBuffer(_dev, &bci);
+                    var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = _vbCap };
+                    _vtb = SDL_CreateGPUTransferBuffer(_dev, &tci);
+                    if (_vb == null || _vtb == null) throw new InvalidOperationException("frame vertex buffer: " + SDL_GetError());
+                }
+                vb = _vb;
+                float* map = (float*)SDL_MapGPUTransferBuffer(_dev, _vtb, true);
+                int off = 0;
+                foreach (var p in _frame) if (p.VOff >= 0) { Marshal.Copy(_verts, p.VOff, (nint)(map + off), p.Count * VFloats); off += p.Count * VFloats; }
+                SDL_UnmapGPUTransferBuffer(_dev, _vtb);
+                var cp = SDL_BeginGPUCopyPass(cmd);
+                var sl = new SDL_GPUTransferBufferLocation { transfer_buffer = _vtb };
+                var dr = new SDL_GPUBufferRegion { buffer = vb, size = (uint)total };
+                SDL_UploadToGPUBuffer(cp, &sl, &dr, true);
+                SDL_EndGPUCopyPass(cp);
+            }
+            var color = new SDL_GPUColorTargetInfo
+            {
+                texture = _color,
+                load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR,
+                store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE,
+                clear_color = new SDL_FColor { r = (clearRgba >> 24) / 255f, g = (clearRgba >> 16 & 0xff) / 255f, b = (clearRgba >> 8 & 0xff) / 255f, a = (clearRgba & 0xff) / 255f },
+            };
+            var depth = new SDL_GPUDepthStencilTargetInfo { texture = _depth, clear_depth = 1, load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR, store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE, stencil_load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_DONT_CARE, stencil_store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_DONT_CARE };
+            var pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+            object cur = null;
+            uint first = 0;
+            var bind = stackalloc SDL_GPUTextureSamplerBinding[9];
+            // D3D8 rasterizes with pixel centres on integer screen coordinates; SDL's GPU backends (Metal, Vulkan, D3D12) put
+            // them at +0.5. Core's matrices are D3D's (FCanvasUtil's ScreenToClip already carries D3D's -0.5 texel shift), so
+            // every draw is moved half a pixel right and down in its target: clip.x += w / W, clip.y -= w / H, folded into
+            // the projection (row vectors: Proj * T). Without it a full-target tile (the shadow bitmap's blur) leaves the
+            // target's last row and column uncovered: black texels the shadow projectors then multiply into the floor.
+            float hx = 1f / Width, hy = -1f / Height;
+            var projHalf = new float[16];
+            foreach (var p in _frame)
+            {
+                if (!ReferenceEquals(p.Target, cur))
+                {
+                    // another render target: a new render pass on it that keeps what it holds
+                    SDL_EndGPURenderPass(pass);
+                    cur = p.Target;
+                    var (tc, td) = cur is null ? ((nint)_color, (nint)_depth) : Target(cur);
+                    var ti = cur is null ? null : _textures(cur);
+                    hx = 1f / (ti?.Width ?? Width); hy = -1f / (ti?.Height ?? Height);
+                    color.texture = (SDL_GPUTexture*)tc; depth.texture = (SDL_GPUTexture*)td;
+                    color.load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD; depth.load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD;
+                    pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+                }
+                if (p.VOff < 0)
+                {
+                    // a Clear: a new render pass that clears the target (D3DCLEAR_TARGET) and / or the depth (ZBUFFER) and keeps the rest
+                    SDL_EndGPURenderPass(pass);
+                    uint c = p.ClearColor;   // D3DCOLOR: A R G B from the high byte
+                    color.load_op = (p.ClearFlags & 1) != 0 ? SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR : SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD;
+                    color.clear_color = new SDL_FColor { r = (c >> 16 & 0xff) / 255f, g = (c >> 8 & 0xff) / 255f, b = (c & 0xff) / 255f, a = (c >> 24) / 255f };
+                    depth.load_op = (p.ClearFlags & 2) != 0 ? SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR : SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD;
+                    depth.clear_depth = p.ClearZ;
+                    pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+                    continue;
+                }
+                if (p.DebugCamera) { Buffer.BlockCopy(dv, 0, p.VU, 64, 64); Buffer.BlockCopy(dp, 0, p.VU, 128, 64); }
+                Buffer.BlockCopy(p.World, 0, p.VU, 0, 64);
+                if (!p.DebugCamera)
+                {
+                    for (int r = 0; r < 4; r++)
+                    {
+                        projHalf[r * 4] = p.Proj[r * 4] + p.Proj[r * 4 + 3] * hx;
+                        projHalf[r * 4 + 1] = p.Proj[r * 4 + 1] + p.Proj[r * 4 + 3] * hy;
+                        projHalf[r * 4 + 2] = p.Proj[r * 4 + 2]; projHalf[r * 4 + 3] = p.Proj[r * 4 + 3];
+                    }
+                    Buffer.BlockCopy(p.View, 0, p.VU, 64, 64); Buffer.BlockCopy(projHalf, 0, p.VU, 128, 64);
+                }
+                SDL_BindGPUGraphicsPipeline(pass, (SDL_GPUGraphicsPipeline*)_pipes[p.Pipe]);
+                var vbb = new SDL_GPUBufferBinding { buffer = vb, offset = 0 };
+                SDL_BindGPUVertexBuffers(pass, 0, &vbb, 1);
+                for (int k = 0; k < 9; k++) bind[k] = new SDL_GPUTextureSamplerBinding { texture = (SDL_GPUTexture*)p.Tex[k], sampler = (SDL_GPUSampler*)p.Smp[k] };
+                SDL_BindGPUFragmentSamplers(pass, 0, bind, 9);
+                fixed (byte* v = p.VU) SDL_PushGPUVertexUniformData(cmd, 0, (nint)v, (uint)p.VU.Length);
+                fixed (byte* f = p.FU) SDL_PushGPUFragmentUniformData(cmd, 0, (nint)f, (uint)p.FU.Length);
+                SDL_DrawGPUPrimitives(pass, (uint)p.Count, 1, first, 0);
+                first += (uint)p.Count;
+            }
+            SDL_EndGPURenderPass(pass);
+            SDL_GPUTransferBuffer* mtb = null;
+            SDL_GPUTexture* mtex = null;
+            if (_movie != null)
+            {
+                // Core's movie surface (UE2RenderList.MovieSurface: X8R8G8B8 rows, B G R x) replaces the whole frame
+                bool same = _movieW == Width && _movieH == Height && _movieRect == (0, 0, Width, Height);
+                int n = _movieW * _movieH * 4;
+                var mci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = (uint)n };
+                mtb = SDL_CreateGPUTransferBuffer(_dev, &mci);
+                byte* m = (byte*)SDL_MapGPUTransferBuffer(_dev, mtb, false);
+                for (int i = 0; i < n; i += 4) { m[i] = _movie[i + 2]; m[i + 1] = _movie[i + 1]; m[i + 2] = _movie[i]; m[i + 3] = 0xff; }
+                SDL_UnmapGPUTransferBuffer(_dev, mtb);
+                if (!same) mtex = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, _movieW, _movieH, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER);
+                var mcp = SDL_BeginGPUCopyPass(cmd);
+                var mti = new SDL_GPUTextureTransferInfo { transfer_buffer = mtb };
+                var mreg = new SDL_GPUTextureRegion { texture = same ? _color : mtex, w = (uint)_movieW, h = (uint)_movieH, d = 1 };
+                SDL_UploadToGPUTexture(mcp, &mti, &mreg, false);
+                SDL_EndGPUCopyPass(mcp);
+                if (!same)
+                {
+                    // the frame black, then the surface scaled into the rect (the port's 4:3 movie region, NOT ORIGINAL)
+                    var black = new SDL_GPUColorTargetInfo { texture = _color, load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR, store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE, clear_color = new SDL_FColor { r = 0, g = 0, b = 0, a = 1 } };
+                    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &black, 1, null));
+                    var mb = new SDL_GPUBlitInfo
+                    {
+                        source = new SDL_GPUBlitRegion { texture = mtex, w = (uint)_movieW, h = (uint)_movieH },
+                        destination = new SDL_GPUBlitRegion { texture = _color, x = (uint)_movieRect.X, y = (uint)_movieRect.Y, w = (uint)_movieRect.W, h = (uint)_movieRect.H },
+                        load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD,
+                        filter = SDL_GPUFilter.SDL_GPU_FILTER_LINEAR,
+                    };
+                    SDL_BlitGPUTexture(cmd, &mb);
+                }
+                _movie = null;
+            }
+            Blit(cmd);
+            if (!download)
+            {
+                SDL_SubmitGPUCommandBuffer(cmd);
+                if (mtb != null) SDL_ReleaseGPUTransferBuffer(_dev, mtb);
+                if (mtex != null) SDL_ReleaseGPUTexture(_dev, mtex);
+                _frame.Clear(); _vertsUsed = 0;
+                return null;
+            }
+            var dcp = SDL_BeginGPUCopyPass(cmd);
+            var reg = new SDL_GPUTextureRegion { texture = _color, w = (uint)Width, h = (uint)Height, d = 1 };
+            var info = new SDL_GPUTextureTransferInfo { transfer_buffer = _download };
+            SDL_DownloadFromGPUTexture(dcp, &reg, &info);
+            SDL_EndGPUCopyPass(dcp);
+            var fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+            SDL_WaitForGPUFences(_dev, true, &fence, 1);
+            SDL_ReleaseGPUFence(_dev, fence);
+            var rgba = new byte[Width * Height * 4];
+            new ReadOnlySpan<byte>((void*)SDL_MapGPUTransferBuffer(_dev, _download, false), rgba.Length).CopyTo(rgba);
+            SDL_UnmapGPUTransferBuffer(_dev, _download);
+            if (mtb != null) SDL_ReleaseGPUTransferBuffer(_dev, mtb);
+            if (mtex != null) SDL_ReleaseGPUTexture(_dev, mtex);
+            _frame.Clear(); _vertsUsed = 0;
+            return rgba;
+        }
+
+        public void Dispose()
+        {
+            // Once: Hp3Game disposes the device before it destroys the window (the swapchain belongs to the window; Vulkan's
+            // instance teardown on a Wayland/gamescope display touched the destroyed surface: SIGSEGV at exit on the Steam Deck),
+            // and the `using` at the end of Run comes back here.
+            if (_dev == null) return;
+            SDL_WaitForGPUIdle(_dev);
+            if (_window != null) { SDL_ReleaseWindowFromGPUDevice(_dev, _window); _window = null; }
+            foreach (nint t in _texCache.Values) if (t != (nint)_standIn) SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)t);
+            foreach (var (_, t) in _bled.Values) if (t != 0) SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)t);
+            foreach (var (c, d) in _targets.Values) { SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)c); SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)d); }
+            foreach (nint s in _samplers.Values) SDL_ReleaseGPUSampler(_dev, (SDL_GPUSampler*)s);
+            foreach (nint p in _pipes.Values) SDL_ReleaseGPUGraphicsPipeline(_dev, (SDL_GPUGraphicsPipeline*)p);
+            SDL_ReleaseGPUTexture(_dev, _color); SDL_ReleaseGPUTexture(_dev, _depth); SDL_ReleaseGPUTexture(_dev, _black); SDL_ReleaseGPUTexture(_dev, _blackCube); SDL_ReleaseGPUTexture(_dev, _standIn);
+            SDL_ReleaseGPUTransferBuffer(_dev, _download);
+            if (_vb != null) { SDL_ReleaseGPUBuffer(_dev, _vb); SDL_ReleaseGPUTransferBuffer(_dev, _vtb); }
+            SDL_ReleaseGPUShader(_dev, _vs); foreach (var f in _fsVariant) SDL_ReleaseGPUShader(_dev, f);
+            foreach (nint p in _gammaPipes.Values) if (p != 0) SDL_ReleaseGPUGraphicsPipeline(_dev, (SDL_GPUGraphicsPipeline*)p);
+            if (_gammaVs != null) SDL_ReleaseGPUShader(_dev, _gammaVs);
+            if (_gammaFs != null) SDL_ReleaseGPUShader(_dev, _gammaFs);
+            if (_gammaSampler != null) SDL_ReleaseGPUSampler(_dev, _gammaSampler);
+            SDL_DestroyGPUDevice(_dev);
+            _dev = null;
+        }
+    }
+}
