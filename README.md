@@ -45,13 +45,13 @@ launcher: [docs/install.md](docs/install.md).
 | system | status |
 |---|---|
 | macOS, Apple Silicon | developed and played on |
-| macOS, Intel | universal launcher; not yet tested on a real Intel Mac |
+| macOS, Intel | universal launcher; untested on a real Intel Mac |
 | Windows x64 | supported (D3D12) |
 | Linux x64 / Steam Deck | supported, natively on the Deck (no Proton; Vulkan) |
 
 **You need your own copy** of each game. **Editions.** The retail PC discs of all three games are supported, with the
 language choice they offer (English, French, German, Italian, Spanish, Portuguese, Dutch, Swedish, Norwegian, Danish,
-Finnish, Polish, Czech, Russian, Japanese, Korean, Chinese); not yet the Thai discs. Full list:
+Finnish, Polish, Czech, Russian, Japanese, Korean, Chinese); the Thai discs are not supported. Full list:
 [docs/editions.md](docs/editions.md). Any other edition just installs and plays; if you like,
 [tell us](#reporting-a-bug) how it went.
 
@@ -151,7 +151,7 @@ Mods (the first two games) are switched on and off in the launcher (**Mods** on 
 - Modified copies (fan patches, re-releases) also run; if something breaks, check it on an unmodified copy before
   reporting it.
 - Prisoner of Azkaban: no Mods page; smooth motion is off by default (enable it in the settings,
-  [docs/settings.md](docs/settings.md)); Thai discs are not supported yet.
+  [docs/settings.md](docs/settings.md)).
 
 ## Reporting a bug
 
@@ -189,7 +189,7 @@ install stays untouched. **Install location…** on a game's tab picks another f
 versions.
 
 **iPhone, iPad, Android?** An **experimental** iOS build of HP1 can be built from source with Xcode
-([docs/building.md](docs/building.md)); it is not tested or supported yet, and there is no store version. No Android.
+([docs/building.md](docs/building.md)); it is not tested or supported, and there is no store version. No Android.
 
 **Is this legal?** HPEngine contains no code, data or assets of the games; it runs a copy you own. See [Legal](#legal).
 

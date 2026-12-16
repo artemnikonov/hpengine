@@ -48,7 +48,7 @@ warning. "Languages" are the ones the disc itself offers. You need your own copy
 **Not supported yet**
 
 - Thai. The only Harry Potter 2 Thai dump we could find is damaged (files do not unpack). The Harry Potter 1 Thai disc
-  installs as a known edition, but its text needs Thai shaping and a Thai font, so it is drawn as boxes (planned).
+  installs as a known edition, but its text needs Thai shaping and a Thai font, so it is drawn as boxes; not supported.
 - Console discs. A Harry Potter 2 image listed as "(Europe) (En,Fr,De)" in some collections is the PlayStation game,
   not the PC one; the PC disc is the EN-FR-DE-NL one above.
 - Fan patches and modified re-releases install and run, but are classified "modified" (see below).

@@ -8,8 +8,7 @@ New:
   copy. Saves are HPEngine's own. What differs from the original (wide screens, Interface Size, extra settings, gamepad
   support, optional smooth motion and more) is listed in [docs/differences.md](docs/differences.md).
 - **All retail disc editions, with a language choice, for all three games.** The launcher recognises each edition and
-  asks which language to install when the disc has several. List: [docs/editions.md](docs/editions.md). Not yet: the
-  Thai discs.
+  asks which language to install when the disc has several. List: [docs/editions.md](docs/editions.md).
 - **Fonts for those languages** (not original): Japanese, Korean and Chinese text is drawn with a font of your system.
 
 Fixed:
@@ -21,7 +20,7 @@ Fixed:
 - Chamber of Secrets: the window title is the game's name, not a text marker.
 - Setup: an installer volume beside an unrelated program is not taken for a disc image.
 
-Known limits: Thai discs are not supported; the launcher's own text is English (translations come later); Prisoner of
+Known limits: Thai discs are not supported; the launcher's own text is English; Prisoner of
 Azkaban has no Mods page; the Chamber of Secrets New / Load Game page of the launcher is English only.
 
 ## 1.2.3 — 2026-12-14
