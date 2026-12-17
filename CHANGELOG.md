@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.1 — 2026-12-17
+
+Changed:
+
+- Prisoner of Azkaban: smooth motion is on by default, as in the other two games: frames between the game's logic ticks
+  are interpolated (logic still runs at most 90 ticks per second). `SmoothMotion=False` turns it off. Improved, not
+  original.
+- Prisoner of Azkaban runs lighter: each frame costs less to submit (about 1.4 to 2 times less on the Steam Deck), and on
+  the Steam Deck frames are paced to the frame limit set in Steam (addresses part of issue #21).
+
+Known issue: on the Steam Deck the game can rarely stop with an error in an enemy's AI (seen once in many test runs;
+also in 1.3.0); it is being investigated.
+
 ## 1.3.0 — 2026-12-16
 
 New:

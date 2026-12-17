@@ -42,7 +42,9 @@ namespace HPEngine.Hp3
         readonly HashSet<nint> _cubes = new();   // the uploaded cube textures
         readonly Dictionary<object, (UE2TextureImage Img, nint Gt)> _bled = new(ReferenceEqualityComparer.Instance);   // canvas copies, see Bled (Gt 0: nothing to bleed)
         readonly Dictionary<(uint, uint, uint, int), nint> _samplers = new();
-        readonly Dictionary<string, nint> _pipes = new();
+        // a pipeline per its state (the key's fields as Pipeline takes them)
+        readonly record struct PipeKey(int PrimClass, bool Blend, uint Src, uint Dst, uint ZFunc, uint ZWrite, uint Cull, uint Fill, int ZBias, int FsVariant);
+        readonly Dictionary<PipeKey, nint> _pipes = new();
         readonly Dictionary<object, (int rev, float[] data)> _streamCache = new();
         readonly Dictionary<object, (int rev, ushort[] idx)> _indexCache = new();
         public readonly SortedDictionary<string, int> Refused = new(StringComparer.Ordinal);
@@ -57,7 +59,7 @@ namespace HPEngine.Hp3
         sealed class Pending
         {
             // VOff: the draw's first float in the frame's vertex buffer (-1: a Clear)
-            public int VOff = -1; public int Count; public string Pipe; public nint[] Tex = new nint[9]; public nint[] Smp = new nint[9];
+            public int VOff = -1; public int Count; public nint Pipe; public nint[] Tex = new nint[9]; public nint[] Smp = new nint[9];
             public byte[] VU, FU; public float[] World, View, Proj; public bool DebugCamera;
             public int ClearFlags; public uint ClearColor; public float ClearZ;   // a Clear between draws (Count 0)
             public object Target;                                                // SetRenderTarget's target (null: the frame's)
@@ -78,6 +80,25 @@ namespace HPEngine.Hp3
             return _targets[t] = ((nint)color, (nint)depth);
         }
         readonly List<Pending> _frame = new();
+        // the frame's draws' Pending objects and their uniform byte arrays, reused from frame to frame (SDL copies a draw's
+        // uniform data when EndFrame pushes it); _rented of them handed out since the last frame's end
+        readonly List<Pending> _pendingPool = new();
+        int _rented;
+        // The frame's end: the pooled records drop the frame's matrices and target, so an old record does not keep the
+        // frame's young arrays alive past a garbage collection (each would be promoted, and every collection became gen 1)
+        void ReturnPending()
+        {
+            for (int i = 0; i < _rented; i++) { var p = _pendingPool[i]; p.World = p.View = p.Proj = null; p.Target = null; }
+            _frame.Clear(); _vertsUsed = 0; _rented = 0;
+        }
+        Pending Rent()
+        {
+            if (_rented == _pendingPool.Count) _pendingPool.Add(new Pending());
+            var p = _pendingPool[_rented++];
+            p.VOff = -1; p.Count = 0; p.Pipe = 0; Array.Clear(p.Tex); Array.Clear(p.Smp);
+            p.World = p.View = p.Proj = null; p.DebugCamera = false; p.ClearFlags = 0; p.ClearColor = 0; p.ClearZ = 0; p.Target = null;
+            return p;
+        }
         // The frame's expanded vertices, the draws' in order (one buffer reused across frames, not an array per draw)
         float[] _verts = new float[1 << 16];
         int _vertsUsed;
@@ -291,7 +312,7 @@ namespace HPEngine.Hp3
         // Pipeline per (primitive class, blending, Z, cull, fill, z-bias). D3D culls by screen winding: D3DCULL_CW (2) removes
         // clockwise triangles, D3DCULL_CCW (3) counter-clockwise ones; SDL_GPU's front face is the winding in the same
         // (D3D-like, y-up NDC) convention, so "cull CW" = front face CCW + cull back.
-        nint Pipeline(string key, int primClass, bool blend, uint src, uint dst, uint zfunc, bool zwrite, uint cull, uint fill, int zbias, int fsVariant)
+        nint Pipeline(PipeKey key, int primClass, bool blend, uint src, uint dst, uint zfunc, bool zwrite, uint cull, uint fill, int zbias, int fsVariant)
         {
             if (_pipes.TryGetValue(key, out nint p)) return p;
             var attrs = stackalloc SDL_GPUVertexAttribute[12];
@@ -357,8 +378,8 @@ namespace HPEngine.Hp3
             if (ps.PixelShader is not (0 or 1 or 2)) { Refuse("EPixelShader " + ps.PixelShader); return; }
 
             // stages: textures, samplers, ops
-            var p = new Pending();
-            var fu = new uint[8 * 4 * 3 + 4 * 4];
+            var p = Rent();
+            var fu = _fu; Array.Clear(fu);
             int stages = 0, cubeStage = -1;
             bool world = !(s.Streams.Length == 1 && s.Streams[0].Kind == "CanvasUtil");
             for (int k = 0; k < 8; k++)
@@ -409,11 +430,11 @@ namespace HPEngine.Hp3
             for (int k = stages; k < 8; k++) { fu[4 * k] = 1; fu[4 * k + 1] = 1; p.Tex[k] = (nint)_black; p.Smp[k] = Sampler(1, 1, 0); }
             if (cubeStage < 0) { p.Tex[8] = (nint)_blackCube; p.Smp[8] = Sampler(1, 1, 0); }
             bool fast = FastWords(ps.PixelShader, stages, fu);   // before the words are copied into the uniforms
-            var fuf = new float[16];
+            var fuf = _fuf; Array.Clear(fuf);
             Color(R(UE2PassState.TEXTUREFACTOR), fuf, 0);
             Color(R(UE2PassState.FOGCOLOR), fuf, 4);
             fuf[8] = s.FogStart; fuf[9] = s.FogEnd; fuf[10] = R(UE2PassState.FOGENABLE) != 0 ? 1 : 0;
-            var fub = new byte[fu.Length * 4];
+            var fub = p.FU is { Length: var fl } && fl == fu.Length * 4 ? p.FU : new byte[fu.Length * 4];
             Buffer.BlockCopy(fu, 0, fub, 0, 96 * 4);
             Buffer.BlockCopy(fuf, 0, fub, 96 * 4, 12 * 4);
             uint[] misc = { (uint)ps.PixelShader, R(UE2PassState.ALPHATESTENABLE), R(UE2PassState.ALPHAREF), (uint)(cubeStage + 1) };
@@ -421,7 +442,7 @@ namespace HPEngine.Hp3
             p.FU = fub;
 
             // vertex uniforms: world / view / projection, texture matrices, texcoord index and transform flags, lighting
-            var vu = new float[16 * 11 + 32 + 16 + 12 + 8 * 4 * 6];
+            var vu = _vu; Array.Clear(vu);
             if (!Lighting(s, ps, vu, out string lwhy)) { Refuse(lwhy); return; }
             p.World = s.World; p.View = s.View; p.Proj = s.Projection;
             p.DebugCamera = IsIdentity(s.View) && IsIdentity(s.Projection);
@@ -436,7 +457,8 @@ namespace HPEngine.Hp3
                 vu[176 + 4 * k] = BitConverter.UInt32BitsToSingle(tci); vu[176 + 4 * k + 1] = BitConverter.UInt32BitsToSingle(ttff);
                 vu[176 + 4 * k + 2] = BitConverter.UInt32BitsToSingle(k == cubeStage ? 1u : 0u);
             }
-            p.VU = new byte[vu.Length * 4]; Buffer.BlockCopy(vu, 0, p.VU, 0, p.VU.Length);
+            if (p.VU is not { Length: var vl } || vl != vu.Length * 4) p.VU = new byte[vu.Length * 4];
+            Buffer.BlockCopy(vu, 0, p.VU, 0, p.VU.Length);
 
             // vertices: the draw's primitives expanded into a list
             if (!Vertices(s, call, out p.VOff, out p.Count, out int primClass, out string why)) { Refuse(why); return; }
@@ -466,8 +488,8 @@ namespace HPEngine.Hp3
                 }
             p.Target = _target;
             int fsv = (fast ? 4 : ps.PixelShader != 0 || stages <= 2 ? 2 : 0) + (misc[1] != 0 ? 1 : 0);   // the fragment entry (_fsVariant)
-            p.Pipe = $"{primClass}|{(blend ? 1 : 0)}|{src}|{dst}|{R(UE2PassState.ZFUNC, 4)}|{R(UE2PassState.ZWRITEENABLE, 1)}|{R(UE2PassState.CULLMODE, 1)}|{R(UE2PassState.FILLMODE, 3)}|{s.ZBias}|{fsv}";
-            Pipeline(p.Pipe, primClass, blend, src, dst, R(UE2PassState.ZFUNC, 4), R(UE2PassState.ZWRITEENABLE, 1) != 0, R(UE2PassState.CULLMODE, 1), R(UE2PassState.FILLMODE, 3), s.ZBias, fsv);
+            var pk = new PipeKey(primClass, blend, src, dst, R(UE2PassState.ZFUNC, 4), R(UE2PassState.ZWRITEENABLE, 1), R(UE2PassState.CULLMODE, 1), R(UE2PassState.FILLMODE, 3), s.ZBias, fsv);
+            p.Pipe = Pipeline(pk, primClass, blend, src, dst, pk.ZFunc, pk.ZWrite != 0, pk.Cull, pk.Fill, s.ZBias, fsv);
             _frame.Add(p);
             if (fast) FixedCascadeDraws++;
             Draws++;
@@ -573,7 +595,12 @@ namespace HPEngine.Hp3
                 throw new InvalidOperationException($"movie rect {rect} outside the {Width}x{Height} frame");
             _movie = x8r8g8b8; _movieW = w; _movieH = h; _movieRect = rect;
         }
-        public void Clear(int flags, uint color, float z) => _frame.Add(new Pending { ClearFlags = flags, ClearColor = color, ClearZ = z, Target = _target });
+        public void Clear(int flags, uint color, float z)
+        {
+            var p = Rent();
+            p.ClearFlags = flags; p.ClearColor = color; p.ClearZ = z; p.Target = _target;
+            _frame.Add(p);
+        }
 
         float[] StreamData(UE2VertexStream st)
         {
@@ -604,6 +631,11 @@ namespace HPEngine.Hp3
             return v;
         }
         int[] _vtx = new int[256];   // the draw's vertex indices in list order (reused)
+        int[] _cDst = new int[8], _cType = new int[8];   // a stream's component destinations and types (reused)
+        // a draw's uniform words before they are copied into its Pending (reused, cleared per draw)
+        readonly uint[] _fu = new uint[8 * 4 * 3 + 4 * 4];
+        readonly float[] _fuf = new float[16];
+        readonly float[] _vu = new float[16 * 11 + 32 + 16 + 12 + 8 * 4 * 6];
 
         // primitive -> vertex sequence in list order (D3DPT 4 list, 5 strip with alternating winding, 6 fan, 1 points, 2 lines)
         static int SeqAt(int type, int i)
@@ -651,26 +683,40 @@ namespace HPEngine.Hp3
                 if (d is null) { why = $"stream {st.Kind} without data"; return false; }
                 if (st.Components is null) { why = $"stream {st.Kind} without components"; return false; }
                 int sf = st.Stride / 4;
+                // the components' destinations, decided once per stream (the first one the per-vertex walk would refuse ends it
+                // at the first vertex in range, with the same reason)
+                var comps = st.Components;
+                int nc = comps.Length;
+                if (_cDst.Length < nc) { _cDst = new int[nc]; _cType = new int[nc]; }
+                string bad = null;
+                for (int j = 0; j < nc && bad is null; j++)
+                {
+                    var c = comps[j];
+                    int dst = c.Function switch { 0 => 0, 1 => 3, 2 => 6, 3 => 10, >= 4 and < 12 => 14 + 4 * (c.Function - 4), _ => -1 };
+                    if (dst < 0) { bad = "vertex component function " + c.Function; nc = j; break; }
+                    if (c.Type is not (1 or 2 or 4)) { bad = "vertex component type " + c.Type; nc = j; break; }
+                    _cDst[j] = dst; _cType[j] = c.Type;
+                }
+                int[] cDst = _cDst, cType = _cType;
                 for (int i = 0; i < len; i++)
                 {
                     int b = vtx[i] * sf;
                     if (b < 0 || b + sf > d.Length) { why = $"vertex {vtx[i]} past stream {st.Kind}"; return false; }
+                    if (bad is not null) { why = bad; return false; }
                     int o = i * VFloats, at = b;
-                    foreach (var c in st.Components)
+                    for (int j = 0; j < nc; j++)
                     {
-                        int dst = c.Function switch { 0 => 0, 1 => 3, 2 => 6, 3 => 10, >= 4 and < 12 => 14 + 4 * (c.Function - 4), _ => -1 };
-                        if (dst < 0) { why = "vertex component function " + c.Function; return false; }
-                        switch (c.Type)
+                        int dst = o + cDst[j];
+                        switch (cType[j])
                         {
-                            case 1: verts[o + dst] = d[at]; verts[o + dst + 1] = d[at + 1]; verts[o + dst + 2] = d[at + 2]; if (dst >= 14) verts[o + dst + 3] = 1; at += 3; break;
-                            case 2: verts[o + dst] = d[at]; verts[o + dst + 1] = d[at + 1]; at += 2; break;
-                            case 4:
+                            case 1: verts[dst] = d[at]; verts[dst + 1] = d[at + 1]; verts[dst + 2] = d[at + 2]; if (cDst[j] >= 14) verts[dst + 3] = 1; at += 3; break;
+                            case 2: verts[dst] = d[at]; verts[dst + 1] = d[at + 1]; at += 2; break;
+                            default:
                                 {
                                     uint col = BitConverter.SingleToUInt32Bits(d[at]); at++;
-                                    Color(col, verts, o + dst);
+                                    Color(col, verts, dst);
                                     break;
                                 }
-                            default: why = "vertex component type " + c.Type; return false;
                         }
                     }
                 }
@@ -875,7 +921,8 @@ namespace HPEngine.Hp3
                 vb = _vb;
                 float* map = (float*)SDL_MapGPUTransferBuffer(_dev, _vtb, true);
                 int off = 0;
-                foreach (var p in _frame) if (p.VOff >= 0) { Marshal.Copy(_verts, p.VOff, (nint)(map + off), p.Count * VFloats); off += p.Count * VFloats; }
+                foreach (var p in _frame) if (p.VOff >= 0) { if (p.VOff != off) throw new InvalidOperationException("frame vertices not contiguous"); off += p.Count * VFloats; }
+                Marshal.Copy(_verts, 0, (nint)map, off);   // the draws' vertices, in draw order from 0 (Vertices appends them)
                 SDL_UnmapGPUTransferBuffer(_dev, _vtb);
                 var cp = SDL_BeginGPUCopyPass(cmd);
                 var sl = new SDL_GPUTransferBufferLocation { transfer_buffer = _vtb };
@@ -902,8 +949,12 @@ namespace HPEngine.Hp3
             // target's last row and column uncovered: black texels the shadow projectors then multiply into the floor.
             float hx = 1f / Width, hy = -1f / Height;
             var projHalf = new float[16];
+            // what the render pass has bound (a bind repeating it is skipped; render scheduling only): reset with each new pass
+            nint boundPipe = 0; bool vbBound = false, smpBound = false;
+            var boundTex = stackalloc nint[9]; var boundSmp = stackalloc nint[9];
             foreach (var p in _frame)
             {
+                if (!ReferenceEquals(p.Target, cur) || p.VOff < 0) { boundPipe = 0; vbBound = smpBound = false; }
                 if (!ReferenceEquals(p.Target, cur))
                 {
                     // another render target: a new render pass on it that keeps what it holds
@@ -940,11 +991,16 @@ namespace HPEngine.Hp3
                     }
                     Buffer.BlockCopy(p.View, 0, p.VU, 64, 64); Buffer.BlockCopy(projHalf, 0, p.VU, 128, 64);
                 }
-                SDL_BindGPUGraphicsPipeline(pass, (SDL_GPUGraphicsPipeline*)_pipes[p.Pipe]);
-                var vbb = new SDL_GPUBufferBinding { buffer = vb, offset = 0 };
-                SDL_BindGPUVertexBuffers(pass, 0, &vbb, 1);
-                for (int k = 0; k < 9; k++) bind[k] = new SDL_GPUTextureSamplerBinding { texture = (SDL_GPUTexture*)p.Tex[k], sampler = (SDL_GPUSampler*)p.Smp[k] };
-                SDL_BindGPUFragmentSamplers(pass, 0, bind, 9);
+                if (p.Pipe != boundPipe) { SDL_BindGPUGraphicsPipeline(pass, (SDL_GPUGraphicsPipeline*)p.Pipe); boundPipe = p.Pipe; }
+                if (!vbBound) { var vbb = new SDL_GPUBufferBinding { buffer = vb, offset = 0 }; SDL_BindGPUVertexBuffers(pass, 0, &vbb, 1); vbBound = true; }
+                bool sameSmp = smpBound;
+                for (int k = 0; k < 9 && sameSmp; k++) sameSmp = boundTex[k] == p.Tex[k] && boundSmp[k] == p.Smp[k];
+                if (!sameSmp)
+                {
+                    for (int k = 0; k < 9; k++) { bind[k] = new SDL_GPUTextureSamplerBinding { texture = (SDL_GPUTexture*)p.Tex[k], sampler = (SDL_GPUSampler*)p.Smp[k] }; boundTex[k] = p.Tex[k]; boundSmp[k] = p.Smp[k]; }
+                    SDL_BindGPUFragmentSamplers(pass, 0, bind, 9);
+                    smpBound = true;
+                }
                 fixed (byte* v = p.VU) SDL_PushGPUVertexUniformData(cmd, 0, (nint)v, (uint)p.VU.Length);
                 fixed (byte* f = p.FU) SDL_PushGPUFragmentUniformData(cmd, 0, (nint)f, (uint)p.FU.Length);
                 SDL_DrawGPUPrimitives(pass, (uint)p.Count, 1, first, 0);
@@ -991,7 +1047,7 @@ namespace HPEngine.Hp3
                 SDL_SubmitGPUCommandBuffer(cmd);
                 if (mtb != null) SDL_ReleaseGPUTransferBuffer(_dev, mtb);
                 if (mtex != null) SDL_ReleaseGPUTexture(_dev, mtex);
-                _frame.Clear(); _vertsUsed = 0;
+                ReturnPending();
                 return null;
             }
             var dcp = SDL_BeginGPUCopyPass(cmd);
@@ -1007,7 +1063,7 @@ namespace HPEngine.Hp3
             SDL_UnmapGPUTransferBuffer(_dev, _download);
             if (mtb != null) SDL_ReleaseGPUTransferBuffer(_dev, mtb);
             if (mtex != null) SDL_ReleaseGPUTexture(_dev, mtex);
-            _frame.Clear(); _vertsUsed = 0;
+            ReturnPending();
             return rgba;
         }
 

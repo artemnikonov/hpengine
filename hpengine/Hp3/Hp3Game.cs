@@ -154,10 +154,9 @@ namespace HPEngine.Hp3
             catch (Exception e) { Console.Error.WriteLine($"[HP3] STOP: {e.GetType().Name}: {e.Message}"); return 1; }
             dev.Anisotropy = anisotropy;
             // NOT ORIGINAL (D-93 "HP3 display interpolation", coordinator 2026-12-16): display frames between the logic ticks, HP1/HP2's
-            // [HPEngine] SmoothMotion key; for HP3 off unless it is True (DECISIONS 2026-12-16: default off until its phase 2 is
-            // accepted, then on as in HP1/HP2)
-            bool smooth = false;
-            try { OnCore(core, () => smooth = string.Equals(UEConfig.Global?.Get(UEConfig.ScopeSystem, UEConfig.HPEngineSection, UEConfig.SmoothMotionKey), "True", StringComparison.OrdinalIgnoreCase)); }
+            // [HPEngine] SmoothMotion key; on unless it is False, as in HP1/HP2 (the author's decision 2026-12-17)
+            bool smooth = true;
+            try { OnCore(core, () => smooth = UEConfig.Global?.SmoothMotion ?? true); }
             catch (Exception e) { Console.Error.WriteLine($"[HP3] STOP: {e.GetType().Name}: {e.Message}"); return 1; }
             var interp = smooth ? new UE2Interp() : null;
             Console.WriteLine($"[HP3] anisotropy {dev.Anisotropy} on world textures (D-53)");
@@ -313,7 +312,23 @@ namespace HPEngine.Hp3
             // 60 Hz -> 60), so every frame stays on the screen equally long and DeltaTime matches the time it is shown; while the
             // ticks miss the grid (a frame costs more than its refreshes) one more refresh per tick is taken, and one less when the
             // frames fit again. With no display rate (a hidden run without HP3_PACE_HZ) the plain 1/90 s minimum.
-            var pace = new Hp3Pacer(DisplayHz(window), MinTickSeconds);
+            // Under gamescope (Steam Deck Game Mode) the rate frames are shown at is Steam's published frame limit / panel
+            // refresh (GamescopeRate, read once a second as HP1/HP2's loop does; the window's mode says 90 whatever the limit);
+            // HP3_PACE_HZ (a measurement) still wins
+            double gsHz = 0, gsReadAt = double.NegativeInfinity;
+            double PaceHz() => gsHz > 0 && Environment.GetEnvironmentVariable("HP3_PACE_HZ") is null ? gsHz : DisplayHz(window);
+            void ReadGamescope(double now)
+            {
+                if (window == null || !HPEngine.GamescopeRate.Active || now - gsReadAt < 1.0) return;
+                bool first = double.IsNegativeInfinity(gsReadAt);
+                gsReadAt = now;
+                var (gsLimit, gsRefresh) = HPEngine.GamescopeRate.Read();
+                double hz = HPEngine.GamescopeRate.Hz(gsLimit, gsRefresh);
+                if (first || hz != gsHz) Console.WriteLine($"[HP3] gamescope {HPEngine.GamescopeRate.Server}: GAMESCOPE_FPS_LIMIT {gsLimit}, GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK {gsRefresh} -> {hz} Hz");
+                gsHz = hz;
+            }
+            ReadGamescope(0);
+            var pace = new Hp3Pacer(PaceHz(), MinTickSeconds);
             if (!hidden || pace.Hz > 0) Console.WriteLine($"[HP3] frame pacing: {pace}");
             // HP3_FRAME_LOG=1 (a measurement aid): one line per presented frame - its tick's wall start, DeltaTime and Core ms, the
             // frame's executor and EndFrame+present ms and the wall time it was handed to the display (tools/hp3/frame_pacing.py)
@@ -499,7 +514,11 @@ namespace HPEngine.Hp3
                 hStart = now; hTick = ticks; hMap = game.Map.Name; hDiv = pace.Div; hWall = DateTime.Now; hCore = hExec = hPresent = hPumpGap = 0; hWaitFrom = double.NaN;
                 hTravel = null; hSave = false; hLoadsAtStart = hLoads; hG0 = GC.CollectionCount(0); hG1 = GC.CollectionCount(1); hG2 = GC.CollectionCount(2);
                 hDropped = audio is null ? 0 : (long)audio.QueueDropped;
-                if (!fixedStep) pace.Ticked(now);
+                if (!fixedStep)
+                {
+                    if (HPEngine.GamescopeRate.Active && now - gsReadAt >= 1.0) { double was = gsHz; ReadGamescope(now); if (gsHz != was) { pace.SetHz(PaceHz()); Console.WriteLine($"[HP3] frame pacing: {pace}"); } }
+                    pace.Ticked(now);
+                }
                 pendStart = now; pendDt = now - lastTime;
                 lastTime = now;
                 // the injected keys of this tick: the device state and the window procedure's events, as a real key
@@ -560,7 +579,12 @@ namespace HPEngine.Hp3
                         long turn = Stopwatch.GetTimestamp();
                         hPumpGap = Math.Max(hPumpGap, (turn - lastTurn) * 1000.0 / Stopwatch.Frequency);
                         lastTurn = turn;
-                        MainThread.Wake.WaitOne(window != null ? 2 : 5);
+                        // woken by a Core request, the tick's end, or the next display frame between ticks (no later than it
+                        // is due: a turn that overslept it would skip that display frame)
+                        int waitMs = window != null ? 2 : 5;
+                        double slotIn = SlotDue() - wall.Elapsed.TotalSeconds;
+                        if (slotIn < waitMs / 1000.0) waitMs = Math.Max(0, (int)Math.Ceiling(slotIn * 1000));
+                        MainThread.Wake.WaitOne(waitMs);
                     }
                     core.ThrowIfFailed();
                     // the pad's menu cursor (D-75 for HP3): Core's request executed on the device's OS cursor, once per request
@@ -605,13 +629,13 @@ namespace HPEngine.Hp3
                     int nf = frames - fpsFrames0, nt = ticks - fpsTicks0;
                     Console.WriteLine($"[HP3] rate {game.Map.Name}: {nf / (fpsT - fpsT0):F1} frames/s, {nt / (fpsT - fpsT0):F1} ticks/s; per tick Core {fpsCore / Math.Max(1, nt):F1} ms;"
                         + $" per frame executor {fpsExec / Math.Max(1, nf):F1} ms, end+present {fpsPresent / Math.Max(1, nf):F1} ms");
-                    if (window != null) pace.SetHz(DisplayHz(window));   // the window moved to another display, a mode change
+                    if (window != null) pace.SetHz(PaceHz());   // the window moved to another display, a mode change
                     fpsT0 = fpsT; fpsTicks0 = ticks; fpsFrames0 = frames; fpsCore = fpsExec = fpsPresent = 0;
                 }
             }
             FinishSeq();
             if (pending is not null) Show(pending, pendingTick);
-            Console.WriteLine(interp is null ? "[HP3] display interpolation: off ([HPEngine] SmoothMotion not True)"
+            Console.WriteLine(interp is null ? "[HP3] display interpolation: off ([HPEngine] SmoothMotion=False)"
                 : $"[HP3] display interpolation: on; {betweenFrames} display frames between ticks ({interp.InterpFrames} interpolated), {interp.Lerped} transforms interpolated, {interp.Cuts} cut, {interp.Unmatched} without a previous tick; {interp.RunSummary()}");
             if (checks.StateDigest)
             {

@@ -40,4 +40,4 @@ The original's main loop passes the raw clock difference, so the new level's fir
 
 HP3's own loop has no limiter either. HPEngine ticks it once per frame with the measured time, paced to whole display
 refreshes and capped at 90 logic ticks a second (not original: doors, see [original-bugs.md](original-bugs.md)), and
-can draw the frames between ticks at the display rate when `SmoothMotion=True` is set (off by default).
+draws the frames between ticks at the display rate by interpolation (on by default, `SmoothMotion=False` turns it off).

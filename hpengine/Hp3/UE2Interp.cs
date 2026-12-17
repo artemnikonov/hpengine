@@ -38,7 +38,17 @@ namespace HPEngine.Hp3
 
         sealed class Table
         {
+            // Frame: the tick's frame while it is the current one; HasFrame / ViewCut: what an older table still answers. An older
+            // table drops the frame and what it no longer reads (Retire), so the history does not keep whole frames alive
+            // across garbage collections (render scheduling only: the same values are read)
             public UE2FinishedFrame Frame;
+            public bool HasFrame; public int ViewCut;
+            public void Retire(bool keepPoses)
+            {
+                Frame = null;
+                At.Clear(); Tex.Clear(); SkinAt.Clear(); Dyn.Clear(); VertAt.Clear(); LightAt.Clear();
+                if (!keepPoses) { Skin.Clear(); Part.Clear(); Vert.Clear(); Light.Clear(); }
+            }
             public readonly Dictionary<Key, float[]> M = new();
             public readonly List<(int Index, Key Key)> At = new();   // the tagged commands of the frame's list, in order
             // outside render targets: SetMaterial commands with a stage generating coordinates from camera space (and the index of
@@ -73,7 +83,7 @@ namespace HPEngine.Hp3
 
         static Table Extract(UE2FinishedFrame f)
         {
-            var t = new Table { Frame = f };
+            var t = new Table { Frame = f, HasFrame = f is not null, ViewCut = f?.ViewCut ?? 0 };
             if (f?.List is null || f.List.MovieSurface is not null) return t;
             var nth = new Dictionary<Key, int>();
             var skinNth = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
@@ -157,7 +167,9 @@ namespace HPEngine.Hp3
         {
             if (_cur is not null && ReferenceEquals(_cur.Frame, f)) return;
             _prev2 = _prev; _prev = _cur; _cur = Extract(f);
-            if (_prev?.Frame is not null && f is not null && f.ViewCut != _prev.Frame.ViewCut) { ViewCuts++; Console.WriteLine($"[HP3] view cut: frame {f.Name}"); }
+            _prev2?.Retire(false);   // only its world transforms are read (the jerk test)
+            _prev?.Retire(true);
+            if (_prev is { HasFrame: true } && f is not null && f.ViewCut != _prev.ViewCut) { ViewCuts++; Console.WriteLine($"[HP3] view cut: frame {f.Name}"); }
         }
         public void Reset() { _prev2 = _prev = _cur = null; }
 
@@ -180,7 +192,7 @@ namespace HPEngine.Hp3
             if (alpha >= 1f || _cur is null || !ReferenceEquals(_cur.Frame, f) || _prev is null) return null;
             var cmds = f.List.Commands;
             // Core marked this tick's view a cut (the cutscene camera's instant move): views and projections stay the tick's
-            bool viewCut = LastViewCut = _prev.Frame is not null && f.ViewCut != _prev.Frame.ViewCut;
+            bool viewCut = LastViewCut = _prev.HasFrame && f.ViewCut != _prev.ViewCut;
             var cutViews = new HashSet<string>();
             List<UE2RenderCommand> copy = null;
             // an actor's first root transform: the tick's and the display frame's (an owner the projector moves with)

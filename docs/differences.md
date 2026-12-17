@@ -19,7 +19,7 @@ not have.
 - Logic runs at most 90 ticks a second, paced to whole display refreshes (120 Hz: 60, 144 Hz: 72). The original has no
   limit; above about 100 ticks a second its trigger-controlled doors (the password portraits, the library door) could stay
   shut after Harry walked up to them, and above 150 some scripts race.
-- Smooth motion (render interpolation between ticks, improved): off by default, `SmoothMotion=True` turns it on
+- Smooth motion (render interpolation between ticks, improved): on by default, `SmoothMotion=False` turns it off
   ([settings](settings.md)). Logic and saves are the same with it on or off.
 - The launcher starts the game with a larger memory budget for the .NET garbage collector (fewer pauses; about 3 GB used).
 - Saves are in HPEngine's own format.

@@ -496,17 +496,21 @@ namespace HP1.UEScript
             double s = _s[0];
             Ascent = (int)Math.Round(tt.WinAscent * s);
             LineHeight = Ascent + (int)Math.Round(tt.WinDescent * s);
-            var bitmaps = new List<(int Key, int F, int G, int W, int H, int Ox, int Oy, int Adv)>();
-            void Add(int key, int f, int g)
-            {
-                var b = Measure(f, g);
-                bitmaps.Add((key, f, g, b.W, b.H, b.OffX, b.OffY, b.Advance));
-            }
-            Add(-1, 0, 0);
+            // The .notdef then the repertoire's characters a font of the chain has, in order; their boxes measured in parallel
+            // (a pure function of the outline: the same boxes, kept in this order)
+            var keys = new List<(int Key, int F, int G)> { (-1, 0, 0) };
             foreach (int c in Repertoire())
             {
                 var (f, g) = Find(c);
-                if (g != 0) Add(c, f, g);
+                if (g != 0) keys.Add((c, f, g));
+            }
+            var boxes = new UENativeGlyph[keys.Count];
+            System.Threading.Tasks.Parallel.For(0, keys.Count, k => boxes[k] = Measure(keys[k].F, keys[k].G));
+            var bitmaps = new List<(int Key, int F, int G, int W, int H, int Ox, int Oy, int Adv)>(keys.Count);
+            for (int k = 0; k < keys.Count; k++)
+            {
+                var b = boxes[k];
+                bitmaps.Add((keys[k].Key, keys[k].F, keys[k].G, b.W, b.H, b.OffX, b.OffY, b.Advance));
             }
             // Shelf packing in repertoire order, 1 texel gap.
             _pageH = 1;
@@ -565,12 +569,23 @@ namespace HP1.UEScript
             {
                 int pw = PageWidth * scale;
                 var page = new byte[pw * _pageH * scale];
+                // The glyphs not filled at this scale yet, filled in parallel (each is a pure function of its outline and box:
+                // the same bytes in any order; the first page of a font is ~500 glyphs, a 50-100 ms Core tick when one thread
+                // filled them - the menu's first open, issue #21)
+                var todo = new List<int>();
+                for (int i = 0; i < _placed.Count; i++) if (_placed[i].Box.W != 0 && !_cov.ContainsKey((i, scale))) todo.Add(i);
+                var filled = new byte[todo.Count][];
+                System.Threading.Tasks.Parallel.For(0, todo.Count, k =>
+                {
+                    var (f, g, b) = _placed[todo[k]];
+                    filled[k] = Fill(Edges(_fonts[f].Outline(g), _s[f], scale), b.OffX * scale, (b.OffY - Ascent) * scale, b.W * scale, b.H * scale);
+                });
+                for (int k = 0; k < todo.Count; k++) _cov[(todo[k], scale)] = filled[k];
                 for (int i = 0; i < _placed.Count; i++)
                 {
                     var (f, g, b) = _placed[i];
                     if (b.W == 0) continue;
-                    if (!_cov.TryGetValue((i, scale), out byte[] px))
-                        _cov[(i, scale)] = px = Fill(Edges(_fonts[f].Outline(g), _s[f], scale), b.OffX * scale, (b.OffY - Ascent) * scale, b.W * scale, b.H * scale);
+                    byte[] px = _cov[(i, scale)];
                     for (int r = 0; r < b.H * scale; r++)
                         Array.Copy(px, r * b.W * scale, page, (b.V * scale + r) * pw + b.U * scale, b.W * scale);
                 }

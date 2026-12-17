@@ -26,7 +26,7 @@ namespace HPEngine.Hp3
     // The GPU side. Called once per material pass of a DrawPrimitive; everything it needs is read-only here.
     public interface IUE2Device
     {
-        void Draw(UE2ExecState state, UE2PassState pass, in UE2DrawCall call);
+        void Draw(UE2ExecState state, UE2PassState pass, in UE2DrawCall call);   // pass: valid during the call only (refilled for the next)
         void Clear(int flags, uint color, float z);              // IDirect3DDevice8::Clear(0, NULL, flags, color, z, stencil): D3DCLEAR_TARGET 1, ZBUFFER 2, STENCIL 4
         void Flush(object cacheId);                             // the device's cached resource of that id is gone (UE2RenderList.FlushedResources)
         void SetRenderTarget(object target);                    // the draws and clears that follow go to this target (null: the frame's)
@@ -183,11 +183,13 @@ namespace HPEngine.Hp3
     public sealed class UE2PassState
     {
         public int PixelShader;                                 // pass dword 0 (EPixelShader; 0 = none)
-        public readonly SortedDictionary<int, uint> RS = new(); // D3DRENDERSTATETYPE -> value
-        public readonly SortedDictionary<int, uint>[] TSS = new SortedDictionary<int, uint>[8];   // per stage D3DTSS -> value
+        public readonly UE2StateMap RS = new(EMISSIVEMATERIALSOURCE + 1);   // D3DRENDERSTATETYPE -> value
+        public readonly UE2StateMap[] TSS = new UE2StateMap[8];   // per stage D3DTSS -> value
         public readonly object[] Texture = new object[8];
         public readonly float[][] TexMatrix = new float[8][];   // when the stage's UseTransform is set
         public UEMaterialPass Pass;
+        readonly float[][] _matrices = new float[8][];          // TexMatrix's arrays, kept by a reused state
+        public UE2PassState() { for (int k = 0; k < 8; k++) TSS[k] = new UE2StateMap(RESULTARG + 1); }
 
         // D3DRS ids the commit writes (FUN_1001fe80): cache slot -> D3D render state
         public const int FILLMODE = 8, ZWRITEENABLE = 14, ALPHATESTENABLE = 15, SRCBLEND = 19, DESTBLEND = 20, CULLMODE = 22,
@@ -201,15 +203,19 @@ namespace HPEngine.Hp3
 
         // maxStages: device MaxTextureBlendStages (+0x41f8); defaultMipBias: device +0x4150 (float bits) for a stage whose
         // bias is below -100; cull: the interface's current cull (+0x188).
-        public static UE2PassState From(UEMaterialPass p, int cull, int maxStages, uint defaultMipBias)
+        // into: a state to fill again (render scheduling: the executor's one state per pass, which the device reads during its
+        // Draw only and never keeps), cleared first; null: a new one
+        public static UE2PassState From(UEMaterialPass p, int cull, int maxStages, uint defaultMipBias, UE2PassState into = null)
         {
             uint[] w = p.W;
-            var s = new UE2PassState { Pass = p, PixelShader = (int)w[0] };
+            var s = into ?? new UE2PassState();
+            s.Pass = p; s.PixelShader = (int)w[0];
+            s.RS.Clear();
+            for (int k = 0; k < 8; k++) { s.TSS[k].Clear(); s.Texture[k] = null; s.TexMatrix[k] = null; }
             s.RS[ALPHABLENDENABLE] = w[1] != 0 ? 1u : 0u;
             s.RS[ALPHAREF] = w[3] & 0xff;
             s.RS[ALPHAFUNC] = 5;                                // D3DCMP_GREATER
             s.RS[ALPHATESTENABLE] = w[2] != 0 ? 1u : 0u;
-            for (int k = 0; k < 8; k++) s.TSS[k] = new SortedDictionary<int, uint>();
             switch (w[7])                                       // FillMode
             {
                 case 1: s.TSS[0][COLOROP] = 3; s.RS[FILLMODE] = 3; break;
@@ -236,7 +242,7 @@ namespace HPEngine.Hp3
                 t[TEXTURETRANSFORMFLAGS] = w[b + 16] != 0 ? w[b + 15] : 0;
                 if (w[b + 16] != 0)
                 {
-                    var m = new float[16];
+                    var m = s._matrices[k] ??= new float[16];
                     for (int i = 0; i < 16; i++) m[i] = BitConverter.UInt32BitsToSingle(w[b + 17 + i]);
                     s.TexMatrix[k] = m;
                 }
@@ -244,6 +250,29 @@ namespace HPEngine.Hp3
             for (int k = used; k < maxStages && k < 8; k++) { s.TSS[k][COLOROP] = 1; s.TSS[k][ALPHAOP] = 1; s.Texture[k] = null; }
             return s;
         }
+    }
+
+    // A D3D render-state / texture-stage-state table: a value per state id below the size, set or not (GetValueOrDefault: the
+    // value when set, else the default). Was a SortedDictionary per table; an array is the same table without its per-pass
+    // allocations (render scheduling only).
+    public sealed class UE2StateMap
+    {
+        readonly uint[] _v;
+        readonly bool[] _set;
+        public UE2StateMap(int size) { _v = new uint[size]; _set = new bool[size]; }
+        public uint this[int k]
+        {
+            get => _set[k] ? _v[k] : throw new KeyNotFoundException("D3D state " + k + " not set");
+            set { _v[k] = value; _set[k] = true; }
+        }
+        public bool TryGetValue(int k, out uint v)
+        {
+            bool has = (uint)k < (uint)_set.Length && _set[k];
+            v = has ? _v[k] : 0;
+            return has;
+        }
+        public uint GetValueOrDefault(int k, uint d) => (uint)k < (uint)_set.Length && _set[k] ? _v[k] : d;
+        public void Clear() => Array.Clear(_set);
     }
 
     // UD3DRenderDevice values the interface reads (the capture device: probe_runs/caps.txt, GeForce 8800 GTX under CrossOver).
@@ -287,6 +316,7 @@ namespace HPEngine.Hp3
         readonly Stack<(int, int)> _savedDynamic = new();
 
         // What ran: per slot, and the refusals (a draw whose material has no passes from Core, a missing stream, ...).
+        readonly UE2PassState _ps = new();   // the state of the pass being drawn (filled again per pass; IUE2Device.Draw does not keep it)
         public readonly SortedDictionary<UE2RenderSlot, int> Executed = new();
         public readonly SortedDictionary<string, int> Refused = new(StringComparer.Ordinal);
         public int DeviceDraws;
@@ -555,7 +585,7 @@ namespace HPEngine.Hp3
             int type = prim switch { 0 => 4, 1 => 5, 2 => 6, 3 => 1, 4 => 2, _ => 0 };
             for (int k = 0; k < passes.Count; k++)
             {
-                var ps = UE2PassState.From(passes[k], _s.Cull, _caps.MaxTextureBlendStages, _caps.DefaultMipBias);
+                var ps = UE2PassState.From(passes[k], _s.Cull, _caps.MaxTextureBlendStages, _caps.DefaultMipBias, _ps);
                 ps.RS[UE2PassState.FOGENABLE] = _s.Fog ? 1u : 0u;
                 if (_s.Fog) ps.RS[UE2PassState.FOGCOLOR] = passes[k].W[11] != 0 ? passes[k].W[12] : _s.FogColor;
                 // the lighting states the commit [0x1001fe80] sets from the interface's cache slots: 0x18 UseDynamic ->

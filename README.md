@@ -20,7 +20,7 @@ HPEngine is an unofficial, open-source replacement for the engine behind the fir
 (Electronic Arts; Unreal Engine 1 and 2). It contains nothing of the games: it reads the maps, scripts, textures,
 sounds and music from **a copy you own** and runs them on new code.
 
-Version **1.3.0** · [Changelog](CHANGELOG.md)
+Version **1.3.1** · [Changelog](CHANGELOG.md)
 
 ## Quick start
 
@@ -150,8 +150,7 @@ Mods (the first two games) are switched on and off in the launcher (**Mods** on 
 - macOS and Windows builds are not signed: Gatekeeper and SmartScreen warn on first launch.
 - Modified copies (fan patches, re-releases) also run; if something breaks, check it on an unmodified copy before
   reporting it.
-- Prisoner of Azkaban: no Mods page; smooth motion is off by default (enable it in the settings,
-  [docs/settings.md](docs/settings.md)).
+- Prisoner of Azkaban: no Mods page.
 
 ## Reporting a bug
 

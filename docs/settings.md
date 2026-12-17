@@ -50,12 +50,13 @@ Optional keys in the `[HPEngine]` section of `<game folder>/HPEngineData/Default
 **Harry Potter 3.** The same pad defaults apply where the game has the action (A jumps, left trigger jumps too); the
 d-pad moves in menus, including the New Game and Load Game slots, steps sliders and drop-down lists, and the Controls
 page shows the pad's buttons while the pad is in use. Settings are in `HP3Data/HPEngineData/Default.ini` (location in
-[install](install.md#where-things-are)). Harry Potter 3 draws one frame per logic tick (at most 90 a second) unless you
-turn on smooth motion (improved, not original):
+[install](install.md#where-things-are)). Harry Potter 3 runs at most 90 logic ticks a second and, like Harry Potter 1
+and 2, draws the frames between ticks at the display rate (smooth motion, improved, not original); to draw one frame
+per tick instead:
 
 ```ini
 [HPEngine]
-SmoothMotion=True
+SmoothMotion=False
 ```
 
 Only `True` turns it on in Harry Potter 3 (in the first two games the default is on). It draws the frames between ticks
