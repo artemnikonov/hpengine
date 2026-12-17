@@ -1,19 +1,17 @@
 # HPEngine
 
 <p align="center">
+  <img src="images/hpengine-banner.jpg" alt="HPEngine: Philosopher's Stone, Chamber of Secrets and Prisoner of Azkaban" width="100%">
+</p>
+
+<p align="center">
   <a href="../../releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/artemnikonov/hpengine?include_prereleases&label=release"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Platforms: macOS, Windows, Linux" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey">
 </p>
 
 <p align="center">
-  <b>A native engine for the PC games Harry Potter and the Philosopher's Stone / Sorcerer's Stone (2001),<br>
-  the Chamber of Secrets (2002) and the Prisoner of Azkaban (2004).<br>
-  macOS, Windows and Linux. The original games, checked against the originals.</b>
-</p>
-
-<p align="center">
-  <img src="images/great-staircase-hall.jpg" alt="The entrance hall and the grand staircase" width="100%">
+  <b>The original games, checked against the originals.</b>
 </p>
 
 HPEngine is an unofficial, open-source replacement for the engine behind the first three Harry Potter PC games
@@ -86,7 +84,7 @@ Everything HPEngine does differently from the original is listed, marked "not or
     <td><img src="images/wingardium-rooftops.jpg" alt="The rooftops of the Wingardium Leviosa challenge" width="100%"></td>
   </tr>
   <tr>
-    <td><img src="images/hagrids-hut.jpg" alt="Outside Hagrid's hut" width="100%"></td>
+    <td><img src="images/great-staircase-hall.jpg" alt="The entrance hall and the grand staircase" width="100%"></td>
     <td><img src="images/mirror-of-erised.jpg" alt="The Mirror of Erised" width="100%"></td>
   </tr>
 </table>
