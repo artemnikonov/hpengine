@@ -261,8 +261,51 @@ namespace HP1.UEScript.Render
             int n = _compiler.SetMaterial(material is null ? null : _resolve(material));
             _compiler.ErrorString = ""; _compiler.ErrorMaterial = null;   // the callers pass no error outputs
             var p = new UEMaterialPass[n];
-            for (int i = 0; i < n; i++) p[i] = _compiler.Passes[i];
+            for (int i = 0; i < n; i++) p[i] = Freeze(_compiler.Passes[i]);
             return p;
+        }
+
+        // The compiler's passes are its scratch (UEMaterialCompiler.NewPass); a command keeps an immutable pass. Equal passes
+        // (every word, the same texture objects, the same camera stages) are the same object: every reader of a command's
+        // passes only reads them (the frontend copies a pass it changes), so sharing one is the same frame. Bounded: the
+        // table starts over past MaxFrozen distinct passes.
+        const int MaxFrozen = 4096;
+        readonly Dictionary<UEMaterialPass, UEMaterialPass> _frozen = new(PassContent.Instance);
+        UEMaterialPass Freeze(UEMaterialPass scratch)
+        {
+            if (_frozen.TryGetValue(scratch, out UEMaterialPass kept)) return kept;
+            if (_frozen.Count >= MaxFrozen) _frozen.Clear();
+            var copy = new UEMaterialPass();
+            Array.Copy(scratch.W, copy.W, UEMaterialPass.Words);
+            Array.Copy(scratch.Tex, copy.Tex, copy.Tex.Length);
+            Array.Copy(scratch.CameraStage, copy.CameraStage, copy.CameraStage.Length);
+            _frozen.Add(copy, copy);
+            return copy;
+        }
+
+        sealed class PassContent : IEqualityComparer<UEMaterialPass>
+        {
+            public static readonly PassContent Instance = new();
+            public bool Equals(UEMaterialPass a, UEMaterialPass b)
+            {
+                if (ReferenceEquals(a, b)) return true;
+                if (a is null || b is null) return false;
+                if (!a.W.AsSpan().SequenceEqual(b.W) || !a.CameraStage.AsSpan().SequenceEqual(b.CameraStage)) return false;
+                for (int i = 0; i < a.Tex.Length; i++) if (!ReferenceEquals(a.Tex[i], b.Tex[i])) return false;
+                return true;
+            }
+            // Only the table's bucket choice depends on the hash (Equals decides); a multiply-xor over the words read two at a
+            // time replaces the per-word HashCode.Add mixing (278 words per pass, every bound pass of the frame).
+            public int GetHashCode(UEMaterialPass p)
+            {
+                const ulong K = 0x9E3779B97F4A7C15UL;
+                ulong h = 0;
+                foreach (ulong w in System.Runtime.InteropServices.MemoryMarshal.Cast<uint, ulong>(p.W)) h = (h ^ w) * K;
+                if ((p.W.Length & 1) != 0) h = (h ^ p.W[^1]) * K;
+                foreach (object t in p.Tex) h = (h ^ (uint)(t is null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(t))) * K;
+                foreach (byte c in p.CameraStage) h = (h ^ c) * K;
+                return (int)(h ^ (h >> 32));
+            }
         }
     }
 
@@ -302,6 +345,13 @@ namespace HP1.UEScript.Render
                 foreach (var (list, items) in Lists)
                 {
                     if (list.Count != items.Length) return true;
+                    // a script array is a List<object>: its elements read without the IList interface call per element
+                    if (list is List<object> typed)
+                    {
+                        ReadOnlySpan<object> now = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(typed);
+                        for (int i = 0; i < items.Length; i++) if (!Equals(now[i], items[i])) return true;
+                        continue;
+                    }
                     for (int i = 0; i < items.Length; i++) if (!Equals(list[i], items[i])) return true;
                 }
                 return false;
@@ -326,7 +376,8 @@ namespace HP1.UEScript.Render
         {
             if (_nodes.TryGetValue(o, out var n)) return n;
             var chain = new List<string>();
-            for (UELib.Core.UClass c = o.Class; c != null; c = UEInterpreter.CanonicalSuper(c)) chain.Add(c.Name.ToString());
+            // interned: IsA's queries are literals, so a match is found by reference before any character compare
+            for (UELib.Core.UClass c = o.Class; c != null; c = UEInterpreter.CanonicalSuper(c)) chain.Add(string.Intern(c.Name.ToString()));
             n = _nodes[o] = new UEMaterialNode { Id = Label(o), Classes = chain.ToArray() };
             Objects[n] = o;
             Read rd = _reads[n] = ReadObject(o);
@@ -351,7 +402,9 @@ namespace HP1.UEScript.Render
                 foreach (var kv in now.R) if (!old.R.TryGetValue(kv.Key, out var was) || !ReferenceEquals(was, kv.Value)) n.R[kv.Key] = kv.Value;
                 foreach (string k in old.R.Keys) if (!now.R.ContainsKey(k)) n.R.Remove(k);
             }
-            foreach (UEMaterialNode c in n.R.Values.ToArray()) Refresh(c);
+            // n.R is not written while its children are walked: a node is written only at its first visit of this Node() call,
+            // before its own children (the stamp), so the walk reads the values in place, in the same order
+            foreach (UEMaterialNode c in n.R.Values) Refresh(c);
         }
 
         Read ReadObject(UEObject o)
@@ -359,16 +412,26 @@ namespace HP1.UEScript.Render
             var rd = new Read();
             rd.Bags.Add((o.Props, o.Props.Version));
             for (UELib.Core.UClass c = o.Class; c != null; c = UEInterpreter.CanonicalSuper(c))
-                foreach (UELib.Core.UProperty p in c.EnumerateFields<UELib.Core.UProperty>())
+                foreach (var (p, name, outer) in FieldsOf(c))
                 {
-                    string name = p.Name.ToString();
-                    object v = o.Props.TryGetValue(UEObject.PropKey(o.Class, p.Outer?.Name?.ToString(), name), out object x) ? x : null;
+                    object v = o.Props.TryGetValue(UEObject.PropKey(o.Class, outer, name), out object x) ? x : null;
                     if (p.ArrayDim <= 1) { Put(rd, name, p, v); continue; }
                     var list = v as System.Collections.IList;
                     if (list != null) Watch(rd, list);
                     for (int k = 0; k < p.ArrayDim; k++) Put(rd, $"{name}[{k}]", p, list != null && k < list.Count ? list[k] : null);
                 }
             return rd;
+        }
+
+        // A class's own properties in declaration order with their names, read once per class (a loaded class's field list
+        // does not change; a material object that changes is read again every frame it changes)
+        readonly Dictionary<UELib.Core.UClass, (UELib.Core.UProperty P, string Name, string Outer)[]> _fields = new(ReferenceEqualityComparer.Instance);
+        (UELib.Core.UProperty P, string Name, string Outer)[] FieldsOf(UELib.Core.UClass c)
+        {
+            if (_fields.TryGetValue(c, out var f)) return f;
+            var l = new List<(UELib.Core.UProperty, string, string)>();
+            foreach (UELib.Core.UProperty p in c.EnumerateFields<UELib.Core.UProperty>()) l.Add((p, p.Name.ToString(), p.Outer?.Name?.ToString()));
+            return _fields[c] = l.ToArray();
         }
 
         static void Watch(Read rd, System.Collections.IList list)

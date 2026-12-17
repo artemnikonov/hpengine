@@ -117,12 +117,51 @@ namespace HP1.UEScript
         // A view's memo of Bits for one offset, kept while the object's class is the same (UEObject.Class can be rebound).
         public struct WordBits
         {
-            UClass _cls; (int Key, uint Mask)[] _bits;
+            UClass _cls; (int Key, uint Mask)[] _bits; int[] _keyOfBit;
             public (int Key, uint Mask)[] For(UEObject o, int offset)
             {
                 UClass c = o.Class;
-                if (_bits is null || !ReferenceEquals(c, _cls)) { _bits = Bits(c, offset); _cls = c; }
+                if (_bits is null || !ReferenceEquals(c, _cls)) { _bits = Bits(c, offset); _cls = c; _keyOfBit = null; }
                 return _bits;
+            }
+            // The key of each single bit (-1: no field; null: a field spans several bits or two fields share one: use the loop).
+            int[] KeyOfBit(UEObject o, int offset)
+            {
+                var b = For(o, offset);
+                if (_keyOfBit is null)
+                {
+                    var k = new int[32]; Array.Fill(k, -1);
+                    foreach (var (key, m) in b)
+                    {
+                        if (System.Numerics.BitOperations.PopCount(m) != 1) { _keyOfBit = Array.Empty<int>(); return null; }
+                        int i = System.Numerics.BitOperations.TrailingZeroCount(m);
+                        if (k[i] != -1) { _keyOfBit = Array.Empty<int>(); return null; }
+                        k[i] = key;
+                    }
+                    _keyOfBit = k;
+                }
+                return _keyOfBit.Length == 0 ? null : _keyOfBit;
+            }
+            // UEHp3View.Any / SetBits with this offset's bits: a single-bit mask reads or writes its one key directly (the same
+            // field the loop would pick, since no other field has that bit), any other mask runs the loop.
+            public bool Any(UEObject o, int offset, uint mask)
+            {
+                if (System.Numerics.BitOperations.PopCount(mask) == 1 && KeyOfBit(o, offset) is { } k)
+                {
+                    int key = k[System.Numerics.BitOperations.TrailingZeroCount(mask)];
+                    return key >= 0 && Z(o, key);
+                }
+                return UEHp3View.Any(o, For(o, offset), mask);
+            }
+            public void SetBits(UEObject o, int offset, uint mask, bool on)
+            {
+                if (System.Numerics.BitOperations.PopCount(mask) == 1 && KeyOfBit(o, offset) is { } k)
+                {
+                    int key = k[System.Numerics.BitOperations.TrailingZeroCount(mask)];
+                    if (key >= 0 && Z(o, key) != on) Set(o, key, on);
+                    return;
+                }
+                UEHp3View.SetBits(o, For(o, offset), mask, on);
             }
         }
 

@@ -145,17 +145,15 @@ namespace HP1.Core
         {
             LinkDefaultAnim();
             foreach (UE2AnimLinkup l in Linkups)
-                if (l.Anim is not null)
-                    foreach (FMeshAnimSeq s in l.Anim.AnimSeqs48)
-                        if (Same(name, s.Name00)) return s;
+                if (l.Anim is not null && l.Anim.IndexOf(name) is int i and >= 0) return l.Anim.AnimSeqs48[i];
             return null;
         }
 
         // Original: Engine.dll ?GetAnimSeq@UMeshAnimation@@UAEPAUFMeshAnimSeq@@VFName@@@Z [HP3 0x1034b810]
         public static FMeshAnimSeq GetAnimSeq(UE2MeshAnimation anim, UEName name)
         {
-            foreach (FMeshAnimSeq s in anim.AnimSeqs48) if (Same(name, s.Name00)) return s;
-            return null;
+            int i = anim.IndexOf(name);
+            return i >= 0 ? anim.AnimSeqs48[i] : null;
         }
 
         // Original: Engine.dll ?FindAnimObjectForSequence@USkeletalMeshInstance@@UAEPAVUMeshAnimation@@VFName@@@Z [HP3 0x104e5b20]

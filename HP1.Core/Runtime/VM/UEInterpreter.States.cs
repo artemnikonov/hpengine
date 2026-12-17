@@ -286,20 +286,21 @@ namespace HP1.UEScript
         // Declaring class of a property from a bytecode token (UProperty.Outer; for
         // a property from another package this is an import stub — same name).
         static string PropDeclClass(UObject prop) => UEObject.PropDeclClassName(prop);
+        static UEPropRef[] PropRefsFor(List<Tok.Token> toks)
+        {
+            UEPropRef[] arr;
+            lock (_propRefs)
+            {
+                if (!_propRefs.TryGetValue(toks, out arr))
+                    _propRefs[toks] = arr = new UEPropRef[toks.Count];
+            }
+            return arr;
+        }
         internal static UEPropRef PropRefAt(UEFrame frame, Tok.Token tok, UObject prop)
         {
             int idx = frame.Cursor - 1;
             var arr = frame.PropRefs;
-            if (arr is null)
-            {
-                var toks = frame.Tokens;
-                lock (_propRefs)
-                {
-                    if (!_propRefs.TryGetValue(toks, out arr))
-                        _propRefs[toks] = arr = new UEPropRef[toks.Count];
-                }
-                frame.PropRefs = arr;
-            }
+            if (arr is null) frame.PropRefs = arr = PropRefsFor(frame.Tokens);
             if ((uint)idx < (uint)arr.Length)
             {
                 var r = System.Threading.Volatile.Read(ref arr[idx]);
@@ -319,8 +320,11 @@ namespace HP1.UEScript
         // Touch stub function — only a cleared bit in the state's IgnoreMask,
         // and the original does not deliver Touch to it at all.
         public static bool IsProbing(UEObject obj, string eventName)
+            => IsProbing(obj, UEProbe.TryBit(eventName, out int bit), bit);
+        // The same with the name's UEProbe.TryBit answer (inRange, bit) taken by the caller.
+        internal static bool IsProbing(UEObject obj, bool inRange, int bit)
         {
-            if (!UEProbe.TryBit(eventName, out int bit)) return true;
+            if (!inRange) return true;
             UEFrame sf = obj?.StateFrame;
             if (sf is null) return true;
             return (sf.ProbeMask & (1UL << bit)) != 0;

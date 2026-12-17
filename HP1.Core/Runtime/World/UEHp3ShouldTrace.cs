@@ -5,7 +5,7 @@
 // picks the class by the actor's native class chain. Judge: tools/hp3/collide_judge.py (SHOULD and GPP lines).
 namespace HP1.UEScript
 {
-    public partial class UEHp3MoverActor : UEOctreeActor
+    public sealed partial class UEHp3MoverActor : UEOctreeActor
     {
         public override bool IsAMover() => true;   // [HP3 0x10324250]
 
@@ -13,14 +13,14 @@ namespace HP1.UEScript
         public override bool ShouldTrace(UEOctreeActor source, uint traceFlags) => (traceFlags & 2) != 0;
     }
 
-    public class UEHp3ProjectorActor : UEOctreeActor
+    public sealed class UEHp3ProjectorActor : UEOctreeActor
     {
         // Original: Engine.dll ?ShouldTrace@AProjector@@UAEHPAVAActor@@K@Z [HP3 0x1048e640] (thunk 0x10303bca)
         public override bool ShouldTrace(UEOctreeActor source, uint traceFlags) =>
             (traceFlags & 0x4000) != 0 || base.ShouldTrace(source, traceFlags);
     }
 
-    public partial class UEHp3PawnActor : UEOctreeActor
+    public sealed partial class UEHp3PawnActor : UEOctreeActor
     {
         UEOctreeActor _controller; public UEOctreeActor Controller { get => Obj is null ? _controller : (UEOctreeActor)Views.Octree(UEHp3View.Get(Obj, K_Controller) as UEObject); set { if (Obj is null) _controller = value; else UEHp3View.Set(Obj, K_Controller, UEHp3View.Obj(value)); } }   // +0x3f8
         static readonly int K_Controller = UEHp3View.Key("Controller");
@@ -67,12 +67,12 @@ namespace HP1.UEScript
         }
     }
 
-    public partial class UEHp3ProjectileActor : UEOctreeActor
+    public sealed partial class UEHp3ProjectileActor : UEOctreeActor
     {
         public override bool IsAProjectile() => true;   // [HP3 0x10327b90]
     }
 
-    public partial class UEHp3PlayerControllerActor : UEHp3ControllerActor
+    public sealed partial class UEHp3PlayerControllerActor : UEHp3ControllerActor
     {
         bool _hasPlayer;
         public bool HasPlayer { get => Obj is null ? _hasPlayer : UEHp3View.Get(Obj, K_Player) != null; set => Unbound(_hasPlayer = value); }   // Player (+0x574) is not null

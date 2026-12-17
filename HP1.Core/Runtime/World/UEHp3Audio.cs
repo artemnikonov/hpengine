@@ -66,9 +66,8 @@ namespace HP1.UEScript
         // ── IHp3World ─────────────────────────────────────────────────────────────────────────────────────────────────────
         public UEALAudio.Hp3Actor Actor(int id)
         {
-            UEObject a = Obj(id);
+            UEObject a = Obj(id);   // already the table's entry for id (ObjectId is readonly): no Known() write
             if (a is null) return null;
-            Known(a);
             var shadow = UEObject.ShadowMap(a.Class);   // A's key lookup, made once for the ten reads below
             object A(UEObject a, string n) => a.GetProp(UEObject.ShadowKey(shadow, "Actor", n));
             return new UEALAudio.Hp3Actor
@@ -88,9 +87,8 @@ namespace HP1.UEScript
         }
         public bool AmbientSound(int id, out UEALAudio.Sound sound)
         {
-            UEObject a = Obj(id);
+            UEObject a = Obj(id);   // already the table's entry for id: no Known() write
             if (a is null) { sound = null; return false; }
-            Known(a);
             sound = SoundOf(a.GetProp(UEObject.ShadowKey(UEObject.ShadowMap(a.Class), "Actor", "AmbientSound")));   // as Actor reads it
             return true;
         }

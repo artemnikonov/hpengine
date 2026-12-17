@@ -60,6 +60,8 @@ namespace HP1.UEScript
         void HashRemoveActor(UEOctreeActor a);                             // Hash vtable +0xc
         bool CheckEncroachment(UEOctreeActor a, Vector3 testLocation, UERotator testRotation, bool touchNotify);   // ULevel +0xc8
         bool IsProbing(UEOctreeActor a, string name);                      // UObject::IsProbing(NAME_x)
+        // The same with the name's probe bit already resolved by the caller (UEProbe.TryBit of that name: inRange, bit).
+        bool IsProbing(UEOctreeActor a, string name, bool inRange, int bit) => IsProbing(a, name);
         bool Event(UEOctreeActor a, string name, UEOctreeActor other);     // ProcessEvent(ENGINE_x, {Other, ReturnValue}); the return value
         void NotifyBump(UEOctreeActor a, UEOctreeActor other);             // AActor +0xc8
         void SetZone(UEOctreeActor a, bool bTest, bool bForceRefresh);     // AActor +0x110
@@ -273,6 +275,8 @@ namespace HP1.UEScript
         // real move returns at once: the actor stays out of the octree and neither SetZone nor ClearRenderData runs.
         public static bool FarMoveActor(IUEHp3MoveHost h, UEOctreeActor a, Vector3 dest, bool bTest, bool bNoCheck, bool bAttachedMove)
         {
+            UEHp3Perf.Add(UEHp3Perf.Count.FarMoveActor);
+            using var perf = UEHp3Perf.Enter(UEHp3Perf.Phase.Move);
             if ((a.bStatic || !a.bMovable) && !h.IsEditor) return false;
             if (a.bCollideActors && h.HasHash) h.HashRemoveActor(a);
             Vector3 old = a.Location;
@@ -308,6 +312,8 @@ namespace HP1.UEScript
         public static bool MoveActor(IUEHp3MoveHost h, UEOctreeActor a, Vector3 delta, UERotator newRotation, UEOctreeCheckResult hit,
             bool bTest = false, bool bIgnorePawns = false, bool bIgnoreBases = false, bool bNoFail = false)
         {
+            UEHp3Perf.Add(UEHp3Perf.Count.MoveActor);
+            using var perf = UEHp3Perf.Enter(UEHp3Perf.Phase.Move);
             if ((a.bStatic || !a.bMovable) && !h.IsEditor) return false;
             bool plainAttached = false;
             foreach (UEOctreeActor t in a.Attached)

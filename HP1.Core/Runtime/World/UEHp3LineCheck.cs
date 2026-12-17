@@ -58,6 +58,8 @@ namespace HP1.UEScript
         public static UEOctreeCheckResult MultiLineCheck(IUEHp3LineHost h, Vector3 end, Vector3 start, Vector3 extent, UEOctreeActor levelInfo,
             uint traceFlags, UEOctreeActor source)
         {
+            UEHp3Perf.Add(UEHp3Perf.Count.MultiLineCheck);
+            using var perf = UEHp3Perf.Enter(UEHp3Perf.Phase.LineCheck);
             var hits = new List<UEOctreeCheckResult>();
             Vector3 fullEnd = end;
             float dilation = 1f;
@@ -82,9 +84,11 @@ namespace HP1.UEScript
                     {
                         UEOctreeActor zi = h.ZoneActor(zone) ?? h.LevelInfo;
                         if (zi == null || !h.IsTerrainZone(zi)) continue;
-                        for (int t = 0; t < h.Terrains(zi).Count; t++)
+                        // The zone's Terrains read once per zone (the loop body writes no zone or terrain property).
+                        IReadOnlyList<UEOctreeActor> terrains = h.Terrains(zi);
+                        for (int t = 0; t < terrains.Count; t++)
                         {
-                            UEOctreeActor terrain = h.Terrains(zi)[t];
+                            UEOctreeActor terrain = terrains[t];
                             var r = new UEOctreeCheckResult();
                             if (!h.TerrainLineCheck(terrain, r, end, start, extent, traceFlags)) continue;
                             if (h.PointRegionZone(r.Location) != zi) continue;
@@ -131,9 +135,10 @@ namespace HP1.UEScript
             {
                 UEOctreeActor zi = h.ZoneActor(zone) ?? h.LevelInfo;
                 if (zi == null || !h.IsTerrainZone(zi)) continue;
-                for (int t = 0; t < h.Terrains(zi).Count; t++)
+                IReadOnlyList<UEOctreeActor> terrains = h.Terrains(zi);   // once per zone, as in MultiLineCheck
+                for (int t = 0; t < terrains.Count; t++)
                 {
-                    UEOctreeActor terrain = h.Terrains(zi)[t];
+                    UEOctreeActor terrain = terrains[t];
                     var r = new UEOctreeCheckResult();
                     if (!h.TerrainPointCheck(terrain, r, location, extent)) continue;
                     if (h.PointRegionZone(r.Location) != zi) continue;
@@ -149,6 +154,8 @@ namespace HP1.UEScript
         // True = nothing hit. A BSP hit on a surface with PolyFlags 0x80 is passed over when TraceFlags has 0x100.
         public static bool SingleLineCheck(IUEHp3LineHost h, UEOctreeCheckResult hit, UEOctreeActor source, Vector3 end, Vector3 start, uint traceFlags, Vector3 extent)
         {
+            UEHp3Perf.Add(UEHp3Perf.Count.SingleLineCheck);
+            using var perf = UEHp3Perf.Enter(UEHp3Perf.Phase.LineCheck);
             traceFlags |= 0x400;
             UEOctreeCheckResult c = h.MultiLineCheck(end, start, extent, (traceFlags & 4) != 0 ? h.LevelInfo : null, traceFlags, source);
             for (; c != null; c = c.Next)

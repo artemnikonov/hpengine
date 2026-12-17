@@ -25,7 +25,8 @@ namespace HP1.Core
         // From X87Ext's result of the same operation, rounded to 53 bits (NaN keeps sign and payload: the payloads that
         // reach a register — fld dword / qword, the indefinite — have their low 11 significand bits zero).
         static X53 Slow(X87Ext v) => new X53(X87Ext.Round53(v).ToDouble());
-        // The rare cases out of line, so the double operations inline at the call sites.
+        // The rare cases out of line, so the double operations inline at the call sites (the fast paths are marked
+        // AggressiveInlining: the large culling and clipping bodies exhausted the JIT's inline budget, Deck profile 2026-12-17).
         [MethodImpl(MethodImplOptions.NoInlining)] static X53 SlowAdd(double a, double b) => Slow(X87Ext.From(a) + X87Ext.From(b));
         [MethodImpl(MethodImplOptions.NoInlining)] static X53 SlowSub(double a, double b) => Slow(X87Ext.From(a) - X87Ext.From(b));
         [MethodImpl(MethodImplOptions.NoInlining)] static X53 SlowMul(double a, double b) => Slow(X87Ext.From(a) * X87Ext.From(b));
@@ -35,31 +36,35 @@ namespace HP1.Core
         [MethodImpl(MethodImplOptions.NoInlining)] static float SlowToFloat(double a) => X87Ext.From(a).ToFloat();
 
         // fld dword / fld qword: exact; a NaN is quieted as fld does.
-        public static X53 From(float v) => float.IsNaN(v) ? SlowLoad(v) : new X53(v);
-        public static X53 From(double v) => double.IsNaN(v) ? SlowLoad(v) : new X53(v);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)] public static X53 From(float v) => float.IsNaN(v) ? SlowLoad(v) : new X53(v);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)] public static X53 From(double v) => double.IsNaN(v) ? SlowLoad(v) : new X53(v);
         public static X53 From(X87Ext v) => Slow(v);
         public X87Ext ToX87() => X87Ext.From(_v);
         public double Value => _v;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static X53 operator +(X53 a, X53 b)
         {
             double r = a._v + b._v;
             return double.IsFinite(r) ? new X53(r) : SlowAdd(a._v, b._v);
         }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static X53 operator -(X53 a, X53 b)
         {
             double r = a._v - b._v;
             return double.IsFinite(r) ? new X53(r) : SlowSub(a._v, b._v);
         }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static X53 operator *(X53 a, X53 b)
         {
             double r = a._v * b._v;
             return double.IsNormal(r) || (r == 0 && (a._v == 0 || b._v == 0)) ? new X53(r) : SlowMul(a._v, b._v);
         }
         // fchs: flips the sign bit, of a zero and of a NaN too.
-        public static X53 operator -(X53 a) => new X53(-a._v);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)] public static X53 operator -(X53 a) => new X53(-a._v);
 
         public static X53 Round53(X53 v) => v;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static X53 Div53(X53 a, X53 b)
         {
             if (b._v != 0 && double.IsFinite(a._v) && double.IsFinite(b._v))
@@ -69,7 +74,7 @@ namespace HP1.Core
             }
             return SlowDiv(a._v, b._v);
         }
-        public static X53 Sqrt53(X53 v) => v._v > 0 && double.IsNormal(v._v) ? new X53(Math.Sqrt(v._v)) : SlowSqrt(v._v);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)] public static X53 Sqrt53(X53 v) => v._v > 0 && double.IsNormal(v._v) ? new X53(Math.Sqrt(v._v)) : SlowSqrt(v._v);
 
         // fstp qword: the value itself (X87Ext.ToDouble refuses a value below the normal double range: so does this).
         public double ToDouble() => double.IsSubnormal(_v) ? X87Ext.From(_v).ToDouble() : _v;
@@ -78,9 +83,10 @@ namespace HP1.Core
         public bool IsNegative => double.IsNegative(_v);
         public const int C0 = X87Ext.C0, C2 = X87Ext.C2, C3 = X87Ext.C3;
         // fcom: C0 / C3 as X87Ext.Fcom; unordered (NaN) -> C0|C2|C3.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int Fcom(X53 a, X53 b)
             => double.IsNaN(a._v) || double.IsNaN(b._v) ? C0 | C2 | C3 : a._v < b._v ? C0 : a._v == b._v ? C3 : 0;
         // fstp dword: one rounding to the float grid.
-        public float ToFloat() => double.IsNaN(_v) ? SlowToFloat(_v) : (float)_v;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)] public float ToFloat() => double.IsNaN(_v) ? SlowToFloat(_v) : (float)_v;
     }
 }

@@ -85,10 +85,21 @@ namespace HP1.UEScript
             CollectArgsWithOuts(UEInterpreter interp, UEFrame frame, UFunction targetFn, string label)
         {
             // out flags come from the REAL declaration, not from the import stub.
-            if (targetFn != null) targetFn = interp.ResolveStubDeclaration(targetFn);
-            ParamDesc pd = targetFn != null ? ParamsOf(targetFn) : null;
+            ParamDesc pd = null;
+            if (targetFn != null)
+            {
+                FnMemo memo = interp.MemoOf(targetFn);
+                pd = memo.DeclParams(interp, targetFn);
+                targetFn = memo.Decl(interp, targetFn);
+            }
+            return CollectArgsWithOuts(interp, frame, pd, pd != null && targetFn.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Native), label);
+        }
+
+        // The same with the declaration's parameter descriptor (null: none) and whether the declaration is native.
+        static (object[] args, List<UELValueRef?> outRefs)
+            CollectArgsWithOuts(UEInterpreter interp, UEFrame frame, ParamDesc pd, bool isNative, string label)
+        {
             bool[] paramOutFlags = pd != null ? pd.IsOut : Array.Empty<bool>();
-            bool isNative = pd != null && targetFn.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Native);
             int depth = interp._argDepth++;
             if (depth == interp._argLists.Count) interp._argLists.Add(new List<object>(8));
             var args = interp._argLists[depth];
@@ -96,6 +107,10 @@ namespace HP1.UEScript
             // Without out-params the ref list would be all nulls, and consumers
             // only look at HasValue — use the shared empty list.
             bool anyOut = pd != null && pd.AnyOut;
+            // Staging only (the stream is consumed by the same loop): a call without out-params stores its arguments
+            // straight into a pooled array of the declaration's parameter count. More arguments than parameters move to
+            // the staging list; fewer give an array of the count collected, as the list path does.
+            object[] direct = pd != null && !anyOut && paramOutFlags.Length > 0 ? interp.Pool.RentArgs(paramOutFlags.Length) : null;
             var outRefs = anyOut ? interp.Pool.RentOutRefs(paramOutFlags.Length) : NoOutRefs;
             int idx = 0;
             // UObject::CallFunction (Core.dll.c:7715): arguments are evaluated by
@@ -136,7 +151,7 @@ namespace HP1.UEScript
                     }
                     else
                     {
-                        bool skipped = frame.Tokens[frame.Cursor] is Tok.NothingToken or Tok.EmptyParmToken;
+                        bool skipped = TokenKindAt(frame, frame.Cursor) is TokenKind.Nothing or TokenKind.EmptyParm;
                         var r = interp.EvalNext(frame);
                         object v = r.Value;
                         // A native's optional parameter (P_GET_X_OPTX, e.g. HP1 execSpawn 0x1040ca8f..: the default is
@@ -145,6 +160,12 @@ namespace HP1.UEScript
                         // port holds as null is the zero of its type in UE1's zeroed Locals (CallFunction), not "omitted".
                         if (v is null && !skipped && isNative && idx < pd.Props.Length)
                             v = ZeroOfParam(pd.Props[idx]);
+                        if (direct is not null)
+                        {
+                            if (idx < direct.Length) { direct[idx] = v; idx++; continue; }
+                            for (int k = 0; k < direct.Length; k++) args.Add(direct[k]);
+                            interp.Pool.ReleaseArgs(direct); direct = null;
+                        }
                         args.Add(v);
                         if (anyOut) outRefs.Add(null);
                     }
@@ -152,6 +173,14 @@ namespace HP1.UEScript
                 }
             }
             finally { frame.Context = savedContext; interp._argDepth--; }
+            if (direct is not null)
+            {
+                if (idx == direct.Length) return (direct, outRefs);
+                object[] fewer = interp.Pool.RentArgs(idx);
+                Array.Copy(direct, fewer, idx);
+                interp.Pool.ReleaseArgs(direct);
+                return (fewer, outRefs);
+            }
             // Pooled (UEVmPool): the call site hands the array and the out-ref list back after its writeback.
             object[] result = interp.Pool.RentArgs(args.Count);
             args.CopyTo(result);
@@ -196,9 +225,9 @@ namespace HP1.UEScript
             // returned) — player death hung the world.
             if (!skipped)
             {
-                while (frame.Cursor < frame.Tokens.Count && frame.Tokens[frame.Cursor] is Tok.DebugInfoToken)
+                while (frame.Cursor < frame.Tokens.Count && IsDebugInfoAt(frame, frame.Cursor))
                     frame.Cursor++;
-                if (frame.Cursor < frame.Tokens.Count && frame.Tokens[frame.Cursor] is Tok.EndFunctionParmsToken)
+                if (frame.Cursor < frame.Tokens.Count && TokenKindAt(frame, frame.Cursor) == TokenKind.EndFunctionParms)
                     frame.Cursor++;
             }
             return new UEEvalResult { Value = Box(result), Result = UEStmtResult.Next };
@@ -227,10 +256,11 @@ namespace HP1.UEScript
         // this time) — the terminator is still ahead, returns false.
         bool SkipSkipToken(UEFrame frame)
         {
-            while (frame.Cursor < frame.Tokens.Count && frame.Tokens[frame.Cursor] is Tok.DebugInfoToken)
+            while (frame.Cursor < frame.Tokens.Count && IsDebugInfoAt(frame, frame.Cursor))
                 frame.Cursor++;
-            if (frame.Cursor < frame.Tokens.Count && frame.Tokens[frame.Cursor] is Tok.SkipToken sk)
+            if (frame.Cursor < frame.Tokens.Count && TokenKindAt(frame, frame.Cursor) == TokenKind.Skip)
             {
+                var sk = (Tok.SkipToken)frame.Tokens[frame.Cursor];
                 frame.Cursor++;   // past the SkipToken header
                 if (frame.Cursor < frame.Tokens.Count
                  && frame.OffsetToIndex.TryGetValue(frame.Tokens[frame.Cursor].Position + sk.Size, out var ti))
@@ -248,12 +278,12 @@ namespace HP1.UEScript
             => _handlers[typeof(T)] = h;
         // Whether a token type has a handler (coverage check of a game's token types, SelfTest).
         internal bool HasHandler(System.Type tokenType) => _handlers.ContainsKey(tokenType);
-        UETokenHandler[] HandlersFor(List<Tok.Token> toks)
+        StreamSlots HandlersFor(List<Tok.Token> toks)
         {
             lock (_handlerCache)
             {
                 if (!_handlerCache.TryGetValue(toks, out var arr))
-                    _handlerCache[toks] = arr = new UETokenHandler[toks.Count];
+                    _handlerCache[toks] = arr = new StreamSlots(toks.Count);
                 return arr;
             }
         }
@@ -261,19 +291,22 @@ namespace HP1.UEScript
         // Token kind by index, per token stream (shared by all its frames): the `is` tests against UELib's token
         // hierarchy ran on every EvalNext and every call argument. A pure function of the stream, which is immutable
         // after deserialization; an index outside the cached array falls back to the type test.
-        internal enum TokenKind : byte { Other, DebugInfo, EndFunctionParms }
+        internal enum TokenKind : byte { Other, DebugInfo, EndFunctionParms, Nothing, EmptyParm, Skip }
         static TokenKind KindOf(Tok.Token t)
             => t is Tok.DebugInfoToken ? TokenKind.DebugInfo
-             : t is Tok.EndFunctionParmsToken ? TokenKind.EndFunctionParms : TokenKind.Other;
+             : t is Tok.EndFunctionParmsToken ? TokenKind.EndFunctionParms
+             : t is Tok.NothingToken ? TokenKind.Nothing
+             : t is Tok.EmptyParmToken ? TokenKind.EmptyParm
+             : t is Tok.SkipToken ? TokenKind.Skip : TokenKind.Other;
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         static TokenKind TokenKindAt(UEFrame frame, int i)
         {
             var k = frame.TokenKinds ?? TokenKindsOf(frame);
             return (uint)i < (uint)k.Length ? k[i] : KindOf(frame.Tokens[i]);
         }
-        static TokenKind[] TokenKindsOf(UEFrame frame)
+        static TokenKind[] TokenKindsOf(UEFrame frame) => frame.TokenKinds = TokenKindsFor(frame.Tokens);
+        static TokenKind[] TokenKindsFor(List<Tok.Token> toks)
         {
-            var toks = frame.Tokens;
             TokenKind[] k;
             lock (_tokenKinds)
             {
@@ -284,7 +317,7 @@ namespace HP1.UEScript
                     _tokenKinds[toks] = k;
                 }
             }
-            return frame.TokenKinds = k;
+            return k;
         }
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         static bool IsDebugInfoAt(UEFrame frame, int i) => TokenKindAt(frame, i) == TokenKind.DebugInfo;
@@ -350,7 +383,7 @@ namespace HP1.UEScript
         static int StaticArrayDimAt(UEFrame frame)
         {
             int c = frame.Cursor;
-            while (c < frame.Tokens.Count && frame.Tokens[c] is Tok.DebugInfoToken) c++;
+            while (c < frame.Tokens.Count && IsDebugInfoAt(frame, c)) c++;
             if (c >= frame.Tokens.Count) return 0;
             UObject p = frame.Tokens[c] switch
             {
@@ -633,6 +666,7 @@ namespace HP1.UEScript
                             string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
                             if (_loggedAccessedNone.Add(anKey))
                                 UETrace.Info($"[VM] Accessed None in {anKey} (repeats suppressed)");
+                            AiDiagAccessedNone(frame, tok.Position);
                             if (frame.Cursor < frame.Tokens.Count)
                             {
                                 int targetByte = frame.Tokens[frame.Cursor].Position + cct.SkipSize;
@@ -666,6 +700,7 @@ namespace HP1.UEScript
                             string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
                             if (_loggedAccessedNone.Add(anKey))
                                 UETrace.Info($"[VM] Accessed None in {anKey} (repeats suppressed)");
+                            AiDiagAccessedNone(frame, tok.Position);
                             var ct = (Tok.ContextToken)tok;
                             if (frame.Cursor < frame.Tokens.Count)
                             {
@@ -720,8 +755,7 @@ namespace HP1.UEScript
         {
             while (true)
             {
-                while (frame.Cursor < frame.Tokens.Count
-                       && frame.Tokens[frame.Cursor] is Tok.DebugInfoToken)
+                while (frame.Cursor < frame.Tokens.Count && IsDebugInfoAt(frame, frame.Cursor))
                     frame.Cursor++;
                 if (frame.Cursor >= frame.Tokens.Count)
                 {

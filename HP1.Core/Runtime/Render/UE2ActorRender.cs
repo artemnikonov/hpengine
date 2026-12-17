@@ -39,7 +39,7 @@ namespace HP1.UEScript.Render
         public static void Clear(UEObject a)
         {
             rev.GetOrCreateValue(a).Value++;
-            if (a.GetProp("AntiPortal") != null) AntiPortalCleared?.Invoke(a);
+            if (a.GetProp(PK.AntiPortal) != null) AntiPortalCleared?.Invoke(a);
         }
         internal static event Action<UEObject> AntiPortalCleared;
     }
@@ -124,13 +124,13 @@ namespace HP1.UEScript.Render
     {
         static X87Ext X(float v) => X87Ext.From(v);
         static X87Ext R(X87Ext v) => X87Ext.Round53(v);
-        static bool Bit(UEObject o, string n) => UEValue.ToBool(o.GetProp(n));
+        static bool Bit(UEObject o, int k) => UEValue.ToBool(o.GetProp(k));
         // AActor::bHidden (+0x70 bit): the Actor declaration, not a script subclass's own variable of that name (HGame.ImpController
         // declares a bHidden of its own; its spawned controllers keep Actor.bHidden = True from the Controller defaults and are not drawn)
         static bool Hidden(UEObject a) => UEValue.ToBool(a.GetDeclared("Actor", "bHidden"));
-        static float Fl(UEObject o, string n) => UEValue.AsFloat(o.GetProp(n));
-        static int Int(UEObject o, string n) => Convert.ToInt32(o.GetProp(n) ?? 0);
-        static UEObject Obj(UEObject o, string n) => o.GetProp(n) as UEObject;
+        static float Fl(UEObject o, int k) => UEValue.AsFloat(o.GetProp(k));
+        static int Int(UEObject o, int k) => Convert.ToInt32(o.GetProp(k) ?? 0);
+        static UEObject Obj(UEObject o, int k) => o.GetProp(k) as UEObject;
 
         readonly IUE2ActorAssets A;
         readonly UE2LightSelect LightSelect = new();   // the per-actor light caches (GCache items)
@@ -162,14 +162,14 @@ namespace HP1.UEScript.Render
                 var za = ZoneActor(z);
                 // FGetHSV [HP3 Engine thunk 0x1030d4b8, body 0x10538af0] (call at 0x1043e28d): HP3's own body (UE2LightMaps.FGetHSV,
                 // judged by lightmap_judge); HP1's PC24 body differs by an ulp. AmbientVector is script-visible.
-                var v = UE2LightMaps.FGetHSV((byte)Int(za, "AmbientHue"), (byte)Int(za, "AmbientSaturation"), (byte)Int(za, "AmbientBrightness"));
+                var v = UE2LightMaps.FGetHSV((byte)Int(za, PK.AmbientHue), (byte)Int(za, PK.AmbientSaturation), (byte)Int(za, PK.AmbientBrightness));
                 za.Props["AmbientVector"] = new UEVector(v.X, v.Y, v.Z);
             }
             StaticLeafActors = new List<UEObject>[m.Leaves.Length];
             for (int i = 0; i < StaticLeafActors.Length; i++) StaticLeafActors[i] = new List<UEObject>();
             foreach (var a in levelActors)
             {
-                if (a is null || !Bit(a, "bStatic")) continue;
+                if (a is null || !Bit(a, PK.bStatic)) continue;
                 var d = GetActorRenderData(a, null);
                 if (d is null) continue;
                 foreach (int leaf in d.Leaves) StaticLeafActors[leaf].Add(a);
@@ -180,7 +180,7 @@ namespace HP1.UEScript.Render
             var sm = new List<UE2SmActor>();
             // the batch streams read each element actor's FDynamicActor (+8) and StaticMeshInstance when first drawn
             foreach (var a in levelActors)
-                sm.Add(a is null ? null : actors.TryGetValue(a, out var d) && (byte)Int(a, "DrawType") == 8 && a.GetProp("StaticMesh") != null ? Sm(d) : SmActor(a, null));
+                sm.Add(a is null ? null : actors.TryGetValue(a, out var d) && (byte)Int(a, PK.DrawType) == 8 && a.GetProp(PK.StaticMesh) != null ? Sm(d) : SmActor(a, null));
             Batches = UE2StaticMeshBatching.Build(sm, A.UseStaticMeshBatching, A.DefaultMaterial).Batches;
             BatchList = new UE2StaticMeshBatchList(Batches);
         }
@@ -189,23 +189,23 @@ namespace HP1.UEScript.Render
         UE2SmActor SmActor(UEObject a, UE2DynamicActor d)
         {
             if (d?.Sm is { } have) return have;
-            byte dt = (byte)Int(a, "DrawType");
+            byte dt = (byte)Int(a, PK.DrawType);
             var s = new UE2SmActor
             {
                 Key = a,
-                LumosType = (byte)Int(a, "LumosType"),
-                bStatic = Bit(a, "bStatic"),
+                LumosType = (byte)Int(a, PK.LumosType),
+                bStatic = Bit(a, PK.bStatic),
                 bHidden = Hidden(a),
-                bDisableSorting = Bit(a, "bDisableSorting"),
+                bDisableSorting = Bit(a, PK.bDisableSorting),
                 DrawType = dt,
                 NumProjectors = ProjectorsOf(a).Count,
-                ScaleGlow = Fl(a, "ScaleGlow"),
-                bUnlit = Bit(a, "bUnlit"),
+                ScaleGlow = Fl(a, PK.ScaleGlow),
+                bUnlit = Bit(a, PK.bUnlit),
             };
             if (dt == 8)
             {
-                s.StaticMesh = A.StaticMesh(a.GetProp("StaticMesh"));
-                s.Skins = a.GetProp("Skins") is IList sk ? MaterialArray(sk) : Array.Empty<UEMaterialNode>();
+                s.StaticMesh = A.StaticMesh(a.GetProp(PK.StaticMesh));
+                s.Skins = a.GetProp(PK.Skins) is IList sk ? MaterialArray(sk) : Array.Empty<UEMaterialNode>();
             }
             if (d is not null) d.Sm = s;
             return s;
@@ -243,10 +243,10 @@ namespace HP1.UEScript.Render
         // called here as Update calls it (its first call makes the instance; Update's own call then finds it).
         UEHp3PrimitiveKind? UnportedBounds(UEObject a)
         {
-            if (Bit(a, "bDeleteMe")) return null;
-            byte dt = (byte)Int(a, "DrawType");
+            if (Bit(a, PK.bDeleteMe)) return null;
+            byte dt = (byte)Int(a, PK.DrawType);
             if (dt == 10) return null;
-            if (dt == 2 && a.GetProp("Mesh") != null)
+            if (dt == 2 && a.GetProp(PK.Mesh) != null)
                 try { if (A.MeshInstance(a) is null) return null; }
                 catch (NotSupportedException) { return null; }
             var k = UEHp3ActorPrimitive.Kind(a, true, false);
@@ -258,17 +258,17 @@ namespace HP1.UEScript.Render
         void Update(UE2DynamicActor d)
         {
             var a = d.Actor;
-            byte dt = (byte)Int(a, "DrawType");
+            byte dt = (byte)Int(a, PK.DrawType);
             // +8: DT_Mesh with a Mesh: Mesh->MeshGetInstance(actor) (vtable +0x94) ->MeshToWorld (+0x128) [0x104996c5..0x104996e3];
             // else AActor::LocalToWorld (vtable +0xb4, AActor's body 0x10321510 in every shipped class's vtable)
-            IUE2MeshInstance inst = dt == 2 && a.GetProp("Mesh") != null ? Instance(a) : null;
+            IUE2MeshInstance inst = dt == 2 && a.GetProp(PK.Mesh) != null ? Instance(a) : null;
             d.LocalToWorld = inst is not null ? MeshToWorld(inst) : UEHp3Matrix.LocalToWorld(new UEOctreeActor
             {
-                Location = UEValue.AsVector3(a.GetProp("Location")),
-                Rotation = UEValue.AsRotator(a.GetProp("Rotation")),
-                DrawScale = Fl(a, "DrawScale"),
-                DrawScale3D = UEValue.AsVector3(a.GetProp("DrawScale3D")),
-                PrePivot = UEValue.AsVector3(a.GetProp("PrePivot")),
+                Location = UEValue.AsVector3(a.GetProp(PK.Location)),
+                Rotation = UEValue.AsRotator(a.GetProp(PK.Rotation)),
+                DrawScale = Fl(a, PK.DrawScale),
+                DrawScale3D = UEValue.AsVector3(a.GetProp(PK.DrawScale3D)),
+                PrePivot = UEValue.AsVector3(a.GetProp(PK.PrePivot)),
             });
             d.WorldToLocal = UE2SceneMatrices.Inverse(d.LocalToWorld);
             d.Determinant = UEHp3CoreMath.Determinant(d.LocalToWorld);
@@ -290,7 +290,7 @@ namespace HP1.UEScript.Render
                 case UEHp3PrimitiveKind.StaticMesh:
                     {
                         // UStaticMesh [HP3 0x10508ab0 / 0x10508ae0]: UPrimitive BoundingBox (+0x2c) / BoundingSphere (+0x48)
-                        var m = A.StaticMesh(a.GetProp("StaticMesh")) ?? throw new NotSupportedException("static mesh data not loaded");
+                        var m = A.StaticMesh(a.GetProp(PK.StaticMesh)) ?? throw new NotSupportedException("static mesh data not loaded");
                         box = m.Data.BoundingBox; sph = m.Data.BoundingSphere;
                         break;
                     }
@@ -301,9 +301,9 @@ namespace HP1.UEScript.Render
                         // 0x1030a1a5, the same bodies as the cylinder's (neither reads a virtual of the primitive).
                         // UPrimitive::GetRenderBoundingBox [HP3 0x1048c0b0] with an actor: R = CollisionRadius + 1, H = CollisionHeight + 1
                         // (each stored), FBox((-R, -R, -H), (R, R, H)); GetRenderBoundingSphere [HP3 0x1048c790]
-                        float r = (float)((double)Fl(a, "CollisionRadius") + 1.0), h = (float)((double)Fl(a, "CollisionHeight") + 1.0);
+                        float r = (float)((double)Fl(a, PK.CollisionRadius) + 1.0), h = (float)((double)Fl(a, PK.CollisionHeight) + 1.0);
                         box = new FBox { Min = new UEVector(-r, -r, -h), Max = new UEVector(r, r, h), IsValid = 1 };
-                        sph = UEHp3ActorNatives.PrimitiveSphere(Fl(a, "CollisionRadius"), Fl(a, "CollisionHeight"));
+                        sph = UEHp3ActorNatives.PrimitiveSphere(Fl(a, PK.CollisionRadius), Fl(a, PK.CollisionHeight));
                         break;
                     }
                 case UEHp3PrimitiveKind.Mesh:
@@ -322,8 +322,8 @@ namespace HP1.UEScript.Render
                         // UConvexVolume::GetRenderBoundingBox [HP3 thunk 0x1030972d, body 0x1031bd80]: its BoundingBox (+0x70); its
                         // vtable +0x78 is UPrimitive::GetRenderBoundingSphere [HP3 0x1048c790] (UConvexVolume vtable 0x10665208 + 0x78
                         // = 0x1030a1a5): the actor's collision cylinder
-                        box = A.ConvexVolume(a.GetProp("AntiPortal")).BoundingBox;
-                        sph = UEHp3ActorNatives.PrimitiveSphere(Fl(a, "CollisionRadius"), Fl(a, "CollisionHeight"));
+                        box = A.ConvexVolume(a.GetProp(PK.AntiPortal)).BoundingBox;
+                        sph = UEHp3ActorNatives.PrimitiveSphere(Fl(a, PK.CollisionRadius), Fl(a, PK.CollisionHeight));
                         break;
                     }
                 case UEHp3PrimitiveKind.FluidSurface:
@@ -338,7 +338,7 @@ namespace HP1.UEScript.Render
                         break;
                     }
                 case UEHp3PrimitiveKind.None:
-                    box = default; UE2Math.Add(ref box, UEValue.AsVector3(a.GetProp("Location")));   // FBox(0) += Location [0x104998bd]
+                    box = default; UE2Math.Add(ref box, UEValue.AsVector3(a.GetProp(PK.Location)));   // FBox(0) += Location [0x104998bd]
                     d.Box = box; d.Sphere = default;
                     goto done;
                 default:
@@ -358,14 +358,14 @@ namespace HP1.UEScript.Render
         // DT_Brush / AntiPortal / Particle / Sprite: yes. Then the Attached actors (+0x1dc).
         bool Translucent(UEObject a, byte dt)
         {
-            if (Bit(a, "bDisableSorting")) return false;
+            if (Bit(a, PK.bDisableSorting)) return false;
             if (dt is 2 or 12)
-                foreach (var s in a.GetProp("Skins") as IList ?? Array.Empty<object>())
+                foreach (var s in a.GetProp(PK.Skins) as IList ?? Array.Empty<object>())
                     if (A.Material(s) is { } n && UE2MaterialProps.RequiresSorting(n)) return true;
-            if (dt == 8 && a.GetProp("StaticMesh") != null)
+            if (dt == 8 && a.GetProp(PK.StaticMesh) != null)
             {
-                var m = A.StaticMesh(a.GetProp("StaticMesh"));
-                var skins = a.GetProp("Skins") as IList;
+                var m = A.StaticMesh(a.GetProp(PK.StaticMesh));
+                var skins = a.GetProp(PK.Skins) as IList;
                 for (int i = 0; i < m.Data.Sections.Length; i++)
                 {
                     UEMaterialNode n = skins != null && i < skins.Count ? A.Material(skins[i]) : null;
@@ -374,15 +374,15 @@ namespace HP1.UEScript.Render
                     if (n != null && UE2MaterialProps.RequiresSorting(n)) return true;
                 }
             }
-            else if (dt == 2 && a.GetProp("Mesh") != null)
+            else if (dt == 2 && a.GetProp(PK.Mesh) != null)
             {
                 // Mesh IsA ULodMesh [0x1049951c]: its Materials (+0x70), each non-null one's RequiresSorting (vtable +0x84)
                 foreach (var n in A.MeshMaterials(a))
                     if (n != null && UE2MaterialProps.RequiresSorting(n)) return true;
             }
             else if (dt is 3 or 11 or 10 or 1) return true;
-            foreach (var x in a.GetProp("Attached") as IList ?? Array.Empty<object>())
-                if (x is UEObject at && Translucent(at, (byte)Int(at, "DrawType"))) return true;
+            foreach (var x in a.GetProp(PK.Attached) as IList ?? Array.Empty<object>())
+                if (x is UEObject at && Translucent(at, (byte)Int(at, PK.DrawType))) return true;
             return false;
         }
 
@@ -390,7 +390,7 @@ namespace HP1.UEScript.Render
         void UpdateRenderData(UE2DynamicActor d)
         {
             var a = d.Actor;
-            if (Bit(a, "bDeleteMe")) return;                                   // +0x70 bit 0x1000 [0x103e3fc3]
+            if (Bit(a, PK.bDeleteMe)) return;                                   // +0x70 bit 0x1000 [0x103e3fc3]
             Update(d);
             static bool In(UEVector p, in FBox b) => b.Min.x <= p.x && p.x <= b.Max.x && b.Min.y <= p.y && p.y <= b.Max.y && b.Min.z <= p.z && p.z <= b.Max.z;   // FUN_103da300
             if (d.LeafBox.IsValid != 0 && In(d.Box.Min, d.LeafBox) && In(d.Box.Max, d.LeafBox))
@@ -399,7 +399,7 @@ namespace HP1.UEScript.Render
                 AntiPortalZones(d);                                             // [0x103e4135..0x103e4197]
                 return;
             }
-            int phys = Int(a, "Physics");
+            int phys = Int(a, PK.Physics);
             if (phys == 5)
             {
                 // [0x103e41cf]: a cube around the box centre, half side |extent| * 1.2
@@ -414,14 +414,14 @@ namespace HP1.UEScript.Render
             }
             var leaves = BoxLeaves(A.Model, d.LeafBox);
             // ForcedVisibilityZoneTag (+0x6c) set: the leaves whose zone actor's Tag (+0xc0) differs are removed [0x103e4333]
-            if (a.GetProp("ForcedVisibilityZoneTag") is { } tag && !UEHp3Level.NameIsNone(tag))
-                leaves.RemoveAll(l => !UEHp3Level.NameEq(ZoneActor(A.Model.Leaves[l].iZone).GetProp("Tag"), tag));
+            if (a.GetProp(PK.ForcedVisibilityZoneTag) is { } tag && !UEHp3Level.NameIsNone(tag))
+                leaves.RemoveAll(l => !UEHp3Level.NameEq(ZoneActor(A.Model.Leaves[l].iZone).GetProp(PK.Tag), tag));
             d.Leaves = leaves.ToArray();
             // the brightest zone AmbientVector per channel over the leaves (fcomp: a NaN running value takes the zone's)
             float r = 0, g = 0, b = 0;
             foreach (int l in d.Leaves)
             {
-                var v = UEValue.AsVector3(ZoneActor(A.Model.Leaves[l].iZone).GetProp("AmbientVector"));
+                var v = UEValue.AsVector3(ZoneActor(A.Model.Leaves[l].iZone).GetProp(PK.AmbientVector));
                 if (!(r >= v.x)) r = v.x;
                 if (!(g >= v.y)) g = v.y;
                 if (!(b >= v.z)) b = v.z;
@@ -437,7 +437,7 @@ namespace HP1.UEScript.Render
         void AntiPortalZones(UE2DynamicActor d)
         {
             var a = d.Actor;
-            if ((byte)Int(a, "DrawType") != 11 || a.GetProp("AntiPortal") == null || d.Leaves.Length == 0) return;
+            if ((byte)Int(a, PK.DrawType) != 11 || a.GetProp(PK.AntiPortal) == null || d.Leaves.Length == 0) return;
             if (ZoneAntiPortals == null) throw new NotSupportedException("UpdateRenderData: an anti-portal actor before BuildRenderData made Level +0x112c (a bStatic anti-portal)");
             foreach (int leaf in d.Leaves)
             {
@@ -458,14 +458,14 @@ namespace HP1.UEScript.Render
         // (+0x2a0 / +0x2a4) and its AntiPortal volume's faces and edges.
         UE2WalkAntiPortal WalkAntiPortal(UE2DynamicActor d)
         {
-            var cv = A.ConvexVolume(d.Actor.GetProp("AntiPortal"));
+            var cv = A.ConvexVolume(d.Actor.GetProp(PK.AntiPortal));
             return new UE2WalkAntiPortal
             {
                 Id = d.Id,
                 LocalToWorld = d.LocalToWorld,
                 Box = d.Box,
-                CullDistance = Fl(d.Actor, "CullDistance"),
-                CullDistance2A4 = Fl(d.Actor, "CullDistanceSW"),
+                CullDistance = Fl(d.Actor, PK.CullDistance),
+                CullDistance2A4 = Fl(d.Actor, PK.CullDistanceSW),
                 FacePlanes = cv.FacePlanes,
                 FaceVertices = cv.FaceVertices,
                 Edges = cv.Edges,
@@ -498,10 +498,10 @@ namespace HP1.UEScript.Render
         void AmbientColor(UE2DynamicActor d)
         {
             var a = d.Actor;
-            var la = Bit(a, "bUseLightingFromBase") && Obj(a, "Base") is { } bs ? AmbientLightingActor(bs) : a;
-            int glow = Int(la, "AmbientGlow");
+            var la = Bit(a, PK.bUseLightingFromBase) && Obj(a, PK.Base) is { } bs ? AmbientLightingActor(bs) : a;
+            int glow = Int(la, PK.AmbientGlow);
             double gl = glow == 255
-                ? Math.Sin((double)Fl(Obj(a, "Level") ?? A.LevelInfo, "TimeSeconds") * 6.283185307179586 / Fl(a, "AmbientGlow255Period")) * 0.20000000298023224 + 0.25
+                ? Math.Sin((double)Fl(Obj(a, PK.Level) ?? A.LevelInfo, PK.TimeSeconds) * 6.283185307179586 / Fl(a, PK.AmbientGlow255Period)) * 0.20000000298023224 + 0.25
                 : glow * 0.00392156862745098;
             d.Ambient = UE2Canvas.FColorFromPlane((float)(gl + d.ZoneAmbientR), (float)(gl + d.ZoneAmbientG), (float)(gl + d.ZoneAmbientB), 0f);
         }
@@ -509,7 +509,7 @@ namespace HP1.UEScript.Render
         // Original: Engine.dll ?GetAmbientLightingActor@AActor@@QAEPAV1@XZ [HP3 thunk 0x1030afa1, body 0x103219d0]
         static UEObject AmbientLightingActor(UEObject a)
         {
-            while (Bit(a, "bUseLightingFromBase") && Obj(a, "Base") is { } b) a = b;
+            while (Bit(a, PK.bUseLightingFromBase) && Obj(a, PK.Base) is { } b) a = b;
             return a;
         }
 
@@ -578,9 +578,9 @@ namespace HP1.UEScript.Render
         public void Update(UE2DynamicLight l)
         {
             var a = l.Actor;
-            var lvl = Obj(a, "Level") ?? A.LevelInfo;
+            var lvl = Obj(a, PK.Level) ?? A.LevelInfo;
             float factor;
-            switch ((byte)Int(a, "LightType"))
+            switch ((byte)Int(a, PK.LightType))
             {
                 case 0: factor = 0f; break;
                 case 1: factor = 1f; break;
@@ -589,23 +589,23 @@ namespace HP1.UEScript.Render
                     {
                         // [0x104add37 / 0x104ade5c]: ftol(TimeSeconds * 2293760 / max(LightPeriod, 1) + (LightPhase << 8)), the sine
                         // table, * 0.39 + 0.6 (pulse) or * 0.09 + 0.9 (subtle pulse)
-                        int period = Math.Max(Int(a, "LightPeriod"), 1);
-                        int t = UE2Math.Ftol((double)Fl(lvl, "TimeSeconds") * 2293760.0 / period + (Int(a, "LightPhase") << 8));
-                        bool subtle = (byte)Int(a, "LightType") == 7;
+                        int period = Math.Max(Int(a, PK.LightPeriod), 1);
+                        int t = UE2Math.Ftol((double)Fl(lvl, PK.TimeSeconds) * 2293760.0 / period + (Int(a, PK.LightPhase) << 8));
+                        bool subtle = (byte)Int(a, PK.LightType) == 7;
                         factor = (float)((double)UE2Math.SinTab(t) * (subtle ? 0.09000000357627869 : 0.38999998569488525) + (subtle ? 0.8999999761581421 : 0.6000000238418579));
                         break;
                     }
-                default: throw new NotSupportedException($"FDynamicLight::Update: LightType {Int(a, "LightType")} [0x104add97..0x104ae125]");
+                default: throw new NotSupportedException($"FDynamicLight::Update: LightType {Int(a, PK.LightType)} [0x104add97..0x104ae125]");
             }
             // FGetHSV: HP3's own body [HP3 0x10538af0] (UE2LightMaps.FGetHSV, judged; HP1's PC24 body differs by an ulp)
-            var (hx, hy, hz, _) = UE2LightMaps.FGetHSV((byte)Int(a, "LightHue"), (byte)Int(a, "LightSaturation"), 255);
-            float k = (float)((double)Fl(a, "LightBrightness") * 0.003921568859368563), lb = Fl(lvl, "Brightness");
+            var (hx, hy, hz, _) = UE2LightMaps.FGetHSV((byte)Int(a, PK.LightHue), (byte)Int(a, PK.LightSaturation), 255);
+            float k = (float)((double)Fl(a, PK.LightBrightness) * 0.003921568859368563), lb = Fl(lvl, PK.Brightness);
             float C(float v) => (float)((double)(float)((double)(float)((double)v * k) * factor) * lb);
             l.R = C(hx); l.G = C(hy); l.B = C(hz); l.A = C(1f);
-            byte eff = (byte)Int(a, "LightEffect");
-            var loc = UEValue.AsVector3(a.GetProp("Location"));
-            UEVector Dir() => UEHp3MoveActor.Div(UE2Math.Unit, UEValue.AsRotator(a.GetProp("Rotation"))).X;   // FRotator::Vector
-            float Radius() => (float)(((double)Fl(a, "LightRadius") + 1.0) * 25.0);
+            byte eff = (byte)Int(a, PK.LightEffect);
+            var loc = UEValue.AsVector3(a.GetProp(PK.Location));
+            UEVector Dir() => UEHp3MoveActor.Div(UE2Math.Unit, UEValue.AsRotator(a.GetProp(PK.Rotation))).X;   // FRotator::Vector
+            float Radius() => (float)(((double)Fl(a, PK.LightRadius) + 1.0) * 25.0);
             if (eff == 0x13) l.Direction = Dir();
             else
             {
@@ -614,13 +614,13 @@ namespace HP1.UEScript.Render
                 l.Radius = Radius();
             }
             l.Float40 = 1f;
-            uint f = (uint)Convert.ToInt64(0) | (Bit(a, "bDynamicLight") ? 0x4000u : 0) | (Bit(a, "bLightChanged") ? 0x40u : 0) | (Bit(a, "bDeleteMe") ? 0x1000u : 0);
+            uint f = (uint)Convert.ToInt64(0) | (Bit(a, PK.bDynamicLight) ? 0x4000u : 0) | (Bit(a, PK.bLightChanged) ? 0x40u : 0) | (Bit(a, PK.bDeleteMe) ? 0x1000u : 0);
             l.Int34 = (f & 0x4000) != 0 ? 1 : 0;
             l.Int38 = (f & 0x4000) == 0 && (f & 0x1040) != 0 ? 1 : 0;
             l.Revision = UE2RenderRevision.Of(a);
-            l.UpdateTime = Fl(lvl, "TimeSeconds");
+            l.UpdateTime = Fl(lvl, PK.TimeSeconds);
             var w = l.Walk; w.Effect = eff; w.Position = l.Position; w.Direction = l.Direction; w.Radius = l.Radius; w.Field34 = l.Int34 != 0;
-            var s = l.Sm; s.LightEffect = eff; s.LightCone = (byte)Int(a, "LightCone"); s.R = l.R; s.G = l.G; s.B = l.B;
+            var s = l.Sm; s.LightEffect = eff; s.LightCone = (byte)Int(a, PK.LightCone); s.R = l.R; s.G = l.G; s.B = l.B;
             s.Position = l.Position; s.Direction = l.Direction; s.Radius = l.Radius; s.Int34 = l.Int34; s.Int38 = l.Int38; s.Float40 = l.Float40;
         }
 
@@ -635,21 +635,21 @@ namespace HP1.UEScript.Render
         public static bool FilterActor(UEObject a, uint showFlags, UEObject viewActor, UEObject viewportActor, bool attachmentNone = false)
         {
             if ((showFlags & 8) == 0 && !UEInterpreter.ClassIsA(a.Class, "Brush")) return false;
-            if ((showFlags & 0x8000) == 0 && a.GetProp("StaticMesh") != null) return false;
+            if ((showFlags & 0x8000) == 0 && a.GetProp(PK.StaticMesh) != null) return false;
             if ((showFlags & 0x10000000) == 0 && UEInterpreter.ClassIsA(a.Class, "FluidSurfaceInfo")) return false;
             if ((int)showFlags < 0 && UEInterpreter.ClassIsA(a.Class, "BlockingVolume")) return true;
-            if (Bit(a, "bCorona")) { a.Props["DrawType"] = (byte)0; return true; }
+            if (Bit(a, PK.bCorona)) { a.Props["DrawType"] = (byte)0; return true; }
             if ((showFlags & 0x800000) != 0) throw new NotSupportedException("FilterActor: ShowFlags 0x800000's AActor::IsVolumeBrush");
             if (Hidden(a)) return false;
-            if (Bit(a, "bOnlyDrawIfAttached") && Obj(a, "Base") is null) return false;
+            if (Bit(a, PK.bOnlyDrawIfAttached) && Obj(a, PK.Base) is null) return false;
             bool owned = false;
-            for (var o = a; o != null; o = Obj(o, "Owner")) if (ReferenceEquals(o, viewActor)) { owned = true; break; }   // AActor::IsOwnedBy
-            if (!owned) { if (Bit(a, "bOnlyOwnerSee")) return false; }
-            else if (Bit(a, "bOwnerNoSee") && !(viewportActor is not null && Bit(viewportActor, "bBehindView"))) return false;
-            var lvl = Obj(a, "Level");
-            if (Bit(a, "bHighDetail") && lvl != null && Int(lvl, "DetailMode") == 0) return false;
-            if (Bit(a, "bSuperHighDetail") && lvl != null && Int(lvl, "DetailMode") != 2) return false;
-            if (!attachmentNone && Obj(a, "Base") is { } b && !UEHp3Level.NameIsNone(a.GetProp("AttachmentBone")) && b.GetProp("Mesh") is UEResourceRef { Class: var mc }
+            for (var o = a; o != null; o = Obj(o, PK.Owner)) if (ReferenceEquals(o, viewActor)) { owned = true; break; }   // AActor::IsOwnedBy
+            if (!owned) { if (Bit(a, PK.bOnlyOwnerSee)) return false; }
+            else if (Bit(a, PK.bOwnerNoSee) && !(viewportActor is not null && Bit(viewportActor, PK.bBehindView))) return false;
+            var lvl = Obj(a, PK.Level);
+            if (Bit(a, PK.bHighDetail) && lvl != null && Int(lvl, PK.DetailMode) == 0) return false;
+            if (Bit(a, PK.bSuperHighDetail) && lvl != null && Int(lvl, PK.DetailMode) != 2) return false;
+            if (!attachmentNone && Obj(a, PK.Base) is { } b && !UEHp3Level.NameIsNone(a.GetProp(PK.AttachmentBone)) && b.GetProp(PK.Mesh) is UEResourceRef { Class: var mc }
                 && string.Equals(mc, "SkeletalMesh", StringComparison.OrdinalIgnoreCase)) return false;
             return true;
         }
@@ -687,22 +687,22 @@ namespace HP1.UEScript.Render
             for (int i = FirstDynamicActor; i < LevelActors.Count; i++)
             {
                 var a = LevelActors[i];
-                if (a is null || Bit(a, "bDeleteMe")) continue;
+                if (a is null || Bit(a, PK.bDeleteMe)) continue;
                 if (FilterActor(a, node.F.ShowFlags, ViewActor, ViewportActor) && GetActorRenderData(a, node.F.NotPorted) is { } d)
                 {
                     if (node.ViewZone != 0) foreach (int leaf in d.Leaves) (leafDynamic[leaf] ??= new()).Add(d);
                     else globalDynamic.Add(d);
                 }
-                if (!lit || Int(a, "LightType") == 0) continue;
+                if (!lit || Int(a, PK.LightType) == 0) continue;
                 var l = GetLightRenderData(a);
-                if (node.Parent == null && (Bit(a, "bDynamicLight") || l.Int34 != 0 || Bit(a, "bLightChanged") || Bit(a, "bDeleteMe") || l.Int38 != 0)) Update(l);
+                if (node.Parent == null && (Bit(a, PK.bDynamicLight) || l.Int34 != 0 || Bit(a, PK.bLightChanged) || Bit(a, PK.bDeleteMe) || l.Int38 != 0)) Update(l);
                 if ((l.Int34 != 0 || l.Int38 != 0) && rootLights.Count < 0x100 && !NoDynamicLights) rootLights.Add(l.Walk);
             }
             // RenderLevel [0x104bf02c..0x104bf120] reads the global list (ctx +0x18, head first) for its anti-portals (DrawType 11
             // with an AntiPortal); the walk tests them (UE2BspWalk.Run's dynamicAntiPortals)
             var aps = new List<UE2WalkAntiPortal>();
             for (int k = globalDynamic.Count - 1; k >= 0; k--)
-                if ((byte)Int(globalDynamic[k].Actor, "DrawType") == 11 && globalDynamic[k].Actor.GetProp("AntiPortal") != null) aps.Add(WalkAntiPortal(globalDynamic[k]));
+                if ((byte)Int(globalDynamic[k].Actor, PK.DrawType) == 11 && globalDynamic[k].Actor.GetProp(PK.AntiPortal) != null) aps.Add(WalkAntiPortal(globalDynamic[k]));
             node.F.DynamicAntiPortals = aps;
             return rootLights;
         }
@@ -725,8 +725,8 @@ namespace HP1.UEScript.Render
             // the level's static actors of the leaf (Level +0x1120): FilterActor once, cached in StaticFilterState (+0x5c: 1 draw, 2 not)
             foreach (var a in StaticLeafActors[leaf])
             {
-                if (Int(a, "StaticFilterState") == 0) a.Props["StaticFilterState"] = (byte)(FilterActor(a, node.F.ShowFlags, ViewActor, ViewportActor) ? 1 : 2);
-                if (Int(a, "StaticFilterState") != 1) continue;
+                if (Int(a, PK.StaticFilterState) == 0) a.Props["StaticFilterState"] = (byte)(FilterActor(a, node.F.ShowFlags, ViewActor, ViewportActor) ? 1 : 2);
+                if (Int(a, PK.StaticFilterState) != 1) continue;
                 var d = GetActorRenderData(a, node.F.NotPorted);
                 if (d is null || d.FrameStamp == FrameNumber) continue;
                 if (!Visible(node, w, zone, d)) continue;
@@ -734,8 +734,8 @@ namespace HP1.UEScript.Render
                 else
                 {
                     var (L, P) = w.LeafList(leaf);
-                    if ((byte)Int(a, "DrawType") == 8 && Bit(a, "bStatic") && ProjectorsOf(a).Count == 0
-                        && (L == null || !Bit(a, "bUseDynamicLights")) && P == null && Batching(node))
+                    if ((byte)Int(a, PK.DrawType) == 8 && Bit(a, PK.bStatic) && ProjectorsOf(a).Count == 0
+                        && (L == null || !Bit(a, PK.bUseDynamicLights)) && P == null && Batching(node))
                         nl.Batches.Add(Sm(d), (node.F.ShowFlags & 0x20000000) != 0, node.ProjectorBatches);   // FUN_104b0b50 [0x104bc3f8]
                     else nl.Visible.Add(d);
                 }
@@ -748,7 +748,7 @@ namespace HP1.UEScript.Render
                 {
                     var d = dyn[k];
                     if (d.FrameStamp == FrameNumber || !Visible(node, w, zone, d)) continue;
-                    if ((byte)Int(d.Actor, "DrawType") == 11 && (node.F.ShowFlags & 0x800) != 0) continue;
+                    if ((byte)Int(d.Actor, PK.DrawType) == 11 && (node.F.ShowFlags & 0x800) != 0) continue;
                     if (d.Translucent) SortedInsert(node, w, d); else nl.Visible.Add(d);
                     Corona(d);
                     d.FrameStamp = FrameNumber;
@@ -758,12 +758,12 @@ namespace HP1.UEScript.Render
         // the zone's convex volume (ctx +0x1c + 12 zone, vtable +8) with the FDynamicActor box, FUN_104b9700's cull distance, or
         // the viewport's NoVisibility (+0x158)
         static bool Visible(UE2LevelSceneNode node, UE2BspWalk w, int zone, UE2DynamicActor d)
-            => w.ActorVisible(zone, d.Box, Fl(d.Actor, "CullDistance"), Fl(d.Actor, "CullDistanceSW")) || node.F.NoVisibility;
+            => w.ActorVisible(zone, d.Box, Fl(d.Actor, PK.CullDistance), Fl(d.Actor, PK.CullDistanceSW)) || node.F.NoVisibility;
 
         // [0x104bc42a]: a bCorona actor joins the corona list [0x10942300] (the coronas are not ported: RenderLevel lists them)
         void Corona(UE2DynamicActor d)
         {
-            if (Bit(d.Actor, "bCorona")) Skipped["corona list entry [0x104bc4fa] (coronas not ported)"] = Skipped.GetValueOrDefault("corona list entry [0x104bc4fa] (coronas not ported)") + 1;
+            if (Bit(d.Actor, PK.bCorona)) Skipped["corona list entry [0x104bc4fa] (coronas not ported)"] = Skipped.GetValueOrDefault("corona list entry [0x104bc4fa] (coronas not ported)") + 1;
         }
 
         // The sorted list insertion [0x104bc206..0x104bc380]: from the head, before the first actor entry whose squared
@@ -811,8 +811,8 @@ namespace HP1.UEScript.Render
             for (int k = globalDynamic.Count - 1; k >= 0; k--)
             {
                 var d = globalDynamic[k];
-                if ((byte)Int(d.Actor, "DrawType") == 11 && d.Actor.GetProp("AntiPortal") != null && (node.F.ShowFlags & 0x800) != 0) continue;
-                if (w.BoxOnly(0, d.Box) && w.CullOnly(d.Box, Fl(d.Actor, "CullDistance"), Fl(d.Actor, "CullDistanceSW"))) nl.Visible.Add(d);
+                if ((byte)Int(d.Actor, PK.DrawType) == 11 && d.Actor.GetProp(PK.AntiPortal) != null && (node.F.ShowFlags & 0x800) != 0) continue;
+                if (w.BoxOnly(0, d.Box) && w.CullOnly(d.Box, Fl(d.Actor, PK.CullDistance), Fl(d.Actor, PK.CullDistanceSW))) nl.Visible.Add(d);
             }
         }
 
@@ -834,7 +834,7 @@ namespace HP1.UEScript.Render
         internal void RenderSorted(UE2RenderList ri, UE2LevelSceneNode node, UE2BspWalk w, object entry, List<object> deferred)
         {
             var d = (UE2DynamicActor)entry;
-            if (Int(d.Actor, "AlphaSortLayer") > 0) { deferred.Add(entry); return; }
+            if (Int(d.Actor, PK.AlphaSortLayer) > 0) { deferred.Add(entry); return; }
             var nl = Lists(node);
             RenderActor(ri, node, w, d);
             if (!nl.Batches.Empty) nl.Batches.Render(ri, SmView(node));
@@ -863,35 +863,35 @@ namespace HP1.UEScript.Render
         void RenderActor(UE2RenderList ri, UE2LevelSceneNode node, UE2BspWalk w, UE2DynamicActor d)
         {
             var a = d.Actor;
-            byte dt = (byte)Int(a, "DrawType");
+            byte dt = (byte)Int(a, PK.DrawType);
             var F = node.F;
-            int max = Int(A.LevelInfo, "MaxRenderActorLights");                 // XLevel Actors[0] +0x658
+            int max = Int(A.LevelInfo, PK.MaxRenderActorLights);                 // XLevel Actors[0] +0x658
             FSphere sph = d.Sphere;
             // [0x104bb701..0x104bb7d0] DT_Mesh, Mesh IsA USkeletalMesh: the sphere's centre moves by the root bone's offset from the
             // actor, GetBoneCoords(0).Origin - Location (stored floats), through FPlane::operator+= (W + 0). The GIsPixomatic
             // branch after it [0x104bb7d6] (a viewport visibility test of the box) is not taken: the D3D device does not set it.
-            if (dt == 2 && a.GetProp("Mesh") != null && Instance(a) is UE2SkeletalMeshInstance sk)
+            if (dt == 2 && a.GetProp(PK.Mesh) != null && Instance(a) is UE2SkeletalMeshInstance sk)
             {
                 var o = sk.GetBoneCoords(0, UEHp3AnimNatives.GTicks).Origin;
-                var loc = UEValue.AsVector3(a.GetProp("Location"));
+                var loc = UEValue.AsVector3(a.GetProp(PK.Location));
                 sph.X = (float)((double)sph.X + (float)((double)o.x - loc.x));
                 sph.Y = (float)((double)sph.Y + (float)((double)o.y - loc.y));
                 sph.Z = (float)((double)sph.Z + (float)((double)o.z - loc.z));
             }
-            if (dt == 8 && Bit(a, "bSpecialLit")) sph.W = (float)((double)sph.W * 10.5);   // [0x10677afc]
+            if (dt == 8 && Bit(a, PK.bSpecialLit)) sph.W = (float)((double)sph.W * 10.5);   // [0x10677afc]
             var picked = new List<UE2DynamicLight>();
             pickedSet.Clear();   // picked's members (the duplicate test; the list keeps the order)
             bool flag = d.Translucent;                                          // [esp+0x30]: +0xbc, then 1 per light or projector seen
             var projectors = new List<UE2ProjectorRenderInfo>();   // [esp+0x10]: the FMemStack list, head first
             projectorSet.Clear();
-            var la = Bit(a, "bUseLightingFromBase") && Obj(a, "Base") is { } bs ? AmbientLightingActor(bs) : a;
-            if (!Bit(la, "bUnlit"))
+            var la = Bit(a, PK.bUseLightingFromBase) && Obj(a, PK.Base) is { } bs ? AmbientLightingActor(bs) : a;
+            if (!Bit(la, PK.bUnlit))
             {
                 // the first pass: 1 (the dynamic lights only) for a DT_StaticMesh mover without bDynamicLightMover, or a bStatic one
                 // without bLightChanged and bDontBatch
-                bool skipStatic = dt == 8 && (UEInterpreter.ClassIsA(a.Class, "Mover") && !Bit(a, "bDynamicLightMover")
-                                              || Bit(a, "bStatic") && !Bit(a, "bLightChanged") && !Bit(a, "bDontBatch"));
-                bool specialLit = Bit(a, "bSpecialLit"), dynamicLights = Bit(a, "bUseDynamicLights");
+                bool skipStatic = dt == 8 && (UEInterpreter.ClassIsA(a.Class, "Mover") && !Bit(a, PK.bDynamicLightMover)
+                                              || Bit(a, PK.bStatic) && !Bit(a, PK.bLightChanged) && !Bit(a, PK.bDontBatch));
+                bool specialLit = Bit(a, PK.bSpecialLit), dynamicLights = Bit(a, PK.bUseDynamicLights);
                 seenLightObj.Clear(); seenLight.Clear();
                 foreach (int leaf in d.Leaves)
                 {
@@ -911,10 +911,10 @@ namespace HP1.UEScript.Render
                                 l = GetLightRenderData(A.MapObject(o));
                             }
                             else { if (j >= L.Length) break; l = (UE2DynamicLight)L[j].Source; flag = true; if (!seenLight.Add(l)) continue; }
-                            if (Bit(l.Actor, "bSpecialLit") != specialLit) continue;
+                            if (Bit(l.Actor, PK.bSpecialLit) != specialLit) continue;
                             float dx = (float)((double)l.Position.x - sph.X), dy = (float)((double)l.Position.y - sph.Y), dz = (float)((double)l.Position.z - sph.Z);
                             double dist = (double)dx * dx + (double)dy * dy + (double)dz * dz;
-                            if (Int(l.Actor, "LightEffect") != 0x13)
+                            if (Int(l.Actor, PK.LightEffect) != 0x13)
                             {
                                 double r = (double)sph.W + l.Radius;
                                 if (dist > r * r) continue;
@@ -923,7 +923,7 @@ namespace HP1.UEScript.Render
                             picked.Add(l);
                         }
                     }
-                    if (Bit(a, "bAcceptsProjectors") && P != null)
+                    if (Bit(a, PK.bAcceptsProjectors) && P != null)
                         foreach (var wp in P)
                         {
                             // [0x104bbb10..0x104bbc33]: per leaf projector (node +0x334 [leaf]): the flag; not bProjectActor and a Mesh
@@ -932,8 +932,8 @@ namespace HP1.UEScript.Render
                             var info = F.ProjectorInfos[wp.Id];
                             uint pf = info.Projector.Flags408;
                             flag = true;
-                            if ((pf & 0x10) == 0 && a.GetProp("Mesh") != null) continue;
-                            if ((pf & 0x4) == 0 && a.GetProp("StaticMesh") != null) continue;
+                            if ((pf & 0x10) == 0 && a.GetProp(PK.Mesh) != null) continue;
+                            if ((pf & 0x4) == 0 && a.GetProp(PK.StaticMesh) != null) continue;
                             if (projectorSet.Contains(info)) continue;
                             if (!BoxInFrustum(d.Box, info.FrustumPlanes)) continue;
                             projectorSet.Add(info);
@@ -945,8 +945,8 @@ namespace HP1.UEScript.Render
             List<UE2DynamicLight> lit = picked.Count > 0
                 ? LightSelect.Select(a, sph, picked, A.ViewportTime, (end, start) => A.LightLineClear(a, end, start), GetLightRenderData, A.ShowLightStats)
                 : null;
-            if (dt == 8 && Bit(a, "bStatic") && ProjectorsOf(a).Count == 0 && Batching(node) && projectors.Count == 0 && lit == null
-                && Int(a, "LumosType") == 0 && flag)
+            if (dt == 8 && Bit(a, PK.bStatic) && ProjectorsOf(a).Count == 0 && Batching(node) && projectors.Count == 0 && lit == null
+                && Int(a, PK.LumosType) == 0 && flag)
             {
                 Lists(node).Batches.Add(Sm(d), (F.ShowFlags & 0x20000000) != 0, node.ProjectorBatches);   // [0x104bbd1b]
                 return;
@@ -981,8 +981,8 @@ namespace HP1.UEScript.Render
             {
                 var picked = new List<UE2DynamicLight>();
                 pickedSet.Clear();
-                bool staticSm = Int(actor, "DrawType") == 8 && Bit(actor, "bStatic") && !Bit(actor, "bLightChanged");
-                bool specialLit = Bit(actor, "bSpecialLit");
+                bool staticSm = Int(actor, PK.DrawType) == 8 && Bit(actor, PK.bStatic) && !Bit(actor, PK.bLightChanged);
+                bool specialLit = Bit(actor, PK.bSpecialLit);
                 seenLightObj.Clear();   // (RenderActor's loops: see there)
                 foreach (int leaf in d.Leaves)
                 {
@@ -995,12 +995,12 @@ namespace HP1.UEScript.Render
                         if (!seenLightObj.Add(o)) continue;
                         var l = GetLightRenderData(A.MapObject(o));
                         if (staticSm && l.Int34 == 0 && l.Int38 == 0) continue;
-                        if (Bit(l.Actor, "bSpecialLit") != specialLit) continue;
-                        if (Int(l.Actor, "LightEffect") != 0x13 && OutsideFast(l.Position, d.Sphere, l.Radius) is { } outside)
+                        if (Bit(l.Actor, PK.bSpecialLit) != specialLit) continue;
+                        if (Int(l.Actor, PK.LightEffect) != 0x13 && OutsideFast(l.Position, d.Sphere, l.Radius) is { } outside)
                         {
                             if (outside) continue;
                         }
-                        else if (Int(l.Actor, "LightEffect") != 0x13)
+                        else if (Int(l.Actor, PK.LightEffect) != 0x13)
                         {
                             X87Ext dx = X(l.Position.x) - X(d.Sphere.X), dy = X(l.Position.y) - X(d.Sphere.Y), dz = X(l.Position.z) - X(d.Sphere.Z);
                             float fx = dx.ToFloat(), fy = dy.ToFloat(), fz = dz.ToFloat();
@@ -1016,7 +1016,7 @@ namespace HP1.UEScript.Render
                 lit = LightSelect.Select(actor, d.Sphere, picked, A.ViewportTime, (end, start) => A.LightLineClear(actor, end, start), GetLightRenderData, A.ShowLightStats);
             }
             var projectors = new List<UE2ProjectorRenderInfo>();
-            if (Bit(actor, "bAcceptsProjectors") && F.ProjectorWorld != null)
+            if (Bit(actor, PK.bAcceptsProjectors) && F.ProjectorWorld != null)
             {
                 var level = F.ProjectorWorld.LevelProjectors;
                 for (int i = 0; i < level.Count; i++)
@@ -1026,8 +1026,8 @@ namespace HP1.UEScript.Render
                     if (info.Projector == null) throw new InvalidOperationException("FActorSceneNode::Render: a live level projector info without a Projector (the original fails an assertion, line 0x733)");
                     if (!node.FilterProjector(info.Projector)) continue;
                     uint pf = info.Projector.Flags408;
-                    if ((pf & 0x10) == 0 && actor.GetProp("Mesh") != null) continue;
-                    if ((pf & 0x4) == 0 && actor.GetProp("StaticMesh") != null) continue;
+                    if ((pf & 0x10) == 0 && actor.GetProp(PK.Mesh) != null) continue;
+                    if ((pf & 0x4) == 0 && actor.GetProp(PK.StaticMesh) != null) continue;
                     if (!BoxInFrustum(d.Box, info.FrustumPlanes)) continue;
                     projectors.Insert(0, info);
                 }
@@ -1039,7 +1039,7 @@ namespace HP1.UEScript.Render
         // UShadowBitmapMaterial::Get [0x104e06f3..0x104e0754]: a DT_Mesh actor whose Mesh->MeshGetInstance (vtable +0x94) is a
         // USkeletalMeshInstance gives GetBoneCoords(0).Origin; null otherwise
         public UEVector? RootBoneOrigin(UEObject a)
-            => Int(a, "DrawType") == 2 && a.GetProp("Mesh") != null && A.MeshInstance(a) is UE2SkeletalMeshInstance sk
+            => Int(a, PK.DrawType) == 2 && a.GetProp(PK.Mesh) != null && A.MeshInstance(a) is UE2SkeletalMeshInstance sk
                 ? sk.GetBoneCoords(0, UEHp3AnimNatives.GTicks).Origin : null;
 
         // RenderActorNode's distance test (the X87Ext chain below it) in doubles when every step of the chain is exact in a
@@ -1102,38 +1102,38 @@ namespace HP1.UEScript.Render
         {
             var a = d.Actor; var F = node.F;
             if ((F.ShowFlags & 2) != 0) throw new NotSupportedException("FDynamicActor::Render: ShowFlags 2's actor vtable +0x100 (0x104a83b0)");
-            a.Props["LastRenderTime"] = Fl(Obj(a, "Level") ?? A.LevelInfo, "TimeSeconds");   // +0xbc = Level.TimeSeconds
-            byte dt = (byte)Int(a, "DrawType");
-            if (dt == 8 && a.GetProp("StaticMesh") != null)
+            a.Props["LastRenderTime"] = Fl(Obj(a, PK.Level) ?? A.LevelInfo, PK.TimeSeconds);   // +0xbc = Level.TimeSeconds
+            byte dt = (byte)Int(a, PK.DrawType);
+            if (dt == 8 && a.GetProp(PK.StaticMesh) != null)
             {
                 var s = Sm(d);
                 // FUN_104b1180 reads the actor's skins (GetSkin, vtable +0xa4) at the draw: SetOpacity / SetSkinColor replace them
-                UEMaterialNode[] SkinsNow() => a.GetProp("Skins") is IList sk ? MaterialArray(sk) : Array.Empty<UEMaterialNode>();
+                UEMaterialNode[] SkinsNow() => a.GetProp(PK.Skins) is IList sk ? MaterialArray(sk) : Array.Empty<UEMaterialNode>();
                 s.Skins = SkinsNow();
                 // FUN_104b1180's Lumos fade FUN_104b0940 [call 0x104b21cc]: LevelInfo +0x66c PlayerHeroActor, its +0x620 bit 4
                 // bLumosOn and +0x624 fLumosRadius (Pawn fields: another class there is refused)
                 UE2SmLumos lumos = null;
-                if (Int(a, "LumosType") != 0)
+                if (Int(a, PK.LumosType) != 0)
                 {
-                    var hero = A.LevelInfo is { } li ? Obj(li, "PlayerHeroActor") : null;
+                    var hero = A.LevelInfo is { } li ? Obj(li, PK.PlayerHeroActor) : null;
                     if (hero is not null && !UEInterpreter.ClassIsA(hero.Class, "Pawn"))
                         throw new NotSupportedException($"the Lumos fade FUN_104b0940: PlayerHeroActor is a {hero.Class.Name}, not a Pawn (+0x620 / +0x624 read)");
                     lumos = new UE2SmLumos
                     {
-                        LumosType = (byte)Int(a, "LumosType"),
+                        LumosType = (byte)Int(a, PK.LumosType),
                         bHidden = Hidden(a),
-                        Location = UEValue.AsVector3(a.GetProp("Location")),
+                        Location = UEValue.AsVector3(a.GetProp(PK.Location)),
                         HasPawn = hero is not null,
-                        PawnLocation = hero is null ? default : UEValue.AsVector3(hero.GetProp("Location")),
-                        PawnLumos = hero is not null && Bit(hero, "bLumosOn"),
-                        PawnLumosRadius = hero is null ? 0f : Fl(hero, "fLumosRadius"),
+                        PawnLocation = hero is null ? default : UEValue.AsVector3(hero.GetProp(PK.Location)),
+                        PawnLumos = hero is not null && Bit(hero, PK.bLumosOn),
+                        PawnLumosRadius = hero is null ? 0f : Fl(hero, PK.fLumosRadius),
                     };
                 }
                 // the fade's writes to the actor (LumosType +0x2c, bHidden +0x70 0x200), made before SetOpacity and the bHidden test
                 void LumosBack()
                 {
                     if (lumos is null) return;
-                    if ((byte)Int(a, "LumosType") != lumos.LumosType) a.Props["LumosType"] = lumos.LumosType;
+                    if ((byte)Int(a, PK.LumosType) != lumos.LumosType) a.Props["LumosType"] = lumos.LumosType;
                     if (Hidden(a) != lumos.bHidden) a.SetDeclared("Actor", "bHidden", lumos.bHidden);
                 }
                 if (s.KarmaProps) { Skip(a, "the Karma model (vtable +0x148) of a bBlockKarma mesh with KarmaProps"); return; }
@@ -1155,24 +1155,24 @@ namespace HP1.UEScript.Render
                     }, F.LevelTime?.Invoke() ?? 0f, F.ProjectorWorld?.EngineRenders ?? true, node.ProjectorBatches);
                 LumosBack();
             }
-            else if (dt == 2 && a.GetProp("Mesh") != null)
+            else if (dt == 2 && a.GetProp(PK.Mesh) != null)
             {
-                if (!Bit(a, "bSpecialHidden")) RenderMesh(ri, node, d, lights, projectors);   // +0x70 bit 0x400 [0x1049cdab]
+                if (!Bit(a, PK.bSpecialHidden)) RenderMesh(ri, node, d, lights, projectors);   // +0x70 bit 0x400 [0x1049cdab]
             }
-            else if (dt == 3 && UEInterpreter.ClassIsA(a.Class, "Brush") && a.GetProp("Brush") != null) Skip(a, "UModel::Render of a brush");
-            else if (dt == 1 && a.GetProp("Texture") != null && F.RendMap != 0x1e)
+            else if (dt == 3 && UEInterpreter.ClassIsA(a.Class, "Brush") && a.GetProp(PK.Brush) != null) Skip(a, "UModel::Render of a brush");
+            else if (dt == 1 && a.GetProp(PK.Texture) != null && F.RendMap != 0x1e)
             {
-                var s3 = UEValue.AsVector3(a.GetProp("DrawScale3D"));
+                var s3 = UEValue.AsVector3(a.GetProp(PK.DrawScale3D));
                 UE2ActorSprite.Render(ri, new UE2ActorSprite.Inputs
                 {
                     ScreenX = node.View.ScreenX,
                     ScreenY = node.View.ScreenY,
-                    DrawScale = Fl(a, "DrawScale"),
+                    DrawScale = Fl(a, PK.DrawScale),
                     DrawScale3DX = s3.x,
                     DrawScale3DY = s3.y,
-                    Location = UEValue.AsVector3(a.GetProp("Location")),
-                    Style = Int(a, "Style"),
-                    Texture = A.Material(a.GetProp("Texture")) ?? throw new NotSupportedException("sprite FUN_1049c3c0: the Texture has no material node"),
+                    Location = UEValue.AsVector3(a.GetProp(PK.Location)),
+                    Style = Int(a, PK.Style),
+                    Texture = A.Material(a.GetProp(PK.Texture)) ?? throw new NotSupportedException("sprite FUN_1049c3c0: the Texture has no material node"),
                 }, UE2BspLightPass.ClassDefaults);
             }
             else if (dt == 10 && UEInterpreter.ClassIsA(a.Class, "Emitter"))
@@ -1186,10 +1186,10 @@ namespace HP1.UEScript.Render
                     IsOpenGL = false,
                     IsLit = F.RendMap is 5 or 7 or 8 or 0x1e || (F.RendMap == 0x10 && F.ActorMisc1),
                 };
-                var skins = a.GetProp("Skins") as IList;
+                var skins = a.GetProp(PK.Skins) as IList;
                 var mesh = new UE2MeshEmitterInputs
                 {
-                    Mesh = me => A.StaticMesh(me.Obj.GetProp("StaticMesh")),
+                    Mesh = me => A.StaticMesh(me.Obj.GetProp(PK.StaticMesh)),
                     DefaultMaterial = A.DefaultMaterial,
                     Skin = i => skins != null && i < skins.Count ? A.Material(skins[i]) : null,
                     Lights = lights?.ConvertAll(l => { l.Sm.Float40 = l.Float40; return (object)l.Sm; }) ?? new List<object>(),
@@ -1206,28 +1206,28 @@ namespace HP1.UEScript.Render
                 if (wire) throw new NotSupportedException("AFluidSurfaceInfo::Render under IsWire: the static wireframe UShader [0x107e83f8] is not ported");
                 // the render inputs UE2FluidSurface keeps of the actor: +0x47c bShowBoundingBox / bUseNoRenderZ, +0x2c0 bUnlit,
                 // bUseLightingFromBase with a Base (+0x4c), Skins[0] (+0x284), LocalToWorld (AActor vtable +0xb4)
-                f.bShowBoundingBox = Bit(a, "bShowBoundingBox"); f.bUseNoRenderZ = Bit(a, "bUseNoRenderZ"); f.bUnlit = Bit(a, "bUnlit");
-                f.LightingFromBase = Bit(a, "bUseLightingFromBase") && Obj(a, "Base") is not null;
-                f.Skin0 = a.GetProp("Skins") is IList sk && sk.Count > 0 ? A.Material(sk[0]) : null;
+                f.bShowBoundingBox = Bit(a, PK.bShowBoundingBox); f.bUseNoRenderZ = Bit(a, PK.bUseNoRenderZ); f.bUnlit = Bit(a, PK.bUnlit);
+                f.LightingFromBase = Bit(a, PK.bUseLightingFromBase) && Obj(a, PK.Base) is not null;
+                f.Skin0 = a.GetProp(PK.Skins) is IList sk && sk.Count > 0 ? A.Material(sk[0]) : null;
                 f.LocalToWorld = d.LocalToWorld;
-                var lv = Obj(a, "Level") ?? A.LevelInfo;
+                var lv = Obj(a, PK.Level) ?? A.LevelInfo;
                 var view = new UE2FluidView
                 {
                     RendMap = F.RendMap,
                     IsWire = false,
                     OpenGL = false,
-                    PhysicsDetail = lv is null ? null : Int(lv, "PhysicsDetailLevel"),
+                    PhysicsDetail = lv is null ? null : Int(lv, PK.PhysicsDetailLevel),
                     IsLit = F.RendMap is 5 or 7 or 8 or 0x1e || (F.RendMap == 0x10 && F.ActorMisc1),
                 };
                 if (lights is not null) foreach (var l in lights) view.Lights.Add(l);
                 UE2FluidSurface.Render(f, view, ri);
             }
-            if (dt == 11 && a.GetProp("AntiPortal") != null && (F.ShowFlags & 0x800000) != 0) throw new NotSupportedException("FDynamicActor::Render: the anti-portal lines");
+            if (dt == 11 && a.GetProp(PK.AntiPortal) != null && (F.ShowFlags & 0x800000) != 0) throw new NotSupportedException("FDynamicActor::Render: the anti-portal lines");
         }
 
         // ---- DT_Mesh
         IUE2MeshInstance Instance(UEObject a) => A.MeshInstance(a)
-            ?? throw new NotSupportedException($"MeshGetInstance of a Mesh that is neither a SkeletalMesh nor a VertMesh ({a.GetProp("Mesh")})");
+            ?? throw new NotSupportedException($"MeshGetInstance of a Mesh that is neither a SkeletalMesh nor a VertMesh ({a.GetProp(PK.Mesh)})");
 
         static float[] MeshToWorld(IUE2MeshInstance inst) => inst switch
         {
@@ -1268,14 +1268,14 @@ namespace HP1.UEScript.Render
                     view.Projection = cam.View.WorldToScreen;      // the camera node's +0x114
                     UE2SkeletalRender.Render(sk, DrawActor(a, sk.Owner.PoseActor, F), sphere, d.Ambient, view, L, projectors, i => mats[i], ri, UEHp3AnimNatives.GTicks);
                     // the list is read live (Num +0x1e0 each turn) [0x1049ce00]
-                    for (int i = 0; a.GetProp("Attached") is IList att && i < att.Count; i++)
+                    for (int i = 0; a.GetProp(PK.Attached) is IList att && i < att.Count; i++)
                     {
-                        if (att[i] is not UEObject at || Bit(at, "bDeleteMe") || UEHp3Level.NameIsNone(at.GetProp("AttachmentBone"))) continue;
+                        if (att[i] is not UEObject at || Bit(at, PK.bDeleteMe) || UEHp3Level.NameIsNone(at.GetProp(PK.AttachmentBone))) continue;
                         if (!FilterActor(at, F.ShowFlags, ViewActor, ViewportActor, attachmentNone: true)) continue;
-                        if (F.ShadowNode && !Bit(at, "bActorShadows")) continue;   // FShadowSceneNode::FilterAttachment [0x104e01b0]: +0x70 bit 2
-                        UEName bone = at.GetProp("AttachmentBone") as UEName;
-                        UEVector rl = UEValue.AsVector3(at.GetProp("RelativeLocation")); UERotator rr = UEValue.AsRotator(at.GetProp("RelativeRotation"));
-                        if (Environment.GetEnvironmentVariable("HP3_ATTACH_CASES") is { } cf) DumpAttachCases(cf, sk, bone, rl, rr);
+                        if (F.ShadowNode && !Bit(at, PK.bActorShadows)) continue;   // FShadowSceneNode::FilterAttachment [0x104e01b0]: +0x70 bit 2
+                        UEName bone = at.GetProp(PK.AttachmentBone) as UEName;
+                        UEVector rl = UEValue.AsVector3(at.GetProp(PK.RelativeLocation)); UERotator rr = UEValue.AsRotator(at.GetProp(PK.RelativeRotation));
+                        if (AttachCasesFile is { } cf) DumpAttachCases(cf, sk, bone, rl, rr);
                         if (!sk.AttachmentPlacement(bone, rl, rr, out var loc, out var rot)) continue;
                         A.SetAttachmentLocation(at, loc, rot);
                         UE2RenderRevision.Clear(at);
@@ -1293,6 +1293,7 @@ namespace HP1.UEScript.Render
         // tools/hp3/attach_judge.py (the real SetAttachmentLocation under unicorn): the actor's bone, and two variants on the
         // same pose (an alias's bone named directly; a name no bone has) and, for a mesh without aliases (none on DungeonHUB),
         // one with an alias set put on the mesh for the dump only (alias -> the bone, TagCoords = the pose's last bone). Floats as bits.
+        static readonly string AttachCasesFile = Environment.GetEnvironmentVariable("HP3_ATTACH_CASES");   // read once, not per attachment drawn
         static void DumpAttachCases(string file, UE2SkeletalMeshInstance sk, UEName bone, UEVector rl, UERotator rr)
         {
             static uint B(float f) => BitConverter.SingleToUInt32Bits(f);
@@ -1330,20 +1331,20 @@ namespace HP1.UEScript.Render
         UE2SkelDrawActor DrawActor(UEObject a, in UE2PoseActor pose, UE2LevelFrame F)
         {
             var r = Flags(a);
-            r.Pose = pose; r.LODBias = Fl(a, "LODBias"); r.LODBiasSW = Fl(a, "LODBiasSW"); r.SoftwareRendering = F.Scene.IsSoftwareRendering;
-            r.Selected = Bit(a, "bSelected"); r.Skins = MaterialArray(a.GetProp("Skins") as IList ?? Array.Empty<object>());
-            r.MaxLights = (byte)Int(a, "MaxLights");
+            r.Pose = pose; r.LODBias = Fl(a, PK.LODBias); r.LODBiasSW = Fl(a, PK.LODBiasSW); r.SoftwareRendering = F.Scene.IsSoftwareRendering;
+            r.Selected = Bit(a, PK.bSelected); r.Skins = MaterialArray(a.GetProp(PK.Skins) as IList ?? Array.Empty<object>());
+            r.MaxLights = (byte)Int(a, PK.MaxLights);
             r.ProjectorBaseProjectors = (IList<UE2ProjectorRenderInfo>)ProjectorsOf(ProjectorBase(a));   // AActor +0x244 (the projector natives' table)
             r.LevelTime = F.LevelTime?.Invoke() ?? 0f; r.EngineRenders = F.ProjectorWorld?.EngineRenders ?? true;
-            r.HasTexture = a.GetProp("Texture") != null;
-            r.ZoneEnvironmentMap = (a.GetProp("Region") as UEObject)?.GetProp("Zone") is UEObject z && z.GetProp("EnvironmentMap") != null;
-            r.LevelEnvironmentMap = (Obj(a, "Level") ?? A.LevelInfo).GetProp("EnvironmentMap") != null;
+            r.HasTexture = a.GetProp(PK.Texture) != null;
+            r.ZoneEnvironmentMap = (a.GetProp(PK.Region) as UEObject)?.GetProp(PK.Zone) is UEObject z && z.GetProp(PK.EnvironmentMap) != null;
+            r.LevelEnvironmentMap = (Obj(a, PK.Level) ?? A.LevelInfo).GetProp(PK.EnvironmentMap) != null;
             return r;
             // bUnlit (0x1) and bUseLightingFromBase (0x8) of +0x2c0, and the Base chain GetAmbientLightingActor walks
             static UE2SkelDrawActor Flags(UEObject o) => new()
             {
-                Flags2C0 = (Bit(o, "bUnlit") ? 1u : 0) | (Bit(o, "bUseLightingFromBase") ? 8u : 0),
-                Base = Bit(o, "bUseLightingFromBase") && Obj(o, "Base") is { } b ? Flags(b) : null,
+                Flags2C0 = (Bit(o, PK.bUnlit) ? 1u : 0) | (Bit(o, PK.bUseLightingFromBase) ? 8u : 0),
+                Base = Bit(o, PK.bUseLightingFromBase) && Obj(o, PK.Base) is { } b ? Flags(b) : null,
             };
         }
 
@@ -1357,13 +1358,13 @@ namespace HP1.UEScript.Render
             s.NumProjectors = ProjectorsOf(a).Count;
             s.StaticMeshProjectors = StaticMeshProjectorsOf(a);
             s.ProjectorBaseStaticMeshProjectors = StaticMeshProjectorsOf(ProjectorBase(a));
-            s.Flag35c_1000 = Bit(a, "bSelected"); s.Flag70_1 = Bit(a, "bSpecialLit"); s.Flag2c0_4 = Bit(a, "bStaticLighting");
-            var la = Bit(a, "bUseLightingFromBase") && Obj(a, "Base") is { } bs ? AmbientLightingActor(bs) : a;
-            s.AmbientActorUnlit = Bit(la, "bUnlit");
+            s.Flag35c_1000 = Bit(a, PK.bSelected); s.Flag70_1 = Bit(a, PK.bSpecialLit); s.Flag2c0_4 = Bit(a, PK.bStaticLighting);
+            var la = Bit(a, PK.bUseLightingFromBase) && Obj(a, PK.Base) is { } bs ? AmbientLightingActor(bs) : a;
+            s.AmbientActorUnlit = Bit(la, PK.bUnlit);
             s.ProjectorBaseProjectors = (IList<UE2ProjectorRenderInfo>)ProjectorsOf(ProjectorBase(a));
             // mesh +0x17c is read only with a StaticMesh (+0x44): FUN_104b0b50 returns at once without one [0x104b0b70..0x104b0b86]
-            s.KarmaProps = Bit(a, "bBlockKarma") && a.GetProp("StaticMesh") is { } mesh && A.StaticMeshHasKarmaProps(mesh);
-            if (s.StaticMeshInstance is null && A.StaticMeshInstance(a.GetProp("StaticMeshInstance")) is { } si)
+            s.KarmaProps = Bit(a, PK.bBlockKarma) && a.GetProp(PK.StaticMesh) is { } mesh && A.StaticMeshHasKarmaProps(mesh);
+            if (s.StaticMeshInstance is null && A.StaticMeshInstance(a.GetProp(PK.StaticMeshInstance)) is { } si)
             {
                 s.StaticMeshInstance = si;
                 s.InstanceLights = Array.ConvertAll(si.LightInfos, li => li.Object00 == 0 ? null : GetLightRenderData(A.MapObject(li.Object00)).Sm);
@@ -1374,6 +1375,6 @@ namespace HP1.UEScript.Render
         // Original: not exported: AActor::GetProjectorBase [HP3 0x104d20d0] (vtable +0x17c, every shipped class): the Base's
         // when !bCollideActors, bAcceptsProjectors and a Base; else the actor
         static UEObject ProjectorBase(UEObject a)
-            => !Bit(a, "bCollideActors") && Bit(a, "bAcceptsProjectors") && Obj(a, "Base") is { } b ? ProjectorBase(b) : a;
+            => !Bit(a, PK.bCollideActors) && Bit(a, PK.bAcceptsProjectors) && Obj(a, PK.Base) is { } b ? ProjectorBase(b) : a;
     }
 }

@@ -304,6 +304,16 @@ namespace HP1.UEScript
         // the same answer). Float and vector boxes are NOT shared: a shared NaN box would be ReferenceEquals to itself.
         internal static readonly object BoxTrue = true, BoxFalse = false;
         static readonly object[] SmallInts = MakeBoxes(-1, 257, i => i);
+        // One box per rotator / vector literal token (VectorConstToken, RotationConstToken), kept in the stream's slots:
+        // the token's value is immutable and a box is never written in place, so the shared box always equals a fresh
+        // one. Vectors with a NaN component are not shared (see above); the caller passes only shareable values. A
+        // token evaluated outside its slot (no slots, or the cursor not right after it) gets a fresh box.
+        internal static object ConstBox<T>(UEFrame frame, Tok.Token tok, T value) where T : struct
+        {
+            object[] boxes = frame.ConstBoxes; int i = frame.Cursor - 1;
+            if (boxes is null || (uint)i >= (uint)boxes.Length || !ReferenceEquals(frame.Tokens[i], tok)) return value;
+            return boxes[i] ??= value;
+        }
         static readonly object[] Bytes = MakeBoxes(0, 256, i => (byte)i);
         static object[] MakeBoxes(int first, int count, Func<int, object> box)
         {
@@ -325,8 +335,27 @@ namespace HP1.UEScript
         // Handlers by token index — per function token stream (shared by all its
         // frames in this interpreter). The _handlers table is filled only by the
         // constructor, so the cache never goes stale.
-        readonly Dictionary<List<Tok.Token>, UETokenHandler[]> _handlerCache =
+        readonly Dictionary<List<Tok.Token>, StreamSlots> _handlerCache =
             new(UERefComparer<List<Tok.Token>>.Instance);
+        sealed class StreamSlots
+        {
+            public readonly UETokenHandler[] Handlers; public readonly NativeSite[] Natives; public readonly object[] Consts;
+            public StreamSlots(int n) { Handlers = new UETokenHandler[n]; Natives = new NativeSite[n]; Consts = new object[n]; }
+        }
+
+        // A native call token's lookups, kept per token of a stream (UEFrame.NativeSites): the declaration
+        // (UEClassRegistry.FindByNativeIndex), what CollectArgsWithOuts takes from it (the parameter descriptor of its
+        // declaration, whether that is native) and the handler (GetByIndex, else GetByName). Each part is taken again
+        // when what it was read from moved: the catalogue (registry identity and Generation) or this interpreter's
+        // function memo (_fnMemoEpoch) for the declaration part, checked before the arguments as the lookup was; the
+        // native tables (registry identity and UENativesCore.RegistrationVersion) for the handler, checked after the
+        // arguments as the lookup was. A null handler is not kept (the lookup runs again, then the loud unknown).
+        internal sealed class NativeSite
+        {
+            internal UEClassRegistry Reg; internal int Gen, Epoch; internal ParamDesc Pd; internal bool IsNative;
+            internal UENativesCore Nat; internal int NatVersion; internal UENativeHandler Cb;
+        }
+        int _fnMemoEpoch;
         static readonly Dictionary<List<Tok.Token>, TokenKind[]> _tokenKinds = new(UERefComparer<List<Tok.Token>>.Instance);
 
         // Read the next token in the stream as an LValue (storage location)
@@ -526,6 +555,7 @@ namespace HP1.UEScript
         public object Invoke(UEObject obj, UFunction fn, params object[] args)
         {
             if (fn == null) return null;
+            using var perfCall = UEHp3Perf.EnterD2(UEHp3Perf.Phase.ScCall);   // HP3_PERF_DETAIL=2: the call's own set-up
             if (UEVmPool.Verify) UEVmPool.CheckArgs(args);
             if (HP1.Core.UETrace.Enabled) TraceWatchedCall(obj, fn, args);
             if (HP1.Core.UEPlaythroughLog.Enabled) NoteRouteCall(obj, fn, args);
@@ -538,15 +568,19 @@ namespace HP1.UEScript
             // an empty call cost ~6 µs of interpreter overhead (HP1_TICK_PROF).
             // Zero tokens never get here: that is an import stub with its own
             // fallback path below.
-            if (!fn.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Native) && IsEmptyBody(fn))
+            FnMemo memo = MemoOf(fn);
+            if (!fn.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Native) && memo.IsEmptyBody(fn))
+            {
+                UEHp3Perf.AddD(UEHp3Perf.Count.EmptyCall);
                 return null;
+            }
             if (ReferenceEquals(_portBypass, fn)) _portBypass = null;
-            else if (UEPortScriptOverrides.TryGet(fn, out var portBody))
+            else if (memo.PortOverride(fn) is { } portBody)
                 return InvokePortOverride(obj, fn, args, portBody);
             // Pooled (UEVmPool): released below only on the two normal returns (native body, script body); the
             // stub/import paths and exceptions leave the frame to the GC.
             var frame = Pool.RentFrame(obj, fn);
-            BindParams(frame, fn, args);
+            BindParams(frame, memo.Params(fn), args);
 
             // Native fast path — UObject::CallFunction (Core.dll.c:7715): iNative
             // != 0 → Func(Stack, Result) bypassing ProcessInternal (no probe gate).
@@ -564,7 +598,9 @@ namespace HP1.UEScript
                     return null;
                 }
                 NativeCoverageHook?.Invoke(fn.Name?.ToString());
-                object nret = cb(this, frame, args);
+                UEHp3Perf.AddD(UEHp3Perf.Count.NativeCall);
+                object nret;
+                using (UEHp3Perf.EnterD2(UEHp3Perf.Phase.ScNative)) using (UEHp3Perf.NoteCall(UEHp3Perf.Table.Native, fn)) nret = cb(this, frame, args);
                 Pool.ReleaseFrame(frame);
                 return nret;
             }
@@ -682,7 +718,7 @@ namespace HP1.UEScript
                 Natives.OnUnknownNative(0, fn.Name?.ToString(), $"{obj?.Class?.Name}.{fn.Name} (import stub resolves to an empty declaration)");
                 return null;
             }
-            frame.OffsetToIndex = OffsetMapFor(frame.Tokens);
+            memo.BindStream(this, frame);
             // AllowValueLocalStructWrites below is set for STATIC functions and
             // restored after the body, but the flag has no reader: writing a member
             // of a value struct is always enabled (EvalLValue, StructMemberToken), as
@@ -704,7 +740,8 @@ namespace HP1.UEScript
             bool savedGate = AllowValueLocalStructWrites;
             if (fn.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Static))
                 AllowValueLocalStructWrites = true;
-            try { Run(frame); }
+            UEHp3Perf.AddD(UEHp3Perf.Count.ScriptCall);
+            try { using (UEHp3Perf.EnterD2(UEHp3Perf.Phase.Script)) using (UEHp3Perf.NoteCall(UEHp3Perf.Table.ScriptCall, fn)) Run(frame); }
             finally
             {
                 AllowValueLocalStructWrites = savedGate;
@@ -715,7 +752,7 @@ namespace HP1.UEScript
             // back into the caller's args[] slot so the
             // FinalFunction/NativeFunction handler can write through to the
             // caller's lvalue.
-            WriteOutParamsBack(frame, fn, args);
+            WriteOutParamsBack(frame, memo.Params(fn), args);
             object ret = frame.ReturnValue;
             Pool.ReleaseFrame(frame);
             return ret;
@@ -727,10 +764,9 @@ namespace HP1.UEScript
         // PropertyFlag.Parm | OutParm field on fn, copy callee's local back
         // into the caller's args[] slot. ReturnParm and non-out params are
         // skipped.
-        static void WriteOutParamsBack(UEFrame frame, UFunction fn, object[] args)
+        static void WriteOutParamsBack(UEFrame frame, ParamDesc d, object[] args)
         {
             if (args == null || args.Length == 0) return;
-            ParamDesc d = ParamsOf(fn);
             int n = Math.Min(d.Names.Length, args.Length);
             for (int i = 0; i < n; i++)
                 if (d.IsOut[i])
@@ -826,10 +862,13 @@ namespace HP1.UEScript
         internal void CountRunawayJump(UEFrame frame)
         {
             if (++_runawayJumps > RunawayLimit)
+            {
+                AiDiagRunaway();
                 throw new InvalidOperationException(
                     $"Runaway loop detected (over {RunawayLimit} iterations) in {frame.Object?.Class?.Name}.{frame.Func?.Name}"
                     + $" (state '{frame.Object?.CurrentStateName}'); chain: {FrameStackText()} — "
                     + "shipped: FFrame::Logf(NAME_Critical) -> GError, fatal");
+            }
         }
         // UObject::ProcessInternal (Core.dll.c:21655-21657): ++DAT_101e958c per script call,
         // > 250 (0xfa) -> Stack.Logf(0x88) -> GError, fatal. Must trip BEFORE the C# stack
@@ -995,11 +1034,14 @@ namespace HP1.UEScript
 
             int idx = frame.Cursor++;
             var tok = frame.Tokens[idx];
+            if (UEHp3Perf.Detail2 || UEHp3Perf.Ops) UEHp3Perf.CountToken(tok.GetType());   // HP3_PERF_DETAIL=2 / HP3_PERF_OPS
             var hc = frame.HandlerCache;
             if (hc is null || !ReferenceEquals(frame.HandlerOwner, this))
             {
-                hc = HandlersFor(frame.Tokens);
-                frame.HandlerCache = hc;
+                StreamSlots slots = HandlersFor(frame.Tokens);
+                frame.HandlerCache = hc = slots.Handlers;
+                frame.NativeSites = slots.Natives;
+                frame.ConstBoxes = slots.Consts;
                 frame.HandlerOwner = this;
             }
             var handler = hc[idx];
@@ -1024,7 +1066,7 @@ namespace HP1.UEScript
         // Name.ToString() three times — the bulk of tick-event allocations (GC
         // stalls under Mono). Declaration data is immutable after package load,
         // so the cache never goes stale.
-        sealed class ParamDesc
+        internal sealed class ParamDesc
         {
             public readonly string[] Names;
             public readonly int[] KeyIds;     // UEPropKeys.Id(Names[i])
@@ -1066,12 +1108,70 @@ namespace HP1.UEScript
             return d;
         }
 
+        // One read per call instead of one per table: the answers a call takes from the per-function and per-stream
+        // caches (stub declaration, parameter descriptors, empty body, port override, the stream's offset map, handler,
+        // token-kind and property-reference arrays), memoized per function in this interpreter. Each entry is the very
+        // object (or value) its own cache returns, filled from it on first use: those caches never change an answer
+        // once given (identity-keyed, immutable after load), except the stub declarations ForgetReleasedClasses drops
+        // (it drops this memo too) and a test seam's port override (UEPortScriptOverrides.Version). The stream entries
+        // are keyed by the token list they were taken for, so a replaced list is looked up again.
+        sealed class FnMemo
+        {
+            UFunction _decl; ParamDesc _params, _declParams;
+            byte _empty;   // 0 unknown, 1 empty, 2 not empty
+            int _portVersion = -1; UEPortScriptOverrides.Handler _port;
+            List<Tok.Token> _tokens; Dictionary<int, int> _offsets; StreamSlots _handlers; TokenKind[] _kinds; UEPropRef[] _propRefs;
+            public UFunction Decl(UEInterpreter interp, UFunction fn) => _decl ??= interp.ResolveStubDeclaration(fn);
+            public ParamDesc Params(UFunction fn) => _params ??= ParamsOf(fn);
+            public ParamDesc DeclParams(UEInterpreter interp, UFunction fn) => _declParams ??= ParamsOf(Decl(interp, fn));
+            public bool IsEmptyBody(UFunction fn)
+            {
+                if (_empty == 0) _empty = UEInterpreter.IsEmptyBody(fn) ? (byte)1 : (byte)2;
+                return _empty == 1;
+            }
+            public UEPortScriptOverrides.Handler PortOverride(UFunction fn)
+            {
+                int v = UEPortScriptOverrides.Version;
+                if (_portVersion != v) { UEPortScriptOverrides.TryGet(fn, out _port); _portVersion = v; }
+                return _port;
+            }
+            // frame.Tokens is the function's non-empty stream; the frame gets the stream's shared arrays at once (what
+            // OffsetMapFor here and EvalNext / TokenKindAt / PropRefAt on their first use would look up).
+            public void BindStream(UEInterpreter interp, UEFrame frame)
+            {
+                List<Tok.Token> toks = frame.Tokens;
+                if (!ReferenceEquals(_tokens, toks))
+                {
+                    _offsets = OffsetMapFor(toks); _handlers = interp.HandlersFor(toks); _kinds = TokenKindsFor(toks);
+                    _propRefs = PropRefsFor(toks); _tokens = toks;
+                }
+                frame.OffsetToIndex = _offsets;
+                frame.HandlerCache = _handlers.Handlers; frame.NativeSites = _handlers.Natives; frame.ConstBoxes = _handlers.Consts;
+                frame.HandlerOwner = interp;
+                frame.TokenKinds = _kinds; frame.PropRefs = _propRefs;
+            }
+        }
+        readonly Dictionary<UFunction, FnMemo> _fnMemo = new(UERefComparer<UFunction>.Instance);
+        FnMemo MemoOf(UFunction fn)
+        {
+            int h = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(fn) & (FnMemoHitSize - 1);
+            ref FnMemoHit hit = ref _fnMemoHit[h];
+            if (ReferenceEquals(hit.F, fn)) return hit.M;
+            if (!_fnMemo.TryGetValue(fn, out FnMemo m)) _fnMemo[fn] = m = new FnMemo();
+            hit = new FnMemoHit { F = fn, M = m };
+            return m;
+        }
+        // Port (CPU only): direct-mapped memo in front of _fnMemo by the function's reference; cleared with _fnMemo.
+        struct FnMemoHit { public UFunction F; public FnMemo M; }
+        const int FnMemoHitSize = 2048;
+        readonly FnMemoHit[] _fnMemoHit = new FnMemoHit[FnMemoHitSize];
+
         // CallFunction (Core.dll.c:7715): parameters along the Children/Next chain
         // are written to locals at Offset. Here — picks UProperty fields flagged Parm (excluding
         // ReturnParm), writes the corresponding args[] slot into Variables.
-        void BindParams(UEFrame frame, UFunction fn, object[] args)
+        void BindParams(UEFrame frame, ParamDesc pd, object[] args)
         {
-            int[] keys = ParamsOf(fn).KeyIds;
+            int[] keys = pd.KeyIds;
             int n = Math.Min(keys.Length, args.Length);
             var vars = frame.Variables;
             // CallFunction copies the parameter value into frame memory (CopyCompleteValue): a struct or array

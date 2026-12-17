@@ -117,7 +117,9 @@ namespace HP1.UEScript
 
         static bool B(UEObject a, string prop) => UEInterpreter.ToBool(a.GetProp(prop));
         static int I(UEObject a, string prop) => UEInterpreter.ToInt(a.GetProp(prop));
-        static Vector3 Loc(UEObject a) => UEInterpreter.AsVector3(a.GetProp("Location"));
+        static bool B(UEObject a, int key) => UEInterpreter.ToBool(a.GetProp(key));   // by key id (PK), for the per-tick paths
+        static int I(UEObject a, int key) => UEInterpreter.ToInt(a.GetProp(key));
+        static Vector3 Loc(UEObject a) => UEInterpreter.AsVector3(a.GetProp(PK.Location));
         static bool IsA(UEObject a, string cls) => a is not null && UEInterpreter.ClassIsA(a.Class, cls);
         internal static bool NameIsNone(object v)
         {
@@ -158,18 +160,18 @@ namespace HP1.UEScript
         UEObject GetPhysicsVolume(Vector3 loc, UEObject a, bool useTouch)
         {
             UEObject best = GetDefaultPhysicsVolume();
-            if (a.GetProp("Base") is UEObject b && !NameIsNone(a.GetProp("AttachmentBone")) && UEHp3AnimNatives.SkeletalMeshOf(b.GetProp("Mesh")) is not null)
-                return b.GetProp("PhysicsVolume") as UEObject ?? best;   // Base->Mesh IsA SkeletalMesh: Base.PhysicsVolume (+0x14c), else the default
+            if (a.GetProp(PK.Base) is UEObject b && !NameIsNone(a.GetProp(PK.AttachmentBone)) && UEHp3AnimNatives.SkeletalMeshOf(b.GetProp(PK.Mesh)) is not null)
+                return b.GetProp(PK.PhysicsVolume) as UEObject ?? best;   // Base->Mesh IsA SkeletalMesh: Base.PhysicsVolume (+0x14c), else the default
             if (!useTouch)
             {
                 if (HasHash)
                     // Hash->ActorPointCheck(Mem, Location, extent 0, TraceFlags 8, 0, 0)
                     for (UEOctreeCheckResult c = W.Octree.ActorPointCheck(loc, default, 8, 0, false); c != null; c = c.Next)
-                        if (c.Actor.Obj is { } v && IsA(v, "PhysicsVolume") && I(best, "Priority") < I(v, "Priority")) best = v;
+                        if (c.Actor.Obj is { } v && IsA(v, "PhysicsVolume") && I(best, PK.Priority) < I(v, PK.Priority)) best = v;
             }
             else
                 foreach (object o in Arr(a, "Touching"))
-                    if (o is UEObject v && IsA(v, "PhysicsVolume") && I(best, "Priority") < I(v, "Priority")
+                    if (o is UEObject v && IsA(v, "PhysicsVolume") && I(best, PK.Priority) < I(v, PK.Priority)
                         && Encompasses(v, loc)) best = v;
             return best;
         }
@@ -182,10 +184,10 @@ namespace HP1.UEScript
         {
             if (IsA(a, "LevelInfo")) { a.Props["Region"] = UEObject.MakeRegion(Info, -1, 0); return; }
             bool pawn = IsA(a, "Pawn");
-            if (!pawn && B(a, "bDeleteMe")) return;
+            if (!pawn && B(a, PK.bDeleteMe)) return;
             if (forceRefresh) a.Props["Region"] = UEObject.MakeRegion(Info, -1, 0);
             var (zone, leaf, number) = W.PointRegion(Loc(a));
-            UEObject old = (a.GetProp("Region") as UEObject)?.GetProp("Zone") as UEObject;
+            UEObject old = (a.GetProp(PK.Region) as UEObject)?.GetProp(PK.Zone) as UEObject;
             if (!ReferenceEquals(zone, old))
             {
                 if (!test) { Ev(old, "ActorLeaving", a); Ev(a, "ZoneChange", zone); }
@@ -195,9 +197,9 @@ namespace HP1.UEScript
             else a.Props["Region"] = UEObject.MakeRegion(zone, leaf, number);
             if (IsA(a, "PhysicsVolume")) { a.Props["PhysicsVolume"] = a; return; }
 
-            bool useTouch = B(a, "bCollideActors") && !test && !forceRefresh;
+            bool useTouch = B(a, PK.bCollideActors) && !test && !forceRefresh;
             UEObject nv = GetPhysicsVolume(Loc(a), a, useTouch);
-            UEObject ov = a.GetProp("PhysicsVolume") as UEObject;
+            UEObject ov = a.GetProp(PK.PhysicsVolume) as UEObject;
             if (!pawn)
             {
                 if (test) { a.Props["PhysicsVolume"] = nv; return; }
@@ -207,9 +209,9 @@ namespace HP1.UEScript
                 Ev(nv, "ActorEnteredVolume", a);
                 return;
             }
-            Vector3 head = Loc(a); head.z += Convert.ToSingle(a.GetProp("BaseEyeHeight"));
+            Vector3 head = Loc(a); head.z += Convert.ToSingle(a.GetProp(PK.BaseEyeHeight));
             UEObject nh = GetPhysicsVolume(head, a, useTouch);
-            UEObject c = a.GetProp("Controller") as UEObject;
+            UEObject c = a.GetProp(PK.Controller) as UEObject;
             if (!ReferenceEquals(nv, ov))
             {
                 if (!test)
@@ -221,7 +223,7 @@ namespace HP1.UEScript
                 a.Props["PhysicsVolume"] = nv;
                 if (!test) Ev(nv, "PawnEnteredVolume", a);
             }
-            if (!ReferenceEquals(nh, a.GetProp("HeadVolume")))
+            if (!ReferenceEquals(nh, a.GetProp(PK.HeadVolume)))
             {
                 if (!test && (c is null || !UEInterpreter.ToBool(Ev(c, "NotifyHeadVolumeChange", nh)))) Ev(a, "HeadVolumeChange", nh);
                 a.Props["HeadVolume"] = nh;
@@ -270,17 +272,17 @@ namespace HP1.UEScript
         public void SetBase(UEObject a, UEObject newBase, bool notifyActor, Vector3? floor = null)
         {
             if (IsA(a, "Pawn")) a.Props["Floor"] = floor ?? new Vector3(0f, 0f, 1f);
-            for (UEObject b = newBase; b is not null; b = b.GetProp("Base") as UEObject)
+            for (UEObject b = newBase; b is not null; b = b.GetProp(PK.Base) as UEObject)
                 if (ReferenceEquals(b, a)) return;                       // a base loop: nothing
-            UEObject old = a.GetProp("Base") as UEObject;
+            UEObject old = a.GetProp(PK.Base) as UEObject;
             if (!ReferenceEquals(newBase, old))
             {
-                if (old is not null && !B(old, "bWorldGeometry")) { Arr(old, "Attached").Remove(a); Ev(old, "Detach", a); }
+                if (old is not null && !B(old, PK.bWorldGeometry)) { Arr(old, "Attached").Remove(a); Ev(old, "Detach", a); }
                 a.Props["Base"] = newBase;
-                if (newBase is not null && !B(newBase, "bWorldGeometry") && NameIsNone(a.GetProp("AttachmentBone")) && !B(a, "bOnlyDrawIfAttached"))
+                if (newBase is not null && !B(newBase, PK.bWorldGeometry) && NameIsNone(a.GetProp(PK.AttachmentBone)) && !B(a, PK.bOnlyDrawIfAttached))
                 {
-                    bool hard = B(a, "bHardAttach");
-                    if (!hard || I(a, "Role") == 4)
+                    bool hard = B(a, PK.bHardAttach);
+                    if (!hard || I(a, PK.Role) == 4)
                     {
                         Vector3 l = Loc(a), bl = Loc(newBase);
                         a.Props["RelativeLocation"] = new Vector3(l.x - bl.x, l.y - bl.y, l.z - bl.z);
@@ -288,10 +290,10 @@ namespace HP1.UEScript
                     }
                     if (hard) View(a).HardRelMatrix = UEHp3MoveActor.HardAttachMatrix(View(a), View(newBase));
                 }
-                if (a.GetProp("Base") is UEObject nb && !B(nb, "bWorldGeometry")) { Arr(nb, "Attached").Add(a); Ev(nb, "Attach", a); }
+                if (a.GetProp(PK.Base) is UEObject nb && !B(nb, PK.bWorldGeometry)) { Arr(nb, "Attached").Add(a); Ev(nb, "Attach", a); }
                 if (notifyActor) Ev(a, "BaseChange");
             }
-            if ((a.GetProp("Base") is not UEObject cur || B(cur, "bWorldGeometry")) && I(Info, "NetMode") != 3)
+            if ((a.GetProp(PK.Base) is not UEObject cur || B(cur, PK.bWorldGeometry)) && I(Info, PK.NetMode) != 3)
                 a.Props["AttachmentBone"] = new UEName("None");
         }
 
@@ -429,21 +431,43 @@ namespace HP1.UEScript
 
         static void FluidIn(UE2FluidSurface f, UEObject a)
         {
-            static float Fl(UEObject o, string k) => UEInterpreter.AsFloat(o?.GetProp(k) ?? 0f);
-            f.FluidGridType = (byte)I(a, "FluidGridType"); f.FluidGridSpacing = Fl(a, "FluidGridSpacing");
-            f.FluidXSize = I(a, "FluidXSize"); f.FluidYSize = I(a, "FluidYSize");
+            static float Fl(UEObject o, int k) => UEInterpreter.AsFloat(o?.GetProp(k) ?? 0f);
+            f.FluidGridType = (byte)I(a, PK.FluidGridType); f.FluidGridSpacing = Fl(a, PK.FluidGridSpacing);
+            f.FluidXSize = I(a, PK.FluidXSize); f.FluidYSize = I(a, PK.FluidYSize);
             // FillVertexBuffer's inputs (+0x408 height scale, +0x430..+0x43c texture tiling, +0x48c FluidColor as the dword B, G, R, A)
-            f.FluidHeightScale = Fl(a, "FluidHeightScale");
-            f.UTiles = Fl(a, "UTiles"); f.UOffset = Fl(a, "UOffset"); f.VTiles = Fl(a, "VTiles"); f.VOffset = Fl(a, "VOffset");
-            uint C(string k) => (a.GetProp("FluidColor") as UEObject)?.GetProp(k) is { } v ? (uint)UEInterpreter.ToInt(v) & 0xff : 0;
+            f.FluidHeightScale = Fl(a, PK.FluidHeightScale);
+            f.UTiles = Fl(a, PK.UTiles); f.UOffset = Fl(a, PK.UOffset); f.VTiles = Fl(a, PK.VTiles); f.VOffset = UEInterpreter.AsFloat(a.GetProp("VOffset") ?? 0f);   // by name: HP2 hgame.u spells it vOffset, a PK id would respell that key
+            uint C(string k) => (a.GetProp(PK.FluidColor) as UEObject)?.GetProp(k) is { } v ? (uint)UEInterpreter.ToInt(v) & 0xff : 0;
             f.FluidColor = C("B") | C("G") << 8 | C("R") << 16 | C("A") << 24;
-            f.FluidSpeed = Fl(a, "FluidSpeed"); f.FluidDamping = Fl(a, "FluidDamping"); f.FluidNoiseFrequency = Fl(a, "FluidNoiseFrequency");
-            var ns = a.GetProp("FluidNoiseStrength") as UEObject;
-            f.FluidNoiseStrength = new FRange(Fl(ns, "Min"), Fl(ns, "Max"));
-            f.AlphaCurveScale = Fl(a, "AlphaCurveScale"); f.AlphaHeightScale = Fl(a, "AlphaHeightScale"); f.AlphaMax = (byte)I(a, "AlphaMax");
-            f.ClampBitmap = a.GetProp("ClampBitmap") is List<object> cb ? cb.ConvertAll(x => UEInterpreter.ToInt(x)).ToArray() : Array.Empty<int>();
-            f.UpdateRate = Fl(a, "UpdateRate"); f.RippleVelocityFactor = Fl(a, "RippleVelocityFactor"); f.WarmUpTime = Fl(a, "WarmUpTime");
-            f.TimeRollover = Fl(a, "TimeRollover"); f.bHasWarmedUp = B(a, "bHasWarmedUp");
+            f.FluidSpeed = Fl(a, PK.FluidSpeed); f.FluidDamping = Fl(a, PK.FluidDamping); f.FluidNoiseFrequency = Fl(a, PK.FluidNoiseFrequency);
+            var ns = a.GetProp(PK.FluidNoiseStrength) as UEObject;
+            f.FluidNoiseStrength = new FRange(Fl(ns, PK.Min), Fl(ns, PK.Max));
+            f.AlphaCurveScale = Fl(a, PK.AlphaCurveScale); f.AlphaHeightScale = Fl(a, PK.AlphaHeightScale); f.AlphaMax = (byte)I(a, PK.AlphaMax);
+            if (a.GetProp(PK.ClampBitmap) is not List<object> cb) f.ClampBitmap = Array.Empty<int>();
+            else
+            {   // refilled in place when the length holds (FluidIn runs every tick; nothing else keeps the array)
+                if (f.ClampBitmap.Length != cb.Count) f.ClampBitmap = new int[cb.Count];
+                for (int i = 0; i < cb.Count; i++) f.ClampBitmap[i] = UEInterpreter.ToInt(cb[i]);
+            }
+            f.UpdateRate = Fl(a, PK.UpdateRate); f.RippleVelocityFactor = Fl(a, PK.RippleVelocityFactor); f.WarmUpTime = Fl(a, PK.WarmUpTime);
+            f.TimeRollover = Fl(a, PK.TimeRollover); f.bHasWarmedUp = B(a, PK.bHasWarmedUp);
+        }
+
+        // IsA(o, "FluidSurfaceOscillator") of the actor in Actors slot i: the answer depends only on the actor's class and the
+        // catalogue, so each slot keeps it for the class it was taken for (dropped when the catalogue's Generation moves).
+        // FluidTick asks it of every actor of the level for every fluid each tick; ClassIsA's memo hashes two references
+        // per question.
+        UClass[] _oscClass = Array.Empty<UClass>(); bool[] _oscIs = Array.Empty<bool>();
+        HP1.Core.UEClassRegistry _oscReg; int _oscGen;
+        bool IsOscillatorAt(int i, UEObject o)
+        {
+            UClass c = o.Class;
+            if (c is null) return false;
+            HP1.Core.UEClassRegistry reg = HP1.Core.UEClassRegistry.Shared;
+            if (!ReferenceEquals(reg, _oscReg) || reg.Generation != _oscGen) { Array.Clear(_oscClass); _oscReg = reg; _oscGen = reg.Generation; }
+            if (i >= _oscClass.Length) { Array.Resize(ref _oscClass, Math.Max(i + 1, Actors.Count)); Array.Resize(ref _oscIs, _oscClass.Length); }
+            if (!ReferenceEquals(_oscClass[i], c)) { _oscIs[i] = IsA(o, "FluidSurfaceOscillator"); _oscClass[i] = c; }
+            return _oscIs[i];
         }
 
         // AFluidSurfaceInfo::Tick's own part (UEHp3Tick runs AActor::Tick first). Its rain draws from the game's appRand
@@ -455,7 +479,11 @@ namespace HP1.UEScript
             f.Actor = View(a);
             // UpdateOscillatorList [HP3 0x10410920]: the XLevel's live FluidSurfaceOscillators whose FluidInfo is this
             int osc = 0;
-            foreach (UEObject o in Actors) if (IsA(o, "FluidSurfaceOscillator") && !B(o, "bDeleteMe") && ReferenceEquals(o.GetProp("FluidInfo"), a)) osc++;
+            for (int i = 0; i < Actors.Count; i++)
+            {
+                UEObject o = Actors[i];
+                if (o is not null && IsOscillatorAt(i, o) && !B(o, "bDeleteMe") && ReferenceEquals(o.GetProp("FluidInfo"), a)) osc++;
+            }
             // [0x1041322e..0x10413249]: XLevel->Actors(0)->PhysicsDetailLevel (+0x4cc); TimeSeconds of the actor's Level (+0x9c)
             var lv = new UE2FluidLevel
             {
@@ -889,10 +917,10 @@ namespace HP1.UEScript
         // Original: Engine.dll ?CleanupDestroyed@ULevel@@UAEXH@Z [HP3 0x1042e050]
         public void CleanupDestroyed(bool force)
         {
-            if (!CleanupDestroyedStep(Actors, FirstDynamicActor, _deleted.Count, force, a => B(a, "bDeleteMe"))) return;
+            if (!CleanupDestroyedStep(Actors, FirstDynamicActor, _deleted.Count, force, a => B(a, PK.bDeleteMe))) return;
             for (int i = 0; i < Actors.Count; i++)
                 if (Actors[i] is { } a) UELevelRuntime.CleanupDestroyedStruct(a, a.Class);
-            foreach (UEObject d in _deleted) ObjectNames.Remove(d.GetProp("Name")?.ToString() ?? "");
+            foreach (UEObject d in _deleted) ObjectNames.Remove(d.GetProp(PK.Name)?.ToString() ?? "");
             _deleted.Clear();
         }
 

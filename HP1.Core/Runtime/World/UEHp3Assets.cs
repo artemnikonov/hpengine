@@ -146,7 +146,7 @@ namespace HP1.UEScript
                 if (UE2TerrainReader.ReadTerrainInfo(new RawReader(reader.Data) { Position = e.Offset + d.End, Names = reader.NameTable }, reader.Version).Sectors.Length != 0)
                     withSectors.Add(a);
             }
-            UEOctreePrimitive Brush(UEObject a) => Set(a.GetProp("Brush")) ? assets.Model(reader, RefOf(a.GetProp("Brush"))) : null;
+            UEOctreePrimitive Brush(UEObject a) => Set(a.GetProp(PK.Brush)) ? assets.Model(reader, RefOf(a.GetProp(PK.Brush))) : null;
             // the mesh of a StaticMesh reference (immutable UEMapRef / UEResourceRef), kept per reference object: Prim runs per
             // actor per collision query, and the reference text, its parse and the import path were made again each time
             var meshOf = new Dictionary<object, UEHp3StaticMeshPrimitive>(ReferenceEqualityComparer.Instance);
@@ -159,7 +159,7 @@ namespace HP1.UEScript
             UEOctreePrimitive Prim(UEObject a) => UEHp3ActorPrimitive.Kind(a, true, withSectors.Contains(a)) switch
             {
                 UEHp3PrimitiveKind.CollBox => UEHp3CollBoxPrimitive.Instance,
-                UEHp3PrimitiveKind.StaticMesh => Mesh(a.GetProp("StaticMesh")),
+                UEHp3PrimitiveKind.StaticMesh => Mesh(a.GetProp(PK.StaticMesh)),
                 UEHp3PrimitiveKind.Brush => Brush(a),
                 UEHp3PrimitiveKind.Mesh or UEHp3PrimitiveKind.Cylinder => UEOctreeCylinderPrimitive.Instance,
                 UEHp3PrimitiveKind.FluidSurface => fluid?.Invoke(a),

@@ -341,11 +341,11 @@ namespace HP1.UEScript.Render
         {
             UEObject o = p.Actor.Obj;
             bool owned = false;
-            for (UEObject a = o; a != null; a = a.GetProp("Owner") as UEObject) if (ReferenceEquals(a, F.ViewActor)) { owned = true; break; }
-            byte detail = (o.GetProp("Level") as UEObject)?.GetProp("DetailMode") is { } d ? Convert.ToByte(d) : (byte)0;
-            return UE2FrameProjectors.Filter(UE2BspDrawList.IsWire(F.Model, F.RendMap), owned, UEValue.ToBool(o.GetProp("bOwnerNoSee")),
-                F.ViewportActor != null && UEValue.ToBool(F.ViewportActor.GetProp("bBehindView")), UEValue.ToBool(o.GetProp("bOnlyOwnerSee")),
-                UEValue.ToBool(o.GetProp("bHighDetail")), UEValue.ToBool(o.GetProp("bSuperHighDetail")), detail);
+            for (UEObject a = o; a != null; a = a.GetProp(PK.Owner) as UEObject) if (ReferenceEquals(a, F.ViewActor)) { owned = true; break; }
+            byte detail = (o.GetProp(PK.Level) as UEObject)?.GetProp(PK.DetailMode) is { } d ? Convert.ToByte(d) : (byte)0;
+            return UE2FrameProjectors.Filter(UE2BspDrawList.IsWire(F.Model, F.RendMap), owned, UEValue.ToBool(o.GetProp(PK.bOwnerNoSee)),
+                F.ViewportActor != null && UEValue.ToBool(F.ViewportActor.GetProp(PK.bBehindView)), UEValue.ToBool(o.GetProp(PK.bOnlyOwnerSee)),
+                UEValue.ToBool(o.GetProp(PK.bHighDetail)), UEValue.ToBool(o.GetProp(PK.bSuperHighDetail)), detail);
         }
 
         // ATerrainInfo::Render's arguments at 0x104bfec9..0x104bfee4: this scene node, the zone's FVisibilityInterface (the
@@ -398,7 +398,7 @@ namespace HP1.UEScript.Render
                 IsSoftwareRendering = F.Scene.IsSoftwareRendering,
                 IsVisible = b => w.BoxVisible(vis, b),
                 Mesh = a.DecorationMesh,
-                LightEffect = r => (byte)Convert.ToInt32(a.MapActor(r).GetProp("LightEffect") ?? 0),
+                LightEffect = r => (byte)Convert.ToInt32(a.MapActor(r).GetProp(PK.LightEffect) ?? 0),
                 NewLight = r => a.NewDynamicLight(a.MapActor(r)).Sm,
             };
         }
@@ -476,8 +476,8 @@ namespace HP1.UEScript.Render
             float scale = 1f, fogR = 0f, fogG = 0f, fogB = 0f;
             if (vc.ScreenFlashes)
             {
-                scale = UEValue.AsVector3(vc.Actor.GetProp("FlashScale")).x;
-                var fog = UEValue.AsVector3(vc.Actor.GetProp("FlashFog"));
+                scale = UEValue.AsVector3(vc.Actor.GetProp(PK.FlashScale)).x;
+                var fog = UEValue.AsVector3(vc.Actor.GetProp(PK.FlashFog));
                 fogR = fog.x; fogG = fog.y; fogB = fog.z;
             }
             static float Clamp01(float v) => v >= 0f ? (v >= 1f ? 1f : v) : 0f;   // `0 <= v` else 0 (NaN: 0), then `1 <= v`
@@ -485,12 +485,12 @@ namespace HP1.UEScript.Render
             if (!(scale >= 1f)) UE2ScriptCanvas.DrawScreenFlash(ri, f.Width, f.Height, scale, Clamp01(fogR), Clamp01(fogG), Clamp01(fogB));
             // 0x1049edb8: Actor ShowFlags (+0x5c4) bit 8 (GIsEditor 0): GUglyHackFlags |= 1 around myHUD (+0x6d8)
             // ProcessEvent(PostRender, Canvas) and the canvas util's Flush (no reader of bit 0 is ported)
-            if (((uint)Convert.ToInt64(vc.Actor.GetProp("ShowFlags") ?? 0) & 8) != 0)
+            if (((uint)Convert.ToInt64(vc.Actor.GetProp(PK.ShowFlags) ?? 0) & 8) != 0)
             {
                 // NOT ORIGINAL (DECISIONS 2026-12-12 "HP3 HUD and loading screen on wide screens"): without an open GUI page the
                 // HUD lays out at one scale from the height, its items anchored to the screen's edges, a full-screen picture in 4:3
                 // with bars (UE2HudAnchor); with a page open it is in the page's region (above)
-                if (vc.Actor.GetProp("myHUD") is UEObject hud)
+                if (vc.Actor.GetProp(PK.myHUD) is UEObject hud)
                     using (region.Active ? region.Enter(vc.Canvas, ri) : UE2HudAnchor.Enter(vc.Interp, hud, "PostRender", vc.Canvas, f.Width, f.Height, ui, ri))
                         UELifecycle.CallEventResult(vc.Interp, hud, "PostRender", vc.Canvas);
                 UE2ScriptCanvas.Flush(vc.Canvas);
@@ -523,27 +523,27 @@ namespace HP1.UEScript.Render
             float F(string n) => UEValue.AsFloat(pc.GetProp(n));
             f.FogState = new UE2FogState
             {
-                LastDistanceFogColor = ColorOf(pc.GetProp("LastDistanceFogColor")),
+                LastDistanceFogColor = ColorOf(pc.GetProp(PK.LastDistanceFogColor)),
                 LastDistanceFogStart = F("LastDistanceFogStart"),
                 LastDistanceFogEnd = F("LastDistanceFogEnd"),
                 CurrentDistanceFogEnd = F("CurrentDistanceFogEnd"),
                 TimeSinceLastFogChange = F("TimeSinceLastFogChange"),
-                LastZone = Convert.ToInt32(pc.GetProp("LastZone") ?? 0),
+                LastZone = Convert.ToInt32(pc.GetProp(PK.LastZone) ?? 0),
             };
-            f.WorldSpaceOverlays = pc.GetProp("myHUD") is UEObject hud ? () => UELifecycle.CallEventResult(interp, hud, "WorldSpaceOverlays") : null;
+            f.WorldSpaceOverlays = pc.GetProp(PK.myHUD) is UEObject hud ? () => UELifecycle.CallEventResult(interp, hud, "WorldSpaceOverlays") : null;
             try
             {
                 if (f.UseFixedVisibility) throw new NotSupportedException("UseFixedVisibility's RenderWorldToCamera is not read");
                 // the fog volume [0x1049d8e6..0x1049d929]: GetViewTarget's (vtable +0x1a0) PhysicsVolume, the ViewTarget Pawn's HeadVolume
                 f.FogVolume = Fog(VolumeOf(pc));
-                object viewActor = pc; object loc = pc.GetProp("Location"); object rot = pc.GetProp("Rotation");
+                object viewActor = pc; object loc = pc.GetProp(PK.Location); object rot = pc.GetProp(PK.Rotation);
                 var fn = interp.FindEventFunction(pc, "PlayerCalcView") ?? throw new NotSupportedException("no PlayerCalcView");
                 var args = new[] { viewActor, loc, rot };
                 interp.Invoke(pc, fn, args);
                 if (f.Actors != null) f.Actors.ViewActor = args[0] as UEObject;   // the camera node's ViewActor (+0x1c4)
                 f.ViewActor = args[0] as UEObject; f.ViewportActor = pc;
                 if (!precache) UEHp3ViewCut.Resolve(f.ViewActor);   // NOT ORIGINAL, render only (D-93): the frame's view cut
-                int effects = (pc.GetProp("CameraEffects") as System.Collections.IList)?.Count ?? 0;
+                int effects = (pc.GetProp(PK.CameraEffects) as System.Collections.IList)?.Count ?? 0;
                 if (precache)
                 {
                     var pcam = f.CameraOverride ?? (UEValue.AsVector3(args[1]), UEValue.AsRotator(args[2]), F("FovAngle"));
@@ -593,7 +593,7 @@ namespace HP1.UEScript.Render
         static void Precache(UE2RenderList ri, UE2LevelFrame f, (Vector3 Loc, UERotator Rot, float Fov) cam, Func<Vector3, int> zoneNumberAt, int effects,
             UE2ViewportCanvas vc, UEObject levelInfo, UEInterpreter interp, Action<string> log)
         {
-            object action = levelInfo.GetProp("LevelAction");
+            object action = levelInfo.GetProp(PK.LevelAction);
             levelInfo.Props["LevelAction"] = (byte)4;
             try
             {
@@ -603,9 +603,9 @@ namespace HP1.UEScript.Render
                 UELifecycle.CallEventResult(interp, levelInfo, "FillPrecacheStaticMeshesArray");
                 f.NoVisibility = true;
                 Render(new UE2RenderList { Binder = ri.Binder }, f, cam.Loc, cam.Rot, cam.Fov, zoneNumberAt, false, effects, vc, precache: true);
-                (levelInfo.GetProp("PrecacheStaticMeshes") as List<object>)?.Clear();
+                (levelInfo.GetProp(PK.PrecacheStaticMeshes) as List<object>)?.Clear();
                 Render(ri, f, cam.Loc, cam.Rot, cam.Fov, zoneNumberAt, false, effects, vc, precache: true);
-                (levelInfo.GetProp("PrecacheMaterials") as List<object>)?.Clear();
+                (levelInfo.GetProp(PK.PrecacheMaterials) as List<object>)?.Clear();
                 log?.Invoke($"Finished precaching geometry in {sw.Elapsed.TotalSeconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)} seconds");
                 f.NoVisibility = false;
             }
@@ -619,23 +619,23 @@ namespace HP1.UEScript.Render
         // is a Pawn (vtable +0x190: AActor 0, APawn 1 [0x10323a80]) and Cast<APawn> holds, its HeadVolume.
         static UEObject VolumeOf(UEObject pc)
         {
-            if (pc.GetProp("RealViewTarget") is UEObject) throw new NotSupportedException("GetViewTarget with a RealViewTarget [0x103ff968] is not ported");
-            if (pc.GetProp("ViewTarget") is not UEObject vt)
+            if (pc.GetProp(PK.RealViewTarget) is UEObject) throw new NotSupportedException("GetViewTarget with a RealViewTarget [0x103ff968] is not ported");
+            if (pc.GetProp(PK.ViewTarget) is not UEObject vt)
             {
-                vt = pc.GetProp("Pawn") is UEObject p && !UEValue.ToBool(p.GetProp("bDeleteMe")) && !UEValue.ToBool(p.GetProp("bPendingDelete")) ? p : pc;
+                vt = pc.GetProp(PK.Pawn) is UEObject p && !UEValue.ToBool(p.GetProp(PK.bDeleteMe)) && !UEValue.ToBool(p.GetProp(PK.bPendingDelete)) ? p : pc;
                 pc.Props["ViewTarget"] = vt;
             }
-            var vol = vt.GetProp("PhysicsVolume") as UEObject;
-            if (UEInterpreter.ClassIsA(vt.Class, "Pawn")) vol = vt.GetProp("HeadVolume") as UEObject;
+            var vol = vt.GetProp(PK.PhysicsVolume) as UEObject;
+            if (UEInterpreter.ClassIsA(vt.Class, "Pawn")) vol = vt.GetProp(PK.HeadVolume) as UEObject;
             return vol;
         }
 
         static UE2FogSource Fog(UEObject v) => v is null ? null : new UE2FogSource
         {
-            DistanceFog = UEValue.ToBool(v.GetProp("bDistanceFog")),
-            Color = ColorOf(v.GetProp("DistanceFogColor")),
-            Start = UEValue.AsFloat(v.GetProp("DistanceFogStart")),
-            End = UEValue.AsFloat(v.GetProp("DistanceFogEnd")),
+            DistanceFog = UEValue.ToBool(v.GetProp(PK.bDistanceFog)),
+            Color = ColorOf(v.GetProp(PK.DistanceFogColor)),
+            Start = UEValue.AsFloat(v.GetProp(PK.DistanceFogStart)),
+            End = UEValue.AsFloat(v.GetProp(PK.DistanceFogEnd)),
         };
 
         static uint ColorOf(object c)
@@ -708,8 +708,8 @@ namespace HP1.UEScript.Render
         public void NewFrame() => zones.Clear();
         int Id(UEObject o) => o == null ? 0 : ids.TryGetValue(o, out int i) ? i : ids[o] = ids.Count + 1;
 
-        static bool Bit(UEObject o, string n) => UEValue.ToBool(o.GetProp(n));
-        static float Float(UEObject o, string n) => UEValue.AsFloat(o.GetProp(n));
+        static bool Bit(UEObject o, int k) => UEValue.ToBool(o.GetProp(k));
+        static float Float(UEObject o, int k) => UEValue.AsFloat(o.GetProp(k));
         static uint Color(UEObject o, string n)   // FColor as a dword: B, G, R, A bytes
         {
             if (o.GetProp(n) is not UEObject c) return 0;
@@ -721,27 +721,27 @@ namespace HP1.UEScript.Render
         {
             if (zones.TryGetValue(zone, out var z)) return z;
             var o = ZoneObject(zone) ?? LevelInfo;
-            var sky = o.GetProp("SkyZone") as UEObject;
-            var region = sky?.GetProp("Region") as UEObject;
-            var excludes = o.GetProp("ManualExcludes") as System.Collections.IList;
-            var terrains = o.GetProp("Terrains") as System.Collections.IList;
+            var sky = o.GetProp(PK.SkyZone) as UEObject;
+            var region = sky?.GetProp(PK.Region) as UEObject;
+            var excludes = o.GetProp(PK.ManualExcludes) as System.Collections.IList;
+            var terrains = o.GetProp(PK.Terrains) as System.Collections.IList;
             z = new UE2WalkZoneActor
             {
                 Id = Id(o),
-                Flags414 = (Bit(o, "bSoftKillZ") ? 1u : 0) | (Bit(o, "bTerrainZone") ? 2u : 0) | (Bit(o, "bDistanceFog") ? 4u : 0) | (Bit(o, "bHWDistanceFog") ? 8u : 0)
-                         | (Bit(o, "bSWDistanceFog") ? 16u : 0) | (Bit(o, "bClearToFogColor") ? 32u : 0),
+                Flags414 = (Bit(o, PK.bSoftKillZ) ? 1u : 0) | (Bit(o, PK.bTerrainZone) ? 2u : 0) | (Bit(o, PK.bDistanceFog) ? 4u : 0) | (Bit(o, PK.bHWDistanceFog) ? 8u : 0)
+                         | (Bit(o, PK.bSWDistanceFog) ? 16u : 0) | (Bit(o, PK.bClearToFogColor) ? 32u : 0),
                 FogColor = Color(o, "DistanceFogColor"),
-                FogStart = Float(o, "DistanceFogStart"),
-                FogEnd = Float(o, "DistanceFogEnd"),
-                BlendTime = Float(o, "DistanceFogBlendTime"),
-                Flags474 = Bit(o, "bLonelyZone") ? 1u : 0,
+                FogStart = Float(o, PK.DistanceFogStart),
+                FogEnd = Float(o, PK.DistanceFogEnd),
+                BlendTime = Float(o, PK.DistanceFogBlendTime),
+                Flags474 = Bit(o, PK.bLonelyZone) ? 1u : 0,
                 Excludes = excludes == null ? Array.Empty<int>() : excludes.Cast<object>().Select(x => Id(x as UEObject)).ToArray(),
                 SkyZone = Id(sky),
-                SkyZoneNumber = region == null ? 0 : Convert.ToByte(region.GetProp("ZoneNumber") ?? (byte)0),
+                SkyZoneNumber = region == null ? 0 : Convert.ToByte(region.GetProp(PK.ZoneNumber) ?? (byte)0),
                 Warp = UEInterpreter.ClassIsA(o.Class, "WarpZoneInfo"),
-                Location = UEValue.AsVector3(o.GetProp("Location")),
-                Rotation = UEValue.AsRotator(o.GetProp("Rotation")),
-                TerrainInverted = terrains == null ? Array.Empty<bool>() : terrains.Cast<object>().Select(t => t is UEObject to && Bit(to, "Inverted")).ToArray(),
+                Location = UEValue.AsVector3(o.GetProp(PK.Location)),
+                Rotation = UEValue.AsRotator(o.GetProp(PK.Rotation)),
+                TerrainInverted = terrains == null ? Array.Empty<bool>() : terrains.Cast<object>().Select(t => t is UEObject to && Bit(to, PK.Inverted)).ToArray(),
             };
             return zones[zone] = z;
         }
@@ -753,7 +753,7 @@ namespace HP1.UEScript.Render
         public void SkyZoneRendered(int skyZoneActor)
         {
             var o = ids.First(p => p.Value == skyZoneActor).Key;
-            o.Props["LastRenderTime"] = UEValue.AsFloat(LevelInfo.GetProp("TimeSeconds"));
+            o.Props["LastRenderTime"] = UEValue.AsFloat(LevelInfo.GetProp(PK.TimeSeconds));
         }
     }
 }

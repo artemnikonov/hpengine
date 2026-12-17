@@ -93,28 +93,28 @@ namespace HP1.UEScript
         float _collisionWidth; public float CollisionWidth { get => Obj is null ? _collisionWidth : UEHp3View.F(Obj, K_CollisionWidth); set { if (Obj is null) _collisionWidth = value; else UEHp3View.Set(Obj, K_CollisionWidth, value); } }   // 0x2e0
         float _collisionHeight; public float CollisionHeight { get => Obj is null ? _collisionHeight : UEHp3View.F(Obj, K_CollisionHeight); set { if (Obj is null) _collisionHeight = value; else UEHp3View.Set(Obj, K_CollisionHeight, value); } }   // 0x2e4
         byte _collideType; public byte CollideType { get => Obj is null ? _collideType : UEHp3View.B(Obj, K_CollideType); set { if (Obj is null) _collideType = value; else UEHp3View.Set(Obj, K_CollideType, value); } }   // 0x2e8
-        byte _physics; public byte Physics { get => Obj is null ? _physics : UEHp3View.B(Obj, K_Physics); set { if (Obj is null) _physics = value; else UEHp3View.Set(Obj, K_Physics, value); } }   // 0x41
-        byte _drawType; public byte DrawType { get => Obj is null ? _drawType : UEHp3View.B(Obj, K_DrawType); set { if (Obj is null) _drawType = value; else UEHp3View.Set(Obj, K_DrawType, value); } }   // 0x42
-        UEOctreeActor _owner; public UEOctreeActor Owner { get => Obj is null ? _owner : (UEOctreeActor)Views.Octree(UEHp3View.Get(Obj, K_Owner) as UEObject); set { if (Obj is null) _owner = value; else UEHp3View.Set(Obj, K_Owner, UEHp3View.Obj(value)); } }   // 0x48
+        byte _physics; public byte Physics { get => Obj is null ? _physics : DenseB(13, K_Physics); set { if (Obj is null) _physics = value; else UEHp3View.Set(Obj, K_Physics, value); } }   // 0x41
+        byte _drawType; public byte DrawType { get => Obj is null ? _drawType : DenseB(12, K_DrawType); set { if (Obj is null) _drawType = value; else UEHp3View.Set(Obj, K_DrawType, value); } }   // 0x42
+        UEOctreeActor _owner; public UEOctreeActor Owner { get => Obj is null ? _owner : DenseActor(17, K_Owner); set { if (Obj is null) _owner = value; else UEHp3View.Set(Obj, K_Owner, UEHp3View.Obj(value)); } }   // 0x48
         UEOctreeActor _base; public UEOctreeActor Base { get => Obj is null ? _base : (UEOctreeActor)Views.Octree(UEHp3View.Get(Obj, K_Base) as UEObject); set { if (Obj is null) _base = value; else UEHp3View.Set(Obj, K_Base, UEHp3View.Obj(value)); } }   // 0x4c
-        UEOctreeActor _level; public UEOctreeActor Level { get => Obj is null ? _level : (UEOctreeActor)Views.Octree(UEHp3View.Get(Obj, K_Level) as UEObject); set { if (Obj is null) _level = value; else UEHp3View.Set(Obj, K_Level, UEHp3View.Obj(value)); } }   // 0x9c (the LevelInfo)
+        UEOctreeActor _level; public UEOctreeActor Level { get => Obj is null ? _level : DenseActor(18, K_Level); set { if (Obj is null) _level = value; else UEHp3View.Set(Obj, K_Level, UEHp3View.Obj(value)); } }   // 0x9c (the LevelInfo)
         int _joinedTag; public int JoinedTag { get => Obj is null ? _joinedTag : UEHp3View.I(Obj, K_JoinedTag); set { if (Obj is null) _joinedTag = value; else UEHp3View.Set(Obj, K_JoinedTag, value); } }   // 0x148
-        int _collisionTag; public int CollisionTag { get => Obj is null ? _collisionTag : UEHp3View.I(Obj, K_CollisionTag); set { if (Obj is null) _collisionTag = value; else UEHp3View.Set(Obj, K_CollisionTag, value); } }   // 0x144
+        int _collisionTag; public int CollisionTag { get => Obj is null ? _collisionTag : UEHp3View.I(Obj, K_CollisionTag); set { if (Obj is null) _collisionTag = value; else Obj.Props.SetUnversioned(K_CollisionTag, TagBox(value)); } }   // 0x144
         bool _bDeleteMe; public bool bDeleteMe { get => Obj is null ? _bDeleteMe : UEHp3View.Z(Obj, K_bDeleteMe); set { if (Obj is null) _bDeleteMe = value; else UEHp3View.Set(Obj, K_bDeleteMe, value); } }   // 0x70
         bool _bPendingDelete; public bool bPendingDelete { get => Obj is null ? _bPendingDelete : UEHp3View.Z(Obj, K_bPendingDelete); set { if (Obj is null) _bPendingDelete = value; else UEHp3View.Set(Obj, K_bPendingDelete, value); } }   // 0x2c0
-        bool _bWorldGeometry; public bool bWorldGeometry { get => Obj is null ? _bWorldGeometry : UEHp3View.Z(Obj, K_bWorldGeometry); set { if (Obj is null) _bWorldGeometry = value; else UEHp3View.Set(Obj, K_bWorldGeometry, value); } }   // 0x70
-        bool _bOnlyAffectPawns; public bool bOnlyAffectPawns { get => Obj is null ? _bOnlyAffectPawns : UEHp3View.Z(Obj, K_bOnlyAffectPawns); set { if (Obj is null) _bOnlyAffectPawns = value; else UEHp3View.Set(Obj, K_bOnlyAffectPawns, value); } }   // 0x70
-        bool _bAcceptsProjectors; public bool bAcceptsProjectors { get => Obj is null ? _bAcceptsProjectors : UEHp3View.Z(Obj, K_bAcceptsProjectors); set { if (Obj is null) _bAcceptsProjectors = value; else UEHp3View.Set(Obj, K_bAcceptsProjectors, value); } }   // 0x70
-        bool _bShadowCast; public bool bShadowCast { get => Obj is null ? _bShadowCast : UEHp3View.Z(Obj, K_bShadowCast); set { if (Obj is null) _bShadowCast = value; else UEHp3View.Set(Obj, K_bShadowCast, value); } }   // 0x2c0
-        bool _bIgnoreEncroachers; public bool bIgnoreEncroachers { get => Obj is null ? _bIgnoreEncroachers : UEHp3View.Z(Obj, K_bIgnoreEncroachers); set { if (Obj is null) _bIgnoreEncroachers = value; else UEHp3View.Set(Obj, K_bIgnoreEncroachers, value); } }   // 0x78
+        bool _bWorldGeometry; public bool bWorldGeometry { get => Obj is null ? _bWorldGeometry : DenseZ(3, K_bWorldGeometry); set { if (Obj is null) _bWorldGeometry = value; else UEHp3View.Set(Obj, K_bWorldGeometry, value); } }   // 0x70
+        bool _bOnlyAffectPawns; public bool bOnlyAffectPawns { get => Obj is null ? _bOnlyAffectPawns : DenseZ(1, K_bOnlyAffectPawns); set { if (Obj is null) _bOnlyAffectPawns = value; else UEHp3View.Set(Obj, K_bOnlyAffectPawns, value); } }   // 0x70
+        bool _bAcceptsProjectors; public bool bAcceptsProjectors { get => Obj is null ? _bAcceptsProjectors : DenseZ(2, K_bAcceptsProjectors); set { if (Obj is null) _bAcceptsProjectors = value; else UEHp3View.Set(Obj, K_bAcceptsProjectors, value); } }   // 0x70
+        bool _bShadowCast; public bool bShadowCast { get => Obj is null ? _bShadowCast : DenseZ(0, K_bShadowCast); set { if (Obj is null) _bShadowCast = value; else UEHp3View.Set(Obj, K_bShadowCast, value); } }   // 0x2c0
+        bool _bIgnoreEncroachers; public bool bIgnoreEncroachers { get => Obj is null ? _bIgnoreEncroachers : DenseZ(11, K_bIgnoreEncroachers); set { if (Obj is null) _bIgnoreEncroachers = value; else UEHp3View.Set(Obj, K_bIgnoreEncroachers, value); } }   // 0x78
         bool _bWasSNFiltered; public bool bWasSNFiltered { get => Obj is null ? _bWasSNFiltered : UEHp3View.Z(Obj, K_bWasSNFiltered); set { if (Obj is null) _bWasSNFiltered = value; else UEHp3View.Set(Obj, K_bWasSNFiltered, value); } }   // 0x78
-        bool _bCollideActors; public bool bCollideActors { get => Obj is null ? _bCollideActors : UEHp3View.Z(Obj, K_bCollideActors); set { if (Obj is null) _bCollideActors = value; else UEHp3View.Set(Obj, K_bCollideActors, value); } }   // 0x2ec
-        bool _bCollideWorld; public bool bCollideWorld { get => Obj is null ? _bCollideWorld : UEHp3View.Z(Obj, K_bCollideWorld); set { if (Obj is null) _bCollideWorld = value; else UEHp3View.Set(Obj, K_bCollideWorld, value); } }   // 0x2ec
-        bool _bBlockActors; public bool bBlockActors { get => Obj is null ? _bBlockActors : UEHp3View.Z(Obj, K_bBlockActors); set { if (Obj is null) _bBlockActors = value; else UEHp3View.Set(Obj, K_bBlockActors, value); } }   // 0x2ec
-        bool _bBlockPlayers; public bool bBlockPlayers { get => Obj is null ? _bBlockPlayers : UEHp3View.Z(Obj, K_bBlockPlayers); set { if (Obj is null) _bBlockPlayers = value; else UEHp3View.Set(Obj, K_bBlockPlayers, value); } }   // 0x2ec
-        bool _bProjTarget; public bool bProjTarget { get => Obj is null ? _bProjTarget : UEHp3View.Z(Obj, K_bProjTarget); set { if (Obj is null) _bProjTarget = value; else UEHp3View.Set(Obj, K_bProjTarget, value); } }   // 0x2ec
-        bool _bBlockZeroExtentTraces; public bool bBlockZeroExtentTraces { get => Obj is null ? _bBlockZeroExtentTraces : UEHp3View.Z(Obj, K_bBlockZeroExtentTraces); set { if (Obj is null) _bBlockZeroExtentTraces = value; else UEHp3View.Set(Obj, K_bBlockZeroExtentTraces, value); } }   // 0x2ec
-        bool _bBlockNonZeroExtentTraces; public bool bBlockNonZeroExtentTraces { get => Obj is null ? _bBlockNonZeroExtentTraces : UEHp3View.Z(Obj, K_bBlockNonZeroExtentTraces); set { if (Obj is null) _bBlockNonZeroExtentTraces = value; else UEHp3View.Set(Obj, K_bBlockNonZeroExtentTraces, value); } }   // 0x2ec
+        bool _bCollideActors; public bool bCollideActors { get => Obj is null ? _bCollideActors : DenseZ(10, K_bCollideActors); set { if (Obj is null) _bCollideActors = value; else UEHp3View.Set(Obj, K_bCollideActors, value); } }   // 0x2ec
+        bool _bCollideWorld; public bool bCollideWorld { get => Obj is null ? _bCollideWorld : DenseZ(9, K_bCollideWorld); set { if (Obj is null) _bCollideWorld = value; else UEHp3View.Set(Obj, K_bCollideWorld, value); } }   // 0x2ec
+        bool _bBlockActors; public bool bBlockActors { get => Obj is null ? _bBlockActors : DenseZ(5, K_bBlockActors); set { if (Obj is null) _bBlockActors = value; else UEHp3View.Set(Obj, K_bBlockActors, value); } }   // 0x2ec
+        bool _bBlockPlayers; public bool bBlockPlayers { get => Obj is null ? _bBlockPlayers : DenseZ(6, K_bBlockPlayers); set { if (Obj is null) _bBlockPlayers = value; else UEHp3View.Set(Obj, K_bBlockPlayers, value); } }   // 0x2ec
+        bool _bProjTarget; public bool bProjTarget { get => Obj is null ? _bProjTarget : DenseZ(4, K_bProjTarget); set { if (Obj is null) _bProjTarget = value; else UEHp3View.Set(Obj, K_bProjTarget, value); } }   // 0x2ec
+        bool _bBlockZeroExtentTraces; public bool bBlockZeroExtentTraces { get => Obj is null ? _bBlockZeroExtentTraces : DenseZ(7, K_bBlockZeroExtentTraces); set { if (Obj is null) _bBlockZeroExtentTraces = value; else UEHp3View.Set(Obj, K_bBlockZeroExtentTraces, value); } }   // 0x2ec
+        bool _bBlockNonZeroExtentTraces; public bool bBlockNonZeroExtentTraces { get => Obj is null ? _bBlockNonZeroExtentTraces : DenseZ(8, K_bBlockNonZeroExtentTraces); set { if (Obj is null) _bBlockNonZeroExtentTraces = value; else UEHp3View.Set(Obj, K_bBlockNonZeroExtentTraces, value); } }   // 0x2ec
         bool _bBlockKarma; public bool bBlockKarma { get => Obj is null ? _bBlockKarma : UEHp3View.Z(Obj, K_bBlockKarma); set { if (Obj is null) _bBlockKarma = value; else UEHp3View.Set(Obj, K_bBlockKarma, value); } }   // 0x2ec
         bool _bUseCylinderCollision; public bool bUseCylinderCollision { get => Obj is null ? _bUseCylinderCollision : UEHp3View.Z(Obj, K_bUseCylinderCollision); set { if (Obj is null) _bUseCylinderCollision = value; else UEHp3View.Set(Obj, K_bUseCylinderCollision, value); } }   // 0x2ec bit 0x400
         float _drawScale = 1f; public float DrawScale { get => Obj is null ? _drawScale : UEHp3View.F(Obj, K_DrawScale); set { if (Obj is null) _drawScale = value; else UEHp3View.Set(Obj, K_DrawScale, value); } }   // 0x268
@@ -124,9 +124,9 @@ namespace HP1.UEScript
         // and Skins(0); UObject::IsA against APawn, AProjector, AFluidSurfaceInfo, AKConstraint (their PrivateStaticClass).
         bool _hasStaticMesh, _hasMesh, _hasBrush; object[] _skins; object _firstSkin;
         bool _isPawnClass, _isNavigationPointClass, _isProjectorClass, _isFluidSurfaceClass, _isKConstraintClass;
-        public bool HasStaticMesh { get => Obj is null ? _hasStaticMesh : UEHp3View.Get(Obj, K_StaticMesh) != null; set => Unbound(_hasStaticMesh = value); }
-        public bool HasMesh { get => Obj is null ? _hasMesh : UEHp3View.Get(Obj, K_Mesh) != null; set => Unbound(_hasMesh = value); }
-        public bool HasBrush { get => Obj is null ? _hasBrush : UEHp3View.Get(Obj, K_Brush) != null; set => Unbound(_hasBrush = value); }
+        public bool HasStaticMesh { get => Obj is null ? _hasStaticMesh : DenseNotNull(14, K_StaticMesh); set => Unbound(_hasStaticMesh = value); }
+        public bool HasMesh { get => Obj is null ? _hasMesh : DenseNotNull(15, K_Mesh); set => Unbound(_hasMesh = value); }
+        public bool HasBrush { get => Obj is null ? _hasBrush : DenseNotNull(16, K_Brush); set => Unbound(_hasBrush = value); }
         public object[] Skins { get => Obj is null ? _skins : (UEHp3View.Get(Obj, K_Skins) as System.Collections.IList) is { } l ? System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Cast<object>(l)) : Array.Empty<object>(); set => Unbound(_skins = value); }
         public object FirstSkin { get => Obj is null ? _firstSkin : Skins is { Length: > 0 } s ? s[0] : null; set => Unbound(_firstSkin = value); }
         public bool IsPawnClass { get => Obj is null ? _isPawnClass : UEHp3View.IsA(Obj, "Pawn"); set => Unbound(_isPawnClass = value); }
@@ -146,6 +146,99 @@ namespace HP1.UEScript
         // (0x29c), else Engine->Cylinder (Engine+0x48). Bound: resolved by the level's loader (UEHp3ActorViews.PrimitiveOf).
         UEOctreePrimitive _primitive;
         public UEOctreePrimitive Primitive { get => Obj is null ? _primitive : Views.PrimitiveOf(Obj); set => Unbound(_primitive = value); }
+
+        // ── Dense reads of a bound actor's collision fields (perf, 2026-12-17) ──
+        // The octree's candidate filters (ShouldTrace, IsBlockedBy, IsOwnedBy, the bBlock*Traces tests) read these fields of
+        // every first-seen candidate through the property bag. The values are kept here per field, used only while the
+        // object's bag and its value Version are those at the read (UEProps.Version: every write that changes a value moves
+        // it; none of these keys is version-blind or written unversioned); otherwise the field is read again from the bag at
+        // that moment. A cache of the object's state, never an owner. HP3_COLL_DENSE_VERIFY=1 re-reads every cached answer
+        // and throws on a difference.
+        static readonly bool DenseVerify = Environment.GetEnvironmentVariable("HP3_COLL_DENSE_VERIFY") == "1";
+        UEProps _denseProps;
+        int _denseVersion;
+        uint _denseHave, _denseBits;
+        byte _denseDrawType, _densePhysics;
+        UEOctreeActor _denseOwner, _denseLevel;
+
+        bool DenseHas(int bit)
+        {
+            UEProps p = Obj.Props;
+            if (!ReferenceEquals(p, _denseProps) || p.Version != _denseVersion)
+            {
+                _denseProps = p; _denseVersion = p.Version; _denseHave = 0;
+                return false;
+            }
+            return (_denseHave & (1u << bit)) != 0;
+        }
+        void DenseStale(int key, object cached, object read)
+            => throw new InvalidOperationException($"HP3 collision dense: stale {UEPropKeys.Name(key)} of {Name}: cached {cached}, bag {read}");
+        bool DenseZ(int bit, int key)
+        {
+            uint m = 1u << bit;
+            if (DenseHas(bit))
+            {
+                bool c = (_denseBits & m) != 0;
+                if (DenseVerify && c != UEHp3View.Z(Obj, key)) DenseStale(key, c, !c);
+                return c;
+            }
+            bool v = UEHp3View.Z(Obj, key);
+            _denseBits = v ? _denseBits | m : _denseBits & ~m;
+            _denseHave |= m;
+            return v;
+        }
+        bool DenseNotNull(int bit, int key)
+        {
+            uint m = 1u << bit;
+            if (DenseHas(bit))
+            {
+                bool c = (_denseBits & m) != 0;
+                if (DenseVerify && c != (UEHp3View.Get(Obj, key) != null)) DenseStale(key, c, !c);
+                return c;
+            }
+            bool v = UEHp3View.Get(Obj, key) != null;
+            _denseBits = v ? _denseBits | m : _denseBits & ~m;
+            _denseHave |= m;
+            return v;
+        }
+        byte DenseB(int bit, int key)
+        {
+            ref byte slot = ref key == K_DrawType ? ref _denseDrawType : ref _densePhysics;
+            if (DenseHas(bit))
+            {
+                if (DenseVerify && slot != UEHp3View.B(Obj, key)) DenseStale(key, slot, UEHp3View.B(Obj, key));
+                return slot;
+            }
+            slot = UEHp3View.B(Obj, key);
+            _denseHave |= 1u << bit;
+            return slot;
+        }
+        UEOctreeActor DenseActor(int bit, int key)
+        {
+            ref UEOctreeActor slot = ref key == K_Owner ? ref _denseOwner : ref _denseLevel;
+            if (DenseHas(bit))
+            {
+                if (DenseVerify && !ReferenceEquals(slot, Views.Octree(UEHp3View.Get(Obj, key) as UEObject)))
+                    DenseStale(key, slot?.Name, Views.Octree(UEHp3View.Get(Obj, key) as UEObject)?.Name);
+                return slot;
+            }
+            slot = Views.Octree(UEHp3View.Get(Obj, key) as UEObject);
+            _denseHave |= 1u << bit;
+            return slot;
+        }
+
+        // CollisionTag is the octree's first-sight mark: a native int (saved with the actor, as the original's), no script
+        // reads it (HP3 shipped packages: the name is only in Engine.u, at its declaration), and no Version-keyed cache reads
+        // it, so its writes do not move the bag's Version (they would make every candidate's dense fields stale at each
+        // query). One box per tag value.
+        sealed class BoxedTag { public readonly int Value; public readonly object Box; public BoxedTag(int v) { Value = v; Box = v; } }
+        static BoxedTag s_tagBox = new(0);
+        static object TagBox(int value)
+        {
+            BoxedTag b = s_tagBox;
+            if (b.Value != value) s_tagBox = b = new BoxedTag(value);
+            return b.Box;
+        }
 
         static readonly int K_Base = UEHp3View.Key("Base");
         static readonly int K_ColLocation = UEHp3View.Key("ColLocation");

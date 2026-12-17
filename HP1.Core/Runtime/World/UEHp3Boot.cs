@@ -98,32 +98,57 @@ namespace HP1.UEScript
             => UEConfig.Global is { } g && g.HasOverlay(UEConfig.ScopeUser, section, key) ? g.Get(UEConfig.ScopeUser, section, key)
                 : RawKey(ini, section, key);
 
-        // GConfig GetString of one ini file: the key's value, or null when the section has no such key
+        // GConfig GetString of one ini file: the key's value, or null when the section has no such key. The answer is kept
+        // with the file's lines and dropped with them (IniLines), so a key is scanned once per version of the file.
         static string RawKey(string ini, string section, string key)
         {
+            IniText text = IniLines(ini);
+            lock (text.Keys)
+                if (text.Keys.TryGetValue((section, key), out string known)) return known;
+            string value = null;
             bool inside = false;
-            foreach (string l0 in IniLines(ini))
+            foreach (string l0 in text.Lines)
             {
                 string l = l0.Trim();
                 if (l.StartsWith('[')) inside = l.Equals($"[{section}]", StringComparison.OrdinalIgnoreCase);
-                else if (inside && l.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase)) return l[(key.Length + 1)..];
+                else if (inside && l.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase)) { value = l[(key.Length + 1)..]; break; }
             }
-            return null;
+            lock (text.Keys) text.Keys[(section, key)] = value;
+            return value;
         }
 
-        // The ini file's lines, read again only when its size or write time changed (the frame reads two client keys per
-        // draw: the file was read and decoded every frame)
-        static readonly Dictionary<string, (DateTime Time, long Length, string[] Lines)> iniLines = new(StringComparer.Ordinal);
-        static string[] IniLines(string ini)
+        // The ini file's lines, read again only when its size or write time changed (the frame reads client keys per draw:
+        // the file was read and decoded every frame). The write time and size are checked once per engine frame (author's
+        // decision 2026-12-17, DECISIONS.md): every read of a frame answers from the file as it stood at that frame's first
+        // read, so a change by the menu or the launcher is seen by the next frame. Before the first engine frame (boot,
+        // tools without a tick) every read checks, as before.
+        sealed class IniText(string[] lines)
         {
+            public readonly string[] Lines = lines;
+            public readonly Dictionary<(string, string), string> Keys = new();   // section and key as asked (ordinal)
+        }
+        static readonly Dictionary<string, (DateTime Time, long Length, IniText Text, int Frame)> iniLines = new(StringComparer.Ordinal);
+        static int iniFrame;   // 0: no engine frame yet
+        // The start of an engine frame (UEHp3Map.EngineTick): the next read of each ini checks the file again.
+        internal static void NewIniFrame() => System.Threading.Interlocked.Increment(ref iniFrame);
+        static IniText IniLines(string ini)
+        {
+            int frame = System.Threading.Volatile.Read(ref iniFrame);
+            if (frame != 0)
+                lock (iniLines)
+                    if (iniLines.TryGetValue(ini, out var seen) && seen.Frame == frame) return seen.Text;
             var fi = new FileInfo(ini);
             if (fi.Exists)
                 lock (iniLines)
-                    if (iniLines.TryGetValue(ini, out var c) && c.Time == fi.LastWriteTimeUtc && c.Length == fi.Length) return c.Lines;
+                    if (iniLines.TryGetValue(ini, out var c) && c.Time == fi.LastWriteTimeUtc && c.Length == fi.Length)
+                    {
+                        iniLines[ini] = (c.Time, c.Length, c.Text, frame);
+                        return c.Text;
+                    }
             byte[] raw = File.ReadAllBytes(ini);
-            string[] lines = (raw.Length > 1 && raw[0] == 0xff && raw[1] == 0xfe ? System.Text.Encoding.Unicode.GetString(raw, 2, raw.Length - 2) : System.Text.Encoding.Latin1.GetString(raw)).Split('\n');
-            lock (iniLines) iniLines[ini] = (fi.LastWriteTimeUtc, raw.Length, lines);
-            return lines;
+            var text = new IniText((raw.Length > 1 && raw[0] == 0xff && raw[1] == 0xfe ? System.Text.Encoding.Unicode.GetString(raw, 2, raw.Length - 2) : System.Text.Encoding.Latin1.GetString(raw)).Split('\n'));
+            lock (iniLines) iniLines[ini] = (fi.LastWriteTimeUtc, raw.Length, text, frame);
+            return text;
         }
 
         // appInit (GConfig before the first class default object: UClass::Serialize runs LoadConfig on every class), the
@@ -671,6 +696,7 @@ namespace HP1.UEScript
         // and the end of the engine tick. afterLevelTicks: an observer between the level ticks and the rest (the census).
         public void EngineTick(float dt, Action afterLevelTicks = null, Action frame = null)
         {
+            UEHp3Boot.NewIniFrame();   // the ini files are checked once per engine frame (IniLines)
             // [HP3 0x10423075..0x10423098]: a Client with no viewport left (DestroyViewport) logs "All Windows Closed", calls
             // appRequestExit(0) and returns before anything else of the tick.
             if (Client.GetProp(UE2GuiViewport.ClientViewports) is List<object> { Count: 0 })
@@ -684,9 +710,10 @@ namespace HP1.UEScript
             using (UEHp3Perf.Enter(UEHp3Perf.Phase.LevelTick)) Natives.Ticker.TickLevel(dt);
             afterLevelTicks?.Invoke();
             if (Master is not null) using (UEHp3Perf.Enter(UEHp3Perf.Phase.Gui)) UE2Gui.MasterProcessTick(Master, dt, GuiScript());
+            using var perfRest = UEHp3Perf.EnterD(UEHp3Perf.Phase.EtRest);   // HP3_PERF_DETAIL: the engine tick after the levels
             if (Level.EngineTickAfterLevels(PlayerController)) return;   // the queued save returned from UGameEngine::Tick
             if (TravelTick?.Invoke(dt) == true) return;                   // a travel returned from UGameEngine::Tick (UEHp3Travel)
-            frame?.Invoke();
+            using (UEHp3Perf.EnterD(UEHp3Perf.Phase.FrameOuter)) frame?.Invoke();
             UEHp3AnimNatives.EndEngineTick();   // the end of UGameEngine::Tick
         }
 

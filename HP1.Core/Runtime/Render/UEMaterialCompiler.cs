@@ -34,7 +34,12 @@ namespace HP1.UEScript
         public string[] Classes;
         public readonly Dictionary<string, uint> V = new(StringComparer.Ordinal);
         public readonly Dictionary<string, UEMaterialNode> R = new(StringComparer.Ordinal);
-        public bool IsA(string c) => Array.IndexOf(Classes, c) >= 0;
+        // string.Equals is the ordinal test Array.IndexOf's default comparer makes, without its comparer dispatch per element
+        public bool IsA(string c)
+        {
+            foreach (string x in Classes) if (string.Equals(x, c)) return true;
+            return false;
+        }
         public uint U(string k) => V.TryGetValue(k, out uint v) ? v : 0;
         public float F(string k) => BitConverter.UInt32BitsToSingle(U(k));
         public bool B(string k) => U(k) != 0;
@@ -169,19 +174,34 @@ namespace HP1.UEScript
 
         // Original: D3DDrv.dll not exported: FUN_10005670 [HP3 0x10005670] (FD3DMaterialState init; called by the
         // FD3DRenderInterface constructor [HP3 0x1001e2e0] for the template at RI +0x2aa10)
-        static UEMaterialPass NewPass()
+        static readonly uint[] s_template = Template();
+        static uint[] Template()
         {
-            var p = new UEMaterialPass();
-            p.W[HZTest] = 1; p.W[HZWrite] = 1; p.W[HFillMode] = 2; p.W[HSrc] = 2; p.W[HDest] = 1;
+            var w = new uint[UEMaterialPass.Words];
+            w[HZTest] = 1; w[HZWrite] = 1; w[HFillMode] = 2; w[HSrc] = 2; w[HDest] = 1;
             for (int k = 0; k < 8; k++)
             {
                 int b = 14 + 33 * k;
-                p.W[b + SAddressU] = p.W[b + SAddressV] = p.W[b + SAddressW] = 3;
-                p.W[b + SMipBias] = 0xc47a0000;   // -1000.0f
-                p.W[b + SColorOp] = p.W[b + SAlphaOp] = 2;
-                for (int a = SColorArg0; a <= 13; a++) p.W[b + a] = 1;
-                for (int d = 0; d < 4; d++) p.W[b + SMatrix + 5 * d] = One;
+                w[b + SAddressU] = w[b + SAddressV] = w[b + SAddressW] = 3;
+                w[b + SMipBias] = 0xc47a0000;   // -1000.0f
+                w[b + SColorOp] = w[b + SAlphaOp] = 2;
+                for (int a = SColorArg0; a <= 13; a++) w[b + a] = 1;
+                for (int d = 0; d < 4; d++) w[b + SMatrix + 5 * d] = One;
             }
+            return w;
+        }
+
+        // The passes of one SetMaterial are the compiler's own scratch objects, reset to the template and reused by the next
+        // SetMaterial (Fresh): Passes is valid until then. A caller that keeps passes copies them (UE2MaterialBinder.Freeze).
+        readonly List<UEMaterialPass> _scratch = new();
+        int _scratchUsed;
+        UEMaterialPass NewPass()
+        {
+            if (_scratchUsed == _scratch.Count) _scratch.Add(new UEMaterialPass());
+            UEMaterialPass p = _scratch[_scratchUsed++];
+            Array.Copy(s_template, p.W, UEMaterialPass.Words);
+            Array.Clear(p.Tex);
+            Array.Clear(p.CameraStage);
             return p;
         }
 
@@ -232,7 +252,7 @@ namespace HP1.UEScript
 
         bool Fail(string error, UEMaterialNode material) { ErrorString = error; ErrorMaterial = material; return false; }
 
-        void Fresh() { _p.Clear(); _p.Add(NewPass()); NumPasses = 1; }
+        void Fresh() { _p.Clear(); _scratchUsed = 0; _p.Add(NewPass()); NumPasses = 1; }
 
         // ---------------------------------------------------------------- Engine virtuals of the material classes
         // Original: Engine.dll ?CheckFallback@UMaterial@@UAEPAV1@XZ [HP3 0x104415e0]

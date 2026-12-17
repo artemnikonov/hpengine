@@ -49,8 +49,8 @@ namespace HP1.Core
         // Original: Engine.dll ?GetMovement@UMeshAnimation@@UAEPAVMotionChunk@@VFName@@@Z [HP3 0x1034b880]
         static MotionChunk GetMovement(UE2MeshAnimation anim, UEName name)
         {
-            for (int i = 0; i < anim.AnimSeqs48.Length; i++) if (Same(name, anim.AnimSeqs48[i].Name00)) return anim.Chunks3C[i];
-            return null;
+            int i = anim.IndexOf(name);
+            return i >= 0 ? anim.Chunks3C[i] : null;
         }
 
         // The quaternion blend of the pose: a slerp below cos 0.55f [0x10670130], linear above, then a normalisation
@@ -242,6 +242,10 @@ namespace HP1.Core
             return c;
         }
 
+        // GetFrame's scratch (bone states, channel mask, sampled entries), reused per call
+        byte[] poseState = Array.Empty<byte>(); bool[] poseMask = Array.Empty<bool>();
+        readonly List<(FAnimQuat Q, UEVector P, int Bone, int Channel)> poseEntries = new();
+
         // The pose for the actor at engine tick `ticks` (GTicks): MeshToWorld, Quats138 / Vectors144 (local) and BoneCoords.
         // A second call in the same tick with channel 0 on the same frame only rebuilds MeshToWorld (GIsEditor is 0).
         // rootOnly = TaskFlag 3 (the last argument == 3, 0x104f654d): the same-frame stamp (+0x64/+0x68/+0x6c) is not
@@ -281,9 +285,12 @@ namespace HP1.Core
             }
             if (Int1AC != 0) throw new NotSupportedException("HP3 pose: the root lock is not ported");
 
-            var state = new byte[n];       // 0 untouched, 1 set this call, 2 the previous pose kept
-            var entries = new List<(FAnimQuat Q, UEVector P, int Bone, int Channel)>();
-            var mask = new bool[n];
+            // the call's scratch, kept on the instance and cleared here (as fresh arrays): no garbage per pose
+            if (poseState.Length != n) { poseState = new byte[n]; poseMask = new bool[n]; }
+            else { Array.Clear(poseState); Array.Clear(poseMask); }
+            var state = poseState;         // 0 untouched, 1 set this call, 2 the previous pose kept
+            var entries = poseEntries; entries.Clear();
+            var mask = poseMask;
             for (int ci = 0; ci < Channels.Count; ci++)
             {
                 UE2AnimChannel ch = Channels[ci];

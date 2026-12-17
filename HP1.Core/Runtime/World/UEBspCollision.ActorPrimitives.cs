@@ -39,12 +39,16 @@ namespace HP1.UEScript
         static readonly float VerticalA = BitConverter.Int32BitsToSingle(0x322bcc76);
         static readonly float NormalMin = BitConverter.Int32BitsToSingle(0x322bcc77);
 
-        // The six AABB rejects below (PC64) on doubles, taken only when every sum is exact (TwoSum error zero) and every
-        // input finite: an exact sum fits 53 bits, so Round64 leaves it, ToFloat is the one rounding (float)d, and the
-        // ordered compares are the Fcom answers. True = one of the shipped rejects fires (the body returns the miss);
-        // false = not decided here, the register body runs from the top.
-        static bool ExactBoxMiss(Vector3 s, Vector3 e, Vector3 ext, float cx, float cy, float cz, float zoff, float radius, float height)
+        // The body (PC64) on doubles where every register value is exact: with every input finite, a sum checked exact
+        // (TwoSum error zero) and a product checked exact (fused multiply-add residue zero) fit 53 bits, so Round64 leaves
+        // them, ToFloat is the one rounding (float)d, and the ordered compares are the Fcom answers. Decided here: the six
+        // AABB rejects, the misses of the quadratic (disc < 0; a vertical sweep that does not start inside the radius) and
+        // the start-inside push-out (hit or miss); `hit` is then the body's result. Not decided (an inexact step, the
+        // square-root path, a vertical sweep that blocks): false, the register body runs from the top.
+        static bool ExactDecide(Vector3 s, Vector3 e, Vector3 ext, float cx, float cy, float cz, float zoff, float radius, float height,
+            out ActorHit hit)
         {
+            hit = default;
             if (!float.IsFinite(s.x) || !float.IsFinite(s.y) || !float.IsFinite(s.z) || !float.IsFinite(e.x) || !float.IsFinite(e.y)
                 || !float.IsFinite(e.z) || !float.IsFinite(ext.x) || !float.IsFinite(ext.y) || !float.IsFinite(ext.z) || !float.IsFinite(cx)
                 || !float.IsFinite(cy) || !float.IsFinite(cz) || !float.IsFinite(zoff) || !float.IsFinite(radius) || !float.IsFinite(height))
@@ -54,6 +58,11 @@ namespace HP1.UEScript
                 r = a + b;
                 double bb = r - a;
                 return (a - (r - bb)) + (b - bb) == 0;
+            }
+            static bool Mul(double a, double b, out double r)
+            {
+                r = a * b;
+                return Math.FusedMultiplyAdd(a, b, -r) == 0 && double.IsFinite(r);
             }
             if (!Sum(ext.x, radius, out double rpReg)) return false;
             float rp = (float)rpReg;
@@ -74,7 +83,33 @@ namespace HP1.UEScript
             if (!(s.z < top) && !(e.z < top)) return true;
             if (!Sum(zc, -(double)hp, out b)) return false;
             float bottom = (float)b;
-            return !(s.z > bottom) && !(e.z > bottom);
+            if (!(s.z > bottom) && !(e.z > bottom)) return true;
+
+            // XY quadratic (0x103fa9ff..): rel and dir in the register, a, b, c, disc stored as floats.
+            if (!Sum(s.x, -(double)cx, out double relx) || !Sum(s.y, -(double)cy, out double rely)
+                || !Sum(e.x, -(double)s.x, out double dxr) || !Sum(e.y, -(double)s.y, out double dyr))
+                return false;
+            float dirx = (float)dxr, diry = (float)dyr;
+            if (!Mul(dyr, dyr, out double p1) || !Mul(dxr, dxr, out double p2) || !Sum(p1, p2, out double ad)) return false;
+            float a = (float)ad;
+            if (!Mul(dyr, rely, out p1) || !Mul(dxr, relx, out p2) || !Sum(p1, p2, out double bs)) return false;
+            float bf = (float)(bs + bs);   // doubling: exact
+            if (!Mul(rely, rely, out p1) || !Mul(relx, relx, out p2) || !Sum(p1, p2, out double cs)
+                || !Mul(rp, rp, out double rr) || !Sum(cs, -rr, out double cd)) return false;
+            float c = (float)cd;
+            if (!Mul(bf, bf, out p1) || !Mul(c, a, out p2) || !Sum(p1, -(p2 * 4.0), out double dd)) return false;
+            float disc = (float)dd;
+            if (!(c < 1f) || !(s.z > bottom) || !(s.z < top))
+            {
+                if (disc < 0f) return true;                     // miss
+                if (!(a < VerticalA)) return false;             // the square-root path: the register body
+                return !(c < 0f);                               // vertical: a miss unless it starts inside the radius
+            }
+            // Start inside, moving toward the centre: the push-out (float dir, register rel) against -0.1f.
+            if (!Mul(diry, rely, out p1) || !Mul(dirx, relx, out p2) || !Sum(p1, p2, out double dot)) return false;
+            if (dot < -0.1f)
+                hit = new ActorHit(true, 0f, s, new Vector3((float)relx, (float)rely, 0f).normalized);
+            return true;
         }
 
         // start/end = the tracer sweep, extent = its half-extents; cx/cy/cz = the
@@ -86,7 +121,7 @@ namespace HP1.UEScript
             // One register rounding: 64 bits, or 24 in the render window (sums and products of floats, quotients and roots
             // of floats never sit within 2^-64 of a 24-bit midpoint, so rounding at 64 first is innocuous there).
             bool pc24 = UEWorldFrameProducer.FastMathWindow;
-            if (!pc24 && ExactBoxMiss(start, end, extent, cx, cy, cz, zoff, radius, height)) return default;
+            if (!pc24 && ExactDecide(start, end, extent, cx, cy, cz, zoff, radius, height, out ActorHit decided)) return decided;
             HP1.Core.X87Ext R(HP1.Core.X87Ext v) => pc24 ? X(HP1.Core.X87Ext.Round64(v).ToFloat()) : HP1.Core.X87Ext.Round64(v);
             // GetCylinderExtent(Owner) → (radius, radius, height) for a stock cylinder.
             HP1.Core.X87Ext sx = X(start.x), sy = X(start.y), sz = X(start.z), ex = X(end.x), ey = X(end.y), ez = X(end.z);
@@ -286,6 +321,8 @@ namespace HP1.UEScript
         static ActorHit LineCheck(Vector3 start, Vector3 end, Vector3 extent,
             in BrushCoords local, Vector3 boxLo, Vector3 boxHi)
         {
+            if (UEGameProfile.Current.Game != UEEdition.Game.HP3 && ProvablyApart(start, end, extent, local, boxLo, boxHi))
+                return default;
             Vector3 localExtent = LocalExtent(extent, local);
             Vector3 localEnd = PointBy64(end, local);
             Vector3 localStart = PointBy64(start, local);
@@ -293,6 +330,42 @@ namespace HP1.UEScript
                     out float time, out Vector3 localLocation, out Vector3 localNormal))
                 return default;
             return MakeHit(time, localLocation, localNormal, local);
+        }
+
+        // Not original: a miss decided before the worker, with the worker's own result. Every hit of the worker needs a
+        // point of the local swept box near the box: the Start overlap (FUN_103fc1d0) needs Start ± Extent to overlap
+        // [Lo, Hi] (less a 0.003 gap), and a face needs PointAt(t) − 0.001·N, t in [0, 1], strictly inside
+        // [Lo − Extent, Hi + Extent]; PointAt(t) lies between Start and End up to a few float ulps. The local Start/End
+        // and Extent are computed here on doubles from the same axes; with every input finite and world coordinates and
+        // extents below 2^16 (local values below 2^19, float ulp <= 2^-5) the worker's floats differ from these by far less than
+        // MissMargin, so a swept box more than MissMargin outside [Lo, Hi] on one axis cannot hit. Not decided -> false,
+        // the worker runs as before.
+        const double MissMargin = 1.0;
+        const float CoordLimit = 65536f, ExtentLimit = 65536f;
+
+        static bool ProvablyApart(Vector3 start, Vector3 end, Vector3 extent, in BrushCoords local, Vector3 lo, Vector3 hi)
+        {
+            static bool In(float v, float limit) => v > -limit && v < limit;   // false for NaN
+            Vector3 o = local.Origin;
+            if (!In(start.x, CoordLimit) || !In(start.y, CoordLimit) || !In(start.z, CoordLimit) || !In(end.x, CoordLimit)
+                || !In(end.y, CoordLimit) || !In(end.z, CoordLimit) || !In(o.x, CoordLimit) || !In(o.y, CoordLimit)
+                || !In(o.z, CoordLimit) || !In(extent.x, ExtentLimit) || !In(extent.y, ExtentLimit) || !In(extent.z, ExtentLimit)
+                || !In(lo.x, CoordLimit) || !In(lo.y, CoordLimit) || !In(lo.z, CoordLimit) || !In(hi.x, CoordLimit)
+                || !In(hi.y, CoordLimit) || !In(hi.z, CoordLimit))
+                return false;
+            double sx = (double)start.x - o.x, sy = (double)start.y - o.y, sz = (double)start.z - o.z;
+            double ex = (double)end.x - o.x, ey = (double)end.y - o.y, ez = (double)end.z - o.z;
+            double ax = Math.Abs((double)extent.x), ay = Math.Abs((double)extent.y), az = Math.Abs((double)extent.z);
+            return Apart(local.X, lo.x, hi.x) || Apart(local.Y, lo.y, hi.y) || Apart(local.Z, lo.z, hi.z);
+
+            bool Apart(Vector3 row, float boxLo, float boxHi)
+            {
+                if (!In(row.x, 2f) || !In(row.y, 2f) || !In(row.z, 2f)) return false;
+                double ls = sx * row.x + sy * row.y + sz * row.z;
+                double le = ex * row.x + ey * row.y + ez * row.z;
+                double e = Math.Abs((double)row.x) * ax + Math.Abs((double)row.y) * ay + Math.Abs((double)row.z) * az;
+                return Math.Min(ls, le) - e > boxHi + MissMargin || Math.Max(ls, le) + e < boxLo - MissMargin;
+            }
         }
 
         // AActor::ToLocal [HP1 0x1031bac0]: GMath.UnitCoords / Rotation, Origin = Location.

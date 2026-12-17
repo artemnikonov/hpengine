@@ -194,6 +194,7 @@ namespace HP1.UEScript
                     string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
                     if (_loggedAccessedNone.Add(anKey))
                         UETrace.Info($"[VM] Accessed None in {anKey} (repeats suppressed)");
+                    interp.AiDiagAccessedNone(frame, tok.Position);
                     var cct = (Tok.ContextToken)tok;
                     if (frame.Cursor < frame.Tokens.Count)
                     {
@@ -341,6 +342,7 @@ namespace HP1.UEScript
                     UETrace.Info(
                         $"[VM] Accessed None calling final '{lbl}' in " +
                         $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
+                    interp.AiDiagAccessedNone(frame, tok.Position);
                     return new UEEvalResult { Result = UEStmtResult.Next };
                 }
                 var argsArr = args;
@@ -422,12 +424,15 @@ namespace HP1.UEScript
                 new UEEvalResult { Value = frame.Object, Result = UEStmtResult.Next });
 
             // VectorConstToken (ConstTokens.cs:269-286) — `vect(x,y,z)` literal.
+            // A literal without a NaN component evaluates to one box per token (ConstBox).
             Register<Tok.VectorConstToken>((interp, frame, tok) =>
             {
                 var vc = (Tok.VectorConstToken)tok;
+                var v = new Vector3(vc.Vector.X, vc.Vector.Y, vc.Vector.Z);
+                bool shareable = !float.IsNaN(v.x) && !float.IsNaN(v.y) && !float.IsNaN(v.z);
                 return new UEEvalResult
                 {
-                    Value = new Vector3(vc.Vector.X, vc.Vector.Y, vc.Vector.Z),
+                    Value = shareable ? ConstBox(frame, tok, v) : v,
                     Result = UEStmtResult.Next,
                 };
             });
@@ -437,7 +442,7 @@ namespace HP1.UEScript
                 var rc = (Tok.RotationConstToken)tok;
                 return new UEEvalResult
                 {
-                    Value = new UERotator(rc.Rotation.Pitch, rc.Rotation.Yaw, rc.Rotation.Roll),
+                    Value = ConstBox(frame, tok, new UERotator(rc.Rotation.Pitch, rc.Rotation.Yaw, rc.Rotation.Roll)),
                     Result = UEStmtResult.Next,
                 };
             });
@@ -549,8 +554,8 @@ namespace HP1.UEScript
                 // the Outer slot; execNew pre-filled Outer = Stack.Object (Core
                 // 0x10141923), and EX_Nothing (0x10132aa0, bare ret) leaves it alone.
                 int oc = frame.Cursor;
-                while (oc < frame.Tokens.Count && frame.Tokens[oc] is Tok.DebugInfoToken) oc++;
-                bool outerOmitted = oc < frame.Tokens.Count && frame.Tokens[oc] is Tok.NothingToken;
+                while (oc < frame.Tokens.Count && IsDebugInfoAt(frame, oc)) oc++;
+                bool outerOmitted = oc < frame.Tokens.Count && TokenKindAt(frame, oc) == TokenKind.Nothing;
                 var outerR = interp.EvalNext(frame);   // Outer
                 if (outerOmitted) outerR = new UEEvalResult { Value = frame.Object, Result = UEStmtResult.Next };
                 var nameR = interp.EvalNext(frame);   // Name
@@ -606,6 +611,7 @@ namespace HP1.UEScript
                     string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
                     if (_loggedAccessedNone.Add(anKey))
                         UETrace.Info($"[VM] Accessed None in {anKey} (repeats suppressed)");
+                    interp.AiDiagAccessedNone(frame, tok.Position);
                     var ct = (Tok.ContextToken)tok;
                     if (frame.Cursor < frame.Tokens.Count)
                     {
@@ -860,24 +866,33 @@ namespace HP1.UEScript
                         val = ueo.Props.Get(pr.NameKeyId);
                         break;
                     case Vector3 vec:
-                        // UE1 Vector intrinsic component access (X/Y/Z).
-                        if (string.Equals(fieldName, "X", StringComparison.OrdinalIgnoreCase)) val = vec.x;
-                        else if (string.Equals(fieldName, "Y", StringComparison.OrdinalIgnoreCase)) val = vec.y;
-                        else if (string.Equals(fieldName, "Z", StringComparison.OrdinalIgnoreCase)) val = vec.z;
+                        // UE1 Vector intrinsic component access (X/Y/Z); the component is chosen once per token (UEPropRef).
+                        switch (pr.Component)
+                        {
+                            case UEPropRef.CompX: val = vec.x; break;
+                            case UEPropRef.CompY: val = vec.y; break;
+                            case UEPropRef.CompZ: val = vec.z; break;
+                        }
                         break;
                     case UERotator rot:
                         // UE1 Rotator intrinsic component access.
-                        if (string.Equals(fieldName, "Pitch", StringComparison.OrdinalIgnoreCase)) val = rot.Pitch;
-                        else if (string.Equals(fieldName, "Yaw", StringComparison.OrdinalIgnoreCase)) val = rot.Yaw;
-                        else if (string.Equals(fieldName, "Roll", StringComparison.OrdinalIgnoreCase)) val = rot.Roll;
+                        switch (pr.Component)
+                        {
+                            case UEPropRef.CompPitch: val = rot.Pitch; break;
+                            case UEPropRef.CompYaw: val = rot.Yaw; break;
+                            case UEPropRef.CompRoll: val = rot.Roll; break;
+                        }
                         break;
                     case UEPlane pl:
                         // Core.Object.Plane — X/Y/Z/W (otherwise a plane member reads
                         // as null → 0 and all plane operators of Object.u return a zero plane).
-                        if (string.Equals(fieldName, "X", StringComparison.OrdinalIgnoreCase)) val = pl.X;
-                        else if (string.Equals(fieldName, "Y", StringComparison.OrdinalIgnoreCase)) val = pl.Y;
-                        else if (string.Equals(fieldName, "Z", StringComparison.OrdinalIgnoreCase)) val = pl.Z;
-                        else if (string.Equals(fieldName, "W", StringComparison.OrdinalIgnoreCase)) val = pl.W;
+                        switch (pr.Component)
+                        {
+                            case UEPropRef.CompX: val = pl.X; break;
+                            case UEPropRef.CompY: val = pl.Y; break;
+                            case UEPropRef.CompZ: val = pl.Z; break;
+                            case UEPropRef.CompW: val = pl.W; break;
+                        }
                         break;
                 }
                 return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
@@ -1039,6 +1054,7 @@ namespace HP1.UEScript
                     UETrace.Info(
                         $"[VM] Accessed None calling global.'{name}' in " +
                         $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
+                    interp.AiDiagAccessedNone(frame, tok.Position);
                     return new UEEvalResult { Result = UEStmtResult.Next };
                 }
                 if (fn == null)
@@ -1090,10 +1106,14 @@ namespace HP1.UEScript
                 // UEScriptRuntime.RegisterPackage. If the native isn't in
                 // any loaded script (very rare; would be an engine-only
                 // intrinsic), we fall through to a no-out signature.
-                var nativeFn = UEClassRegistry.Shared.FindByNativeIndex(nativeIdx);
-                var (args, outRefs) = CollectArgsWithOuts(interp, frame, nativeFn, nativeName ?? "?");
-                var cb = (nativeIdx > 0 ? interp.Natives.GetByIndex(nativeIdx) : null)
-                      ?? interp.Natives.GetByName(nativeName);
+                var site = interp.NativeSiteAt(frame, tok, nativeIdx);
+                var (args, outRefs) = site is null
+                    ? CollectArgsWithOuts(interp, frame, UEClassRegistry.Shared.FindByNativeIndex(nativeIdx), nativeName ?? "?")
+                    : CollectArgsWithOuts(interp, frame, site.Pd, site.IsNative, nativeName ?? "?");
+                var cb = site is not null && interp.SiteHandler(site) is { } kept ? kept
+                      : (nativeIdx > 0 ? interp.Natives.GetByIndex(nativeIdx) : null) ?? interp.Natives.GetByName(nativeName);
+                if (site is not null && cb is not null && interp.Natives is UENativesCore nc)
+                { site.Cb = cb; site.Nat = nc; site.NatVersion = nc.RegistrationVersion; }
                 if (cb == null)
                 {
                     interp.Natives.OnUnknownNative(nativeIdx, nativeName,
@@ -1108,7 +1128,9 @@ namespace HP1.UEScript
                     string covName = interp.Natives.NameOfIndex(nativeIdx) ?? nativeName ?? ("idx" + nativeIdx);
                     NativeCoverageHook(covName);
                 }
-                var ret = cb(interp, frame, argsArr);
+                UEHp3Perf.AddD(UEHp3Perf.Count.NativeCall);
+                object ret;
+                using (UEHp3Perf.EnterD2(UEHp3Perf.Phase.ScNative)) using (UEHp3Perf.NoteCall(UEHp3Perf.Table.Native, nativeName ?? (object)nativeIdx)) ret = cb(interp, frame, argsArr);
                 // Iterator natives (AllActors/...) park an iterator in
                 // PendingIterator and need the loop-var LValue — that's the
                 // single `out` param. Hand it over; the enclosing IteratorToken
@@ -1159,6 +1181,34 @@ namespace HP1.UEScript
         // A script warning the original writes with Stack.Logf / GLog->Logf: "[VM] <its text> in <class>.<function>".
         internal static void ScriptWarn(UEFrame frame, string text)
             => UETrace.Warn($"[VM] {text} in {frame.Object?.Class?.Name}.{frame.Func?.Name}");
+
+        // The native call site of the token being handled (null: no site, the lookups run as written in the handler),
+        // its declaration part current.
+        internal NativeSite NativeSiteAt(UEFrame frame, Tok.Token tok, int nativeIdx)
+        {
+            NativeSite[] sites = frame.NativeSites;
+            int i = frame.Cursor - 1;
+            UEClassRegistry reg = UEClassRegistry.Shared;
+            if (sites is null || reg is null || !ReferenceEquals(frame.HandlerOwner, this) || (uint)i >= (uint)sites.Length
+                || !ReferenceEquals(frame.Tokens[i], tok)) return null;
+            NativeSite s = sites[i] ??= new NativeSite();
+            if (!ReferenceEquals(s.Reg, reg) || s.Gen != reg.Generation || s.Epoch != _fnMemoEpoch)
+            {
+                UFunction fn = reg.FindByNativeIndex(nativeIdx);
+                ParamDesc pd = null; bool isNative = false;
+                if (fn != null)
+                {
+                    FnMemo memo = MemoOf(fn);
+                    pd = memo.DeclParams(this, fn);
+                    isNative = pd != null && memo.Decl(this, fn).FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Native);
+                }
+                s.Pd = pd; s.IsNative = isNative; s.Reg = reg; s.Gen = reg.Generation; s.Epoch = _fnMemoEpoch;
+            }
+            return s;
+        }
+        // The site's kept handler while the native tables it was read from are unchanged, else null.
+        internal UENativeHandler SiteHandler(NativeSite s)
+            => s.Cb is not null && ReferenceEquals(s.Nat, Natives) && s.NatVersion == s.Nat.RegistrationVersion ? s.Cb : null;
 
         static UEEvalResult CallVirtual(UEInterpreter interp, UEFrame frame, UEObject target, string name)
         {
@@ -1211,6 +1261,7 @@ namespace HP1.UEScript
                     UETrace.Info(
                         $"[VM] Accessed None calling '{name}' in " +
                         $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
+                interp.AiDiagAccessedNone(frame, frame.Cursor < frame.Tokens.Count ? frame.Tokens[frame.Cursor].Position : -1);
                 return new UEEvalResult { Result = UEStmtResult.Next };
             }
             if (fn == null)
@@ -1262,19 +1313,19 @@ namespace HP1.UEScript
             object converted;
             switch (op)
             {
-                case CastToken.ByteToInt: converted = (int)((byte?)AsByte(v) ?? 0); break;
-                case CastToken.IntToByte: converted = (byte)(ToInt(v) & 0xFF); break;
+                case CastToken.ByteToInt: converted = Box((int)((byte?)AsByte(v) ?? 0)); break;
+                case CastToken.IntToByte: converted = Box((byte)(ToInt(v) & 0xFF)); break;
                 case CastToken.IntToFloat: converted = (float)ToInt(v); break;
-                case CastToken.FloatToInt: converted = UEValue.FloatToInt(AsFloat(v)); break;
-                case CastToken.FloatToByte: converted = UEValue.FloatToByte(AsFloat(v)); break;
+                case CastToken.FloatToInt: converted = Box(UEValue.FloatToInt(AsFloat(v))); break;
+                case CastToken.FloatToByte: converted = Box(UEValue.FloatToByte(AsFloat(v))); break;
                 case CastToken.ByteToFloat: converted = (float)AsByte(v); break;
-                case CastToken.BoolToByte: converted = (byte)(ToBool(v) ? 1 : 0); break;
-                case CastToken.BoolToInt: converted = ToBool(v) ? 1 : 0; break;
+                case CastToken.BoolToByte: converted = Box((byte)(ToBool(v) ? 1 : 0)); break;
+                case CastToken.BoolToInt: converted = Box(ToBool(v) ? 1 : 0); break;
                 case CastToken.BoolToFloat: converted = ToBool(v) ? 1f : 0f; break;
-                case CastToken.ByteToBool: converted = AsByte(v) != 0; break;
-                case CastToken.IntToBool: converted = ToInt(v) != 0; break;
+                case CastToken.ByteToBool: converted = Box(AsByte(v) != 0); break;
+                case CastToken.IntToBool: converted = Box(ToInt(v) != 0); break;
                 case CastToken.FloatToBool: { float fb = AsFloat(v); converted = !(fb == 0f || float.IsNaN(fb) && UEGameProfile.Current.Game != UEEdition.Game.HP3); break; }   // Core 0x10135100: NaN -> false; HP3 0x10122290: NaN -> true
-                case CastToken.ObjectToBool: converted = v != null; break;
+                case CastToken.ObjectToBool: converted = Box(v != null); break;
                 // Shipped: true if the FName index != 0 (NAME_None). FName is
                 // interned case-insensitively, and the empty string is also
                 // NAME_None, so 'none' and '' give false.

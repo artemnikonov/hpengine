@@ -78,7 +78,10 @@ namespace HP1.UEScript.Render
         static X53 X(float v) => X53.From(v);
         static X53 R(X53 v) => X53.Round53(v);
 
+        // The walk's event log for the BSP judge (runtime_poc HeadlessHp3Bsp); recorded only when Run is asked to (recordEvents):
+        // the product's frame never reads it, and formatting it cost every frame's walk its strings.
         public readonly List<string> Events = new();
+        bool Record;
         readonly UE2Model M; readonly IUE2WalkScene S;
         readonly Vector3 O; readonly float[] ScreenToWorld;
         readonly int ViewZone, ExcludeZone, Depth; readonly uint ShowFlags; readonly bool Stencil, NoVisibility; readonly float Fov;
@@ -117,9 +120,9 @@ namespace HP1.UEScript.Render
             int viewZone, int excludeZone, bool child, int depth, uint showFlags, bool stencil, bool noVisibility, float fov,
             IList<UE2WalkLight> lights, IList<UE2WalkProjector> projectors, IList<UE2WalkAntiPortal> dynamicAntiPortals,
             UE2RenderList ri = null, Func<int, UE2VertexStream> streamOf = null, Action<UE2BspWalk, int> leafBody = null,
-            UE2ProjectorBatches batches = null)
+            UE2ProjectorBatches batches = null, bool recordEvents = false)
         {
-            var w = new UE2BspWalk(m, s, origin, screenToWorld, viewZone, excludeZone, depth, showFlags, stencil, noVisibility, fov) { Ri = ri, StreamOf = streamOf, LeafBody = leafBody, Batches = batches };
+            var w = new UE2BspWalk(m, s, origin, screenToWorld, viewZone, excludeZone, depth, showFlags, stencil, noVisibility, fov) { Ri = ri, StreamOf = streamOf, LeafBody = leafBody, Batches = batches, Record = recordEvents };
             if (noVisibility)
             {
                 for (int i = 1; i < m.NumZones; i++) w.Visible.Insert(0, i);
@@ -134,17 +137,18 @@ namespace HP1.UEScript.Render
             }
             w.AntiPortalZone(viewZone);
             // [0x104beee4 / 0x104bef67]: Clear(1, colour, 0, 0.0, 0, 0)
-            if (!child && viewZone == 0) { w.Events.Add("CLEAR 00000000"); ri?.Clear(true, 0, false, 0f, false, 0); }
+            if (!child && viewZone == 0) { if (w.Record) w.Events.Add("CLEAR 00000000"); ri?.Clear(true, 0, false, 0f, false, 0); }
             var za = s.ZoneActor(viewZone);
-            if (!child && (za.Flags414 & 0x20) != 0 && (za.Flags414 & 4) != 0) { w.Events.Add($"CLEAR {za.FogColor:x8}"); ri?.Clear(true, za.FogColor, false, 0f, false, 0); }
+            if (!child && (za.Flags414 & 0x20) != 0 && (za.Flags414 & 4) != 0) { if (w.Record) w.Events.Add($"CLEAR {za.FogColor:x8}"); ri?.Clear(true, za.FogColor, false, 0f, false, 0); }
             // the dynamic actor list's anti-portals [0x104bf02c..0x104bf120] (DrawType 0xb with an AntiPortal volume, in list
             // order): with ShowFlags 0x800, seen by zone 0 and kept by the cull distance, a volume in zone 0's list B
             if ((showFlags & 0x800) != 0)
                 foreach (var ap in dynamicAntiPortals)
                     if (w.BoxVisible(0, ap.Box) && w.CullVisible(ap)) { w.Z[0].B.Insert(0, w.AntiPortalVolume(ap)); w.Events.Add($"APLIST {ap.Id:x}"); }
             if (m.Nodes.Length != 0) w.WalkTree(lights.ToArray(), projectors.ToArray(), m.RootOutside != 0);
-            foreach (var (sec, dl) in w.DrawLists)
-                foreach (var ld in dl.Lights) w.Events.Add($"LDL {sec} light={ld.Light.Id} nodes={string.Join(",", ld.Nodes)} tris={ld.NumTriangles}");
+            if (w.Record)
+                foreach (var (sec, dl) in w.DrawLists)
+                    foreach (var ld in dl.Lights) w.Events.Add($"LDL {sec} light={ld.Light.Id} nodes={string.Join(",", ld.Nodes)} tris={ld.NumTriangles}");
             return w;
         }
 
@@ -159,8 +163,8 @@ namespace HP1.UEScript.Render
             {
                 if (FrameStamped.Contains(ap.Id) || !BoxVisible(zone, ap.Box) || !CullVisible(ap)) continue;
                 Z[zone].B.Insert(0, AntiPortalVolume(ap));
-                Events.Add($"APACTOR {ap.Id:x} zone={zone}");
-                if ((ShowFlags & 0x800000) != 0) Events.Add($"APDYNAMIC {ap.Id:x}");
+                if (Record) Events.Add($"APACTOR {ap.Id:x} zone={zone}");
+                if (Record && (ShowFlags & 0x800000) != 0) Events.Add($"APDYNAMIC {ap.Id:x}");
                 FrameStamped.Add(ap.Id);
             }
         }
@@ -343,7 +347,7 @@ namespace HP1.UEScript.Render
             if (l.Length != 0) cur.L = l;
             if (p.Length != 0) cur.P = p;
             LeafLists[leaf] = cur;
-            Events.Add($"LEAF {leaf} L={Ids(cur.L)} P={Ids(cur.P)}");
+            if (Record) Events.Add($"LEAF {leaf} L={Ids(cur.L)} P={Ids(cur.P)}");
             LeafBody?.Invoke(this, leaf);
         }
 
@@ -394,9 +398,9 @@ namespace HP1.UEScript.Render
                     var zs = S.ZoneActor(sideZone); var zc = S.ZoneActor(ViewZone);
                     if (zs.SkyZone != 0 && (zc.Flags474 & 1) == 0)
                     {
-                        Events.Add($"SKYZONE {zs.SkyZone:x}");          // SkyZone +0xbc = its LevelInfo +0x488 [0x104bd008]
+                        if (Record) Events.Add($"SKYZONE {zs.SkyZone:x}");          // SkyZone +0xbc = its LevelInfo +0x488 [0x104bd008]
                         S.SkyZoneRendered(zs.SkyZone);
-                        if (!SkyNodes.Contains(zs.SkyZoneNumber)) { SkyNodes.Add(zs.SkyZoneNumber); Events.Add($"SKYNODE {zs.SkyZoneNumber}"); }
+                        if (!SkyNodes.Contains(zs.SkyZoneNumber)) { SkyNodes.Add(zs.SkyZoneNumber); if (Record) Events.Add($"SKYNODE {zs.SkyZoneNumber}"); }
                         return;
                     }
                 }
@@ -425,7 +429,7 @@ namespace HP1.UEScript.Render
                         if (Lt(f, X(0f))) Reverse(poly);
                         Z[sideZone].B.Insert(0, PortalVolume(poly, false));
                         MarkDone(n.iSurf);
-                        Events.Add($"ANTIPORTAL {n.iSurf} zone={sideZone}");
+                        if (Record) Events.Add($"ANTIPORTAL {n.iSurf} zone={sideZone}");
                     }
                     if ((pf & 1) != 0) return;
                 }
@@ -475,7 +479,7 @@ namespace HP1.UEScript.Render
             if ((Mask & (1UL << otherZone)) == 0)
             {
                 Visible.Insert(0, otherZone); Mask |= 1UL << otherZone;
-                Events.Add($"ZONE {otherZone}");
+                if (Record) Events.Add($"ZONE {otherZone}");
                 AntiPortalZone(otherZone);
             }
         }
@@ -489,10 +493,10 @@ namespace HP1.UEScript.Render
             if (surf.Material == 0 || !S.RequiresSorting(n.iSurf))
             {
                 if (!DrawLists.TryGetValue(n.Int60, out var dl)) { DrawLists[n.Int60] = dl = new UE2BspDrawList(M, n.Int60, StreamOf?.Invoke(n.Int60)); DrawListOrder.Add(n.Int60); }
-                Events.Add($"ADD {n.Int60} {iNode} L={Ids(lights)} P={Ids(proj)}");
+                if (Record) Events.Add($"ADD {n.Int60} {iNode} L={Ids(lights)} P={Ids(proj)}");
                 dl.AddNode(iNode, lights, proj, Batches);
             }
-            else { Events.Add($"SORT {iNode} L={Ids(lights)} P={Ids(proj)}"); Sorted.Add((iNode, lights, proj, null)); }
+            else { if (Record) Events.Add($"SORT {iNode} L={Ids(lights)} P={Ids(proj)}"); Sorted.Add((iNode, lights, proj, null)); }
         }
 
         bool Done(int s) => (SurfDone[s >> 3] & (1 << (s & 7))) != 0;
@@ -560,15 +564,15 @@ namespace HP1.UEScript.Render
         internal static bool Split(UE2Poly p, Vector3 n, Vector3 b)
         {
             float w = R(R(R(X(b.y) * X(n.y)) + R(X(b.z) * X(n.z))) + R(X(b.x) * X(n.x))).ToFloat();
-            int r = SplitWithPlaneFast(p, n, w, p.V.Count >= 14 ? null : new List<Vector3>());
+            int r = SplitWithPlaneFast(p, n, w, p.V.Count < 14);
             return r != 2;
         }
 
         // Original: Engine.dll ?SplitWithPlaneFast@FPoly@@QBEHVFPlane@@PAV1@1@Z [HP3 0x1040c9a0]: 0 coplanar, 1 front,
-        // 2 back, 3 split (front written into p when front != null). The edge point [FUN_1040beb0] as ported below.
-        static int SplitWithPlaneFast(UE2Poly p, Vector3 n, float w, List<Vector3> front)
+        // 2 back, 3 split (the front part written into p when keepFront). The edge point [FUN_1040beb0] as ported below.
+        static int SplitWithPlaneFast(UE2Poly p, Vector3 n, float w, bool keepFront)
         {
-            int cnt = p.V.Count; var side = new int[cnt]; bool f = false, bk = false;
+            int cnt = p.V.Count; Span<int> side = cnt <= 64 ? stackalloc int[64] : new int[cnt]; bool f = false, bk = false;
             for (int i = 0; i < cnt; i++)
             {
                 Vector3 v = p.V[i];
@@ -578,7 +582,8 @@ namespace HP1.UEScript.Render
             }
             if (!f) return bk ? 2 : 0;
             if (!bk) return 1;
-            if (front == null) return 3;
+            if (!keepFront) return 3;
+            var front = new List<Vector3>();
             int prevSide = side[cnt - 1]; Vector3 prev = p.V[cnt - 1];
             for (int i = 0; i < cnt; i++)
             {

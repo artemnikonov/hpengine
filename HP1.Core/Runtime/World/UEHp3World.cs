@@ -53,12 +53,22 @@ namespace HP1.UEScript
             => Model.LineCheck(r, null, end, start, extent, 0, traceFlags);
         // UModel's Zones is a fixed array of 64 (+0x120); past NumZones the entries are zero: no zone actor
         public UEOctreeActor ZoneActor(int zone) => zone < Model.Model.Zones.Length ? V.Octree(_zoneObject(Model.Model.Zones[zone].ZoneActor)) : null;
-        public bool IsTerrainZone(UEOctreeActor zoneInfo) => UEHp3View.Z(zoneInfo.Obj, UEHp3View.Key("bTerrainZone"));
+        public bool IsTerrainZone(UEOctreeActor zoneInfo) => UEHp3View.Z(zoneInfo.Obj, PK.bTerrainZone);
+        // The zone's Terrains array as views, read through on each access (Count, element): no list built per call (the line
+        // and point checks ask it per terrain of every terrain zone).
         public IReadOnlyList<UEOctreeActor> Terrains(UEOctreeActor zoneInfo)
         {
-            var l = new List<UEOctreeActor>();
-            if (UEHp3View.Get(zoneInfo.Obj, UEHp3View.Key("Terrains")) is List<object> t) foreach (object o in t) l.Add(V.Octree(o as UEObject));
-            return l;
+            if (UEHp3View.Get(zoneInfo.Obj, PK.Terrains) is not List<object> t) return Array.Empty<UEOctreeActor>();
+            if (!_terrainViews.TryGetValue(t, out var view)) _terrainViews[t] = view = new TerrainList(t, this);
+            return view;
+        }
+        readonly Dictionary<List<object>, TerrainList> _terrainViews = new(ReferenceEqualityComparer.Instance);
+        sealed class TerrainList(List<object> items, UEHp3World world) : IReadOnlyList<UEOctreeActor>
+        {
+            public int Count => items.Count;
+            public UEOctreeActor this[int i] => world.V.Octree(items[i] as UEObject);
+            public IEnumerator<UEOctreeActor> GetEnumerator() { for (int i = 0; i < items.Count; i++) yield return this[i]; }
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
         }
         // ATerrainInfo::LineCheck / PointCheck (UEHp3TerrainCollision; MultiLineCheck's call 0x104349fe, MultiPointCheck's
         // 0x10434328). bDeleteMe and Owner are read live from the actor.
@@ -98,6 +108,7 @@ namespace HP1.UEScript
             => UEHp3MoveActor.CheckEncroachment(this, a, testLocation, testRotation, touchNotify);
         public bool TouchKept(UEObject mover, UEObject touched) => UEHp3MoveActor.TouchKept(this, V.Octree(mover), V.Octree(touched));
         public bool IsProbing(UEOctreeActor a, string name) => UEInterpreter.IsProbing(a.Obj, name);
+        public bool IsProbing(UEOctreeActor a, string name, bool inRange, int bit) => UEInterpreter.IsProbing(a.Obj, inRange, bit);
         public bool Event(UEOctreeActor a, string name, UEOctreeActor other) => UEInterpreter.ToBool(Ev(a, name, UEHp3View.Obj(other)));
         public void NotifyBump(UEOctreeActor a, UEOctreeActor other) => UEHp3MoveActor.NotifyBump(this, a, other);
         public void SetZone(UEOctreeActor a, bool bTest, bool bForceRefresh) => _level.SetZone(a.Obj, bTest, bForceRefresh);

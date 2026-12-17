@@ -49,6 +49,23 @@ namespace HP1.Core
         public FAnimRefBone[] RefBones30;                  // +0x30
         public MotionChunk[] Chunks3C;                     // +0x3c
         public FMeshAnimSeq[] AnimSeqs48;                  // +0x48
+
+        // The index of the first sequence named `name` (-1: none), as the linear scans of GetAnimSeq / GetMovement /
+        // GetAnimNamed find it: FName equality, exact and case-insensitive, a null name being None. A table per sequence
+        // array, built on the first lookup and rebuilt if AnimSeqs48 is replaced; published as one object (no torn pair).
+        sealed class NameIndex { public FMeshAnimSeq[] Of; public System.Collections.Generic.Dictionary<string, int> First; }
+        NameIndex _names;
+        public int IndexOf(UEName name)
+        {
+            NameIndex x = _names;
+            if (x is null || !ReferenceEquals(x.Of, AnimSeqs48))
+            {
+                var first = new System.Collections.Generic.Dictionary<string, int>(AnimSeqs48.Length, StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < AnimSeqs48.Length; i++) first.TryAdd(AnimSeqs48[i].Name00?.Value ?? "None", i);
+                _names = x = new NameIndex { Of = AnimSeqs48, First = first };
+            }
+            return x.First.TryGetValue(name?.Value ?? "None", out int k) ? k : -1;
+        }
     }
 
     public static class UE2MeshAnimationReader

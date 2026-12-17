@@ -103,9 +103,22 @@ namespace HP1.UEScript
         public static bool TryBit(string eventName, out int bit)
         {
             bit = 0;
-            return !string.IsNullOrEmpty(eventName)
-                && _bit.TryGetValue(eventName, out bit);
+            if (string.IsNullOrEmpty(eventName)) return false;
+            Dictionary<string, int> table = _bit;
+            int h = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(eventName) & (BitMemoSize - 1);
+            BitHit m = _bitMemo[h];
+            if (m is not null && ReferenceEquals(m.Name, eventName) && ReferenceEquals(m.Table, table)) { bit = m.Bit; return m.In; }
+            bool inRange = table.TryGetValue(eventName, out bit);
+            _bitMemo[h] = new BitHit(eventName, table, inRange, bit);
+            return inRange;
         }
+
+        // Port (CPU only): direct-mapped memo in front of the case-insensitive name table, keyed by the REFERENCE of the
+        // name string (call sites pass literals or the name table's string) and of the game's table (the profile can
+        // change in-process). An entry is an immutable object, so a reader never sees a torn (name, answer) pair.
+        sealed record BitHit(string Name, Dictionary<string, int> Table, bool In, int Bit);
+        const int BitMemoSize = 1024;
+        static readonly BitHit[] _bitMemo = new BitHit[BitMemoSize];
 
         // State frame mask by the shipped formula. `state` == null means
         // "state not found": the original substitutes the class itself

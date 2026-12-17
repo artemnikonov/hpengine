@@ -328,7 +328,7 @@ namespace HPEngine.Hp3
                 gsHz = hz;
             }
             ReadGamescope(0);
-            var pace = new Hp3Pacer(PaceHz(), MinTickSeconds);
+            var pace = new Hp3Pacer(PaceHz(), MinTickSeconds, perTickWork: interp is not null);
             if (!hidden || pace.Hz > 0) Console.WriteLine($"[HP3] frame pacing: {pace}");
             // HP3_FRAME_LOG=1 (a measurement aid): one line per presented frame - its tick's wall start, DeltaTime and Core ms, the
             // frame's executor and EndFrame+present ms and the wall time it was handed to the display (tools/hp3/frame_pacing.py)
@@ -592,6 +592,7 @@ namespace HPEngine.Hp3
                 }
                 catch (Exception e) { Console.Error.WriteLine($"[HP3] STOP at tick {ticks}: {e.GetType().Name}: {e.Message}"); Console.Error.WriteLine(e.StackTrace); GapStop(gaps, e); return 1; }
                 double tickMs = (jobEnd - jobStart) * 1000.0 / Stopwatch.Frequency;   // the Core thread's own time of the tick
+                if (!fixedStep) pace.CoreDone(tickMs / 1000);
                 coreMs += tickMs;
                 hCore = tickMs;
                 perf?.Core(tickMs);
@@ -1217,15 +1218,20 @@ namespace HPEngine.Hp3
         // and then stays one refresh longer, a rare hitch; a rate the frames cannot keep is a judder every few frames), and
         // shrinks after two seconds in a row in which at most 1/8 took longer than 9/10 of Div - 1 refreshes. A late tick starts
         // at once; the grid keeps its phase unless a tick is a whole period late. Never less than the logic cap's minimum.
+        // With display interpolation (SmoothMotion) a tick's work is Core's tick alone (perTickWork): the window presents a
+        // display frame per refresh whatever Div is, so a frame that costs more than a refresh (a GPU-bound present) is not
+        // made cheaper by fewer ticks - Div grew on it and then could not shrink, since a display frame's present stayed
+        // inside every tick's work (issue #21: 30-41 ticks/s at 56-57 display frames/s while Core took 8-10 ms).
         sealed class Hp3Pacer
         {
             readonly double _minTick;
+            readonly bool _perTickWork;
             public double Hz { get; private set; }
             public int Div { get; private set; }
             int _base, _winTicks, _over, _overLower, _fitWindows, _overWindows;
             double _due = double.NegativeInfinity, _start = double.NegativeInfinity, _winT0;
             bool _ready;
-            public Hp3Pacer(double hz, double minTick) { _minTick = minTick; SetHz(hz); }
+            public Hp3Pacer(double hz, double minTick, bool perTickWork) { _minTick = minTick; _perTickWork = perTickWork; SetHz(hz); }
             public void SetHz(double hz)
             {
                 if (Math.Abs(hz - Hz) < 0.01) return;
@@ -1241,7 +1247,15 @@ namespace HPEngine.Hp3
             {
                 if (_ready || Hz <= 0 || double.IsNegativeInfinity(_start)) return;
                 _ready = true;
-                double work = now - _start;
+                if (!_perTickWork) Count(now - _start);
+            }
+            // Core's own time of the tick (perTickWork: the tick's work)
+            public void CoreDone(double seconds)
+            {
+                if (_perTickWork && Hz > 0 && !double.IsNegativeInfinity(_start)) Count(seconds);
+            }
+            void Count(double work)
+            {
                 _winTicks++;
                 if (work > Period) _over++;
                 if (work > 0.9 * (Div - 1) / Hz) _overLower++;
@@ -1270,6 +1284,9 @@ namespace HPEngine.Hp3
             double core, coreMax, exec, submit, gpu, execAlloc; int n, frames;
             long t0 = Stopwatch.GetTimestamp();
             double[] phases = UEHp3Perf.Totals();
+            long[] counts = UEHp3Perf.CountTotals();
+            long[] allocs = UEHp3Perf.AllocTotals();
+            double calib = UEHp3Perf.Detail ? UEHp3Perf.CalibNs() : 0;
             int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
             double pause = GC.GetTotalPauseDuration().TotalMilliseconds; long alloc = GC.GetTotalAllocatedBytes();
             public void Core(double ms) { core += ms; coreMax = Math.Max(coreMax, ms); n++; }
@@ -1290,8 +1307,24 @@ namespace HPEngine.Hp3
                 long t1 = Stopwatch.GetTimestamp();
                 var parts = new List<string> { $"fps={(frames * (double)Stopwatch.Frequency / Math.Max(1, t1 - t0)).ToString("F1", inv)}", $"core={F(core)}", $"max={coreMax.ToString("F1", inv)}" };
                 t0 = t1;
-                for (int i = 1; i < ph.Length; i++) parts.Add($"{UEHp3Perf.Names[i]}={F(ph[i])}");
+                int shown = UEHp3Perf.Detail ? ph.Length : (int)UEHp3Perf.FirstDetail;   // the detail phases only with HP3_PERF_DETAIL
+                for (int i = 1; i < shown; i++) parts.Add($"{UEHp3Perf.Names[i]}={F(ph[i])}");
                 parts.Add($"other={F(core - named)}");
+                long[] cn = UEHp3Perf.CountTotals();
+                int shownN = UEHp3Perf.Detail ? cn.Length : (int)UEHp3Perf.FirstDetailCount;
+                for (int i = 0; i < shownN; i++) parts.Add($"n:{UEHp3Perf.CountNames[i]}={F(cn[i] - counts[i])}");
+                counts = cn;
+                if (UEHp3Perf.Detail)
+                {
+                    // KB allocated on the Core thread per tick by phase, the scope cost, and the per-name tables (calls, inclusive
+                    // us and KB per tick), one "[HP3perfD]" line per row
+                    long[] al2 = UEHp3Perf.AllocTotals();
+                    for (int i = 0; i < al2.Length; i++) if (al2[i] != allocs[i]) parts.Add($"kb:{UEHp3Perf.Names[i]}={F((al2[i] - allocs[i]) / 1024.0)}");
+                    allocs = al2;
+                    parts.Add($"calibns={calib.ToString("F1", inv)}");
+                    foreach (var (table, key, st) in UEHp3Perf.TakeTables(UEHp3Perf.KeyName))
+                        Console.WriteLine($"[HP3perfD] {map} ticks {tick - n}..{tick}: {table} {key} n={F(st.N)} us={F(st.Ticks * 1e6 / Stopwatch.Frequency)} kb={F(st.Alloc / 1024.0)}");
+                }
                 double p = GC.GetTotalPauseDuration().TotalMilliseconds; long al = GC.GetTotalAllocatedBytes();
                 parts.Add($"exec={G(exec)} submit={G(submit)} gpu={G(gpu)} execMB={G(execAlloc / 1048576.0)}");
                 parts.Add($"gc={GC.CollectionCount(0) - g0}/{GC.CollectionCount(1) - g1}/{GC.CollectionCount(2) - g2} gcpause={F(p - pause)} allocMB={F((al - alloc) / 1048576.0)}");

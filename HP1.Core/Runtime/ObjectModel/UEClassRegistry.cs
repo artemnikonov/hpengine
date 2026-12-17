@@ -177,7 +177,7 @@ namespace HP1.Core
             _packageByName[name] = package;
             _packages.Add(package);
             // A new package may resolve an import that did not resolve before.
-            _childCache.Clear(); _importPaths.Clear(); Generation++;
+            _childCache.Clear(); Array.Clear(_childMemo); _importPaths.Clear(); Generation++;
             foreach (var export in package.Exports)
             {
                 if (!(export.Object is UClass cls)) continue;
@@ -239,7 +239,7 @@ namespace HP1.Core
             _packages.Clear(); _packageByName.Clear(); _classByName.Clear(); _functionByNativeIndex.Clear();
             foreach (UnrealPackage p in rest) RegisterPackage(p);
             // Answers that went through the catalogue (enum by name, IsA / IsChildOf along CanonicalSuper) are recomputed.
-            _enumNames.Clear(); _childCache.Clear(); _isACache.Clear(); Array.Clear(_isAMemo); _importPaths.Clear(); Generation++;
+            _enumNames.Clear(); _childCache.Clear(); Array.Clear(_childMemo); _isACache.Clear(); Array.Clear(_isAMemo); _importPaths.Clear(); Generation++;
             // A released class's load rank goes with it; a later class of the same name ranks as newly loaded.
             foreach (UClass cls in classes)
                 if (_rankOwner.TryGetValue(cls.Name, out UClass owner) && ReferenceEquals(owner, cls))
@@ -366,11 +366,22 @@ namespace HP1.Core
         public bool IsChildOfClass(UClass test, UClass parent)
         {
             if (test is null || parent is null) return false;
+            int h = (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(test) * 31
+                     + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(parent)) & (ChildMemoSize - 1);
+            ref ChildHit m = ref _childMemo[h];
+            if (ReferenceEquals(m.T, test) && ReferenceEquals(m.P, parent)) return m.R;
             if (!_childCache.TryGetValue(test, out var byParent))
                 _childCache[test] = byParent = new Dictionary<UClass, bool>(HP1.UEScript.UERefComparer<UClass>.Instance);
-            if (byParent.TryGetValue(parent, out bool known)) return known;
-            return byParent[parent] = IsChildOfClassUncached(test, parent);
+            if (!byParent.TryGetValue(parent, out bool r)) byParent[parent] = r = IsChildOfClassUncached(test, parent);
+            m = new ChildHit { T = test, P = parent, R = r };
+            return r;
         }
+
+        // Port (CPU only): direct-mapped memo in front of _childCache by reference identity of the two classes (AllActors
+        // and the actor walks ask per actor); cleared wherever _childCache is. Single-threaded like _childCache.
+        struct ChildHit { public UClass T, P; public bool R; }
+        const int ChildMemoSize = 4096;
+        readonly ChildHit[] _childMemo = new ChildHit[ChildMemoSize];
 
         bool IsChildOfClassUncached(UClass test, UClass parent)
         {

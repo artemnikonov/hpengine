@@ -12,7 +12,7 @@ namespace HP1.UEScript
     //
     // Cursor is FFrame.Code: UELib parses bytecode into a flat (pre-order) token list, handlers consume
     // subexpressions via EvalNext, like FFrame::Step (Core.dll.c:39376).
-    public class UEFrame
+    public sealed class UEFrame
     {
         public UEObject Object;   // Self ('this') — invariant for the frame
         public UEObject Context;  // current member-access context (defaults
@@ -65,7 +65,7 @@ namespace HP1.UEScript
         public List<Tok.Token> Tokens
         {
             get => _tokens;
-            set { _tokens = value; PropRefs = null; HandlerCache = null; TokenKinds = null; }
+            set { _tokens = value; PropRefs = null; HandlerCache = null; NativeSites = null; ConstBoxes = null; TokenKinds = null; }
         }
         List<Tok.Token> _tokens;
         // Resolved property accesses by token index (UEInterpreter.PropRefAt): bytecode addresses an object slot
@@ -74,6 +74,10 @@ namespace HP1.UEScript
         // Token handler by token index (UEInterpreter.EvalNext), instead of a lookup by token type on every
         // execution; cache of the owning interpreter.
         internal UETokenHandler[] HandlerCache;
+        // The native call sites of the same stream and interpreter (UEInterpreter.NativeSite), set with HandlerCache.
+        internal UEInterpreter.NativeSite[] NativeSites;
+        // The boxed value of a rotator / vector literal by token index (UEInterpreter.ConstBox), set with HandlerCache.
+        internal object[] ConstBoxes;
         // Token kinds by token index (UEInterpreter.TokenKindAt), shared by the frames of one stream.
         internal UEInterpreter.TokenKind[] TokenKinds;
         internal object HandlerOwner;
@@ -264,6 +268,10 @@ namespace HP1.UEScript
         public readonly int PropId;     // -1: property is not a UProperty
         public readonly int NameKeyId;
         public readonly byte Special;
+        // The intrinsic struct component the name selects (StructMemberToken on a Vector / Rotator / Plane value), by the
+        // same case-insensitive name test the handler made per access.
+        public const byte CompX = 1, CompY = 2, CompZ = 3, CompW = 4, CompPitch = 5, CompYaw = 6, CompRoll = 7;
+        public readonly byte Component;
         public UEPropRef(Tok.Token tok, UObject prop)
         {
             Tok = tok;
@@ -276,6 +284,15 @@ namespace HP1.UEScript
                 : string.Equals(Name, "Class", StringComparison.OrdinalIgnoreCase) ? ClassProp
                 : string.Equals(Name, "XLevel", StringComparison.OrdinalIgnoreCase) ? XLevel
                 : None;
+            Component = Name is null ? (byte)0
+                : string.Equals(Name, "X", StringComparison.OrdinalIgnoreCase) ? CompX
+                : string.Equals(Name, "Y", StringComparison.OrdinalIgnoreCase) ? CompY
+                : string.Equals(Name, "Z", StringComparison.OrdinalIgnoreCase) ? CompZ
+                : string.Equals(Name, "W", StringComparison.OrdinalIgnoreCase) ? CompW
+                : string.Equals(Name, "Pitch", StringComparison.OrdinalIgnoreCase) ? CompPitch
+                : string.Equals(Name, "Yaw", StringComparison.OrdinalIgnoreCase) ? CompYaw
+                : string.Equals(Name, "Roll", StringComparison.OrdinalIgnoreCase) ? CompRoll
+                : (byte)0;
         }
     }
 

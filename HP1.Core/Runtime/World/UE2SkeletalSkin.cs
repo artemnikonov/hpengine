@@ -80,10 +80,9 @@ namespace HP1.Core
                 m[o + 0] = (float)((((double)C.X.z * R.Origin.z + (double)C.X.y * R.Origin.y) + (double)R.Origin.x * C.X.x) + C.Origin.x);
                 m[o + 1] = (float)((((double)C.Y.z * R.Origin.z + (double)C.Y.y * R.Origin.y) + (double)R.Origin.x * C.Y.x) + C.Origin.y);
                 m[o + 2] = (float)((((double)C.Z.z * R.Origin.z + (double)C.Z.y * R.Origin.y) + (double)R.Origin.x * C.Z.x) + C.Origin.z);
-                UEVector[] ax = { C.X, C.Y, C.Z };
                 for (int a = 0; a < 3; a++)
                 {
-                    UEVector c = ax[a];
+                    UEVector c = a == 0 ? C.X : a == 1 ? C.Y : C.Z;
                     m[o + 3 + a * 3 + 0] = (float)((double)(float)((double)(float)((double)c.x * R.X.x) + (float)((double)c.y * R.Y.x)) + (float)((double)c.z * R.Z.x));
                     m[o + 3 + a * 3 + 1] = (float)((double)(float)((double)(float)((double)c.x * R.X.y) + (float)((double)c.y * R.Y.y)) + (float)((double)c.z * R.Z.y));
                     m[o + 3 + a * 3 + 2] = (float)(((double)c.y * R.Y.z + (float)((double)c.x * R.X.z)) + (float)((double)c.z * R.Z.z));
@@ -93,7 +92,9 @@ namespace HP1.Core
             FSkelLodItem0C[] vd = L.Items0C;
             var cache = new float[Math.Max(0, L.Int110) * 6 + 6];
             int cacheAt = 0, si = 0, vi = 0;
-            var outv = new System.Collections.Generic.List<float>(L.Int18 * 8);
+            // the output written in place (the LOD's vertex count, grown if the stream emits more; trimmed at the end)
+            var outv = new float[Math.Max(0, L.Int18) * 8];
+            int outAt = 0;
             double nx = 0, ny = 0, nz = 0;
             void Normal(in FSkelLodItem0C v)
             {
@@ -102,8 +103,10 @@ namespace HP1.Core
             }
             void Emit(float px, float py, float pz, float qx, float qy, float qz, uint u, uint w, bool toCache)
             {
-                outv.Add(px); outv.Add(py); outv.Add(pz); outv.Add(qx); outv.Add(qy); outv.Add(qz);
-                outv.Add(BitConverter.UInt32BitsToSingle(u)); outv.Add(BitConverter.UInt32BitsToSingle(w));
+                if (outAt + 8 > outv.Length) Array.Resize(ref outv, Math.Max(8, outv.Length * 2));
+                outv[outAt] = px; outv[outAt + 1] = py; outv[outAt + 2] = pz; outv[outAt + 3] = qx; outv[outAt + 4] = qy; outv[outAt + 5] = qz;
+                outv[outAt + 6] = BitConverter.UInt32BitsToSingle(u); outv[outAt + 7] = BitConverter.UInt32BitsToSingle(w);
+                outAt += 8;
                 if (toCache) { cache[cacheAt] = px; cache[cacheAt + 1] = py; cache[cacheAt + 2] = pz; cache[cacheAt + 3] = qx; cache[cacheAt + 4] = qy; cache[cacheAt + 5] = qz; cacheAt += 6; }
             }
             while (si < s.Length && s[si] != 0xffffffffu)
@@ -218,7 +221,8 @@ namespace HP1.Core
                 else
                     throw new InvalidOperationException($"UE2SkeletalSkin: influence word {h:x8} matches no branch of FUN_104edb60 (unreachable: every top nibble has one)");
             }
-            return outv.ToArray();
+            if (outAt != outv.Length) Array.Resize(ref outv, outAt);
+            return outv;
         }
     }
 }

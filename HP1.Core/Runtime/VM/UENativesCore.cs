@@ -251,7 +251,7 @@ namespace HP1.UEScript
         {
             // execNot_PreBool (Core.dll.c:11557 / 0x101360e0) — `!A`
             Pair(129, "Not_PreBool", (interp, frame, args) =>
-                !UEInterpreter.ToBool(args.Length > 0 ? args[0] : null));
+                UEInterpreter.Box(!UEInterpreter.ToBool(args.Length > 0 ? args[0] : null)));
 
             // execAndAnd_BoolBool (Core.dll.c:67281 / 0x10136350) — `A && B`
             // (the registration is not called by the dispatcher — see above)
@@ -323,7 +323,7 @@ namespace HP1.UEScript
                 UEInterpreter.ToInt(args[0]) | UEInterpreter.ToInt(args[1]));
             // execXor_IntInt (Core.dll.c:38423 / 0x101379a0) — `A ^ B`
             Pair(157, "Xor_IntInt", (interp, frame, args) =>
-                UEInterpreter.ToInt(args[0]) ^ UEInterpreter.ToInt(args[1]));
+                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) ^ UEInterpreter.ToInt(args[1])));
             // execLessLess_IntInt (Core.dll.c:32474 / 0x10137250) — `A << B`
             Pair(148, "LessLess_IntInt", (interp, frame, args) =>
                 UEInterpreter.ToInt(args[0]) << UEInterpreter.ToInt(args[1]));
@@ -339,22 +339,22 @@ namespace HP1.UEScript
             // ── Comparison (return bool) ───────────────────────────────────
             // execLess_IntInt (Core.dll.c:12381 / 0x101373f0) — `A < B`
             Pair(150, "Less_IntInt", (interp, frame, args) =>
-                UEInterpreter.ToInt(args[0]) < UEInterpreter.ToInt(args[1]));
+                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) < UEInterpreter.ToInt(args[1])));
             // execGreater_IntInt (Core.dll.c:9189 / 0x101374c0) — `A > B`
             Pair(151, "Greater_IntInt", (interp, frame, args) =>
-                UEInterpreter.ToInt(args[0]) > UEInterpreter.ToInt(args[1]));
+                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) > UEInterpreter.ToInt(args[1])));
             // execLessEqual_IntInt (Core.dll.c:57543 / 0x10137590) — `A <= B`
             Pair(152, "LessEqual_IntInt", (interp, frame, args) =>
-                UEInterpreter.ToInt(args[0]) <= UEInterpreter.ToInt(args[1]));
+                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) <= UEInterpreter.ToInt(args[1])));
             // execGreaterEqual_IntInt (Core.dll.c:53449 / 0x10137660) — `A >= B`
             Pair(153, "GreaterEqual_IntInt", (interp, frame, args) =>
-                UEInterpreter.ToInt(args[0]) >= UEInterpreter.ToInt(args[1]));
+                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) >= UEInterpreter.ToInt(args[1])));
             // execEqualEqual_IntInt (Core.dll.c:51351 / 0x10137730) — `A == B`
             Pair(154, "EqualEqual_IntInt", (interp, frame, args) =>
-                UEInterpreter.ToInt(args[0]) == UEInterpreter.ToInt(args[1]));
+                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) == UEInterpreter.ToInt(args[1])));
             // execNotEqual_IntInt (Core.dll.c:25788 / 0x10137800) — `A != B`
             Pair(155, "NotEqual_IntInt", (interp, frame, args) =>
-                UEInterpreter.ToInt(args[0]) != UEInterpreter.ToInt(args[1]));
+                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) != UEInterpreter.ToInt(args[1])));
 
             // ── In-place (arg 0 is OutParm; mutate args[0]) ───────────────
             // execAddAdd_PreInt (Core.dll.c:5914 / 0x10137f20) — `++A`
@@ -525,22 +525,22 @@ namespace HP1.UEScript
             // ── Comparison (return bool) ───────────────────────────────────
             // Less_FloatFloat — x87 fcomp (X87Less above): `A < B` or a NaN operand -> true.
             Pair(176, "Less_FloatFloat", (interp, frame, args) =>
-                X87Less(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
+                UEInterpreter.Box(X87Less(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
             // execGreater_FloatFloat (Core.dll.c:67258 / 0x10138c40) — `A > B`
             Pair(177, "Greater_FloatFloat", (interp, frame, args) =>
-                UEInterpreter.AsFloat(args[0]) > UEInterpreter.AsFloat(args[1]));
+                UEInterpreter.Box(UEInterpreter.AsFloat(args[0]) > UEInterpreter.AsFloat(args[1])));
             // LessEqual_FloatFloat — x87 fcomp (X87LessEqual): `A <= B` or a NaN operand -> true.
             Pair(178, "LessEqual_FloatFloat", (interp, frame, args) =>
-                X87LessEqual(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
+                UEInterpreter.Box(X87LessEqual(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
             // execGreaterEqual_FloatFloat (Core.dll.c:58163 / 0x10138e00) — `A >= B`
             Pair(179, "GreaterEqual_FloatFloat", (interp, frame, args) =>
-                UEInterpreter.AsFloat(args[0]) >= UEInterpreter.AsFloat(args[1]));
+                UEInterpreter.Box(UEInterpreter.AsFloat(args[0]) >= UEInterpreter.AsFloat(args[1])));
             // EqualEqual_FloatFloat — x87 fcomp (X87Equal): `A == B` or a NaN operand -> true.
             Pair(180, "EqualEqual_FloatFloat", (interp, frame, args) =>
-                X87Equal(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
+                UEInterpreter.Box(X87Equal(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
             // NotEqual_FloatFloat — negation of X87Equal: false with a NaN operand.
             Pair(181, "NotEqual_FloatFloat", (interp, frame, args) =>
-                !X87Equal(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
+                UEInterpreter.Box(!X87Equal(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
 
             // ── In-place (arg 0 OutParm) ──────────────────────────────────
             // execMultiplyEqual_FloatFloat (Core.dll.c:33946 / 0x101391a0) — `A *= B`
@@ -714,22 +714,22 @@ namespace HP1.UEScript
             // ── Comparison (return bool) ───────────────────────────────────
             // execLess_StringString (Core.dll.c:10051 / 0x1013e990) — lexicographic `A < B`
             Pair(115, "Less_StrStr", (interp, frame, args) =>
-                string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") < 0);
+                UEInterpreter.Box(string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") < 0));
             // execGreater_StringString (Core.dll.c:42173 / 0x1013eba0) — `A > B`
             Pair(116, "Greater_StrStr", (interp, frame, args) =>
-                string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") > 0);
+                UEInterpreter.Box(string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") > 0));
             // execLessEqual_StringString (Core.dll.c:51122 / 0x1013edb0) — `A <= B`
             Pair(120, "LessEqual_StrStr", (interp, frame, args) =>
-                string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") <= 0);
+                UEInterpreter.Box(string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") <= 0));
             // execGreaterEqual_StringString (Core.dll.c:61185 / 0x1013efc0) — `A >= B`
             Pair(121, "GreaterEqual_StrStr", (interp, frame, args) =>
-                string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") >= 0);
+                UEInterpreter.Box(string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") >= 0));
             // execEqualEqual_StringString (Core.dll.c:22595 / 0x1013f1d0) — `A == B`
             Pair(122, "EqualEqual_StrStr", (interp, frame, args) =>
-                (Str(args[0]) ?? "") == (Str(args[1]) ?? ""));
+                UEInterpreter.Box((Str(args[0]) ?? "") == (Str(args[1]) ?? "")));
             // execNotEqual_StringString (Core.dll.c:60642) — `A != B`
             Pair(123, "NotEqual_StrStr", (interp, frame, args) =>
-                (Str(args[0]) ?? "") != (Str(args[1]) ?? ""));
+                UEInterpreter.Box((Str(args[0]) ?? "") != (Str(args[1]) ?? "")));
             // execComplementEqual_StringString (Core.dll.c:28895) — `A ~= B`, case-insensitive
             // equality. CutScene.handleCast
             // uses it to match command keywords (Command ~= "MOVETO" etc.).
@@ -738,7 +738,7 @@ namespace HP1.UEScript
             // (import tables of Core/Engine/.../HP.exe), so the CRT stays in the
             // "C" locale: case folds only for 'A'..'Z'.
             Pair(124, "ComplementEqual_StrStr", (interp, frame, args) =>
-                AsciiStricmpEquals(Str(args[0]) ?? "", Str(args[1]) ?? ""));
+                UEInterpreter.Box(AsciiStricmpEquals(Str(args[0]) ?? "", Str(args[1]) ?? "")));
         }
 
         // Math functions — bodies of UObject::exec* in Core.dll. All pure (no
@@ -972,7 +972,7 @@ namespace HP1.UEScript
             // v030 area B — Core math natives no shipped script calls (bodies: X87 / UEValue, addresses there).
             // Original: Core.dll ?execComplementEqual_FloatFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124450]
             Pair(210, "ComplementEqual_FloatFloat", (interp, frame, args) =>
-                X87.ComplementEqual(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
+                UEInterpreter.Box(X87.ComplementEqual(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
             Pair(248, "Smerp", (interp, frame, args) =>
                 X87.Smerp(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]), UEInterpreter.AsFloat(args[2])));
             Pair(230, "GetUnAxes", (interp, frame, args) =>
@@ -1155,18 +1155,18 @@ namespace HP1.UEScript
         {
             // execEqualEqual_ObjectObject (Core.dll.c:36331 / 0x101407a0) — `A == B` (reference)
             Pair(114, "EqualEqual_ObjectObject", (interp, frame, args) =>
-                ObjectRefEquals(args[0], args[1]));
+                UEInterpreter.Box(ObjectRefEquals(args[0], args[1])));
             // execNotEqual_ObjectObject (Core.dll.c:36516 / 0x10140870) — `A != B`
             Pair(119, "NotEqual_ObjectObject", (interp, frame, args) =>
-                !ObjectRefEquals(args[0], args[1]));
+                UEInterpreter.Box(!ObjectRefEquals(args[0], args[1])));
 
             // execEqualEqual_NameName (Core.dll.c:9281 / 0x10140600) — `A == B`. UEName wraps
             // UELib's UName; compare by Value (case-insensitive per UE1).
             Pair(254, "EqualEqual_NameName", (interp, frame, args) =>
-                NameEquals(args[0], args[1]));
+                UEInterpreter.Box(NameEquals(args[0], args[1])));
             // execNotEqual_NameName (Core.dll.c:26831 / 0x101406d0) — `A != B`
             Pair(255, "NotEqual_NameName", (interp, frame, args) =>
-                !NameEquals(args[0], args[1]));
+                UEInterpreter.Box(!NameEquals(args[0], args[1])));
 
             // execIsA (Core.dll.c:44651) — `Self->IsA(ClassName)`. Delegates to the
             // shared name-based walk (which stitches cross-package import
@@ -1762,7 +1762,11 @@ namespace HP1.UEScript
             if (idx > 0) _byIndex[idx] = handler;
             if (!string.IsNullOrEmpty(name)) _byName[name] = handler;
             if (idx > 0 && !string.IsNullOrEmpty(name)) _nameByIndex[idx] = name;
+            RegistrationVersion++;
         }
+        // Moved by every write to the handler tables (Pair, RestoreRegistration): the VM's native call sites keep a
+        // handler only while it is unchanged (UEInterpreter.NativeSite).
+        internal int RegistrationVersion { get; private set; }
 
         // EXACT REGISTRATION SNAPSHOT AND EXACT RESTORE.
         //
@@ -1813,6 +1817,7 @@ namespace HP1.UEScript
             {
                 if (snap.HadName) _byName[name] = snap.ByName; else _byName.Remove(name);
             }
+            RegistrationVersion++;
         }
 
         public UENativeHandler GetByIndex(int idx)

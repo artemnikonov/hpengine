@@ -811,8 +811,8 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         drawLevelInfo = levelInfo; drawInterp = interp;
         drawLevel = lvl; viewportTime = ViewportClock();
         movies.Interp = interp; movies.Level = lvl;
-        binder.Time = () => UEValue.AsFloat(levelInfo.GetProp("TimeSeconds"));                       // Level +0x488
-        binder.UseFallbacks = () => ((uint)Convert.ToInt64(pc.GetProp("ShowFlags") ?? 0) & 0x40000000) == 0;   // Actor +0x5c4 bit 30
+        binder.Time = () => UEValue.AsFloat(levelInfo.GetProp(PK.TimeSeconds));                       // Level +0x488
+        binder.UseFallbacks = () => ((uint)Convert.ToInt64(pc.GetProp(PK.ShowFlags) ?? 0) & 0x40000000) == 0;   // Actor +0x5c4 bit 30
         var ri = new UE2RenderList { Binder = binder, Scopes = RecordScopes ? new() : null, Notes = RecordScopes ? new() : null };
         if (RecordScopes)
             ri.OnCommand = c =>
@@ -866,7 +866,7 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         };
         f.Terrain = (z, k) => Terrain(mapObject(model.Zones[z].ZoneActor) ?? levelInfo, k);
         f.ProjectorWorld = UEHp3Projectors.Current?.World;   // XLevel +0x1138 (the projector natives' level table)
-        f.LevelTime = () => UEValue.AsFloat(levelInfo.GetProp("TimeSeconds"));
+        f.LevelTime = () => UEValue.AsFloat(levelInfo.GetProp(PK.TimeSeconds));
         // the render bodies' appFrand (UBeamEmitter::RenderParticles' FRange::GetRand [HP3 0x103ee160]): the original's one
         // C rand() stream; the port draws them from the Core render stream, never the game's (CLAUDE.md section 2)
         f.RenderRandom = (interp.Natives as UENativesCore)?.RenderStream

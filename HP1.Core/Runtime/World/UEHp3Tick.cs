@@ -63,11 +63,11 @@ namespace HP1.UEScript
         }
         // (F70 & mask) != 0 and F70 = on ? F70 | mask : F70 & ~mask (mask without bTimerLoop), touching only the bools under the mask
         public bool Has70(uint mask) => Obj is null ? (_f70 & mask) != 0
-            : ((mask & bTimerLoop) != 0 && Obj.TimerLoop) || UEHp3View.Any(Obj, B70, mask & ~bTimerLoop);
+            : ((mask & bTimerLoop) != 0 && Obj.TimerLoop) || ((mask & ~bTimerLoop) != 0 && _b70.Any(Obj, 0x70, mask & ~bTimerLoop));
         public void Set70(uint mask, bool on)
         {
             if ((mask & bTimerLoop) != 0) throw new ArgumentException("Set70: bTimerLoop is the object's timer field");
-            if (Obj is null) _f70 = on ? _f70 | mask : _f70 & ~mask; else UEHp3View.SetBits(Obj, B70, mask, on);
+            if (Obj is null) _f70 = on ? _f70 | mask : _f70 & ~mask; else _b70.SetBits(Obj, 0x70, mask, on);
         }
         (int Key, uint Mask)[] B70 => _b70.For(Obj, 0x70);
         UEHp3View.WordBits _b70, _b2c0, _b2ec, _b374, _b40c, _b408, _b5ac, _b430, _b578;
@@ -80,8 +80,17 @@ namespace HP1.UEScript
         public uint F430 { get => W(0x430, ref _b430, _f430); set => SetW(0x430, ref _b430, ref _f430, value); }   // SceneManager: bIsRunning 0x1, bIsSceneStarted 0x2
         public uint F578 { get => W(0x578, ref _b578, _f578); set => SetW(0x578, ref _b578, ref _f578, value); }   // PlayerController: bBehindView 0x20
         // (F374 & mask) != 0 and F374 = on ? F374 | mask : F374 & ~mask, touching only the bools under the mask
-        public bool Has374(uint mask) => Obj is null ? (_f374 & mask) != 0 : UEHp3View.Any(Obj, _b374.For(Obj, 0x374), mask);
-        public void Set374(uint mask, bool on) { if (Obj is null) _f374 = on ? _f374 | mask : _f374 & ~mask; else UEHp3View.SetBits(Obj, _b374.For(Obj, 0x374), mask, on); }
+        // (Fxxx & mask) != 0, reading only the bools under the mask (no whole-word rebuild for one bit)
+        bool HasW(int offset, ref UEHp3View.WordBits b, uint own, uint mask) => Obj is null ? (own & mask) != 0 : b.Any(Obj, offset, mask);
+        public bool Has2C0(uint m) => HasW(0x2c0, ref _b2c0, _f2c0, m);
+        public bool Has2EC(uint m) => HasW(0x2ec, ref _b2ec, _f2ec, m);
+        public bool Has408(uint m) => HasW(0x408, ref _b408, _f408, m);
+        public bool Has40C(uint m) => HasW(0x40c, ref _b40c, _f40c, m);
+        public bool Has5AC(uint m) => HasW(0x5ac, ref _b5ac, _f5ac, m);
+        public bool Has578(uint m) => HasW(0x578, ref _b578, _f578, m);
+        public bool Has430(uint m) => HasW(0x430, ref _b430, _f430, m);
+        public bool Has374(uint mask) => Obj is null ? (_f374 & mask) != 0 : _b374.Any(Obj, 0x374, mask);
+        public void Set374(uint mask, bool on) { if (Obj is null) _f374 = on ? _f374 | mask : _f374 & ~mask; else _b374.SetBits(Obj, 0x374, mask, on); }
         uint W(int offset, ref UEHp3View.WordBits b, uint own) => Obj is null ? own : UEHp3View.Word(Obj, b.For(Obj, offset));
         void SetW(int offset, ref UEHp3View.WordBits b, ref uint own, uint v) { if (Obj is null) own = v; else UEHp3View.SetWord(Obj, b.For(Obj, offset), v); }
         float _timerRate, _timerCounter, _latentFloat;
@@ -100,7 +109,8 @@ namespace HP1.UEScript
             get => Obj is null ? _link : Views.Tick(UEHp3View.Get(Obj, LinkKey) as UEObject);
             set { if (Obj is null) _link = value; else UEHp3View.Set(Obj, LinkKey, UEHp3View.Obj(value)); }
         }
-        int LinkKey => UEHp3View.IsA(Obj, "Pawn") ? K_Controller : K_Pawn;
+        UELib.Core.UClass _linkCls; int _linkKey;   // IsA(Pawn) of the bound object, memoized by its class identity (Class can be rebound)
+        int LinkKey { get { var c = Obj.Class; if (!ReferenceEquals(c, _linkCls)) { _linkKey = UEHp3View.IsA(Obj, "Pawn") ? K_Controller : K_Pawn; _linkCls = c; } return _linkKey; } }
         uint _showFlags;
         public uint ShowFlags { get => Obj is null ? _showFlags : unchecked((uint)UEHp3View.I(Obj, K_ShowFlags)); set { if (Obj is null) _showFlags = value; else UEHp3View.Set(Obj, K_ShowFlags, unchecked((int)value)); } }   // PlayerController 0x5c4
         // derived from the object when bound
@@ -172,8 +182,8 @@ namespace HP1.UEScript
         public uint F520 { get => Level is null ? _f520 : UEHp3View.Word(Info, _b520.For(Info, 0x520)); set { if (Level is null) _f520 = value; else UEHp3View.SetWord(Info, _b520.For(Info, 0x520), value); } }   // LevelInfo 0x520: bBegunPlay 0x8, bPlayersOnly 0x10
         public uint F528 { get => Level is null ? _f528 : UEHp3View.Word(Info, _b528.For(Info, 0x528)); set { if (Level is null) _f528 = value; else UEHp3View.SetWord(Info, _b528.For(Info, 0x528), value); } }   // LevelInfo 0x528: bDropDetail 0x1, bInSpecialPauseMode 0x100
         // (F520 & mask) != 0 / (F528 & mask) != 0, reading only the bools under the mask
-        public bool Has520(uint mask) => Level is null ? (_f520 & mask) != 0 : UEHp3View.Any(Info, _b520.For(Info, 0x520), mask);
-        public bool Has528(uint mask) => Level is null ? (_f528 & mask) != 0 : UEHp3View.Any(Info, _b528.For(Info, 0x528), mask);
+        public bool Has520(uint mask) => Level is null ? (_f520 & mask) != 0 : _b520.Any(Info, 0x520, mask);
+        public bool Has528(uint mask) => Level is null ? (_f528 & mask) != 0 : _b528.Any(Info, 0x528, mask);
         UEHp3View.WordBits _b520, _b528;
         public byte NetMode { get => Level is null ? _netMode : UEHp3View.B(Info, K_NetMode); set { if (Level is null) _netMode = value; else UEHp3View.Set(Info, K_NetMode, value); } }   // LevelInfo 0x5b4
         static readonly int K_TimeDilation = UEHp3View.Key("TimeDilation"), K_TimeSeconds = UEHp3View.Key("TimeSeconds"), K_NetMode = UEHp3View.Key("NetMode");
@@ -238,6 +248,7 @@ namespace HP1.UEScript
         // tickType: 0 LEVELTICK_TimeOnly, 1 LEVELTICK_ViewportsOnly, 2 LEVELTICK_All.
         public static void LevelTick(UEHp3TickLevel l, IUEHp3TickHost h, int tickType, float dt, bool benchmarking = false)
         {
+            var perfHead = UEHp3Perf.EnterD(UEHp3Perf.Phase.LtHead);   // HP3_PERF_DETAIL: the part before the actor loop
             UEInterpreter.InitRunaway();   // GInitRunaway, the first call of the body (Engine.dll.c:462054), before InTick
             l.InTick = 1;
             h.HashTick();
@@ -249,6 +260,7 @@ namespace HP1.UEScript
             // The clamp comes after the level clock took the unclamped step (0x10439f47..0x1043a00a).
             if (dt < 0.0005f) dt = 0.0005f;
             else if (!(dt < 0.4f)) dt = 0.4f;
+            perfHead.Dispose();
 
             if (tickType != 0 && !h.IsPaused())
             {
@@ -283,7 +295,7 @@ namespace HP1.UEScript
                 {
                     var n = l.NewlySpawned; l.NewlySpawned = null; updated = 0;
                     for (; n != null; n = n.Next)
-                        if (!TickedThisFrame(n.Actor, l) && (n.Actor.F70 & UEHp3TickActor.bDeleteMe) == 0) updated += Tick(n.Actor, l, h, dt, tickType);
+                        if (!TickedThisFrame(n.Actor, l) && !n.Actor.Has70(UEHp3TickActor.bDeleteMe)) updated += Tick(n.Actor, l, h, dt, tickType);
                 }
                 h.KarmaEndTick();
             }
@@ -297,7 +309,7 @@ namespace HP1.UEScript
                     if (a == null) continue;
                     if (h.PausedPlayerInput(a, dt)) SetTicked(a, l);
                     // The result of an always-ticking actor's Tick is dropped here (0x1043a492: no add).
-                    else if ((a.F2C0 & UEHp3TickActor.bAlwaysTick) != 0 && (a.F70 & UEHp3TickActor.bDeleteMe) == 0) Tick(a, l, h, dt, tickType);
+                    else if (a.Has2C0(UEHp3TickActor.bAlwaysTick) && !a.Has70(UEHp3TickActor.bDeleteMe)) Tick(a, l, h, dt, tickType);
                     else SetTicked(a, l);
                 }
                 while (l.NewlySpawned != null && updated != 0)
@@ -305,8 +317,8 @@ namespace HP1.UEScript
                     var n = l.NewlySpawned; l.NewlySpawned = null; updated = 0;
                     for (; n != null; n = n.Next)
                     {
-                        if (TickedThisFrame(n.Actor, l) || (n.Actor.F70 & UEHp3TickActor.bDeleteMe) != 0) continue;
-                        if ((n.Actor.F2C0 & UEHp3TickActor.bAlwaysTick) != 0) updated += Tick(n.Actor, l, h, dt, tickType);
+                        if (TickedThisFrame(n.Actor, l) || n.Actor.Has70(UEHp3TickActor.bDeleteMe)) continue;
+                        if (n.Actor.Has2C0(UEHp3TickActor.bAlwaysTick)) updated += Tick(n.Actor, l, h, dt, tickType);
                         else SetTicked(n.Actor, l);
                     }
                 }
@@ -322,6 +334,8 @@ namespace HP1.UEScript
         // The virtual AActor::Tick (vtable +0x80): Engine.dll's six bodies.
         public static int Tick(UEHp3TickActor a, UEHp3TickLevel l, IUEHp3TickHost h, float dt, int tickType)
         {
+            using var perf = UEHp3Perf.EnterD(UEHp3Perf.Phase.LtActor);   // HP3_PERF_DETAIL: the tick bodies' own part
+            UEHp3Perf.AddD(UEHp3Perf.Count.ActorTick);
             switch (a.Kind)
             {
                 case UEHp3TickKind.Controller: return ControllerTick(a, l, h, dt, tickType);
@@ -344,8 +358,8 @@ namespace HP1.UEScript
                         // (SceneStarted, UpdateViewerFromPct, the sub-actions, SceneEnded [0x104cee62..0x104cf0c4]) is not
                         // ported: a scene runs only after script's SceneManager.Trigger, on a manager whose Actions is not empty.
                         int r = ActorTick(a, l, h, dt, tickType);
-                        if (r == 0 && (a.F430 & 1) == 0) return 0;
-                        if ((a.F430 & 1) != 0 && a.ActionsNum > 0)
+                        if (r == 0 && !a.Has430(1)) return 0;
+                        if (a.Has430(1) && a.ActionsNum > 0)
                             throw new NotSupportedException("ASceneManager::Tick [HP3 0x104cede0]: a running scene with actions is not ported");
                         return 1;
                     }
@@ -355,15 +369,15 @@ namespace HP1.UEScript
 
         // The stasis test AActor::Tick and AController::Tick share: `who` idle for more than 5 seconds of level time, in a
         // standalone game. The subtraction and the compare are in double (0x10437a28..0x10437a45).
-        static bool InStasis(UEHp3TickActor who, uint regardlessFlags, UEHp3TickLevel l)
-            => (who.F70 & UEHp3TickActor.bStasis) != 0
-               && (who.Physics == 0 || who.Physics == 5 || (regardlessFlags & UEHp3TickActor.bDoStasisRegardlessOfPhysics) != 0)
+        static bool InStasis(UEHp3TickActor who, UEHp3TickActor flagsOf, UEHp3TickLevel l)
+            => who.Has70(UEHp3TickActor.bStasis)
+               && (who.Physics == 0 || who.Physics == 5 || flagsOf.Has70(UEHp3TickActor.bDoStasisRegardlessOfPhysics))
                && l.TimeSeconds - who.LastRenderTime > 5.0 && l.NetMode == 0;
 
         // Original: Engine.dll ?Tick@AActor@@UAEHMW4ELevelTick@@@Z [HP3 0x104379e0]
         public static int ActorTick(UEHp3TickActor a, UEHp3TickLevel l, IUEHp3TickHost h, float dt, int tickType)
         {
-            if (InStasis(a, a.F70, l)) { SetTicked(a, l); return 1; }
+            if (InStasis(a, a, l)) { SetTicked(a, l); return 1; }
             if (!CheckOwnerUpdated(a, l)) return 0;
             SetTicked(a, l);
             if (tickType == 1 && !PlayerControlled(a, h)) return 1;
@@ -377,7 +391,7 @@ namespace HP1.UEScript
                     EventTick(a, h, dt);
                     h.ProcessState(a, dt);
                     UpdateTimers(a, h, dt);
-                    if ((a.F70 & UEHp3TickActor.bDeleteMe) != 0) return 1;
+                    if (a.Has70(UEHp3TickActor.bDeleteMe)) return 1;
                     if (a.Physics != 0 && pc != null)
                     {
                         double late = (double)l.InfoTimeSeconds - h.ServerTimeStamp(pc);
@@ -397,10 +411,10 @@ namespace HP1.UEScript
             }
             else
             {
-                if ((a.F70 & UEHp3TickActor.bDeleteMe) != 0) return 1;
+                if (a.Has70(UEHp3TickActor.bDeleteMe)) return 1;
                 if (a.Physics == 2 || a.Physics == 5) h.PerformPhysics(a, dt);
             }
-            if ((a.F70 & UEHp3TickActor.bDeleteMe) == 0)
+            if (!a.Has70(UEHp3TickActor.bDeleteMe))
             {
                 if (a.Kind == UEHp3TickKind.Pawn) PawnTickSpecial(a, h, dt);
                 // Original: Engine.dll ?TickSpecial@AProjector@@UAEXM@Z [HP3 0x10324080]
@@ -416,17 +430,18 @@ namespace HP1.UEScript
         // Original: Engine.dll ?TickSpecial@APawn@@UAEXM@Z [HP3 0x10436a20]
         public static void PawnTickSpecial(UEHp3TickActor p, IUEHp3TickHost h, float dt)
         {
-            if ((p.F2EC & UEHp3TickActor.bInterpolating) == 0 && (p.F5AC & UEHp3TickActor.bPhysicsAnimUpdate) != 0 && p.HasMesh)
+            using var perf = UEHp3Perf.EnterD(UEHp3Perf.Phase.LtSpecial);
+            if (!p.Has2EC(UEHp3TickActor.bInterpolating) && p.Has5AC(UEHp3TickActor.bPhysicsAnimUpdate) && p.HasMesh)
                 h.UpdateMovementAnimation(p, dt);
-            if (p.Weapon != null && (p.Weapon.F70 & UEHp3TickActor.bDeleteMe) == 0)
+            if (p.Weapon != null && !p.Weapon.Has70(UEHp3TickActor.bDeleteMe))
             {
                 // The weapon follows the pawn unless the local human player looks through this pawn's eyes.
                 bool firstPerson = PlayerControlled(p, h) && HumanControlled(p) && ReferenceEquals(h.GetViewTarget(p.Link), p)
-                                   && (p.Link.F578 & UEHp3TickActor.bBehindView) == 0;
+                                   && !p.Link.Has578(UEHp3TickActor.bBehindView);
                 if (!firstPerson) h.FarMoveActor(p.Weapon, p.Location);
             }
             // ?eventUpdateEyeHeight@APawn@@QAEXM@Z [HP3 0x10323850]
-            if (((p.F408 & UEHp3TickActor.bUpdateEyeheight) != 0 || HumanControlled(p)) && h.IsProbing(p, "UpdateEyeHeight")) h.Event(p, "UpdateEyeHeight", dt);
+            if ((p.Has408(UEHp3TickActor.bUpdateEyeheight) || HumanControlled(p)) && h.IsProbing(p, "UpdateEyeHeight")) h.Event(p, "UpdateEyeHeight", dt);
             if (p.Role == 4 && p.BreathTime > 0f)
             {
                 double left = (double)p.BreathTime - dt;   // stored as float, compared in the register (0x10436b10..0x10436b16)
@@ -481,12 +496,13 @@ namespace HP1.UEScript
                 a.LifeSpan = (float)left;
                 if (left <= 0.0001f) { h.DestroyActor(a); return; }
             }
-            if ((a.F70 & UEHp3TickActor.bDeleteMe) == 0 && a.Physics != 0 && a.Role != 3) h.PerformPhysics(a, dt);
+            if (!a.Has70(UEHp3TickActor.bDeleteMe) && a.Physics != 0 && a.Role != 3) h.PerformPhysics(a, dt);
         }
 
         // Original: Engine.dll ?UpdateTimers@AActor@@QAEXM@Z [HP3 0x104370e0]
         public static void UpdateTimers(UEHp3TickActor a, IUEHp3TickHost h, float dt)
         {
+            using var perf = UEHp3Perf.EnterD(UEHp3Perf.Phase.LtTimers);
             if (!(a.TimerRate > 0f)) return;
             float counter = (float)((double)dt + a.TimerCounter);
             a.TimerCounter = counter;
@@ -495,7 +511,7 @@ namespace HP1.UEScript
             {
                 int passed = Ftol((double)counter / a.TimerRate);
                 a.TimerCounter = (float)(counter - (double)passed * a.TimerRate);
-                if (passed != 0 && (a.F70 & UEHp3TickActor.bTimerLoop) == 0) a.TimerRate = 0f;
+                if (passed != 0 && !a.Has70(UEHp3TickActor.bTimerLoop)) a.TimerRate = 0f;
             }
             if (h.IsProbing(a, "Timer")) h.Event(a, "Timer", 0f);   // ?eventTimer@AActor@@QAEXXZ [HP3 0x10320d00]
         }
@@ -505,7 +521,7 @@ namespace HP1.UEScript
         {
             var pawn = c.Link;
             // The pawn's stasis counts, with the CONTROLLER's bDoStasisRegardlessOfPhysics (ecx is still this->flags, 0x10436c14).
-            if ((c.F70 & UEHp3TickActor.bStasis) != 0 || tickType == 1 || (pawn != null && InStasis(pawn, c.F70, l))) { SetTicked(c, l); return 1; }
+            if (c.Has70(UEHp3TickActor.bStasis) || tickType == 1 || (pawn != null && InStasis(pawn, c, l))) { SetTicked(c, l); return 1; }
             SetTicked(c, l);
             if (c.Role >= 2) TickAuthoritative(c, l, h, dt);
             if (c.Role == 4 && tickType == 2)
@@ -521,18 +537,18 @@ namespace HP1.UEScript
                 }
                 c.SightCounter = (float)((double)c.SightCounter - dt);
                 pawn = c.Link;
-                if (pawn != null && (pawn.F70 & UEHp3TickActor.bHidden) == 0 && (pawn.F40C & UEHp3TickActor.bAmbientCreature) == 0) h.ShowSelf(c);
+                if (pawn != null && !pawn.Has70(UEHp3TickActor.bHidden) && !pawn.Has40C(UEHp3TickActor.bAmbientCreature)) h.ShowSelf(c);
             }
             pawn = c.Link;
             if (pawn != null)
             {
-                if ((pawn.F2EC & UEHp3TickActor.bRotateToDesired) != 0) h.RotateToward(pawn, c.Focus, c.FocalPoint);
+                if (pawn.Has2EC(UEHp3TickActor.bRotateToDesired)) h.RotateToward(pawn, c.Focus, c.FocalPoint);
                 pawn = c.Link;
                 c.Rotation = pawn.Rotation;
             }
             var mp = c.MonitoredPawn;
             if (mp == null) return 1;
-            if (pawn == null || (mp.F70 & UEHp3TickActor.bDeleteMe) != 0 || mp.Link == null) { h.Event(c, "MonitoredPawnAlert", 0f); return 1; }
+            if (pawn == null || mp.Has70(UEHp3TickActor.bDeleteMe) || mp.Link == null) { h.Event(c, "MonitoredPawnAlert", 0f); return 1; }
             double far = SizeSquared(mp.Location.x - pawn.Location.x, mp.Location.y - pawn.Location.y, mp.Location.z - pawn.Location.z);
             bool alert = far > c.MonitorMaxDistSq;
             if (!alert)
@@ -581,14 +597,14 @@ namespace HP1.UEScript
                 }
                 h.ProcessState(c, dt);
                 UpdateTimers(c, h, dt);
-                if ((c.F70 & UEHp3TickActor.bDeleteMe) != 0) return 1;
+                if (c.Has70(UEHp3TickActor.bDeleteMe)) return 1;
                 if (c.Physics != 0 && c.Role != 3) h.PerformPhysics(c, dt);
             }
             if (l.HasServerConnection) throw new NotSupportedException("APlayerController::Tick: a network client [HP3 0x10437f5d] is not ported");
             if (c.Role != 4 || tickType != 2) return 1;
             if (c.SightCounter < 0f) c.SightCounter = (float)((double)c.SightCounter + 0.2f);
             c.SightCounter = (float)((double)c.SightCounter - dt);
-            if (c.Link != null && (c.Link.F70 & UEHp3TickActor.bHidden) == 0) h.ShowSelf(c);
+            if (c.Link != null && !c.Link.Has70(UEHp3TickActor.bHidden)) h.ShowSelf(c);
             return 1;
         }
 
@@ -690,7 +706,7 @@ namespace HP1.UEScript
         public static void FinishInterpolation(UEHp3TickActor a) => a.LatentAction = PollFinishInterpolationId;
 
         // Original: Engine.dll ?execPollFinishInterpolation@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104cfad0]
-        public static void PollFinishInterpolation(UEHp3TickActor a) { if ((a.F2EC & UEHp3TickActor.bInterpolating) == 0) a.LatentAction = 0; }
+        public static void PollFinishInterpolation(UEHp3TickActor a) { if (!a.Has2EC(UEHp3TickActor.bInterpolating)) a.LatentAction = 0; }
 
         // Original: Engine.dll ?execSetTimer@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d1770]
         public static void SetTimer(UEHp3TickActor a, float rate, bool loop)

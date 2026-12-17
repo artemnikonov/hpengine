@@ -1468,6 +1468,10 @@ namespace HP1.UEScript
         // publishes a copy.
         static Dictionary<UFunction, Handler> _byFunction = new(UERefComparer<UFunction>.Instance);
         static readonly object _lock = new object();
+        // Moved by the test seam below, the only writer that changes an answer already given (TryGet and Warm only add
+        // the first answer for a function): UEInterpreter's per-function memo asks TryGet again when it moved.
+        static int _version;
+        internal static int Version => System.Threading.Volatile.Read(ref _version);
 
         // Test seam (headless selftest only, InternalsVisibleTo): a temporary body for one function; Dispose restores it.
         internal static IDisposable OverrideForTest(UFunction fn, Handler body)
@@ -1476,6 +1480,7 @@ namespace HP1.UEScript
             {
                 var snap = new Dictionary<UFunction, Handler>(_byFunction, UERefComparer<UFunction>.Instance) { [fn] = body };
                 System.Threading.Volatile.Write(ref _byFunction, snap);
+                System.Threading.Interlocked.Increment(ref _version);
             }
             return new Restore(fn);
         }
@@ -1489,6 +1494,7 @@ namespace HP1.UEScript
                     var snap = new Dictionary<UFunction, Handler>(_byFunction, UERefComparer<UFunction>.Instance);
                     snap.Remove(_fn);
                     System.Threading.Volatile.Write(ref _byFunction, snap);
+                    System.Threading.Interlocked.Increment(ref _version);
                 }
             }
         }

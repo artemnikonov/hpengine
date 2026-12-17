@@ -110,8 +110,8 @@ namespace HP1.UEScript.Render
         {
             bool B(UEObject o, string n) => UEValue.ToBool(o.GetProp(n));
             void Bright(UE2DynamicLight l)
-                => Brightness(l, sphere, (byte)Convert.ToInt32(l.Actor.GetProp("LightEffect") ?? 0), UEValue.AsFloat(l.Actor.GetProp("LightBrightness")),
-                              (byte)Convert.ToInt32(l.Actor.GetProp("LightCone") ?? 0));
+                => Brightness(l, sphere, (byte)Convert.ToInt32(l.Actor.GetProp(PK.LightEffect) ?? 0), UEValue.AsFloat(l.Actor.GetProp(PK.LightBrightness)),
+                              (byte)Convert.ToInt32(l.Actor.GetProp(PK.LightCone) ?? 0));
             int transition = B(actor, "bNoLightTransitionEffect") ? 1 : 0;   // +0x70 bit 0x80
             if (!_caches.TryGetValue(actor, out var cache)) { _caches[actor] = cache = new Cache(); transition = 1; }
             var e = cache.E;
@@ -156,7 +156,7 @@ namespace HP1.UEScript.Render
                 var l = light(x.Actor);
                 if (now - 0.3499999940395355 < x.Time) continue;
                 UEVector end = l.Position;
-                if (Convert.ToInt32(x.Actor.GetProp("LightEffect") ?? 0) == 0x13)
+                if (Convert.ToInt32(x.Actor.GetProp(PK.LightEffect) ?? 0) == 0x13)
                 {
                     // 65536 units back along the direction: x, y stored floats, z the unrounded product [0x104baece..]
                     float fx = (float)((double)l.Direction.x * 65536f), fy = (float)((double)l.Direction.y * 65536f);
@@ -167,7 +167,7 @@ namespace HP1.UEScript.Render
                 x.Time = now - transition * (double)0.35f;
             }
             // the list: the first min(MaxLights, 8) lights visible now or before, each with its fade in +0x40 [0x104bb03c..]
-            int max = Math.Min(Convert.ToInt32(actor.GetProp("MaxLights") ?? 0), 8), n = 0;
+            int max = Math.Min(Convert.ToInt32(actor.GetProp(PK.MaxLights) ?? 0), 8), n = 0;
             var list = new List<UE2DynamicLight>();
             foreach (var x in e)
             {

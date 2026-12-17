@@ -159,7 +159,7 @@ namespace HP1.UEScript
             // code in THIS ProcessState, not a tick later.
             if (frame.LatentState != LatentRunState.Continue
                 || frame.Tokens is null || frame.Cursor >= frame.Tokens.Count) return;
-            interp.Run(frame, stateNodeBeforePoll);
+            using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) interp.Run(frame, stateNodeBeforePoll);   // HP3_PERF_DETAIL: the state code
             // execStop (EX_Stop) clears Code: the state has ended but the FRAME
             // stays — with its probe mask and latent (shipped does not delete StateFrame
             // until the object is destroyed; InitExecution is the only one that

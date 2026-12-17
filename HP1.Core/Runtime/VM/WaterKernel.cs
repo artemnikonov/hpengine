@@ -37,16 +37,17 @@ namespace HP1.UEScript
             for (int r = 1 - p; r < h; r += 2)
             {
                 int a = r * w2, b = ((r + 2) % h) * w2;
+                // the neighbour columns wrap by a compare, not a division: k + 1 <= w2 and k - 1 >= -1 (the same index as % w2)
                 for (int k = 0; k < w2; k++)
                 {
-                    int kn = (k + 1) % w2, kp = (k - 1 + w2) % w2;
+                    int kn = k + 1 == w2 ? 0 : k + 1, kp = k == 0 ? w2 - 1 : k - 1;
                     hs[k] = src[a + kn] - src[a + kp];
                     hp[k] = hp3 ? hs[k] + src[b + kn] - src[b + kp] : (hs[k] + src[b + kn] - src[b + kp]) >> 1;
                 }
                 int single = ((r - 1 + h) % h) * w, pair = r * w;
                 for (int k = 0; k < w2; k++)
                 {
-                    int kn = (k + 1) % w2, x = (2 * k + 2 - p) & wm, x1 = (x + 1) & wm;
+                    int kn = k + 1 == w2 ? 0 : k + 1, x = (2 * k + 2 - p) & wm, x1 = (x + 1) & wm;
                     mip[single + x] = rt[0x200 + 2 * hs[k]]; mip[single + x1] = rt[0x200 + hs[k] + hs[kn]];
                     if (hp3) { mip[pair + x] = rt[0x200 + hp[k]]; mip[pair + x1] = rt[0x200 + (hp[k] + hp[kn]) / 2]; }
                     else { mip[pair + x] = rt[0x200 + 2 * hp[k]]; mip[pair + x1] = rt[0x200 + hp[k] + hp[kn]]; }
@@ -57,7 +58,10 @@ namespace HP1.UEScript
                 int c = y * w2, u = ((y - 1 + h) % h) * w2, d = ((y + 1) % h) * w2;
                 for (int x = 0; x < w2; x++)
                 {
-                    int x0 = (x - 1 + p + w2) % w2, x1 = (x0 + 1) % w2;
+                    // x - 1 + p is in [-1, w2] (p is 0 or 1): one compare wraps it, as % w2 did
+                    int x0 = x - 1 + p, x1;
+                    if (x0 < 0) x0 += w2; else if (x0 >= w2) x0 -= w2;
+                    x1 = x0 + 1 == w2 ? 0 : x0 + 1;
                     src[c + x] = wt[0x200 + src[u + x0] + src[u + x1] + src[d + x0] + src[d + x1] - 2 * src[c + x]];
                 }
             }

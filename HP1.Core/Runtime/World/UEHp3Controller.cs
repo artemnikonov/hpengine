@@ -103,14 +103,18 @@ namespace HP1.UEScript
         public static void ShowSelf(IUEHp3PhysHost h, UEHp3ControllerActor c)
         {
             if (c.Pawn == null) return;
+            // the two names' probe bits, resolved once per call (the profile's name table does not change within it)
+            bool playerIn = UEProbe.TryBit("SeePlayer", out int playerBit), monsterIn = UEProbe.TryBit("SeeMonster", out int monsterBit);
             for (UEHp3ControllerActor o = ((UEHp3LevelInfoActor)c.Level).ControllerList; o != null; o = o.nextController)
             {
                 if (o == c || !c.bIsPlayer && !o.bIsPlayer) continue;
                 if (!(o.SightCounter < 0f)) continue;                     // fcomp 0; test ah, 5; jp: on to the next
-                string ev = c.bIsPlayer ? "SeePlayer" : "SeeMonster";
-                if (!h.IsProbing(o, ev) || !SeePawn(h, o, P(c.Pawn), true)) continue;
+                bool player = c.bIsPlayer;
+                string ev = player ? "SeePlayer" : "SeeMonster";
+                bool evIn = player ? playerIn : monsterIn; int evBit = player ? playerBit : monsterBit;
+                if (!h.IsProbing(o, ev, evIn, evBit) || !SeePawn(h, o, P(c.Pawn), true)) continue;
                 // ?eventSeePlayer@AController [HP3 0x103265d0] / ?eventSeeMonster@AController [HP3 0x10326560]: IsProbing again
-                if (h.IsProbing(o, ev)) h.Event(o, ev, c.Pawn);
+                if (h.IsProbing(o, ev, evIn, evBit)) h.Event(o, ev, c.Pawn);
             }
         }
 

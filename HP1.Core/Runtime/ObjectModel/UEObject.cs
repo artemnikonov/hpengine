@@ -13,7 +13,7 @@ namespace HP1.UEScript
     // (execInstanceVariable: GPropAddr = this + Offset, Core.dll.c:61661).
     // Frontend state (the
     // frontend's proxy/host binding) lives OUTSIDE this type, in a frontend side-table.
-    public class UEObject
+    public sealed class UEObject
     {
         // Stable identity for the frontend proxy: actor names are not
         // unique enough to key a proxy's lifecycle (spawns reuse names, structs

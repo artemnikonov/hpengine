@@ -162,7 +162,7 @@ namespace HP1.UEScript
         // use, the one the frame reads). The 5 maps' MaterialTrigger.MaterialsToTrigger (MaterialSwitch.Current, Reset and
         // its Materials[0].Reset()).
         internal static object MapObject(object v)
-            => (v is UEMapRef || v is UEResourceRef { ObjectPath: not null }) && PackageObject is { } po ? po(v) : v;
+            => v is not UEObject && (v is UEMapRef || v is UEResourceRef { ObjectPath: not null }) && PackageObject is { } po ? po(v) : v;
 
         static UEObject TextureProxyFor(object refVal)
         {
@@ -261,7 +261,7 @@ namespace HP1.UEScript
         internal void ForgetReleasedClasses(HashSet<UClass> released)
         {
             foreach (UClass cls in released) { _classDefaults.Remove(cls); ClassUnique.Remove(cls); }
-            _eventFnCache.Clear(); Array.Clear(_eventFnMemo); _globalFnCache.Clear(); _stubDecl.Clear();
+            _eventFnCache.Clear(); Array.Clear(_eventFnMemo); _globalFnCache.Clear(); _stubDecl.Clear(); _fnMemo.Clear(); Array.Clear(_fnMemoHit); _fnMemoEpoch++;
         }
 
         // Tail of UObject::SaveConfig (Core.dll.c:63720-63760): for each loaded

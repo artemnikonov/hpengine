@@ -35,12 +35,12 @@ namespace HP1.UEScript
         UEHp3ZoneInfoActor _regionZone; byte _regionZoneNumber;
         public UEHp3ZoneInfoActor RegionZone
         {
-            get => Obj is null ? _regionZone : (UEHp3ZoneInfoActor)Views.Octree((UEHp3View.Get(Obj, K_Region) as UEObject)?.Props.Get("Zone") as UEObject);
+            get => Obj is null ? _regionZone : (UEHp3ZoneInfoActor)Views.Octree((UEHp3View.Get(Obj, K_Region) as UEObject)?.Props.Get(PK.Zone) as UEObject);
             set { if (Obj is null) _regionZone = value; else SetRegion(UEHp3View.Obj(value), null); }
         }
         public byte RegionZoneNumber
         {
-            get => Obj is null ? _regionZoneNumber : (UEHp3View.Get(Obj, K_Region) as UEObject)?.Props.Get("ZoneNumber") is { } n ? (byte)UEValue.ToInt(n) : (byte)0;
+            get => Obj is null ? _regionZoneNumber : (UEHp3View.Get(Obj, K_Region) as UEObject)?.Props.Get(PK.ZoneNumber) is { } n ? (byte)UEValue.ToInt(n) : (byte)0;
             set { if (Obj is null) _regionZoneNumber = value; else SetRegion(null, value); }
         }
         void SetRegion(UEObject zone, byte? number)
@@ -79,13 +79,13 @@ namespace HP1.UEScript
         static readonly int K_bSoftKillZ = UEHp3View.Key("bSoftKillZ");
     }
 
-    public partial class UEHp3LevelInfoActor : UEHp3ZoneInfoActor
+    public sealed partial class UEHp3LevelInfoActor : UEHp3ZoneInfoActor
     {
         float _timeSeconds; public float TimeSeconds { get => Obj is null ? _timeSeconds : UEHp3View.F(Obj, K_TimeSeconds); set { if (Obj is null) _timeSeconds = value; else UEHp3View.Set(Obj, K_TimeSeconds, value); } }   // 0x488
         static readonly int K_TimeSeconds = UEHp3View.Key("TimeSeconds");
     }
 
-    public partial class UEHp3PhysicsVolumeActor : UEHp3VolumeActor
+    public sealed partial class UEHp3PhysicsVolumeActor : UEHp3VolumeActor
     {
         Vector3 _zoneVelocity; public Vector3 ZoneVelocity { get => Obj is null ? _zoneVelocity : UEHp3View.V(Obj, K_ZoneVelocity); set { if (Obj is null) _zoneVelocity = value; else UEHp3View.Set(Obj, K_ZoneVelocity, value); } }   // 0x474
         Vector3 _gravity; public Vector3 Gravity { get => Obj is null ? _gravity : UEHp3View.V(Obj, K_Gravity); set { if (Obj is null) _gravity = value; else UEHp3View.Set(Obj, K_Gravity, value); } }   // 0x480
@@ -105,7 +105,7 @@ namespace HP1.UEScript
         float _defaultGravityZ; public float DefaultGravityZ { get => Obj is null ? _defaultGravityZ : UEInterpreter.AsVector3(UEObject.ClassDefaultVector(Obj.Class, "Gravity") ?? throw new System.IO.InvalidDataException($"no class default Gravity for {Obj.Class.Name}")).z; set => Unbound(_defaultGravityZ = value); }
     }
 
-    public partial class UEHp3DecorationActor : UEOctreeActor
+    public sealed partial class UEHp3DecorationActor : UEOctreeActor
     {
         int _numLandings; public int numLandings { get => Obj is null ? _numLandings : UEHp3View.I(Obj, K_numLandings); set { if (Obj is null) _numLandings = value; else UEHp3View.Set(Obj, K_numLandings, value); } }   // 0x408
         static readonly int K_numLandings = UEHp3View.Key("numLandings");

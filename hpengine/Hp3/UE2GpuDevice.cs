@@ -63,6 +63,8 @@ namespace HPEngine.Hp3
             public byte[] VU, FU; public float[] World, View, Proj; public bool DebugCamera;
             public int ClearFlags; public uint ClearColor; public float ClearZ;   // a Clear between draws (Count 0)
             public object Target;                                                // SetRenderTarget's target (null: the frame's)
+            public bool Canvas;                                                  // a canvas draw (FCanvasUtil's stream: HUD, GUI, movies)
+            public int SX, SY, SW, SH;                                           // a shadow projector's scissor (SW 0: none), see ProjectorScissor
         }
         // Core's render targets (UE2TextureImage.RenderTarget): a colour texture that is also sampled, and its depth buffer;
         // kept across frames by the target object's identity, as D3DDrv keeps the render target texture.
@@ -96,7 +98,7 @@ namespace HPEngine.Hp3
             if (_rented == _pendingPool.Count) _pendingPool.Add(new Pending());
             var p = _pendingPool[_rented++];
             p.VOff = -1; p.Count = 0; p.Pipe = 0; Array.Clear(p.Tex); Array.Clear(p.Smp);
-            p.World = p.View = p.Proj = null; p.DebugCamera = false; p.ClearFlags = 0; p.ClearColor = 0; p.ClearZ = 0; p.Target = null;
+            p.World = p.View = p.Proj = null; p.DebugCamera = false; p.ClearFlags = 0; p.ClearColor = 0; p.ClearZ = 0; p.Target = null; p.Canvas = false; p.SW = 0;
             return p;
         }
         // The frame's expanded vertices, the draws' in order (one buffer reused across frames, not an array per draw)
@@ -381,7 +383,9 @@ namespace HPEngine.Hp3
             var p = Rent();
             var fu = _fu; Array.Clear(fu);
             int stages = 0, cubeStage = -1;
+            bool stage0Target = false;
             bool world = !(s.Streams.Length == 1 && s.Streams[0].Kind == "CanvasUtil");
+            p.Canvas = !world;
             for (int k = 0; k < 8; k++)
             {
                 var t = ps.TSS[k];
@@ -410,6 +414,7 @@ namespace HPEngine.Hp3
                     _texCache[tex] = gt;
                 }
             bound:
+                if (k == 0) stage0Target = tex is not null && _textures(tex) is { RenderTarget: true };
                 if (gt == (nint)_standIn) StandInStages++;
                 if (_cubes.Contains(gt))
                 {
@@ -487,6 +492,8 @@ namespace HPEngine.Hp3
                         p.Tex[k] = bt;
                 }
             p.Target = _target;
+            if (_target is null && blend && src == 9 && dst == 3 && primClass == 0 && ps.PixelShader == 0 && stage0Target && !p.DebugCamera)
+            { if (!ScissorOff && R(UE2PassState.FOGENABLE) == 0 && R(UE2PassState.TEXTUREFACTOR) == 0x7f7f7f) ProjectorScissor(p, ps, stages); }
             int fsv = (fast ? 4 : ps.PixelShader != 0 || stages <= 2 ? 2 : 0) + (misc[1] != 0 ? 1 : 0);   // the fragment entry (_fsVariant)
             var pk = new PipeKey(primClass, blend, src, dst, R(UE2PassState.ZFUNC, 4), R(UE2PassState.ZWRITEENABLE, 1), R(UE2PassState.CULLMODE, 1), R(UE2PassState.FILLMODE, 3), s.ZBias, fsv);
             p.Pipe = Pipeline(pk, primClass, blend, src, dst, pk.ZFunc, pk.ZWrite != 0, pk.Cull, pk.Fill, s.ZBias, fsv);
@@ -897,6 +904,130 @@ namespace HPEngine.Hp3
 
         // Draws the recorded frame into the target (cleared to clearRgba, depth 1.0), presents it on the claimed window and
         // returns its RGBA8 rows when download (else null); true when any draw used the debug camera.
+        // HPENGINE_TEST_GPU_LOAD=<n> (a test hook, inert unset): n full-frame passes per frame into a scratch target no one reads
+        // (the gamma pass's shader over the frame), a GPU-bound present on a fast GPU for the frame pacing check
+        static readonly int TestGpuLoad = int.TryParse(Environment.GetEnvironmentVariable("HPENGINE_TEST_GPU_LOAD"), out int tl) ? tl : 0;
+        SDL_GPUTexture* _loadTex; int _loadW, _loadH;
+        void TestLoad(SDL_GPUCommandBuffer* cmd)
+        {
+            if (TestGpuLoad <= 0) return;
+            const SDL_GPUTextureFormat f = SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+            if (_loadTex == null || _loadW != Width || _loadH != Height)
+            {
+                if (_loadTex != null) SDL_ReleaseGPUTexture(_dev, _loadTex);
+                _loadTex = Tex(f, Width, Height, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET); _loadW = Width; _loadH = Height;
+            }
+            nint pipe = GammaPipe(f);
+            if (pipe == 0) return;
+            for (int i = 0; i < TestGpuLoad; i++)
+            {
+                var ct = new SDL_GPUColorTargetInfo { texture = _loadTex, load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_DONT_CARE, store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE };
+                var pass = SDL_BeginGPURenderPass(cmd, &ct, 1, null);
+                SDL_BindGPUGraphicsPipeline(pass, (SDL_GPUGraphicsPipeline*)pipe);
+                var tsb = new SDL_GPUTextureSamplerBinding { texture = _color, sampler = _gammaSampler };
+                SDL_BindGPUFragmentSamplers(pass, 0, &tsb, 1);
+                fixed (float* u = _rampUniform) SDL_PushGPUFragmentUniformData(cmd, 0, (nint)u, 256 * 4);
+                SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+                SDL_EndGPURenderPass(pass);
+            }
+        }
+        // NOT ORIGINAL in its pixels' scheduling only (render scheduling, CLAUDE.md §1; DECISIONS 2026-12-17 "HP3 shadow projector
+        // scissor"): a shadow projector's modulate-2x draw (D3DBLEND DESTCOLOR / SRCCOLOR, SetProjectorMaterial [HP3 D3DDrv
+        // 0x1000a420]) is limited to the screen rectangle that holds every point of its triangles whose projected stage-0
+        // coordinate lies in [0,1]^2. Stage 0 samples the shadow bitmap (a render target Core cleared to 0xff808080,
+        // UShadowBitmapMaterial::Get [HP3 Engine 0x104e09af]) with D3DTADDRESS_CLAMP (the material's UClampMode / VClampMode
+        // TC_Clamp -> 3 in FUN_10004790 [HP3 D3DDrv 0x10004815 / 0x1000482d]), camera-space position through the stage matrix,
+        // COUNT3 | PROJECTED, one mip level; outside the rectangle it reads the bitmap's edge texels and the later stages only
+        // lerp toward TFACTOR 0x7f7f7f (checked: the stage ops, no fog): the pixel there stays as it was within the §1
+        // tolerance as long as the edge texels are the clear's grey. That holds while the actor's blurred silhouette stays
+        // ~3 texels inside the 128x128 bitmap (LightFOV framing; not provable from the code, checked on shots only, see
+        // DECISIONS). Both signs of the projective divisor are kept (a point behind the projector divides into [0,1] too);
+        // 2 pixels of margin. Blob shadows (Engine.BlobTexture) are NOT scissored: their low mips' edges are not neutral
+        // (mip 5-7 edge 0x73..0x7d), and a far receiver samples them.
+        void ProjectorScissor(Pending p, UE2PassState ps, int stages)
+        {
+            var t = ps.TSS[0];
+            if (t.GetValueOrDefault(UE2PassState.ADDRESSU, 1u) != 3 || t.GetValueOrDefault(UE2PassState.ADDRESSV, 1u) != 3) return;
+            if (t.GetValueOrDefault(UE2PassState.TEXCOORDINDEX, 0u) != 0x20000 || t.GetValueOrDefault(UE2PassState.TEXTURETRANSFORMFLAGS, 0u) != 0x103) return;
+            // stage 0 SELECTARG1 TEXTURE; every later stage BLENDTEXTUREALPHA (CURRENT, TFACTOR): only lerps toward the grey
+            if (t.GetValueOrDefault(UE2PassState.COLOROP, 1u) != 2 || t.GetValueOrDefault(UE2PassState.COLORARG1, 2u) != 2) return;
+            for (int k = 1; k < stages; k++)
+            {
+                var tk = ps.TSS[k];
+                if (tk.GetValueOrDefault(UE2PassState.COLOROP, 1u) != 13 || tk.GetValueOrDefault(UE2PassState.COLORARG1, 2u) != 1 || tk.GetValueOrDefault(UE2PassState.COLORARG2, 1u) != 3) return;
+            }
+            float[] tm = ps.TexMatrix[0], w = p.World, v = p.View, pr = p.Proj;
+            if (tm is null || w is null || v is null || pr is null || p.Count % 3 != 0) return;
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity, maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+            Span<double> tri = stackalloc double[12];
+            var a = new List<double[]>(8); var b = new List<double[]>(8);
+            for (int i = 0; i < p.Count; i += 3)
+            {
+                for (int k = 0; k < 3; k++)
+                {
+                    int o = p.VOff + (i + k) * VFloats;
+                    double x = _verts[o], y = _verts[o + 1], z = _verts[o + 2];
+                    double wx = x * w[0] + y * w[4] + z * w[8] + w[12], wy = x * w[1] + y * w[5] + z * w[9] + w[13], wz = x * w[2] + y * w[6] + z * w[10] + w[14];
+                    tri[4 * k] = wx * v[0] + wy * v[4] + wz * v[8] + v[12];
+                    tri[4 * k + 1] = wx * v[1] + wy * v[5] + wz * v[9] + v[13];
+                    tri[4 * k + 2] = wx * v[2] + wy * v[6] + wz * v[10] + v[14];
+                    tri[4 * k + 3] = 1;
+                }
+                for (int sign = -1; sign <= 1; sign += 2)
+                {
+                    a.Clear();
+                    for (int k = 0; k < 3; k++) a.Add(new[] { tri[4 * k], tri[4 * k + 1], tri[4 * k + 2], 1.0 });
+                    // the stage coordinate t = (P, 1) * TexM: u = t.x / t.z, v = t.y / t.z in [0,1] <=> sign*t.x, sign*(t.z - t.x),
+                    // sign*t.y, sign*(t.z - t.y), sign*t.z all >= 0 for one sign; then in front of the camera (clip w > 0)
+                    for (int plane = 0; plane < 6 && a.Count > 0; plane++)
+                    {
+                        b.Clear();
+                        for (int e = 0; e < a.Count; e++)
+                        {
+                            double[] c0 = a[e], c1 = a[(e + 1) % a.Count];
+                            double f0 = Plane(c0, plane, sign), f1 = Plane(c1, plane, sign);
+                            if (f0 >= 0) b.Add(c0);
+                            if (f0 >= 0 != f1 >= 0)
+                            {
+                                double q = f0 / (f0 - f1);
+                                b.Add(new[] { c0[0] + (c1[0] - c0[0]) * q, c0[1] + (c1[1] - c0[1]) * q, c0[2] + (c1[2] - c0[2]) * q, 1.0 });
+                            }
+                        }
+                        (a, b) = (b, a);
+                    }
+                    foreach (var c in a)
+                    {
+                        double cx = c[0] * pr[0] + c[1] * pr[4] + c[2] * pr[8] + pr[12], cy = c[0] * pr[1] + c[1] * pr[5] + c[2] * pr[9] + pr[13];
+                        double cw = c[0] * pr[3] + c[1] * pr[7] + c[2] * pr[11] + pr[15];
+                        double sx = (cx / cw * 0.5 + 0.5) * Width, sy = (0.5 - cy / cw * 0.5) * Height;
+                        minX = Math.Min(minX, sx); maxX = Math.Max(maxX, sx); minY = Math.Min(minY, sy); maxY = Math.Max(maxY, sy);
+                    }
+                }
+            }
+            double Plane(double[] c, int plane, int sign)
+            {
+                double tx = c[0] * tm[0] + c[1] * tm[4] + c[2] * tm[8] + tm[12], ty = c[0] * tm[1] + c[1] * tm[5] + c[2] * tm[9] + tm[13];
+                double tz = c[0] * tm[2] + c[1] * tm[6] + c[2] * tm[10] + tm[14];
+                return plane switch
+                {
+                    0 => sign * tx,
+                    1 => sign * (tz - tx),
+                    2 => sign * ty,
+                    3 => sign * (tz - ty),
+                    4 => sign * tz,
+                    _ => c[0] * pr[3] + c[1] * pr[7] + c[2] * pr[11] + pr[15] - 1e-6,
+                };
+            }
+            if (double.IsPositiveInfinity(minX)) { p.SX = p.SY = 0; p.SW = p.SH = -1; return; }   // nothing reaches [0,1]^2: no pixel
+            int x0 = (int)Math.Max(0, Math.Floor(Math.Max(-1e9, minX)) - 2), y0 = (int)Math.Max(0, Math.Floor(Math.Max(-1e9, minY)) - 2);
+            int x1 = (int)Math.Min(Width, Math.Ceiling(Math.Min(1e9, maxX)) + 2), y1 = (int)Math.Min(Height, Math.Ceiling(Math.Min(1e9, maxY)) + 2);
+            if (x1 <= x0 || y1 <= y0) { p.SX = p.SY = 0; p.SW = p.SH = -1; return; }
+            p.SX = x0; p.SY = y0; p.SW = x1 - x0; p.SH = y1 - y0;
+        }
+        // HP3_SCISSOR=0 (a measurement aid): no projector scissor
+        static readonly bool ScissorOff = Environment.GetEnvironmentVariable("HP3_SCISSOR") == "0";
+        static readonly bool PassLog = Environment.GetEnvironmentVariable("HP3_PASS_LOG") == "1";
+        int _endFrames;
         public byte[] EndFrame(uint clearRgba, out bool debugCamera, bool download = true)
         {
             debugCamera = _frame.Exists(p => p.DebugCamera);
@@ -930,18 +1061,63 @@ namespace HPEngine.Hp3
                 SDL_UploadToGPUBuffer(cp, &sl, &dr, true);
                 SDL_EndGPUCopyPass(cp);
             }
-            var color = new SDL_GPUColorTargetInfo
+            // the pass's attachments (on the stack: Begin / End below reach them through their pointers)
+            var color = stackalloc SDL_GPUColorTargetInfo[1];
+            *color = new SDL_GPUColorTargetInfo
             {
                 texture = _color,
                 load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR,
                 store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE,
                 clear_color = new SDL_FColor { r = (clearRgba >> 24) / 255f, g = (clearRgba >> 16 & 0xff) / 255f, b = (clearRgba >> 8 & 0xff) / 255f, a = (clearRgba & 0xff) / 255f },
             };
-            var depth = new SDL_GPUDepthStencilTargetInfo { texture = _depth, clear_depth = 1, load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR, store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE, stencil_load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_DONT_CARE, stencil_store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_DONT_CARE };
-            var pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+            var depth = stackalloc SDL_GPUDepthStencilTargetInfo[1];
+            *depth = new SDL_GPUDepthStencilTargetInfo { texture = _depth, clear_depth = 1, load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR, store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE, stencil_load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_DONT_CARE, stencil_store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_DONT_CARE };
+            // The render passes (render scheduling only, no pixel changes): a pass begins at the first draw after a target
+            // change or a Clear, with the Clears since then folded into its load ops (a Clear between draws, or a target set
+            // and left with no draw, no longer costs an empty pass - each a load and store of the whole target on a tiled
+            // GPU); Clears not followed by a draw on their target are still executed by a pass of their own. The frame's
+            // depth is not stored by its last pass: no later pass or read uses it (the next frame clears it, and the
+            // download, PresentLast and the movie read the colour only).
+            SDL_GPURenderPass* pass = null;
+            bool clearPending = true;   // the load ops hold a Clear not yet executed (at first: the frame's own clear)
             object cur = null;
             uint first = 0;
+            // frameAfter[i]: an item at i or later is on the frame's own target
+            var frameAfter = new bool[_frame.Count + 1];
+            for (int i = _frame.Count - 1; i >= 0; i--) frameAfter[i] = frameAfter[i + 1] || _frame[i].Target is null;
+            // HP3_PASS_LOG=1 (a measurement aid): every 300th frame, one line per render pass - why it began, its target, its
+            // world / canvas draws and vertices (the GPU trace's encoders in order: Metal System Trace names them by index only)
+            var passLog = PassLog && _endFrames++ % 300 == 0 ? new System.Text.StringBuilder() : null;
+            int plWorld = 0, plCanvas = 0, plVerts = 0, plIndex = 0;
+            string plWhy = "frame";
             var bind = stackalloc SDL_GPUTextureSamplerBinding[9];
+            // what the render pass has bound (a bind repeating it is skipped; render scheduling only): reset with each new pass
+            nint boundPipe = 0; bool vbBound = false, smpBound = false, scissored = false;
+            var boundTex = stackalloc nint[9]; var boundSmp = stackalloc nint[9];
+            // begins the pass at item i (its run of draws ends at the next Clear or target change, item j)
+            void Begin(int i)
+            {
+                int j = i;
+                while (j < _frame.Count && _frame[j].VOff >= 0 && ReferenceEquals(_frame[j].Target, cur)) j++;
+                depth->store_op = cur is null && !frameAfter[j] ? SDL_GPUStoreOp.SDL_GPU_STOREOP_DONT_CARE : SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE;
+                pass = SDL_BeginGPURenderPass(cmd, color, 1, depth);
+                color->load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD; depth->load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD;
+                clearPending = false;
+                boundPipe = 0; vbBound = smpBound = false; scissored = false;
+            }
+            void End(int i, string next)
+            {
+                if (pass == null && clearPending) Begin(i);
+                if (pass == null) return;
+                SDL_EndGPURenderPass(pass);
+                pass = null;
+                if (passLog is not null)
+                {
+                    var ti = cur is null ? null : _textures(cur);
+                    passLog.Append(FormattableString.Invariant($"  pass {plIndex++} {plWhy} target={(cur is null ? $"frame {Width}x{Height}" : $"rt {ti?.Width}x{ti?.Height} {cur}")} world={plWorld} canvas={plCanvas} verts={plVerts}\n"));
+                }
+                plWorld = plCanvas = plVerts = 0; plWhy = next;
+            }
             // D3D8 rasterizes with pixel centres on integer screen coordinates; SDL's GPU backends (Metal, Vulkan, D3D12) put
             // them at +0.5. Core's matrices are D3D's (FCanvasUtil's ScreenToClip already carries D3D's -0.5 texel shift), so
             // every draw is moved half a pixel right and down in its target: clip.x += w / W, clip.y -= w / H, folded into
@@ -949,36 +1125,35 @@ namespace HPEngine.Hp3
             // target's last row and column uncovered: black texels the shadow projectors then multiply into the floor.
             float hx = 1f / Width, hy = -1f / Height;
             var projHalf = new float[16];
-            // what the render pass has bound (a bind repeating it is skipped; render scheduling only): reset with each new pass
-            nint boundPipe = 0; bool vbBound = false, smpBound = false;
-            var boundTex = stackalloc nint[9]; var boundSmp = stackalloc nint[9];
-            foreach (var p in _frame)
+            for (int pi = 0; pi < _frame.Count; pi++)
             {
-                if (!ReferenceEquals(p.Target, cur) || p.VOff < 0) { boundPipe = 0; vbBound = smpBound = false; }
+                var p = _frame[pi];
                 if (!ReferenceEquals(p.Target, cur))
                 {
-                    // another render target: a new render pass on it that keeps what it holds
-                    SDL_EndGPURenderPass(pass);
+                    // another render target: its pass keeps what it holds
+                    End(pi, "target");
                     cur = p.Target;
                     var (tc, td) = cur is null ? ((nint)_color, (nint)_depth) : Target(cur);
                     var ti = cur is null ? null : _textures(cur);
                     hx = 1f / (ti?.Width ?? Width); hy = -1f / (ti?.Height ?? Height);
-                    color.texture = (SDL_GPUTexture*)tc; depth.texture = (SDL_GPUTexture*)td;
-                    color.load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD; depth.load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD;
-                    pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+                    color->texture = (SDL_GPUTexture*)tc; depth->texture = (SDL_GPUTexture*)td;
+                    color->load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD; depth->load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD;
                 }
                 if (p.VOff < 0)
                 {
-                    // a Clear: a new render pass that clears the target (D3DCLEAR_TARGET) and / or the depth (ZBUFFER) and keeps the rest
-                    SDL_EndGPURenderPass(pass);
+                    // a Clear: the next pass on the target clears it (D3DCLEAR_TARGET) and / or the depth (ZBUFFER) and keeps the rest
+                    End(pi, "clear");
                     uint c = p.ClearColor;   // D3DCOLOR: A R G B from the high byte
-                    color.load_op = (p.ClearFlags & 1) != 0 ? SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR : SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD;
-                    color.clear_color = new SDL_FColor { r = (c >> 16 & 0xff) / 255f, g = (c >> 8 & 0xff) / 255f, b = (c & 0xff) / 255f, a = (c >> 24) / 255f };
-                    depth.load_op = (p.ClearFlags & 2) != 0 ? SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR : SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD;
-                    depth.clear_depth = p.ClearZ;
-                    pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+                    if ((p.ClearFlags & 1) != 0)
+                    {
+                        color->load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR;
+                        color->clear_color = new SDL_FColor { r = (c >> 16 & 0xff) / 255f, g = (c >> 8 & 0xff) / 255f, b = (c & 0xff) / 255f, a = (c >> 24) / 255f };
+                    }
+                    if ((p.ClearFlags & 2) != 0) { depth->load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_CLEAR; depth->clear_depth = p.ClearZ; }
+                    clearPending |= (p.ClearFlags & 3) != 0;
                     continue;
                 }
+                if (pass == null) Begin(pi);
                 if (p.DebugCamera) { Buffer.BlockCopy(dv, 0, p.VU, 64, 64); Buffer.BlockCopy(dp, 0, p.VU, 128, 64); }
                 Buffer.BlockCopy(p.World, 0, p.VU, 0, 64);
                 if (!p.DebugCamera)
@@ -1003,10 +1178,20 @@ namespace HPEngine.Hp3
                 }
                 fixed (byte* v = p.VU) SDL_PushGPUVertexUniformData(cmd, 0, (nint)v, (uint)p.VU.Length);
                 fixed (byte* f = p.FU) SDL_PushGPUFragmentUniformData(cmd, 0, (nint)f, (uint)p.FU.Length);
+                if (p.SW != 0 || scissored)
+                {
+                    if (p.SW < 0) { first += (uint)p.Count; continue; }   // a shadow projector whose [0,1]^2 region is off the screen
+                    var r = p.SW > 0 ? new SDL_Rect { x = p.SX, y = p.SY, w = p.SW, h = p.SH } : new SDL_Rect { x = 0, y = 0, w = Width, h = Height };
+                    SDL_SetGPUScissor(pass, &r);
+                    scissored = p.SW > 0;
+                }
                 SDL_DrawGPUPrimitives(pass, (uint)p.Count, 1, first, 0);
                 first += (uint)p.Count;
+                if (p.Canvas) plCanvas++; else plWorld++;
+                plVerts += p.Count;
             }
-            SDL_EndGPURenderPass(pass);
+            End(_frame.Count, null);
+            if (passLog is not null) Console.Write($"[HP3pass] frame {_endFrames - 1} {Width}x{Height}:\n{passLog}");
             SDL_GPUTransferBuffer* mtb = null;
             SDL_GPUTexture* mtex = null;
             if (_movie != null)
@@ -1041,6 +1226,7 @@ namespace HPEngine.Hp3
                 }
                 _movie = null;
             }
+            TestLoad(cmd);
             Blit(cmd);
             if (!download)
             {
@@ -1080,6 +1266,7 @@ namespace HPEngine.Hp3
             foreach (var (c, d) in _targets.Values) { SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)c); SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)d); }
             foreach (nint s in _samplers.Values) SDL_ReleaseGPUSampler(_dev, (SDL_GPUSampler*)s);
             foreach (nint p in _pipes.Values) SDL_ReleaseGPUGraphicsPipeline(_dev, (SDL_GPUGraphicsPipeline*)p);
+            if (_loadTex != null) SDL_ReleaseGPUTexture(_dev, _loadTex);
             SDL_ReleaseGPUTexture(_dev, _color); SDL_ReleaseGPUTexture(_dev, _depth); SDL_ReleaseGPUTexture(_dev, _black); SDL_ReleaseGPUTexture(_dev, _blackCube); SDL_ReleaseGPUTexture(_dev, _standIn);
             SDL_ReleaseGPUTransferBuffer(_dev, _download);
             if (_vb != null) { SDL_ReleaseGPUBuffer(_dev, _vb); SDL_ReleaseGPUTransferBuffer(_dev, _vtb); }

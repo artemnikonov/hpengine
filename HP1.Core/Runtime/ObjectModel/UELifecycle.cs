@@ -115,34 +115,43 @@ namespace HP1.UEScript
         public static void CallEvent(UEInterpreter interp, UEObject actor, string name)
         {
             if (ActorEventsBlocked(actor)) return;   // AActor::ProcessEvent
+            using var _perf = UEHp3Perf.Enter(UEHp3Perf.DispatchPhase);
+            UEHp3Perf.AddD(UEHp3Perf.Count.Event);
+            using var _note = UEHp3Perf.NoteEvent(actor?.Class, name);
             using var _ev = EventScope(actor, name, NoArgs);
             NoteEvent(actor, name, NoArgs);
             if (!UEInterpreter.IsProbing(actor, name)) return;
             if (actor.Destroyed) return;          // !IsPendingKill() (vtable +0x2c, bDeleteMe)
             UFunction fn = interp.FindEventFunction(actor, name);
-            if (fn is not null) Guard(() => interp.Invoke(actor, fn), name);
+            if (fn is not null) { UEHp3Perf.AddD(UEHp3Perf.Count.EventRun); using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) Guard(() => interp.Invoke(actor, fn), name); }
         }
 
         public static void CallEvent(UEInterpreter interp, UEObject actor, string name, object arg)
         {
             if (ActorEventsBlocked(actor)) return;   // AActor::ProcessEvent
+            using var _perf = UEHp3Perf.Enter(UEHp3Perf.DispatchPhase);
+            UEHp3Perf.AddD(UEHp3Perf.Count.Event);
+            using var _note = UEHp3Perf.NoteEvent(actor?.Class, name);
             using var _ev = EventScope(actor, name, new[] { arg });
             NoteEvent(actor, name, new[] { arg });
             if (!UEInterpreter.IsProbing(actor, name)) return;
             if (actor.Destroyed) return;          // !IsPendingKill() (vtable +0x2c, bDeleteMe)
             UFunction fn = interp.FindEventFunction(actor, name);
-            if (fn is not null) Guard(() => interp.Invoke(actor, fn, arg), name);
+            if (fn is not null) { UEHp3Perf.AddD(UEHp3Perf.Count.EventRun); using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) Guard(() => interp.Invoke(actor, fn, arg), name); }
         }
 
         public static void CallEvent(UEInterpreter interp, UEObject actor, string name, object a, object b)
         {
             if (ActorEventsBlocked(actor)) return;   // AActor::ProcessEvent
+            using var _perf = UEHp3Perf.Enter(UEHp3Perf.DispatchPhase);
+            UEHp3Perf.AddD(UEHp3Perf.Count.Event);
+            using var _note = UEHp3Perf.NoteEvent(actor?.Class, name);
             using var _ev = EventScope(actor, name, new[] { a, b });
             NoteEvent(actor, name, new[] { a, b });
             if (!UEInterpreter.IsProbing(actor, name)) return;
             if (actor.Destroyed) return;          // !IsPendingKill() (vtable +0x2c, bDeleteMe)
             UFunction fn = interp.FindEventFunction(actor, name);
-            if (fn is not null) Guard(() => interp.Invoke(actor, fn, a, b), name);
+            if (fn is not null) { UEHp3Perf.AddD(UEHp3Perf.Count.EventRun); using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) Guard(() => interp.Invoke(actor, fn, a, b), name); }
         }
 
         // Same gate (AActor::ProcessEvent + UObject::ProcessEvent) for an event whose RETURN value the
@@ -151,12 +160,17 @@ namespace HP1.UEScript
         public static object CallEventResult(UEInterpreter interp, UEObject actor, string name, params object[] args)
         {
             if (ActorEventsBlocked(actor)) return null;   // AActor::ProcessEvent
+            using var _perf = UEHp3Perf.Enter(UEHp3Perf.DispatchPhase);
+            UEHp3Perf.AddD(UEHp3Perf.Count.Event);
+            using var _note = UEHp3Perf.NoteEvent(actor?.Class, name);
             using var _ev = EventScope(actor, name, args);
             NoteEvent(actor, name, args);
             if (!UEInterpreter.IsProbing(actor, name)) return null;
             if (actor.Destroyed) return null;          // !IsPendingKill() (vtable +0x2c, bDeleteMe)
             UFunction fn = interp.FindEventFunction(actor, name);
-            return fn is null ? null : interp.Invoke(actor, fn, args);
+            if (fn is null) return null;
+            UEHp3Perf.AddD(UEHp3Perf.Count.EventRun);
+            using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) return interp.Invoke(actor, fn, args);
         }
 
         // Same ProcessEvent gate for an event with an ARBITRARY number of arguments
@@ -167,12 +181,15 @@ namespace HP1.UEScript
         public static void CallEventArgs(UEInterpreter interp, UEObject actor, string name, object[] args)
         {
             if (ActorEventsBlocked(actor)) return;   // AActor::ProcessEvent
+            using var _perf = UEHp3Perf.Enter(UEHp3Perf.DispatchPhase);
+            UEHp3Perf.AddD(UEHp3Perf.Count.Event);
+            using var _note = UEHp3Perf.NoteEvent(actor?.Class, name);
             using var _ev = EventScope(actor, name, args);
             NoteEvent(actor, name, args);
             if (!UEInterpreter.IsProbing(actor, name)) return;
             if (actor.Destroyed) return;          // !IsPendingKill() (vtable +0x2c, bDeleteMe)
             UFunction fn = interp.FindEventFunction(actor, name);
-            if (fn is not null) Guard(() => interp.Invoke(actor, fn, args), name);
+            if (fn is not null) { UEHp3Perf.AddD(UEHp3Perf.Count.EventRun); using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) Guard(() => interp.Invoke(actor, fn, args), name); }
         }
 
         // AActor::BeginTouch (Engine.dll.c:225598): TouchTo is SEQUENTIAL and

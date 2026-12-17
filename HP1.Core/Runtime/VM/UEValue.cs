@@ -13,12 +13,15 @@ namespace HP1.UEScript
     {
         // UStructProperty::CopySingleValue / UArrayProperty::CopySingleValue / CopyCompleteValue:
         // structs and arrays are VALUES; the copy is recursive (struct members, static array members, array<>).
-        public static object CopyValue(object v) => v switch
+        // Type tests: UEObject is sealed (an inlined exact-type test); List<object> has no subclass in the port, so an
+        // exact-type test replaces the hierarchy walk a boxed scalar would pay.
+        public static object CopyValue(object v)
         {
-            UEObject u when u.IsStruct => u.CloneStruct(),
-            System.Collections.Generic.List<object> l => l.ConvertAll(CopyValue),
-            _ => v,
-        };
+            if (v is UEObject u) return u.IsStruct ? u.CloneStruct() : v;
+            if (v is not null && v.GetType() == typeof(System.Collections.Generic.List<object>))
+                return ((System.Collections.Generic.List<object>)v).ConvertAll(CopyValue);
+            return v;
+        }
 
         // execStringConst (Core 0x10133cf0) -> appFromAnsi (0x10155600, Core.dll.c:63250): at most 0x3ff = 1023
         // characters into a static 1024 buffer. Encoding of bytes 0x80–0xFF (Latin-1 in shipped) is as

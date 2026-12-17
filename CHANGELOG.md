@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.2 — 2026-12-17
+
+Changed:
+
+- All three games run lighter: the game's own work per logic tick is cheaper, measured on the Steam Deck: Prisoner of
+  Azkaban about 15 % in the hubs, Chamber of Secrets and Philosopher's Stone about 5 to 10 %.
+- Prisoner of Azkaban: with smooth motion on, the game logic no longer drops to half rate when drawing is slow (issue
+  #21).
+- Prisoner of Azkaban: character shadows cost less to draw and empty render passes are skipped (a small GPU saving).
+
 ## 1.3.1 — 2026-12-17
 
 Changed:

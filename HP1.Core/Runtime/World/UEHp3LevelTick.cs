@@ -201,15 +201,21 @@ namespace HP1.UEScript
         public static readonly string[] NativeNames = { "Sleep", "FinishInterpolation", "FinishAnim", "FinishRotation", "WaitToSeeEnemy", "WaitForLanding", "MoveTo", "MoveToward", "actorReachable", "FindPathToward", "FindPathTo", "pointReachable", "FindRandomDest" };
 
         // ── IUEHp3TickHost ──
-        public bool IsProbing(UEHp3TickActor a, string name) => UEInterpreter.IsProbing(a.Obj, name);
+        public bool IsProbing(UEHp3TickActor a, string name)
+        {
+            using var _ = UEHp3Perf.EnterD(UEHp3Perf.Phase.LtProbe);
+            UEHp3Perf.AddD(UEHp3Perf.Count.Probe); UEHp3Perf.Tally(UEHp3Perf.Table.Probe, name);
+            return UEInterpreter.IsProbing(a.Obj, name);
+        }
         public void Event(UEHp3TickActor a, string name, float arg)
         {
-            using var _ = UEHp3Perf.Enter(UEHp3Perf.Phase.Script);
+            using var _ = UEHp3Perf.Enter(UEHp3Perf.DispatchPhase);
             UELifecycle.CallEventResult(interp, a.Obj, name, name is "Tick" or "PlayerTick" or "UpdateEyeHeight" ? new object[] { arg } : Array.Empty<object>());
         }
         public void ProcessState(UEHp3TickActor a, float dt)
         {
-            using var _ = UEHp3Perf.Enter(UEHp3Perf.Phase.Script);
+            using var _ = UEHp3Perf.Enter(UEHp3Perf.Detail ? UEHp3Perf.Phase.ScState : UEHp3Perf.Phase.Script);
+            UEHp3Perf.AddD(UEHp3Perf.Count.ProcessState);
             try { states.ProcessState(interp, a.Obj, dt, a.Role); }
             // a latent native of a later stage: the state code stops there for good (named, counted)
             catch (UEHp3UnportedLatent e) { a.Obj.StateFrame.LatentState = LatentRunState.Stop; Seam("state code stopped at unported latent " + e.Message); }
@@ -318,7 +324,7 @@ namespace HP1.UEScript
             }
             return true;
         }
-        public void CleanupDestroyed() => Level.CleanupDestroyed(false);
+        public void CleanupDestroyed() { using var _ = UEHp3Perf.EnterD(UEHp3Perf.Phase.LtCleanup); Level.CleanupDestroyed(false); }
         public UEHp3TickActor GetViewTarget(UEHp3TickActor c) => Rec(Ctl(c).GetViewTarget(Level.World).Obj);
         // Original: Engine.dll ?ReadInput@UViewport@@UAEXM@Z [HP3 0x103f1460] (the Player's vtable +0x6c): Input (+0x70) asserted;
         // dt != -1: UpdateInput(0, dt) (vtable +0x98: UWindowsViewport's device polling, no device here: a named seam until the

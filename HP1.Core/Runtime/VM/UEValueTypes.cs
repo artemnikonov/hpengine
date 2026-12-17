@@ -12,7 +12,7 @@ namespace HP1.UEScript
 
     // Distinguishes UnrealScript 'name' from 'string' at runtime. The text is the spelling of the process's name table
     // (UENameTable): an FName prints as it was first registered, whatever package the reference came from.
-    public class UEName
+    public sealed class UEName
     {
         public string Value;
 
