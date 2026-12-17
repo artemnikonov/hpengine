@@ -2,6 +2,9 @@
 
 Thank you for helping.
 
+Contributions are accepted under the project's license, the GNU General Public License version 3 or later
+([LICENSE](LICENSE)): by opening a pull request you agree that your contribution is licensed under it.
+
 - **People:** [docs/contributing.md](docs/contributing.md) covers building, the checks you can run, and the rules a
   pull request is reviewed against (behaviour exactly as in the original game, marked improvements, one owner of game
   state, sources and origin tags).

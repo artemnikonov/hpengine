@@ -11,7 +11,9 @@
 </p>
 
 <p align="center">
-  <b>The original games, checked against the originals.</b>
+  <b>The original games, checked against the originals.</b><br>
+  <sub>An unofficial fan project, not affiliated with or endorsed by Warner Bros., Electronic Arts or KnowWonder.
+  See <a href="#legal">Legal</a>.</sub>
 </p>
 
 HPEngine is an unofficial, open-source replacement for the engine behind the first three Harry Potter PC games
@@ -88,7 +90,7 @@ Everything HPEngine does differently from the original is listed, marked "not or
     <td><img src="images/mirror-of-erised.jpg" alt="The Mirror of Erised" width="100%"></td>
   </tr>
 </table>
-<p align="center"><sub>HPEngine at 1920x1080 with the US 1.53 game files.</sub></p>
+<p align="center"><sub>HPEngine at 1920x1080 with the US 1.53 game files. Game content © its owners.</sub></p>
 
 ### Harry Potter and the Chamber of Secrets
 
@@ -110,7 +112,7 @@ Everything HPEngine does differently from the original is listed, marked "not or
     <td><img src="images/hp2-tom-riddle.jpg" alt="Tom Riddle in the Chamber" width="100%"></td>
   </tr>
 </table>
-<p align="center"><sub>HPEngine at 1920x1080 with the English retail game files.</sub></p>
+<p align="center"><sub>HPEngine at 1920x1080 with the English retail game files. Game content © its owners.</sub></p>
 
 ### Harry Potter and the Prisoner of Azkaban
 
@@ -132,7 +134,7 @@ Everything HPEngine does differently from the original is listed, marked "not or
     <td><img src="images/hp3-sirius-moon.jpg" alt="Sirius flies away on Buckbeak against the full moon" width="100%"></td>
   </tr>
 </table>
-<p align="center"><sub>HPEngine at 1920x1080 with the English retail game files.</sub></p>
+<p align="center"><sub>HPEngine at 1920x1080 with the English retail game files. Game content © its owners.</sub></p>
 
 ## Controls, settings and mods
 
@@ -189,6 +191,9 @@ versions.
 ([docs/building.md](docs/building.md)); it is not tested or supported, and there is no store version. No Android.
 
 **Is this legal?** HPEngine contains no code, data or assets of the games; it runs a copy you own. See [Legal](#legal).
+
+**Does it go online?** Only to check GitHub for a new HPEngine version and download a signed update. It sends no
+statistics and collects no data.
 
 ## More
 
