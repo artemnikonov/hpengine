@@ -4,10 +4,10 @@
 
 New:
 
-- **A new launcher** on macOS, Windows and Linux: each game has its own tab with a framed picture from the game (a
-  different one each time you open the tab), a **Settings** page (the gear button, or Start on a gamepad) that gathers
-  the language, files, update check and reset actions, and a Russian interface next to the English one (**Launcher
-  language** in Settings; it follows the system language by default).
+- **A new launcher** on macOS, Windows and Linux: each game has its own tab with framed pictures from the game (they
+  change every few seconds with a crossfade), a **Settings** page (the gear button, or Start on a gamepad) that gathers
+  the language, files, update check and reset actions, and an interface in English, Russian, German, Spanish, French,
+  Italian, Polish and Portuguese (**Launcher language** in Settings; it follows the system language by default).
 - **Language on every tab.** Chamber of Secrets and Prisoner of Azkaban now keep every language of a multi-language disc
   when you set the game up, and the **Language** row on their tabs switches between them, as Philosopher's Stone's
   already did. A game installed by an earlier version keeps its one language until you set it up again. Language
@@ -20,9 +20,9 @@ Faster and smoother:
   20 % faster (Entrance Hall, Grounds), Philosopher's Stone 11 %, Prisoner of Azkaban 14 to 25 % (Hogwarts Express,
   the hubs). The game itself plays exactly as before.
 - All three games spend less time in the game's own work per tick (script interpreter, collision, animation) and
-  allocate far less, so the occasional stutter from memory clean-up is rarer.
-- Prisoner of Azkaban runs smoothly on the Steam Deck: with smooth motion, frames follow your display's rate, and the
-  game logic no longer slows down when drawing is slow (issue #21); drawing is cheaper on big screens.
+  allocate less, so the occasional stutter from memory clean-up is rarer.
+- Prisoner of Azkaban: with smooth motion, frames are shown at an even pace that follows your display's rate, and
+  opening the menu no longer stalls to re-read the music (issue #21).
 - Philosopher's Stone and Chamber of Secrets: the game logic holds exactly 60 ticks per second and smooth motion holds
   the display's frame rate (before, 58 to 59 ticks per second and a repeated frame once or twice a second were
   possible; issue #21).
@@ -37,8 +37,8 @@ Changed:
 
 Fixed:
 
-- Philosopher's Stone and Chamber of Secrets: zone fog no longer disappears after you die, load a save or come back to a
-  level you have already visited (for example the Forbidden Forest in Chamber of Secrets); it is the same as on the
+- Philosopher's Stone and Chamber of Secrets: zone fog no longer disappears after you die or come back to a level you have
+  already visited (for example the Forbidden Forest in Chamber of Secrets); it is the same as on the
   first visit.
 - Chamber of Secrets: moving objects in fog (the rocks in the Forbidden Forest) are fogged as in the original
   game; before, they were drawn without fog.

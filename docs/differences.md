@@ -16,7 +16,8 @@ not have.
 - Intro movies skip with Enter, Escape, Space or a click, with no menu flash afterwards.
 - Gamepad (the original has none): defaults, d-pad menu navigation (slots, sliders, lists), pad view of Controls,
   left trigger jumps like A. Zoom and Center View have no pad button because both do nothing in the original.
-- Logic runs at most 90 ticks a second, paced to whole display refreshes (120 Hz: 60, 144 Hz: 72). The original has no
+- Logic runs at most 90 ticks a second: with smooth motion as fast as the machine allows up to that cap, with
+  `SmoothMotion=False` paced to whole display refreshes (120 Hz: 60, 144 Hz: 72). The original has no
   limit; above about 100 ticks a second its trigger-controlled doors (the password portraits, the library door) could stay
   shut after Harry walked up to them, and above 150 some scripts race.
 - Smooth motion (render interpolation between ticks, improved): on by default, `SmoothMotion=False` turns it off

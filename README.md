@@ -59,12 +59,14 @@ Finnish, Polish, Czech, Russian, Japanese, Korean, Chinese); the Thai discs are 
 
 - **Native**: Apple Silicon and Intel Macs, Windows, Linux; no Wine, no emulator, no CD or SafeDisc check.
 - **The games' own code**: the shipped scripts run unchanged; the engine is rewritten from the original binaries and
-  checked against them function by function and frame by frame. Logic, physics, timing and saves behave as in 2001.
+  checked against them function by function and frame by frame. Logic, physics, timing and saves behave as in the original games.
 - **Modern displays**: any resolution, wide screen without stretching, sharp interface, smooth motion at high refresh
-  rates while the game logic stays at 60 Hz.
+  rates while the game logic keeps a fixed pace.
 - **Launcher**: one tab per game with its own look; installs all three games, picks the game's language when the disc has
-  several, switches mods on and off, keeps itself up to date; English or Russian interface; mouse, keyboard or gamepad.
-- **Smooth**: the game logic holds 60 ticks per second and smooth motion follows your display's refresh rate; made to run
+  several, switches mods on and off, keeps itself up to date; interface in English, Russian, German, Spanish, French,
+  Italian, Polish or Portuguese; mouse, keyboard or gamepad.
+- **Smooth**: the game logic holds 60 ticks per second (Prisoner of Azkaban: up to 90) and smooth motion follows your
+  display's refresh rate; made to run
   well on a Steam Deck and on weak hardware.
 - **Gamepad** support, mods, and the original's developer console and cheats.
 
