@@ -60,14 +60,15 @@ namespace HP1.UEScript
         {
             UEHp3Perf.Add(UEHp3Perf.Count.MultiLineCheck);
             using var perf = UEHp3Perf.Enter(UEHp3Perf.Phase.LineCheck);
-            var hits = new List<UEOctreeCheckResult>();
+            var hits = t_hits ?? new List<UEOctreeCheckResult>(); t_hits = null;   // taken (a nested call makes its own)
             Vector3 fullEnd = end;
             float dilation = 1f;
             // the BSP first; a hit shortens the line for everything after it
             if ((traceFlags & 4) != 0 && levelInfo != null)
             {
-                var r = new UEOctreeCheckResult();
-                if (h.ModelLineCheck(r, end, start, extent, traceFlags))
+                var r = Fresh();
+                if (!h.ModelLineCheck(r, end, start, extent, traceFlags)) t_spare = r;
+                else
                 {
                     r.Actor = levelInfo;
                     dilation = Dilation(r, start, 5.0);
@@ -89,9 +90,9 @@ namespace HP1.UEScript
                         for (int t = 0; t < terrains.Count; t++)
                         {
                             UEOctreeActor terrain = terrains[t];
-                            var r = new UEOctreeCheckResult();
-                            if (!h.TerrainLineCheck(terrain, r, end, start, extent, traceFlags)) continue;
-                            if (h.PointRegionZone(r.Location) != zi) continue;
+                            var r = Fresh();
+                            if (!h.TerrainLineCheck(terrain, r, end, start, extent, traceFlags)) { t_spare = r; continue; }
+                            if (h.PointRegionZone(r.Location) != zi) { t_spare = r; continue; }
                             r.Time = F((double)dilation * r.Time);
                             r.Actor = terrain;
                             dilation = Dilation(r, start, 20.0);
@@ -108,10 +109,27 @@ namespace HP1.UEScript
                         hits.Add(c);
                     }
             }
-            if (hits.Count == 0) return null;
+            if (hits.Count == 0) { t_hits = hits; return null; }
             HP1.Core.MsvcQsort.Sort(hits, CompareHits);   // Core appQsort [HP3 0x10118ee0] = msvcr70 qsort
             for (int i = 0; i < hits.Count; i++) hits[i].Next = i + 1 < hits.Count ? hits[i + 1] : null;
-            return hits[0];
+            var first = hits[0];
+            hits.Clear(); t_hits = hits;
+            return first;
+        }
+
+        // Allocation only: MultiLineCheck's hit list and a result a missed check filled (never returned), reused per thread.
+        [ThreadStatic] static List<UEOctreeCheckResult> t_hits;
+        [ThreadStatic] static UEOctreeCheckResult t_spare;
+        static readonly int ResultFields = typeof(UEOctreeCheckResult).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).Length;
+        // a new result's values (the spare taken, or a new one)
+        static UEOctreeCheckResult Fresh()
+        {
+            var r = t_spare;
+            if (r is null) return new UEOctreeCheckResult();
+            if (ResultFields != 8) throw new InvalidOperationException($"UEHp3LineCheck.Fresh resets 8 fields, UEOctreeCheckResult has {ResultFields}");
+            t_spare = null;
+            r.Next = null; r.Actor = null; r.Location = default; r.Normal = default; r.Primitive = null; r.Time = 0f; r.Item = -1; r.Material = null;
+            return r;
         }
 
         // Original: Engine.dll ?MultiPointCheck@ULevel@@UAEPAUFCheckResult@@AAVFMemStack@@VFVector@@1KPAVALevelInfo@@HHH@Z [HP3 0x104340b0]

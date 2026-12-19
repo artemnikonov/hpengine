@@ -230,7 +230,10 @@ namespace HP1.UEScript
             Vector3 wdir = default, oneOver = default;
             if (Equal(extent, default))
             {
-                seen = new byte[t.SectorsY * t.SectorsX];
+                // the sectors' line-box results of this check: a per-thread buffer of the exact length, cleared to a new array's zeros
+                int ns = t.SectorsY * t.SectorsX;
+                seen = t_seen is { } sb && sb.Length == ns ? sb : t_seen = new byte[ns];
+                Array.Clear(seen);
                 double wdz = (double)end.z - start.z;
                 wdir = new Vector3(F((double)end.x - start.x), F((double)end.y - start.y), F(wdz));
                 oneOver = new Vector3(F(1.0 / wdir.x), F(1.0 / wdir.y), F(1.0 / wdz));
@@ -244,21 +247,33 @@ namespace HP1.UEScript
             int xMax = t.HeightmapX - 2, yMax = t.HeightmapY - 2;
             if (!(!(sx > xMax) || !(tx > xMax)) || !(!(sy > yMax) || !(ty > yMax))) return false;
             r.Actor = null;
-            bool Quad(int qx, int qy) => (seen is null || SectorMayHit(t, seen, start, wdir, oneOver, qx, qy))
-                                         && LineCheckWithQuad(t, self, qx, qy, r, end, start, extent, traceFlags, extraNodeFlags);
+            var ctx = new QuadCheck
+            {
+                T = t,
+                Self = self,
+                R = r,
+                Seen = seen,
+                End = end,
+                Start = start,
+                Extent = extent,
+                Wdir = wdir,
+                OneOver = oneOver,
+                TraceFlags = traceFlags,
+                ExtraNodeFlags = extraNodeFlags
+            };
             int x0 = ClampIndex(UE2Math.Ftol(sx), xMax), x1 = ClampIndex(UE2Math.Ftol(tx), xMax);
             bool hit = false;
             if (x0 == x1)
             {
                 int y0 = ClampIndex(UE2Math.Ftol(sy), yMax), y1 = ClampIndex(UE2Math.Ftol(ty), yMax);
-                if (y0 == y1) return Quad(x0, y0);
+                if (y0 == y1) return ctx.Quad(x0, y0);
                 // along Y: X as a function of Y (0x1052a404..0x1052a59f)
                 double slope = ((double)tx - sx) / ((double)ty - sy);
                 int step = y0 <= y1 ? 1 : -1, first = 0;
                 float slopeF = F(slope), icpt = F(tx - slope * ty);
                 for (int qy = y0; qy * step <= step * y1; qy += step)
                 {
-                    if (Walk(qy, xMax, slopeF, icpt, e, (q, other) => Quad(other, q), ref hit, ref first)) break;
+                    if (Walk(qy, xMax, slopeF, icpt, e, ref ctx, true, ref hit, ref first)) break;
                 }
             }
             else
@@ -269,15 +284,25 @@ namespace HP1.UEScript
                 float slopeF = F(slope), icpt = F(ty - slope * tx);
                 for (int qx = x0; qx * step <= step * x1; qx += step)
                 {
-                    if (Walk(qx, yMax, slopeF, icpt, e, (q, other) => Quad(q, other), ref hit, ref first)) break;
+                    if (Walk(qx, yMax, slopeF, icpt, e, ref ctx, false, ref hit, ref first)) break;
                 }
             }
             return hit;
         }
 
-        // One row (or column) q of the walk: the other coordinate's span over [q, q + 1] widened by e, its quads in order;
-        // true when the walk stops (a hit more than e rows back).
-        static bool Walk(int q, int max, float slopeF, float icpt, float e, Func<int, int, bool> quad, ref bool hit, ref int first)
+        [ThreadStatic] static byte[] t_seen;
+        // LineCheck's quad test (a sector the zero-extent line's box test rules out is skipped), without a closure
+        struct QuadCheck
+        {
+            public UEHp3Terrain T; public UEOctreeActor Self; public UEOctreeCheckResult R; public byte[] Seen;
+            public Vector3 End, Start, Extent, Wdir, OneOver; public uint TraceFlags; public int ExtraNodeFlags;
+            public readonly bool Quad(int qx, int qy) => (Seen is null || SectorMayHit(T, Seen, Start, Wdir, OneOver, qx, qy))
+                                                         && LineCheckWithQuad(T, Self, qx, qy, R, End, Start, Extent, TraceFlags, ExtraNodeFlags);
+        }
+
+        // One row (or column) q of the walk: the other coordinate's span over [q, q + 1] widened by e, its quads in order
+        // (swap: q is the quad's Y); true when the walk stops (a hit more than e rows back).
+        static bool Walk(int q, int max, float slopeF, float icpt, float e, ref QuadCheck quad, bool swap, ref bool hit, ref int first)
         {
             double a = (double)q * slopeF + icpt;
             float b = F((double)(q + 1) * slopeF + icpt);
@@ -287,7 +312,7 @@ namespace HP1.UEScript
             hi = F((double)hi + e);
             int o0 = ClampIndex(UE2Math.Ftol(lo), max), o1 = ClampIndex(UE2Math.Ftol(hi), max);
             for (int o = o0; o <= o1; o++)
-                if (quad(q, o)) { if (!hit) first = q; hit = true; }
+                if (swap ? quad.Quad(o, q) : quad.Quad(q, o)) { if (!hit) first = q; hit = true; }
             return hit && (double)Math.Abs(first - q) > e;
         }
 

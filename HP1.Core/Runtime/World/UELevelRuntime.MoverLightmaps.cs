@@ -16,7 +16,7 @@ namespace HP1.UEScript
     // one slot per mover lightmap (Tile.Zone = the slot zone of the mover geometry: a slot name, not a lighting input).
     // A polygon drawn through zones whose lightmaps differ (another ambient, or a cache 0x18 made at another pose) keeps its
     // current tile: the frontend draws a mover polygon whole, per-fragment pieces are not ported (B12, SpanningLightmaps).
-    public sealed class UEMoverLightmaps
+    public sealed class UEMoverLightmaps : LevelFogMaps.IMoverFragments
     {
         readonly UELevelRuntime _rt;
         public readonly UEMoverGeometry Geo;
@@ -50,6 +50,12 @@ namespace HP1.UEScript
             Mode3 = new MoverMode3Lightmaps(rt, Geo, TrackerSurfOf);
             StaticGeometry g = Geo.Geometry;
             foreach (UEMoverGeometry.Mover m in Geo.Movers)
+                for (int n = m.FirstNode; n < m.FirstNode + m.NodeCount; n++)
+                {
+                    int s = g.Nodes[n].Surf, lm = g.Surfaces[s].LightMap;
+                    if (lm >= 0 && g.LightMaps[lm].UClamp > 0 && g.LightMaps[lm].VClamp > 0) _fogLm[(m.Actor.ObjectId, Geo.PolyOfSurf[s])] = lm;
+                }
+            foreach (UEMoverGeometry.Mover m in Geo.Movers)
             {
                 if (UEInterpreter.ToBool(m.Actor.GetProp("bDynamicLightMover"))) continue;
                 int brush = ((UEModelRef)m.Actor.GetProp(PK.Brush)).ExportIndex;
@@ -69,6 +75,57 @@ namespace HP1.UEScript
                 }
             }
         }
+
+        // FOG MAPS OF MOVER SURFACES (LevelFogMaps.IMoverFragments): both SetupForSurf branches reach the common fog test
+        // (LevelFogMaps), so every mover — bDynamicLightMover or not — is a source. A polygon takes a fog map under the level
+        // surfaces' rule (LevelFogMaps constructor): a lightmap, no PF_Invisible surface, no PF_Unlit / PF_Translucent in the
+        // record flags (tracker surface | texture). A translucent mirror (the ShinySurfaces == 0 reflag) is counted, not fogged.
+        readonly Dictionary<(int MoverId, int Poly), int> _fogLm = new();   // drawn polygon -> its lightmap record in Geo
+        public int FogTranslucentMirrors;
+        const int PF_Invisible = 0x1, PF_Translucent = 0x4, PF_Unlit = 0x400000, PF_NoMergeMask = 0x4010047;
+
+        // Original: Render.dll not exported: FUN_10b077f0 FLightManager::SetupForSurf [HP1 0x10B077F0] [HP2 0x10B07380 FUN_10b07380] — slot 3 of the FLightManager vtable (unwind string "FLightManager::SetupForSurf"): the tracker-surface lookup and the fog test's record inputs
+        // Whether a mover polygon can take a fog map at all (a lightmap): its slot in the frontend's fog atlas.
+        public bool FogCapable(int moverId, int poly) => _fogLm.ContainsKey((moverId, poly));
+
+        public bool Fragment(int surf, int node, bool back, out LevelFogMaps.MoverFrag frag)
+        {
+            frag = default;
+            HeadlessBspModel m = _rt.Bsp;
+            if (m?.Tracker is null || node < m.LoadedNodeCount || m.Tracker.NodeOwner(node) is not UEObject mover) return false;
+            BspSurfRecord sr = m.Surf(surf);
+            if (!_fogLm.TryGetValue((mover.ObjectId, sr.BrushPoly), out int lm)) return false;
+            int eff = sr.PolyFlags | _rt.SurfTexturePolyFlags(surf);
+            if ((sr.PolyFlags & PF_Invisible) != 0 || (eff & PF_Unlit) != 0) return false;
+            if ((eff & PF_Translucent) != 0)
+            {
+                if (UEOcclusion.MirrorFallsBack(eff) && FogTranslucentMirrors++ == 0)
+                    HP1.Core.UETrace.Warn($"[MoverFog] STOP: translucent mirror mover surface {surf} — its fog map under the ShinySurfaces reflag is not ported");
+                return false;
+            }
+            m.LiveNode(node, out _, out _, out _, out _, out _, out _, out _, out _, out int z0, out int z1, out _, out _, out _, out _, out _, out _, out _);
+            StaticLightMap rec = Geo.Geometry.LightMaps[lm];
+            frag = new LevelFogMaps.MoverFrag
+            {
+                MoverId = mover.ObjectId,
+                Poly = sr.BrushPoly,
+                Zone = back ? z0 : z1,
+                NoMerge = (eff & PF_NoMergeMask) != 0,
+                UClamp = rec.UClamp,
+                VClamp = rec.VClamp,
+                LightMap = lm
+            };
+            return true;
+        }
+
+        // The light setup's lazy fog-map basis (HP1 FUN_10b06920 under DAT_10b4b364, Render.dll.c:19318-19350; HP2
+        // FUN_10b064e0 under DAT_10b4c5a4, :19727-19774): FCoords::Inverse of the face SetupForSurf got (DAT_10b5f688 /
+        // DAT_10b608c8 = param_2: the tracker surface, TrackerFace) with the texture info's pan (+0x14/+0x18) and scale
+        // (+0x28/+0x2c) — SetupForSurf copies them from the record's lightmap, the brush's (piVar32[2..6]) — as
+        // SurfLightmap.ComputeBasis does for a level surface.
+        // Original: Render.dll not exported: FUN_10b06920 [HP1 0x10B06920] [HP2 0x10B064E0 FUN_10b064e0] — the per-light setup SetupForSurf calls for each fog light (HP1 Render.dll.c:19152, call after appCeilLogTwo of the fog map)
+        public SurfLightmap.Basis Basis(int surf, in LevelFogMaps.MoverFrag frag)
+            => SurfLightmap.ComputeBasis(TrackerFace(_rt.Bsp, surf), LevelSurfLightmap.MapOf(Geo.Geometry.LightMaps[frag.LightMap]));
 
         // FPoly.iLink after SetupActorBrush: the tracker surface of a brush polygon (-1 when the mover is not tracked).
         int TrackerSurfOf(UEObject mover, int poly)

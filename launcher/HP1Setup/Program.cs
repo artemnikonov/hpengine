@@ -67,6 +67,14 @@
 // <code>: without it setup prints LANGUAGE <code> <name> per language and ERROR choose_language (the launchers ask the
 // player and run again with --language). The language's zip sets Language= in its System/Default.ini; a manifest of such a
 // disc has a [<Language>] section per language (LoadManifest).
+// Every language of a multi-language disc (HP2 InstallShield, HP3 EA; author 2026-12-17, DECISIONS "Launcher redesign:
+// Settings page, launcher language, Language row on HP2/HP3"): the install itself is the --language one, unchanged; then,
+// for each other language the disc offers, setup produces that language's own install the same way (a separate run of
+// find/check/copy with --language <it>, checked against its manifest section: a WARNING modified there refuses the whole
+// install, language_part_modified) and keeps in <dest>/Languages/<code>/<path> every game file of it whose bytes differ
+// from the install's or that the install lacks (always its System/Default.ini); <code> = its Default.ini Language, lower
+// case. Save/ and the setup markers are not compared. The launchers' Language row switches to it (GameLanguage). A
+// reinstall replaces Languages/; a disc with one language (and every HP1 disc) leaves none.
 // Output, one per line (read by launcher/Launcher.swift): STEP <find|unpack|check|copy>, PROGRESS <0..100>,
 // EDITION <UEEdition id> <edition: support tier>, WARNING <key> <text for the player>, REPORT <https new-issue link> (an unrecognised release), LANGUAGE <code> <name> (a language of the disc, before ERROR choose_language), ERROR <key> <text for the player>, DONE <dest>. Exit code: 0 done, 2 the source was rejected, 1 other failure.
 using System.Diagnostics;
@@ -253,6 +261,7 @@ static class Program
         bool same = string.Equals(Path.TrimEndingDirectorySeparator(root), Path.TrimEndingDirectorySeparator(dest),
             StringComparison.OrdinalIgnoreCase);
         if (!same) Copy(root, dest, manifest);   // the source is this install itself (ours: RefuseForeign): checked
+        if (!same) OtherLanguages(dest, sources);
         Console.WriteLine("DONE " + dest);
         return 0;
     }
@@ -312,6 +321,83 @@ static class Program
         }
         return bad == 0 ? 0 : 1;
     }
+
+    // ---- the disc's other languages ----
+
+    const string LanguagesDir = "Languages";
+    static List<(string Code, string Name)> _discLanguages;   // ChooseLanguage: the disc's languages when it has several
+    static string _chosen;   // ChooseLanguage: the code of the language installed
+
+    // See the header: each other language's install, then its differences from <dest> into <dest>/Languages/<code>/.
+    static void OtherLanguages(string dest, List<string> sources)
+    {
+        string done = Path.Combine(dest, LanguagesDir), staged = done + ".new";
+        if (Directory.Exists(staged)) { InstallRoot.ClearReadOnly(staged); Directory.Delete(staged, true); }
+        var langs = _discLanguages;
+        string top = _chosen;
+        if (langs is not { Count: > 1 } || !(_hp2 || _hp3))   // HP1: its discs install as before
+        {
+            if (Directory.Exists(done)) { InstallRoot.ClearReadOnly(done); Directory.Delete(done, true); }
+            return;
+        }
+        var codes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SourceLanguage(dest) };
+        var topFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string dir in DataDirs)
+            if (DirCI(dest, dir) is string d)
+                foreach (string f in Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories))
+                    topFiles[dir + "/" + Path.GetRelativePath(d, f).Replace('\\', '/')] = f;
+        var data = _data; string edition = _edition, language = _language;
+        var stdout = Console.Out;
+        int n = 0;
+        try
+        {
+            foreach (var l in langs.Where(l => !l.Code.Equals(top, StringComparison.OrdinalIgnoreCase)))
+            {
+                Console.WriteLine($"PROGRESS {n++ * 100 / (langs.Count - 1)}");
+                _language = l.Code; _hint = null; _otherCab = null; _inFolder.Clear();
+                var log = new StringWriter();
+                Console.SetOut(log);   // its own STEP/EDITION/PROGRESS lines are not this install's
+                string root = null; List<Entry> manifest = null; Reject first = null;
+                foreach (string s in sources)
+                {
+                    foreach (string cand in Roots(Path.GetFullPath(Unquote(s))))
+                        try { manifest = Check(cand); root = cand; break; }
+                        catch (Reject r) { first ??= r; }
+                    if (root is not null) break;
+                }
+                Console.SetOut(stdout);
+                if (root is null) throw first ?? _hint ?? new Reject("missing_files", $"The {l.Name} part of the disc was not found.");
+                if (log.ToString().Split('\n').FirstOrDefault(x => x.StartsWith("WARNING modified")) is string w)
+                    throw new Reject("language_part_modified", $"The {l.Name} part of the disc differs from the release ({w[17..].Trim()}).");
+                string other = Path.Combine(NewTemp(), "game");
+                Console.SetOut(log);
+                Copy(root, other, manifest);
+                Console.SetOut(stdout);
+                string code = SourceLanguage(other);
+                if (code == "" || !codes.Add(code)) continue;
+                foreach (string dir in DataDirs)
+                    if (DirCI(other, dir) is string d)
+                        foreach (string f in Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories))
+                        {
+                            string rel = dir + "/" + Path.GetRelativePath(d, f).Replace('\\', '/');
+                            bool ini = rel.Equals("System/Default.ini", StringComparison.OrdinalIgnoreCase);
+                            if (!ini && topFiles.TryGetValue(rel, out string mine) && Same(f, mine)) continue;
+                            string target = Path.Combine(staged, code, rel);
+                            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                            File.Copy(f, target);
+                        }
+                CleanupTemps();
+            }
+        }
+        finally { Console.SetOut(stdout); _data = data; _edition = edition; _language = language; }
+        if (Directory.Exists(done)) { InstallRoot.ClearReadOnly(done); Directory.Delete(done, true); }
+        if (Directory.Exists(staged)) Directory.Move(staged, done);
+        Console.WriteLine("PROGRESS 100");
+    }
+
+    static string Chosen(string code) { _chosen ??= code; return code; }   // the first choice is the install's (OtherLanguages)
+
+    static bool Same(string a, string b) => Size(a) == Size(b) && Sha1(a) == Sha1(b);
 
     // ---- finding the game in a source ----
 
@@ -547,11 +633,12 @@ static class Program
     // offer: unknown_language.
     static string ChooseLanguage(List<(string Code, string Name)> langs)
     {
+        if (langs.Count > 1) _discLanguages ??= langs;
         if (_language is not null)
-            return langs.FirstOrDefault(l => l.Code.Equals(_language, StringComparison.OrdinalIgnoreCase)).Code
+            return Chosen(langs.FirstOrDefault(l => l.Code.Equals(_language, StringComparison.OrdinalIgnoreCase)).Code
                 ?? throw new Reject("unknown_language", $"This disc has no language \"{_language}\". Its languages: "
-                    + string.Join(", ", langs.Select(l => $"{l.Name} ({l.Code})")) + ".");
-        if (langs.Count == 1) return langs[0].Code;
+                    + string.Join(", ", langs.Select(l => $"{l.Name} ({l.Code})")) + "."));
+        if (langs.Count == 1) return Chosen(langs[0].Code);
         foreach (var l in langs) Console.WriteLine($"LANGUAGE {l.Code} {l.Name}");
         throw new Reject("choose_language", $"This disc installs the game in one of {langs.Count} languages: "
             + string.Join(", ", langs.Select(l => l.Name)) + ". Choose one.");
@@ -754,6 +841,18 @@ static class Program
         {
             _hint ??= new Reject("unpack_failed", $"Could not read the disc image {Path.GetFileName(img)}: {e.Message}");
             return null;
+        }
+    }
+
+    // The temporary folders so far (a language part's unpacked disc and install), as Cleanup without stopping anything.
+    static void CleanupTemps()
+    {
+        lock (Temps)
+        {
+            foreach (string t in Temps)
+                try { if (Directory.Exists(t)) { InstallRoot.ClearReadOnly(t); Directory.Delete(t, true); } }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            Temps.Clear();
         }
     }
 

@@ -29,6 +29,7 @@ namespace HP1.UEScript
 
         void WarmFirstUseCaches()
         {
+            MlcStoragePrepare();   // storage only, made behind the load screen (UELevelRuntime.LineCheckReuse.cs); not gated
             if (!WarmCachesOnLoad || LoadWarmDisabled) return;
             void Try(Action a)
             {

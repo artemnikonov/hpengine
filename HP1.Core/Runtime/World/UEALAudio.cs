@@ -235,6 +235,8 @@ namespace HP1.UEScript
         public interface IWorld
         {
             Actor Actor(int id);                   // null: not a valid actor
+            // Actor(id).AmbientSound is None, without building the record (the rescan's first test); null: not a valid actor.
+            bool? AmbientSoundNone(int id) => Actor(id) is { } a ? a.AmbientSound is null : null;
             int ViewActor { get; }
             int ViewTarget { get; }
             int ShowFlags { get; }
@@ -1014,6 +1016,7 @@ namespace HP1.UEScript
         // (Index·16 + 8) that is owned by the listener actor (flags 0x32) or within SoundRadius·100 of the frame origin
         // (0x22), with every playing ambient source; grouped by sound, each group sorted by priority: past the third
         // stops, the first three start.
+        // Original: ALAudio.dll ?Update@UALAudioSubsystem@@UAEXPAUFSceneNode@@@Z [HP2 0x100052d0] (its rescan block 0x1000592b..0x10005d70)
         void Rescan(UEVector o, IWorld w)
         {
             int listener = w.ViewTarget != 0 ? w.ViewTarget : w.ViewActor;
@@ -1021,8 +1024,8 @@ namespace HP1.UEScript
             foreach (int id in w.LevelActors)
             {
                 if (id == 0) continue;
+                if ((World.AmbientSoundNone(id) ?? throw new InvalidOperationException($"ALAudio: actor {id} is not a valid actor"))) continue;
                 Actor a = ActorOf(id);
-                if (a.AmbientSound is null) continue;
                 int amb = id * 16 + 8;
                 bool playing = false;
                 foreach (Source s in Sources) if (s.Id == amb) { playing = true; break; }

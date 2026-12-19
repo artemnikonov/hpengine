@@ -61,7 +61,7 @@ window procedure's.
     DOTNET_ROLL_FORWARD=Major dotnet run --project hpengine/tests/InputTests -c Release
     bash hpengine/tests/InputTests/redtest.sh
 
-`DOTNET_ROLL_FORWARD=Major` is needed only where there is no .NET 9 runtime; it is not in the csproj.
+`DOTNET_ROLL_FORWARD=Major` is needed only where there is no .NET 11 runtime; it is not in the csproj.
 Expectations in the tests are written by hand from the source rules (each `Expect` cites them), not from the output of the
 port.
 

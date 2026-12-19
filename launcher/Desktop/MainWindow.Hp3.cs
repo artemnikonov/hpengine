@@ -1,5 +1,5 @@
-// The HP3 tab of the launcher (D-93), behind Logic.cs Hp3Release. Off (the release build, author 2026-12-13): a teaser — the
-// window in HP3's gold palette, its title and "Coming soon"; nothing to set up, play or remove, no Menu items of its own. On:
+// The HP3 tab of the launcher (D-93), behind Logic.cs Hp3Release. Off (a build without HP3): the window in HP3's palette, its
+// title and "Not in this build"; nothing to set up, play or remove, Settings with the Launcher card only. On:
 // as the HP2 tab, the setup view installing HP3 (HP1Setup --game hp3 into DataDir.Hp3; author 2026-12-13: every way HP1 and
 // HP2 install) or a chosen installed folder (Logic.cs Hp3Scope), then Play and the run's logs. No front end: HP3 starts at its
 // own menu map (the engine reads [URL] LocalMap).
@@ -19,7 +19,7 @@ public sealed partial class MainWindow
     bool _hp3Tab;
     string _hp3Error, _hp3RunError;
     string[] _hp3RunLogsBefore;
-    readonly StackPanel _hp3Panel = new() { Name = "Hp3Panel", Spacing = 12, IsVisible = false, Margin = new Thickness(24, 20, 24, 0) };
+    readonly StackPanel _hp3Panel = new() { Name = "Hp3Panel", Spacing = 12, IsVisible = false, Margin = new Thickness(0, 22, 0, 0) };
     readonly Button _tabHp3 = new() { Name = "TabHp3" };
     // HP3's install root (HP1Setup --game hp3: <HP3Data>/game or the chosen install location), installed once its marker is written.
     string Hp3Game => DataDir.Hp3(_home);
@@ -32,18 +32,15 @@ public sealed partial class MainWindow
     Button BuildHp3Tab()
     {
         _tabHp3.Classes.Add("tab");
-        _tabHp3.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = {
-            new Avalonia.Controls.Shapes.Ellipse { Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center },
-            new TextBlock { Text = "Harry Potter 3", VerticalAlignment = VerticalAlignment.Center },
-            new TextBlock { FontSize = 12, FontWeight = FontWeight.Medium, Foreground = Th.Dim, VerticalAlignment = VerticalAlignment.Center } } };
+        _tabHp3.Content = TabContent("Harry Potter 3");
         _tabHp3.Click += (_, _) => { if (_running) return; SwitchTo(false, true); _modsOpen = false; Refresh(); };
         return _tabHp3;
     }
 
-    // Menu → "Change game folder…" (no installed copy): an installed HP3 played where it is, as HP2's.
+    // Settings → "Change Game Folder…" (no installed copy): an installed HP3 played where it is, as HP2's.
     async Task Hp3ChooseFolder()
     {
-        foreach (var f in await StorageProvider.OpenFolderPickerAsync(new() { Title = "Installed " + Hp3Scope.Title }))
+        foreach (var f in await StorageProvider.OpenFolderPickerAsync(new() { Title = Tr.T("Installed " + Hp3Scope.Title) }))
             if (f.TryGetLocalPath() is { } p)
             {
                 if (Hp3Scope.Why(p) is string why) { _hp3Error = $"Not an installed HP3 game folder ({why}): {p}"; break; }
@@ -55,39 +52,37 @@ public sealed partial class MainWindow
     void RefreshHp3()
     {
         _setupPanel.IsVisible = _readyPanel.IsVisible = _modsPage.IsVisible = _actions.IsVisible = _resumeNote.IsVisible = _hp2Panel.IsVisible = false;
-        if (!Hp3Release.Available)   // the teaser
+        _modsOpen = false;   // HP3 has no Mods page
+        if (!Hp3Release.Available)   // the teaser: the title alone
         {
             _hp3Panel.IsVisible = false; _hero.IsVisible = true;
-            _title.Text = Hp3Release.Title; _editionDetail.IsVisible = _chipBox.IsVisible = _metaExtra.IsVisible = false;
-            Status(Hp3Release.Soon, Th.Dim, Ring);
-            _heroSub.Text = Hp3Release.SoonText; _heroSub.IsVisible = true;
+            _title.Text = Tr.T(Hp3Release.Title); _chipBox.IsVisible = _metaExtra.IsVisible = _heroSub.IsVisible = false;
+            Status(Tr.T("Not in this build"), Th.Dim, false);   // no promise (DECISIONS 2026-12-17)
             _primary = null;
             UpdateBanners();
             return;
         }
-        _title.Text = Hp3Scope.Title; _editionDetail.IsVisible = _chipBox.IsVisible = false;
+        _title.Text = Tr.T(Hp3Scope.Title); _chipBox.IsVisible = false;
         var root = Hp3Root;
         if (root == null || _running || _inputs.Count > 0)
         {
             // Not installed, or files chosen to install (again): HP1's setup view, installing HP3 (HP1Setup --game hp3), as HP2's.
-            _hp3Panel.IsVisible = _metaExtra.IsVisible = _startMapBox.IsVisible = false; _hero.IsVisible = _setupPanel.IsVisible = _actions.IsVisible = true;
-            var (s, c, i) = _running ? ("Installing…", Th.Accent, Spark) : Hp3Installed ? ("Ready to play", Th.Ok, Check) : ("Not installed", Th.Dim, Ring);
-            Status(s, c, i);
-            _heroSub.Text = "Set up once from your own copy of the game. Nothing of the game is included."; _heroSub.IsVisible = !Hp3Installed && !_running;
+            _hp3Panel.IsVisible = _metaExtra.IsVisible = false; _hero.IsVisible = _setupPanel.IsVisible = _actions.IsVisible = true;
+            if (_running) Status(Tr.T("Installing…"), Th.Title); else if (Hp3Installed) Status(Tr.T("Ready to play"), Th.Ok); else Status(Tr.T("Not installed"), Th.Dim, false);
+            _heroSub.Text = Tr.T("Set up once from your own copy of the game. Nothing of the game is included."); _heroSub.IsVisible = !Hp3Installed && !_running;
             RefreshSetup(Hp3Installed, true, false);
             return;
         }
-        _hero.IsVisible = _hp3Panel.IsVisible = true;
+        _hero.IsVisible = _hp3Panel.IsVisible = _readyPanel.IsVisible = true;   // Play and the game card (Language; no Mods row)
         RefreshSetup(Hp3Installed, false, false);   // the edition chip (an installed copy), as HP2's
-        var (st, col, icon) = _playing ? ("Playing", Th.Ok, Check) : ("Ready to play", Th.Ok, Check);
-        Status(st, col, icon);
+        Status(Tr.T(_playing ? "Playing" : "Ready to play"), Th.Ok);
         _heroSub.IsVisible = false;
         _metaExtra.IsVisible = false;   // no game folder beside the status (author 2026-12-14)
         UpdateBanners();
         _hp3Panel.Children.Clear();
         var b = new Button { Name = "Hp3Play", IsEnabled = !_playing, Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center, Children = {
             new Glyph { Data = Geometry.Parse("M0,0 L11,7 L0,14 Z"), Fill = Th.OnAccent, VerticalAlignment = VerticalAlignment.Center, IsVisible = !_playing },
-            new TextBlock { Text = _playing ? "Playing…" : "Play" } } } };
+            new TextBlock { Text = Tr.T(_playing ? "Playing…" : "Play") } } } };
         b.Click += (_, _) => Hp3Play(root);
         b.Classes.Add("gold"); b.HorizontalAlignment = HorizontalAlignment.Left;
         _hp3Panel.Children.Add(b);

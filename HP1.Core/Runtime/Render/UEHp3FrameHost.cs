@@ -91,6 +91,8 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
             try { procedural.Update(n, viewportTime); movies.Update(n, viewportTime); }
             catch (Exception x) when (x is NotSupportedException or InvalidDataException or ArgumentException) { ImageRefused[$"{n.Id}: {x.Message}"] = 1; }
         };
+        // the textures the update above does something for (both Update bodies return at once for any other)
+        binder.TextureTicks = n => UE2ProceduralTextures.Is(n) || UE2MovieTextures.Is(n);
         // FBspLightDrawList::Render's process-wide UFinalBlend / UCombiner and UMeshEmitter::RenderParticles' ColorModifier / Shader: StaticConstructObject of the class (its defaults)
         UE2BspLightPass.ResetStatics();
         UE2ShadowBitmap.ResetStatics();
@@ -661,14 +663,10 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
     }
 
     // AActor::LocalToWorld of an actor's current Location / Rotation / DrawScale / DrawScale3D / PrePivot
-    public static float[] LocalToWorld(UEObject a) => UEHp3Matrix.LocalToWorld(new UEOctreeActor
-    {
-        Location = UEValue.AsVector3(a.GetProp("Location")),
-        Rotation = UEValue.AsRotator(a.GetProp("Rotation")),
-        DrawScale = UEValue.AsFloat(a.GetProp("DrawScale")),
-        DrawScale3D = UEValue.AsVector3(a.GetProp("DrawScale3D")),
-        PrePivot = UEValue.AsVector3(a.GetProp("PrePivot")),
-    });
+    // (the object's own fields: no actor view is made)
+    public static float[] LocalToWorld(UEObject a) => UEHp3Matrix.LocalToWorld(UEValue.AsVector3(a.GetProp("Location")),
+        UEValue.AsRotator(a.GetProp("Rotation")), UEValue.AsFloat(a.GetProp("DrawScale")), UEValue.AsVector3(a.GetProp("DrawScale3D")),
+        UEValue.AsVector3(a.GetProp("PrePivot")));
 
     // A drawn frame finished for the frontend in memory (the product): the list as Core recorded and compiled it, the pixels
     // Core decoded or composed for every object that has them (textures, lightmaps), and a name for every object it holds (the executor's log): the
@@ -676,8 +674,10 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
     public UE2FinishedFrame Finish(string name, UE2RenderList ri, UE2LevelFrame f, string refused)
     {
         using var perf = UEHp3Perf.Enter(UEHp3Perf.Phase.FrameCopy);
-        var ff = new UE2FinishedFrame { Name = name, List = refused is null ? ri : null, Refused = refused, NotPorted = f.NotPorted.Distinct().ToArray(), ViewCut = UEHp3ViewCut.Count };
+        var ff = new UE2FinishedFrame { Name = name, List = refused is null ? ri : null, Refused = refused, NotPorted = f.NotPorted.Distinct().ToArray(), ViewCut = UEHp3ViewCut.Count, Seq = UE2FrameRecycle.Finished() };
         if (ff.List is null) return ff;
+        // the tables sized as the last frame's at once (allocation only: no removals, so the order stays the insertion order)
+        ff.Labels.EnsureCapacity(lastLabels); ff.Images.EnsureCapacity(lastImages);
         // every object as the frame file's writer sees it: its name, and its pixels when it has any (a stage texture, a
         // lightmap, a solid colour proxy)
         void Obj(object o)
@@ -695,8 +695,10 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
                     foreach (object t in p.Tex) Obj(t);
         }
         foreach (object id in ri.FlushedResources) Obj(id);
+        lastLabels = ff.Labels.Count; lastImages = ff.Images.Count; lastCommands = ri.Commands.Count;
         return ff;
     }
+    int lastLabels, lastImages, lastCommands;
 
     // ---- IUE2ActorAssets: the mesh data and objects the actor render reads
     UE2Model IUE2ActorAssets.Model => model;
@@ -814,6 +816,7 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         binder.Time = () => UEValue.AsFloat(levelInfo.GetProp(PK.TimeSeconds));                       // Level +0x488
         binder.UseFallbacks = () => ((uint)Convert.ToInt64(pc.GetProp(PK.ShowFlags) ?? 0) & 0x40000000) == 0;   // Actor +0x5c4 bit 30
         var ri = new UE2RenderList { Binder = binder, Scopes = RecordScopes ? new() : null, Notes = RecordScopes ? new() : null };
+        ri.Commands.EnsureCapacity(lastCommands);   // sized as the last frame's list at once (allocation only)
         if (RecordScopes)
             ri.OnCommand = c =>
             {
@@ -943,6 +946,9 @@ public sealed class UE2FinishedFrame
     // cutscene camera's instant moves, UEHp3ViewCut); a frame whose count differs from the previous frame's starts a new shot:
     // the frontend draws no view between the two. Read by no judge.
     public int ViewCut;
+    // NOT ORIGINAL, render scheduling only: the frame's sequence number (UE2FrameRecycle): the frontend tells Core the lowest one
+    // it still holds, so Core reuses the buffers of frames below it. Read by no judge.
+    public long Seq;
     public readonly Dictionary<object, UE2TextureImage> Images = new(ReferenceEqualityComparer.Instance);
     public readonly Dictionary<object, string> Labels = new(ReferenceEqualityComparer.Instance);
 }

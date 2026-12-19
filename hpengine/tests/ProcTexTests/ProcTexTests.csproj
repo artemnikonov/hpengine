@@ -3,7 +3,7 @@
        fire/water manager (hpengine/ProcTex). `dotnet run` -> 0 on success, otherwise code 1 and the names of the failures. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>

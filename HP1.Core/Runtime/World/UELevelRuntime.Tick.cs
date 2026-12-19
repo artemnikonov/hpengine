@@ -172,7 +172,7 @@ namespace HP1.UEScript
         // tickType: ELevelTick of the pass, 2 = LEVELTICK_All, 1 = LEVELTICK_ViewportsOnly (bPlayersOnly).
         // Original: Engine.dll ?Tick@AActor@@UAEHMW4ELevelTick@@@Z [HP1 0x103b3840] [HP2 0x103c0e10] (the parent and owner ticks)
         // HP2 AActor fields ticked or orphaned before the actor itself, in this order (TickActor, DestroyActor).
-        static readonly string[] TickParentProps = { "TickParent", "TickParent2" };
+        static readonly int[] TickParentProps = { PK.TickParent, PK.TickParent2 };
         public void TickActor(UEInterpreter interp, UEObject actor, float dt,
             HashSet<UEObject> visiting, int tickType = 2)
         {
@@ -181,7 +181,7 @@ namespace HP1.UEScript
             // (call at HP1 0x103c3d7d) — so the prelude runs on EVERY Tick call, also when AActor::Tick then returns at a
             // gate (bTicked: an emitter already ticked as an owner/parent this frame ages again; stasis; special pause).
             // No RNG. With TickType 1 and GIsEditor 0 the prelude is skipped (0x103c3c89..0x103c3c96).
-            if (FrameProducer is not null && tickType != 1 && UEInterpreter.ClassIsA(actor.Class, "ParticleFX"))
+            if (FrameProducer is not null && tickType != 1 && Is(actor, TickClass.ParticleFX))
                 TickParticleFxOf(interp, actor, dt);
             if (!visiting.Add(actor))
                 throw new InvalidDataException("Owner cycle at " + actor.GetProp(PK.Name));
@@ -189,10 +189,10 @@ namespace HP1.UEScript
             // owner's TickParent or TickParent2 is this actor (each callee's bTicked gate prevents a second tick).
             bool hp2 = UEGameProfile.Current.Game == UEEdition.Game.HP2;
             if (hp2)
-                foreach (string parent in TickParentProps)
+                foreach (int parent in TickParentProps)
                     if (actor.GetProp(parent) is UEObject tp && !tp.Destroyed) TickActor(interp, tp, dt, visiting, tickType);
             if (actor.GetProp(PK.Owner) is UEObject owner && !owner.Destroyed
-                && !(hp2 && (ReferenceEquals(owner.GetProp("TickParent"), actor) || ReferenceEquals(owner.GetProp("TickParent2"), actor))))
+                && !(hp2 && (ReferenceEquals(owner.GetProp(PK.TickParent), actor) || ReferenceEquals(owner.GetProp(PK.TickParent2), actor))))
             {
                 // Shipped AActor::Tick calls Owner->Tick() DIRECTLY
                 // (Engine.dll.c:128329-128331) — no array-membership test; the
@@ -218,7 +218,7 @@ namespace HP1.UEScript
             }
             // AWind::Tick (0x10430dc2..0x10430dc7): the result of AActor::Tick is discarded, so the fluctuation runs
             // after EVERY return of it — the bTicked/special-pause/stasis exits and an actor destroyed in its body.
-            if (UEInterpreter.ClassIsA(actor.Class, "Wind")) TickWind(actor, dt);
+            if (Is(actor, TickClass.Wind)) TickWind(actor, dt);
         }
 
         // The gates of AActor::Tick between Owner->Tick and the bTicked write (0x103b387c..0x103b393c); false = `return 1`
@@ -310,9 +310,9 @@ namespace HP1.UEScript
             //     physics).
             // The tail (pawn eyes/weapon, counters, root motion) is common to all
             // branches — shipped converges at 0x103b4356.
-            if (role == 2 && UEInterpreter.ClassIsA(actor.Class, "Pawn"))
+            if (role == 2 && Is(actor, TickClass.Pawn))
                 WarnSimulatedPawnBranch(actor);
-            else if (UEInterpreter.ToInt(actor.GetProp("RemoteRole")) == 3 || role < 2)
+            else if (UEInterpreter.ToInt(actor.GetProp(PK.RemoteRole)) == 3 || role < 2)
             {
                 TickNonAuthorityRoleBranch(interp, actor, dt, role);
                 goto roleBranchDone;
@@ -321,12 +321,12 @@ namespace HP1.UEScript
             // frontends cannot replace them with their own driver.
             {
                 bool localPlayer = role >= 2
-                    && UEInterpreter.ClassIsA(actor.Class, "PlayerPawn")
+                    && Is(actor, TickClass.PlayerPawn)
                     && actor.GetProp(PK.Player) is not null;
                 // Original: the class walk that finds the local PlayerPawn continues to ACamera (0x103b411c, Engine.dll.c:
                 // 128614-128621): a Camera (the editor view actor) whose ShowFlags (+0x4e4) lacks 0x800 returns 1 here —
                 // after animation, before input, the Tick event, state, Timer, LifeSpan and physics.
-                if (localPlayer && UEInterpreter.ClassIsA(actor.Class, "Camera")
+                if (localPlayer && Is(actor, TickClass.Camera)
                     && (UEInterpreter.ToInt(actor.GetProp(PK.ShowFlags)) & 0x800) == 0)
                     return;
                 if (localPlayer)
@@ -430,7 +430,7 @@ namespace HP1.UEScript
             // enters it. Shipped has no bDeleteMe check between physics and this block;
             // a destroyed actor never receives the event due to the dispatcher gate,
             // as in ProcessEvent.
-            if (UEInterpreter.ClassIsA(actor.Class, "Pawn"))
+            if (Is(actor, TickClass.Pawn))
             {
                 if (UEInterpreter.ToBool(actor.GetProp(PK.bIsPlayer)) && role >= 3)
                 {
@@ -464,11 +464,12 @@ namespace HP1.UEScript
             // Block order — disasm 0x103b450e..0x103b4682: sight
             // (SightCounter/ShowSelf/CheckEnemyVisible, PawnSightTick) ->
             // PainTime -> SpeechTime -> UpdateTactics.
-            if (!actor.Destroyed && role == 4 && tickType == 2 && UEInterpreter.ClassIsA(actor.Class, "Pawn"))
+            if (!actor.Destroyed && role == 4 && tickType == 2 && Is(actor, TickClass.Pawn))
             {
                 PawnSightTick(interp, actor, dt);
-                PawnCountdown(interp, actor, dt, "PainTime", "PainTimer");
-                PawnCountdown(interp, actor, dt, UEObject.PropKey(actor.Class, "Pawn", "SpeechTime"), "SpeechTimer");
+                PawnCountdown(interp, actor, dt, PK.PainTime, "PainTime", "PainTimer");
+                string speechTime = UEObject.PropKey(actor.Class, "Pawn", "SpeechTime");
+                PawnCountdown(interp, actor, dt, UEPropKeys.Find(speechTime), speechTime, "SpeechTimer");
                 // 0x103b4658: bAdvancedTactics (+0x25c bit 0x80000000) ->
                 // eventUpdateTactics(DeltaSeconds) (FName 0x105e9d54). In the data
                 // in the shipped data nobody sets the flag — the form is from the source.
@@ -492,6 +493,27 @@ namespace HP1.UEScript
 
             if (DetailedJournal)
                 Log($"tick_actor name={actor.GetProp(PK.Name)} end");
+        }
+
+        // The class tests of the actor tick (UEInterpreter.ClassIsA: name-based IsA along the class chain), kept on the actor
+        // while its class, the class registry and the registry's Generation are unchanged: ClassIsA's own answers are
+        // dropped only when the generation moves (UEClassRegistry.ReleaseLevelPackage).
+        [Flags] enum TickClass : byte { Known = 1, ParticleFX = 2, Wind = 4, Pawn = 8, PlayerPawn = 16, Camera = 32 }
+        static bool Is(UEObject actor, TickClass c) => (TickClassOf(actor) & c) != 0;
+        static TickClass TickClassOf(UEObject a)
+        {
+            UClass cls = a.Class;
+            HP1.Core.UEClassRegistry reg = HP1.Core.UEClassRegistry.Shared;
+            if (ReferenceEquals(a.TickIsAClass, cls) && ReferenceEquals(a.TickIsAReg, reg) && a.TickIsAGen == reg.Generation && a.TickIsABits != 0)
+                return (TickClass)a.TickIsABits;
+            TickClass bits = TickClass.Known;
+            if (UEInterpreter.ClassIsA(cls, "ParticleFX")) bits |= TickClass.ParticleFX;
+            if (UEInterpreter.ClassIsA(cls, "Wind")) bits |= TickClass.Wind;
+            if (UEInterpreter.ClassIsA(cls, "Pawn")) bits |= TickClass.Pawn;
+            if (UEInterpreter.ClassIsA(cls, "PlayerPawn")) bits |= TickClass.PlayerPawn;
+            if (UEInterpreter.ClassIsA(cls, "Camera")) bits |= TickClass.Camera;
+            a.TickIsAClass = cls; a.TickIsAReg = reg; a.TickIsAGen = reg.Generation; a.TickIsABits = (byte)bits;
+            return bits;
         }
 
         // Actor Timer — shared by the common branch (Engine.dll.c:128703-128717) and the
@@ -630,10 +652,11 @@ namespace HP1.UEScript
         //
         // The event goes through the common dispatcher and thus passes the probe mask —
         // exactly like ProcessEvent in the original (PainTimer is probe bit 31).
+        // fieldId: the field's key id (UEPropKeys.Find; -1: no such key, the field reads as absent), field: its name.
         static void PawnCountdown(UEInterpreter interp, UEObject actor, float dt,
-            string field, string evt)
+            int fieldId, string field, string evt)
         {
-            float value = UEInterpreter.AsFloat(actor.GetProp(field));
+            float value = UEInterpreter.AsFloat(fieldId < 0 ? null : actor.GetProp(fieldId));
             if (value <= 0f) return;
             float next = value - dt;
             actor.Props[field] = next;

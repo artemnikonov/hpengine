@@ -80,7 +80,7 @@ sh hpengine/packaging/publish.sh --out DIR linux-x64  # selected RIDs into DIR
 sh hpengine/packaging/publish.sh --check DIR RID      # only check a finished directory
 ```
 
-Requires .NET SDK 9 (or newer: tested with SDK 10.0.112 targeting net9.0 — the 9 runtime pack comes from NuGet).
+Requires .NET SDK 11 (the projects target net11.0; tested with SDK 11.0.101).
 All four RIDs are cross-published on one Linux machine.
 
 Content check (fails the build with a named reason): `HPEngine.dll` present, the RID's executable (`HPEngine.exe` /

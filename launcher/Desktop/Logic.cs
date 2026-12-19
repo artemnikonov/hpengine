@@ -227,9 +227,10 @@ public static class ModsIni
     {
         var gone = mods.Where(m => m.Enabled && !m.Present).Select(m => m.Name).ToList();
         if (gone.Count == 0) return null;
+        // in the UI's language (Tr; the checks' modes answer in English), as Launcher.swift missingText
         return gone.Count == 1
-            ? $"The mod {gone[0]} is on, but its folder is gone. Turn off {gone[0]} or put its folder back into Mods."
-            : $"The mods {And(gone)} are on, but their folders are gone. Turn off {And(gone)} or put their folders back into Mods.";
+            ? Tr.F("The mod %@ is on, but its folder is gone. Turn off %@ or put its folder back into Mods.", gone[0], gone[0])
+            : Tr.F("The mods %@ are on, but their folders are gone. Turn off %@ or put their folders back into Mods.", And(gone), And(gone));
     }
 
     // HP2 only: the line of a mod made for a newer HP2 engine (a package newer than HP2's retail format,
@@ -246,7 +247,7 @@ public static class ModsIni
         mods.Where(m => m.Enabled && m.Present).Select(m => NewerEngine(gameDir, m)).FirstOrDefault(t => t != null) is string t
             ? t + ". Turn it off in Mods." : null;
 
-    public static string And(IReadOnlyList<string> n) => n.Count == 1 ? n[0] : string.Join(", ", n.Take(n.Count - 1)) + " and " + n[^1];
+    public static string And(IReadOnlyList<string> n) => n.Count == 1 ? n[0] : string.Join(", ", n.Take(n.Count - 1)) + Tr.T(" and ") + n[^1];
 
     // One line per enabled mod with files the game never opens: files in a subfolder of the mod that is not a game
     // directory of the install (a mod unpacked one level too deep). Same rule as ModOverlay.Result.Misplaced.
@@ -404,7 +405,7 @@ public static class EngineError
     }
 
     public static string Banner(IEnumerable<string> lines, int code) =>
-        $"The game stopped with an error (code {code})." + (Pick(lines, code) is string l ? "\n" + l.Trim() : "");
+        Tr.F("The game stopped with an error (code %@).", code.ToString()) + (Pick(lines, code) is string l ? "\n" + l.Trim() : "");
 }
 
 // The launcher's gamepad (proposal §6), the ONE answer of both launchers: launcher/Launcher.swift PadMap mirrors it and
@@ -447,28 +448,26 @@ public static class PadMap
 }
 
 // HP2 in the launcher, the release switch (author 2026-11-16, release 0.4.0): off = the HP2 tab shown but disabled (no click,
-// Ctrl+2 or pad RB selects it; "Coming soon" under its name and a tooltip) and its saved state (folder, errors) ignored; on =
+// Ctrl+2 or pad RB selects it; a tooltip) and its saved state (folder, errors) ignored; on =
 // the HP2 tab works (a preview build). Build-time: make_launcher.sh passes -p:HPEngineHp2=true when HPENGINE_HP2=1 (assembly
 // metadata HPEngineHp2); the release build has none. MIRROR: launcher/Launcher.swift Hp2Release (Info.plist HPEngineHp2),
 // compared by launcher/test_update.sh (--game-scope).
 public static class Hp2Release
 {
     public static bool Available = typeof(Hp2Release).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Any(m => m.Key == "HPEngineHp2" && m.Value == "true");
-    public const string Soon = "Coming soon", SoonTip = "Harry Potter 2 is coming soon. Wait for updates.";
-    // The caption under the tab's name (null: none) and its tooltip (null: none).
-    public static string Caption(bool available, bool folderSet) => !available ? Soon : folderSet ? null : "not set up";
+    public const string SoonTip = "Harry Potter 2 is not in this build.";
+    // The tab's tooltip (null: none).
     public static string Tip(bool available) => available ? null : SoonTip;
 }
 
 // HP3 in the launcher (author 2026-12-13), the release switch as Hp2Release: off (the release build, 1.2.2) = the HP3 tab as a
-// teaser: its gold palette, its title and "Coming soon"; nothing to set up, play or remove, no Menu items of its own, a
+// teaser: its title and "Not in this build"; nothing to set up, play or remove, no Menu items of its own, a
 // neutral status; on (1.3.0: make_launcher.sh -p:HPEngineHp3=true, assembly metadata HPEngineHp3) = the working HP3 tab (Hp3Scope, MainWindow.Hp3.cs).
 // MIRROR: launcher/Launcher.swift Hp3Release (Info.plist HPEngineHp3).
 public static class Hp3Release
 {
     public static bool Available = typeof(Hp3Release).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Any(m => m.Key == "HPEngineHp3" && m.Value == "true");
     public const string Title = "Harry Potter and the Prisoner of Azkaban";
-    public const string Soon = "Coming soon", SoonText = "Harry Potter and the Prisoner of Azkaban is coming to HPEngine. Wait for updates.";
 }
 
 // The HP3 tab's game (MIRROR: launcher/Launcher.swift Hp3Scope; launcher/test_update.sh compares --hp3-scope). As HP2's: a copy
@@ -954,10 +953,11 @@ public static class Hp2FrontEnd
         }
     }
 
-    // The launcher's own English words for HP2's front-end pages (author 2026-11-20, NOT ORIGINAL): the launcher is
-    // English, so its HP2 pages are too, whatever the game's language (they were the game's Startup/HPMenu Localize text,
-    // Russian on the RU EA edition beside English buttons). The words are the US edition's Startup.int / HPMenu.int. Same
-    // table as the macOS Launcher's Hp2FrontEnd.words (launcher/test_update.sh compares --hp2-menu).
+    // HP2's front-end pages in the game's own language (DECISIONS 2026-12-17, the launcher redesign; they were English
+    // only since 2026-11-20): the install's System/<package>.<Language> ([Engine.Engine] Language of System/Default.ini,
+    // files matched case-insensitively), then System/<package>.int, read as FConfigFile does (GameLanguage.Load / Read);
+    // a key neither has falls back to the US edition's words below, then to the key. Same rule and table as the macOS
+    // Launcher's Hp2FrontEnd.localize / words (launcher/test_update.sh compares --hp2-menu).
     static readonly Dictionary<string, string> Words = new()
     {
         ["Startup/IDDIALOG_FrontEndPageMainMenu/IDC_Title"] = "Main Menu",
@@ -976,8 +976,39 @@ public static class Hp2FrontEnd
         ["HPMenu/All/Select_Game_0001"] = "Are you sure you want to replace this game?",
         ["HPMenu/All/Select_Game_0002"] = "Replace Game",
     };
-    public static string Localize(string gameDir, string package, string section, string key)
-        => Words.TryGetValue(package + "/" + section + "/" + key, out var v) ? v : key;
+    // As the original's Localize on the data the engine runs (Launcher.swift Hp2FrontEnd.localize, the mirror): Language from
+    // the settings overlay <saveDir>/../HPEngineData/Default.ini (the launcher's choice), else the install's System/Default.ini;
+    // a chosen Languages/<code> folder (GameLanguage) puts its System/ first, as the engine's working copy does.
+    public static string DataOverlay(string saveDir) => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(saveDir)) ?? saveDir, HPEngine.Packaging.InstallRoot.DataDirName);
+    public static string Localize(string gameDir, string package, string section, string key, string saveDir = null)
+    {
+        string Text(string f) { try { return f == null ? null : HPEngine.Packaging.GameLanguage.Load(f); } catch (IOException) { return null; } catch (UnauthorizedAccessException) { return null; } }
+        string data = saveDir == null ? null : DataOverlay(saveDir);
+        var overlay = data == null ? null : Text(FindCi(data, "Default.ini"));
+        string selected = data == null ? null : HPEngine.Packaging.GameLanguage.Selected(gameDir, data);
+        var chosen = selected == null ? null : HPEngine.Packaging.GameLanguage.Available(gameDir).FirstOrDefault(c => c.Code == selected);
+        var ini = Text(FindCi(gameDir, "System", "Default.ini"));
+        string lang = (overlay == null ? null : HPEngine.Packaging.GameLanguage.Read(overlay, "Engine.Engine", "Language"))
+            ?? (ini == null ? null : HPEngine.Packaging.GameLanguage.Read(ini, "Engine.Engine", "Language")) ?? "int";
+        var roots = chosen?.Languages is string folder && HPEngine.Packaging.ModOverlay.FindDir(gameDir, HPEngine.Packaging.GameLanguage.LanguagesDirName) is string lr
+            && HPEngine.Packaging.ModOverlay.FindDir(lr, folder) is string ld ? new[] { ld, gameDir } : new[] { gameDir };
+        foreach (var ext in lang.Equals("int", StringComparison.OrdinalIgnoreCase) ? new[] { "int" } : new[] { lang, "int" })
+            foreach (var r in roots)
+                if (Text(FindCi(r, "System", package + "." + ext)) is { } t && HPEngine.Packaging.GameLanguage.Read(t, section, key) is { } v) return v;
+        return Words.TryGetValue(package + "/" + section + "/" + key, out var w) ? w : key;
+    }
+    // A file under dir by path components matched case-insensitively (Launcher.swift Hp3Scope.find, dir: false); null: none.
+    static string FindCi(string dir, params string[] parts)
+    {
+        string cur = dir;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (cur == null || !Directory.Exists(cur)) return null;
+            bool last = i == parts.Length - 1;
+            cur = (last ? Directory.EnumerateFiles(cur) : Directory.EnumerateDirectories(cur)).FirstOrDefault(e => Path.GetFileName(e).Equals(parts[i], StringComparison.OrdinalIgnoreCase));
+        }
+        return cur;
+    }
 
     // HPEngine's arguments for the new process: the HP2 folder and the original's parameters, word for word
     // (--hp2-cmdline; the engine side belongs to the HP2 boot/saves lines).

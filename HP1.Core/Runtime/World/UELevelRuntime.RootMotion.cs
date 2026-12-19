@@ -126,6 +126,19 @@ namespace HP1.UEScript
         // condition (AlignBottomActive) has bAlignBottomAlways in front.
         // Original: Engine.dll ?GetMeshCoords@USkeletalMesh@@ABE?AVFCoords@@PBVAActor@@@Z [HP1 0x1041AEF0] [HP2 0x10429A00]
         BrushCoords MeshCoordsOf(UEObject actor, UEResourceRef meshRef = null)
+            => WithLocation(MeshCoordsBeforeLocation(actor, meshRef), actor);
+
+        // The last step of GetMeshCoords, C.Origin += Location: the only one that reads Location (MeshCoordsMemo keeps the
+        // coords before it, so an actor that only moved does not redo the two rotations).
+        static BrushCoords WithLocation(BrushCoords coords, UEObject actor)
+        {
+            Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+            coords.Origin = new Vector3(coords.Origin.x + loc.x, coords.Origin.y + loc.y, coords.Origin.z + loc.z);
+            return coords;
+        }
+
+        // GetMeshCoords up to (not including) the Location add.
+        BrushCoords MeshCoordsBeforeLocation(UEObject actor, UEResourceRef meshRef)
         {
             if ((meshRef ?? actor.GetProp(PK.Mesh)) is not UEResourceRef mr)
                 throw new InvalidOperationException(
@@ -157,8 +170,6 @@ namespace HP1.UEScript
                 coords.Origin.z + pivotZ);
             UERotator actorRotation = UEInterpreter.AsRotator(actor.GetProp(PK.Rotation));
             coords.DivRotator(actorRotation.Pitch, actorRotation.Yaw, actorRotation.Roll);
-            Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-            coords.Origin = new Vector3(coords.Origin.x + loc.x, coords.Origin.y + loc.y, coords.Origin.z + loc.z);
             return coords;
         }
 

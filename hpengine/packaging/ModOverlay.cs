@@ -73,10 +73,11 @@ namespace HPEngine.Packaging
         }
 
         // The game root for Core: the install itself with no mod enabled, else the rebuilt working copy.
-        public static Result Prepare(string install, string dataDir)
+        // withMods: false (HP3, which has no Mods page): only the language layer.
+        public static Result Prepare(string install, string dataDir, bool withMods = true)
         {
-            List<string> enabled = Enabled(dataDir);
-            var language = GameLanguage.Files(install);
+            List<string> enabled = withMods ? Enabled(dataDir) : new();
+            var language = GameLanguage.Files(install, dataDir);
             string work = Path.Combine(dataDir, WorkDirName);
             if (Directory.Exists(work)) Directory.Delete(work, true);   // links and real directories only (see header)
             if (enabled.Count == 0 && language.Count == 0) return new Result(install, enabled, 0, 0, Array.Empty<string>(), Array.Empty<string>());

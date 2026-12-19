@@ -75,6 +75,8 @@ namespace HP1.UEScript
         internal UEOctreeActor Hp3Octree;   // UEHp3ActorViews.Octree's view of this object (a memo of its dictionary)
         internal UEHp3TickActor Hp3Tick;    // UEHp3ActorViews.Tick's view of this object (a memo of its dictionary)
         internal int FrameProjStamp;   // WorldFrameProjector.ProjectWorld: projected in the walk with this stamp
+        // UELevelRuntime.TickClassOf's memo of this object's class tests (class, registry and its generation they hold for).
+        internal UClass TickIsAClass; internal object TickIsAReg; internal int TickIsAGen; internal byte TickIsABits;
         public bool  TimerLoop;
         // Event disabling on an object has ONE store, as in shipped: a bit of
         // FStateFrame.ProbeMask (UEFrame.ProbeMask in the port; natives 117/118,
@@ -527,14 +529,34 @@ namespace HP1.UEScript
             return found;
         }
 
+        // HP3: the answer of ClassDefaultVector / ClassDefaultScalar per (class, name, kind). It is read from the class chain's
+        // package defaults (UETaggedProperties.ClassDefaults: package data) along CanonicalSuper, which changes only when the
+        // registry's Generation moves; the physics views ask per pawn per tick. A vector answer is one immutable box.
+        sealed class Hp3DefaultMemo { public HP1.Core.UEClassRegistry Reg; public int Gen; public readonly Dictionary<string, object> Vector = new(StringComparer.Ordinal), Scalar = new(StringComparer.Ordinal); }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UClass, Hp3DefaultMemo> _hp3Defaults = new();
+        static object Hp3ClassDefault(UClass cls, string name, bool vector)
+        {
+            if (cls is null || name is null) return Hp3ClassDefaultUncached(cls, name, vector);
+            var reg = HP1.Core.UEClassRegistry.Shared;
+            Hp3DefaultMemo m = _hp3Defaults.GetValue(cls, static _ => new Hp3DefaultMemo());
+            lock (m)
+            {
+                if (!ReferenceEquals(m.Reg, reg) || m.Gen != reg.Generation) { m.Vector.Clear(); m.Scalar.Clear(); m.Reg = reg; m.Gen = reg.Generation; }
+                var d = vector ? m.Vector : m.Scalar;
+                if (d.TryGetValue(name, out object known)) return known;
+                return d[name] = Hp3ClassDefaultUncached(cls, name, vector);
+            }
+        }
+        static object Hp3ClassDefaultUncached(UClass cls, string name, bool vector)
+        {
+            for (var c = cls; c != null; c = HP1.Core.UEClassRegistry.Shared.CanonicalSuper(c))
+                if (HP3Default(c, name, out object v) && (vector ? v is Vector3 : v is bool or int or byte or float or string or UEName)) return v;
+            return null;
+        }
+
         public static object ClassDefaultVector(UClass cls, string name)
         {
-            if (HP3)
-            {
-                for (var c = cls; c != null; c = HP1.Core.UEClassRegistry.Shared.CanonicalSuper(c))
-                    if (HP3Default(c, name, out object v) && v is Vector3) return v;
-                return null;
-            }
+            if (HP3) return Hp3ClassDefault(cls, name, vector: true);
             for (var c = cls; c != null; c = HP1.Core.UEClassRegistry.Shared.CanonicalSuper(c))
             {
                 if (c.Properties == null) continue;
@@ -552,12 +574,7 @@ namespace HP1.UEScript
 
         public static object ClassDefaultScalar(UClass cls, string name)
         {
-            if (HP3)
-            {
-                for (var c = cls; c != null; c = HP1.Core.UEClassRegistry.Shared.CanonicalSuper(c))
-                    if (HP3Default(c, name, out object v) && v is bool or int or byte or float or string or UEName) return v;
-                return null;
-            }
+            if (HP3) return Hp3ClassDefault(cls, name, vector: false);
             for (var c = cls; c != null; c = HP1.Core.UEClassRegistry.Shared.CanonicalSuper(c))
             {
                 if (c.Properties == null) continue;

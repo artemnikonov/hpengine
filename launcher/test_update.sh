@@ -309,7 +309,7 @@ langcmp() {   # <name>: the listing and the settings file of both folders
     cmp -s "$G1/HPEngineData/Default.ini" "$G2/HPEngineData/Default.ini" && ok "language_file_$1_as_owner" || bad "language_file_$1_as_owner: the settings files differ"
 }
 got=$("$L" --language-list "$G1" | paste -sd/ -)
-want="abc|abc|6/eng|English|0/fin|Finnish|12/nor|Norwegian|4/swe|Swedish|3/selected=-"
+want="abc|abc|6|-|-/eng|English|0|-|-/fin|Finnish|12|-|-/nor|Norwegian|4|-|-/swe|Swedish|3|-|-/selected=-"
 [ "$got" = "$want" ] && ok "language_list" || bad "language_list: want '$want', got '$got'"
 langcmp initial
 for c in fin swe abc default nor; do
@@ -332,6 +332,26 @@ cmp -s "$G1/HPEngineData/Default.ini" "$T/lang_ro_before" && [ ! -w "$G1/HPEngin
     && ok "language_readonly_file_kept" || bad "language_readonly_file_kept: file, mode or temporary file changed"
 langcmp readonly
 chmod u+w "$G1/HPEngineData/Default.ini" "$G2/HPEngineData/Default.ini"
+# HP2 / HP3 (DECISIONS 2026-12-17, option (a)): the disc's other languages in Languages/<code>/ (setup), the choice written to
+# the tab's data overlay apart from the install, Language= as that folder's Default.ini spells it, no HP1 narrator key.
+mkl2() {
+    g=$1; mkdir -p "$g/game/System" "$g/game/Languages/fre/System" "$g/game/Languages/dan/System" "$g/game/Languages/zz" "$g/data"
+    printf '[Engine.Engine]\r\nLanguage=usa\r\n' > "$g/game/System/Default.ini"
+    printf '[Engine.Engine]\r\nLanguage=fre\r\n' > "$g/game/Languages/fre/System/default.ini"
+    printf '[Engine.Engine]\r\nLanguage=Dan\r\n' > "$g/game/Languages/dan/System/Default.ini"
+    printf '[Engine.Engine]\nLanguage=usa\n' > "$g/game/Languages/zz/Default.ini"   # no System/: not a language folder
+}
+H1="$T/l2_launcher"; H2="$T/l2_owner"; rm -rf "$H1" "$H2"; mkl2 "$H1"; mkl2 "$H2"
+got=$("$L" --language-list "$H1/game" "$H1/data" | paste -sd/ -)
+[ "$got" = "dan|Danish|-|dan|Dan/usa|English|-|-|-/fre|French|-|fre|fre/selected=-" ] && ok "language_list_languages_folder" || bad "language_list_languages_folder: '$got'"
+for c in dan fre default; do
+    a=$("$L" --language-select "$H1/game" $c "$H1/data"); b=$(DT --language-select "$H2/game" $c "$H2/data")
+    [ "$a" = "$b" ] && [ "$a" = OK ] && ok "language_select_languages_folder_$c" || bad "language_select_languages_folder_$c: launcher '$a', owner '$b'"
+    cmp -s "$H1/data/Default.ini" "$H2/data/Default.ini" && [ ! -e "$H1/game/HPEngineData" ] && ok "language_file_languages_folder_$c" || bad "language_file_languages_folder_$c"
+    [ $c = dan ] && { grep -q '^Language=Dan' "$H1/data/Default.ini" && ! grep -q CurLanguageName "$H1/data/Default.ini" && ok "language_value_as_spelled_no_narrator" || bad "language_value_as_spelled_no_narrator"; }
+    a=$("$L" --language-list "$H1/game" "$H1/data" | paste -sd/ -); b=$(DT --language-list "$H2/game" "$H2/data" | paste -sd/ -)
+    [ "$a" = "$b" ] && ok "language_list_languages_folder_${c}_as_owner" || bad "language_list_languages_folder_${c}_as_owner: '$a' / '$b'"
+done
 G3="$T/nordic"; for x in 0:eng 1:dan 2:fin 3:swe 4:nor; do mkdir -p "$G3/System/${x%%:*}"; printf '[Engine.Engine]\nLanguage=%s\n' "${x#*:}" > "$G3/System/${x%%:*}/Default.ini"; done
 for e in "UK 1.1: modified" "US 1.53: exact"; do for g in "$G3" "$G1"; do
     a=$("$L" --edition-label "$e" "$g"); b=$(DT --edition-label "$e" "$g")
@@ -388,24 +408,33 @@ h2menu load_unused load 4 1
 h2menu load_used load 2 1
 case "$scan_out" in *"slots=1:0:-;2:1:Slot2\\Save0.bmp;3:0:-;4:0:-;5:0:-;6:0:-"*"files=Slot2/Entry_pa.usa,Slot2/Save0.bmp,Slot2/cache/c.bin,Slot2/save0.hp1sav,Slot4/save0.hp1sav,Slot4/zero.txt"*) ok "hp2_menu_scan_branches" ;;
     *) bad "hp2_menu_scan_branches: $scan_out" ;; esac
-# The pages are in the launcher's own English whatever the game's language (author 2026-11-20): the root above is
-# Language=det with its own Startup.det / Startup.int words ("Optionen", "Leer", "Load"), none of which may show.
-case "$scan_out" in *"main=Main Menu|To Play Harry Potter"*"|New Game|Load Game|Options"*"LoadGame=Loading Game|1 - Empty|2 - Used|"*) ok "hp2_menu_own_english" ;;
-    *) bad "hp2_menu_own_english: $scan_out" ;; esac
+# The pages are in the game's language (DECISIONS 2026-12-16 "HP2 launcher New/Load page language"): the root above is
+# Language=det, so Startup.det first ("Optionen"), then Startup.int ("New", "Leer", "Café" in Latin-1; " IDC_LoadGame "
+# with spaces is not the key), the UTF-16 HPMenu.int for the question; a key no file has: the English words.
+case "$scan_out" in *"main=Main Menu|To Play Harry Potter"*"|New Game|Load Game|Optionen"*"NewGame=New|1 - Empty|2 - Used|"*"LoadGame=Loading Game|1 - Leer|2 - Caf"*"ask=Caption|Replace?"*) ok "hp2_menu_game_language" ;;
+    *) bad "hp2_menu_game_language: $scan_out" ;; esac
+# A kept disc language chosen (Languages/<code>, the choice in HP2Data/HPEngineData): its System/ first, its Language.
+mkh2l() { mkh2; mkdir -p "$T/h2/root/Languages/fre/System" "$T/h2/data/HP2Data/HPEngineData"
+    printf '[Engine.Engine]\r\nLanguage=fre\r\n' > "$T/h2/root/Languages/fre/System/Default.ini"
+    printf '[IDDIALOG_FrontEndPageNewGame]\r\nIDC_Title=Nouvelle partie\r\n' > "$T/h2/root/Languages/fre/System/Startup.fre"
+    printf '[HPEngine]\nDataLanguage=fre\n[Engine.Engine]\nLanguage=fre\n' > "$T/h2/data/HP2Data/HPEngineData/Default.ini"; }
+mkh2l; a=$("$L" --hp2-menu "$T/h2/data/game" "$T/h2/root"); mkh2l; b=$(DT --hp2-menu "$T/h2/data/game" "$T/h2/root")
+[ "$a" = "$b" ] && case "$a" in *"NewGame=Nouvelle partie|1 - Empty|"*"|New Game|Load Game|Options"*) false;; *"NewGame=Nouvelle partie|1 - Empty|"*) ok "hp2_menu_chosen_language_folder";; *) bad "hp2_menu_chosen_language_folder: $a";; esac \
+    || bad "hp2_menu_chosen_language_folder_as_owner: '$a' / '$b'"
 case "$new_out" in *"go=1 --root|$T/h2/root|--launched-by-launcher|--hp2-savedir|$T/h2/data/HP2Data/Save|--hp2-cmdline|PrivetDr.unr  -SAVESLOT=2"*"files=Slot4/save0.hp1sav,Slot4/zero.txt") ok "hp2_menu_new_game_branch" ;;
     *) bad "hp2_menu_new_game_branch: $new_out" ;; esac
 
 # Gamepad (author 2026-11-16: both launchers the same): the Launcher's PadMap mirrors launcher/Desktop/Logic.cs PadMap, the
 # whole table (every button x popup x tab, the stick around half way, presses between polls) byte for byte (--pad-map);
 # then the pad on the window's view offscreen (--pad-check): focus starts on the primary, the d-pad walks the targets,
-# A opens the Mods page, B leaves it, Start opens the Menu, B closes it, HP2 Load Game slots. No controller is needed.
+# A opens the Mods page, B leaves it, Start opens Settings (focus on Back), B closes it (focus back), HP2 Load Game slots. No controller is needed.
 "$L" --pad-map > "$T/padswift"; DT --pad-map > "$T/padowner"
 n=$(grep -c '^button' "$T/padswift")
 cmp -s "$T/padswift" "$T/padowner" && [ "$n" = 64 ] && ok "pad_map_as_owner ($n button rows)" || { bad "pad_map_as_owner"; diff "$T/padswift" "$T/padowner" | head -5; }
 grep -qx 'button 3 popup=0 hp2=1 None' "$T/padswift" && grep -qx 'button 10 popup=0 hp2=0 Hp2' "$T/padswift" && grep -qx 'stick 16001 0 16384' "$T/padswift" \
     && ok pad_map_y_rb_stick || bad pad_map_y_rb_stick
 got=$("$L" --pad-check | grep -v '^gamecontroller' | grep -v '^banner_b' | grep -v '^installing_tab' | sed 's/ ring=[01]//' | paste -sd/ -)
-want="hp2_off: tab2_target=0 hp2Tab=0/start: focus=play mods=0 popup=0 page=Main/up: focus=menu mods=0 popup=0 page=Main/down: focus=play mods=0 popup=0 page=Main/down: focus=mods mods=0 popup=0 page=Main/a_on_mods: focus=back mods=1 popup=0 page=Main/right: focus=mod:Alpha mods=1 popup=0 page=Main/b: focus=play mods=0 popup=0 page=Main/start: focus=pop1 mods=0 popup=1 page=Main/down: focus=pop2 mods=0 popup=1 page=Main/b: focus=play mods=0 popup=0 page=Main/hp2: focus=loadgame mods=0 popup=0 page=Main/y_on_hp2: focus=loadgame mods=0 popup=0 page=Main/a_on_load: focus=slot1-true mods=0 popup=0 page=LoadGame/right: focus=slot2-true mods=0 popup=0 page=LoadGame/b: focus=loadgame mods=0 popup=0 page=Main/hp2_setup: focus=choose mods=0 popup=0 page=Main/hp2_files: focus=install mods=0 popup=0 page=Main/lb_while_installing: focus=tab1 mods=0 popup=0 page=Main"
+want="hp2_off: tab2_target=0 hp2Tab=0/start: focus=play mods=0 settings=0 popup=0 page=Main/up: focus=menu mods=0 settings=0 popup=0 page=Main/down: focus=play mods=0 settings=0 popup=0 page=Main/down: focus=mods mods=0 settings=0 popup=0 page=Main/a_on_mods: focus=back mods=1 settings=0 popup=0 page=Main/right: focus=mod:Alpha mods=1 settings=0 popup=0 page=Main/b: focus=play mods=0 settings=0 popup=0 page=Main/start: focus=back mods=0 settings=1 popup=0 page=Main/down: focus=mods mods=0 settings=1 popup=0 page=Main/b: focus=play mods=0 settings=0 popup=0 page=Main/hp2: focus=loadgame mods=0 settings=0 popup=0 page=Main/y_on_hp2: focus=loadgame mods=0 settings=0 popup=0 page=Main/a_on_load: focus=slot1-true mods=0 settings=0 popup=0 page=LoadGame/right: focus=slot2-true mods=0 settings=0 popup=0 page=LoadGame/b: focus=loadgame mods=0 settings=0 popup=0 page=Main/hp2_setup: focus=choose mods=0 settings=0 popup=0 page=Main/hp2_files: focus=install mods=0 settings=0 popup=0 page=Main/lb_while_installing: focus=tab1 mods=0 settings=0 popup=0 page=Main"
 [ "$got" = "$want" ] && ok "pad_window_offscreen" || bad "pad_window_offscreen: got '$got'"
 # The HP2 tab without an HP2 (HP1's setup view installing HP2): focus on Choose, then Install; LB does not switch the game
 # while the setup runs; HP1Setup gets --game hp2 and HP2's install root <HP2Data>/game (as launcher/Desktop Hp2Game), the HP3 tab
@@ -453,6 +482,23 @@ grep -qx 'error hp2Tab=0 hp1=- hp2=e2 launcher=- -> -' "$T/scopeswift" && grep -
 mkdir -p "$T/hp3scope_s" "$T/hp3scope_o"; "$L" --hp3-scope "$T/hp3scope_s" > "$T/hp3swift"; DT --hp3-scope "$T/hp3scope_o" > "$T/hp3owner"
 cmp -s "$T/hp3swift" "$T/hp3owner" && [ "$(wc -l < "$T/hp3swift" | tr -d ' ')" = 11 ] && grep -qx 'hp3 folder lower -> ok' "$T/hp3swift" && grep -qx 'hp3 folder hp1 -> refused' "$T/hp3swift" \
     && ok hp3_scope_as_owner || { bad hp3_scope_as_owner; diff "$T/hp3swift" "$T/hp3owner" | head -5; }
+# The launcher redesign (DECISIONS 2026-12-17, direction A): the shot sets and picks with the slideshow's order, gate and
+# timing (Shots, 2026-12-18), the UI tables English -> each UI
+# language with the plurals (Tr, DECISIONS 2026-12-18) mirror launcher/Desktop Tr.cs, every language with every key and the
+# same %@ count (no "missing" / "args" line); every shot of the sets loads from the bundled resources (launcher/shots).
+"$L" --shots > "$T/shotsswift"; DT --shots > "$T/shotsowner"
+cmp -s "$T/shotsswift" "$T/shotsowner" && [ "$(grep -c '^pick' "$T/shotsswift")" = 15 ] && [ "$(grep -c '^next' "$T/shotsswift")" = 12 ] \
+    && grep -qx 'next 1 hp1-norbert-charlie-moon -> hp1-mirror-of-erised' "$T/shotsswift" && [ "$(grep -c -- '-> 1$' "$T/shotsswift")" = 1 ] \
+    && grep -qx 'advance visible=1 playing=0 subpage=0 -> 1' "$T/shotsswift" && grep -qx 'interval 3.5 fade 0.6' "$T/shotsswift" && ok shots_as_owner || { bad shots_as_owner; diff "$T/shotsswift" "$T/shotsowner" | head -5; }
+"$L" --ui-strings > "$T/uiswift"; DT --ui-strings > "$T/uiowner"
+cmp -s "$T/uiswift" "$T/uiowner" && [ "$(grep -c '^ru	' "$T/uiswift")" -gt 100 ] \
+    && [ "$(cut -f1 "$T/uiswift" | grep -xE 'ru|de|es|fr|it|pl|pt' | sort | uniq -c | awk '{print $1}' | sort -u | wc -l | tr -d ' ')" = 1 ] \
+    && ! grep -qE '^(missing|args) ' "$T/uiswift" && grep -qx 'saved ru 22	22 сохранённые игры' "$T/uiswift" \
+    && grep -qx 'saved pl 22	22 zapisane gry' "$T/uiswift" && grep -qx 'saved pl 25	25 zapisanych gier' "$T/uiswift" && grep -qx 'saved fr 0	0 partie sauvegardée' "$T/uiswift" \
+    && ok ui_strings_as_owner || { bad ui_strings_as_owner; diff "$T/uiswift" "$T/uiowner" | head -5; grep -E '^(missing|args) ' "$T/uiswift" | head -5; }
+mkdir -p "$T/res/shots"; cp "$HERE"/shots/*.jpg "$T/res/shots/"
+n=$(HPENGINE_LAUNCHER_RESOURCES="$T/res" "$L" --shot-files | grep -c ' ok$')
+[ "$n" = 12 ] && ok "shot_files ($n bundled shots load)" || { bad "shot_files: $n of 12 load"; HPENGINE_LAUNCHER_RESOURCES="$T/res" "$L" --shot-files | grep -v ' ok$' | head -3; }
 # Architecture lock (source text, CLAUDE.md §5: not proof of activation; macOS activation cannot be checked without a
 # window): every start of the game process gets the cooperative hand-off (Launcher.handFocus): the launcher yields while
 # it is active and never activates the game itself (activating it while its startup load blocked the window thread gave
@@ -464,13 +510,15 @@ starts = s.count('runtimeURL.appendingPathComponent("HPEngine")')
 hands = len(re.findall(r'try p\.run\(\); playing = true;[^\n]*\n    Launcher\.handFocus\(to: p\.processIdentifier, log: [^)]+\)', s))
 sys.exit(0 if starts >= 2 and hands == starts and 'NSApp.yieldActivation(to: app)' in s and '"-focus.log"' in s and 'app.activate(' not in s else 1)
 PY
-# The game's half (same kind of lock): on macOS it asks for activation itself, once, from the window loop (events pumped),
-# not at the splash close; the old "active without a key window" patch is gone.
+# The game's half (same kind of lock): on macOS it asks for activation itself from the window loop (events pumped), not at
+# the splash close: once on the first pass, and again only while its window never had focus and the launcher (its parent)
+# is frontmost (focus log 2026-12-18); the old "active without a key window" patch is gone.
 python3 - "$HERE/../hpengine/HPEngineProgram.cs" "$HERE/../hpengine/Input/SdlMouseCapture.cs" <<'PY' && ok "game_asks_activation_from_loop" || bad "game_asks_activation_from_loop"
 import sys
 s = open(sys.argv[1], encoding='utf-8').read(); m = open(sys.argv[2], encoding='utf-8').read()
 loop = s[s.index('            while (running)\n'):]
-sys.exit(0 if s.count('SdlMouseCapture.MacActivate(r.Window)') == 1 and 'SdlMouseCapture.MacActivate(r.Window)' in loop
+sys.exit(0 if s.count('SdlMouseCapture.MacActivate(r.Window)') == 2 and loop.count('SdlMouseCapture.MacActivate(r.Window)') == 2
+         and 'SdlMouseCapture.MacFrontmostIsParent()' in loop and '!focusEverGained' in loop
          and 'Msg(app, Sel("activate"))' in m and 'MacKeyWindowWhenActive' not in s + m else 1)
 PY
 

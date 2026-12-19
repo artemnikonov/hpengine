@@ -132,12 +132,14 @@ namespace HP1.UEScript
             _levelInfo.Props["NetMode"] = (byte)0;       // ENetMode.NM_Standalone
             _levelInfo.Props["Level"] = _levelInfo;       // LevelInfo.Level == self
             var giClass = rt.Find("GameInfo");
-            if (giClass != null) {
+            if (giClass != null)
+            {
                 var gi = new UEObject { Class = giClass, Interp = this };
                 gi.LoadDefaults();                        // Difficulty=1, MutatorClass=Mutator
                 gi.Props["Level"] = _levelInfo;           // GameInfo.IsRelevant reads Level.NetMode
                 var mutClass = rt.Find("Mutator");
-                if (mutClass != null) {
+                if (mutClass != null)
+                {
                     var mut = new UEObject { Class = mutClass, Interp = this };
                     mut.LoadDefaults();
                     mut.Props["Level"] = _levelInfo;
@@ -178,8 +180,12 @@ namespace HP1.UEScript
                 {
                     _xLevelOf = li;
                     // Engine.Level is a native class without an export in Engine.u; the witness is the map's import (export MyLevel).
-                    _xLevel = new UEObject { Class = UEClassRegistry.Shared?.Find("Level") ?? UEClassRegistry.Shared?.FindImportedClass("Level")
-                        ?? throw new InvalidOperationException("Actor.XLevel: class Engine.Level is absent (neither export nor import)"), Interp = this };
+                    _xLevel = new UEObject
+                    {
+                        Class = UEClassRegistry.Shared?.Find("Level") ?? UEClassRegistry.Shared?.FindImportedClass("Level")
+                        ?? throw new InvalidOperationException("Actor.XLevel: class Engine.Level is absent (neither export nor import)"),
+                        Interp = this
+                    };
                 }
                 return _xLevel;
             }
@@ -340,7 +346,9 @@ namespace HP1.UEScript
         sealed class StreamSlots
         {
             public readonly UETokenHandler[] Handlers; public readonly NativeSite[] Natives; public readonly object[] Consts;
-            public StreamSlots(int n) { Handlers = new UETokenHandler[n]; Natives = new NativeSite[n]; Consts = new object[n]; }
+            public readonly VirtualSite[] Virtuals;
+            public Node[] Roots;   // the compiled tree's node by token index (UEInterpreter.Plan.cs); null: none
+            public StreamSlots(int n) { Handlers = new UETokenHandler[n]; Natives = new NativeSite[n]; Consts = new object[n]; Virtuals = new VirtualSite[n]; }
         }
 
         // A native call token's lookups, kept per token of a stream (UEFrame.NativeSites): the declaration
@@ -350,6 +358,10 @@ namespace HP1.UEScript
         // function memo (_fnMemoEpoch) for the declaration part, checked before the arguments as the lookup was; the
         // native tables (registry identity and UENativesCore.RegistrationVersion) for the handler, checked after the
         // arguments as the lookup was. A null handler is not kept (the lookup runs again, then the loud unknown).
+        // A virtual call token's last FindEventFunction answer (UEFrame.VirtualSites): the function for (Class, StateNode) of
+        // the target and the token's name, kept while this interpreter's function memo is current (_fnMemoEpoch, which
+        // ForgetReleasedClasses moves together with clearing the FindEventFunction caches). An entry is immutable.
+        internal sealed record VirtualSite(UClass Cls, UState State, UFunction Fn, int Epoch);
         internal sealed class NativeSite
         {
             internal UEClassRegistry Reg; internal int Gen, Epoch; internal ParamDesc Pd; internal bool IsNative;
@@ -428,15 +440,24 @@ namespace HP1.UEScript
         static readonly System.Collections.Generic.Dictionary<string, string> RouteCalls =
             new(UEPropNameComparer.Instance)
             {
-                ["StartPlaying"] = "cutscene", ["FinishPlaying"] = "cutscene",
-                ["CutSkip"] = "cutscene", ["CutCue"] = "cutscene", ["Reset"] = "cutscene",
-                ["CutCapture"] = "cutact", ["CutRelease"] = "cutact",
-                ["CutMoveTo"] = "cutact", ["CutTurnTo"] = "cutact",
-                ["CutAnimate"] = "cutact", ["CutDoTalk"] = "cutact",
-                ["ShowPopup"] = "hud", ["DestroyPopup"] = "hud",
-                ["StartCountdown"] = "hud", ["StopCountdown"] = "hud",
+                ["StartPlaying"] = "cutscene",
+                ["FinishPlaying"] = "cutscene",
+                ["CutSkip"] = "cutscene",
+                ["CutCue"] = "cutscene",
+                ["Reset"] = "cutscene",
+                ["CutCapture"] = "cutact",
+                ["CutRelease"] = "cutact",
+                ["CutMoveTo"] = "cutact",
+                ["CutTurnTo"] = "cutact",
+                ["CutAnimate"] = "cutact",
+                ["CutDoTalk"] = "cutact",
+                ["ShowPopup"] = "hud",
+                ["DestroyPopup"] = "hud",
+                ["StartCountdown"] = "hud",
+                ["StopCountdown"] = "hud",
                 ["ReceiveIconMessage"] = "hud",
-                ["addSpell"] = "spell", ["SelectSpell"] = "spell",
+                ["addSpell"] = "spell",
+                ["SelectSpell"] = "spell",
                 ["FindDialog"] = "dialog",
                 // A cutscene line is delivered NOT by FindDialog but by DeliverDialog:
                 // CutScene.uc case 20 (CUT_TALK) and case 6 (CUT_SAY) call
@@ -466,7 +487,8 @@ namespace HP1.UEScript
                 ["ViewClass"] = "camboot",
                 ["PostBeginPlay"] = "lifecycle",
                 ["PreBeginPlay"] = "lifecycle",
-                ["Trigger"] = "trigger", ["UnTrigger"] = "trigger",
+                ["Trigger"] = "trigger",
+                ["UnTrigger"] = "trigger",
                 ["TriggerEvent"] = "trigger",
                 ["InterpolateTo"] = "mover",
             };
@@ -569,7 +591,8 @@ namespace HP1.UEScript
             // Zero tokens never get here: that is an import stub with its own
             // fallback path below.
             FnMemo memo = MemoOf(fn);
-            if (!fn.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Native) && memo.IsEmptyBody(fn))
+            CallPlan plan = memo.Plan(fn);
+            if (!plan.IsNative && memo.IsEmptyBody(fn))
             {
                 UEHp3Perf.AddD(UEHp3Perf.Count.EmptyCall);
                 return null;
@@ -580,19 +603,21 @@ namespace HP1.UEScript
             // Pooled (UEVmPool): released below only on the two normal returns (native body, script body); the
             // stub/import paths and exceptions leave the frame to the GC.
             var frame = Pool.RentFrame(obj, fn);
-            BindParams(frame, memo.Params(fn), args);
+            frame.LayoutFunc = fn; frame.LayoutHint = plan.Layout;
+            BindParams(frame, plan, args);
 
             // Native fast path — UObject::CallFunction (Core.dll.c:7715): iNative
             // != 0 → Func(Stack, Result) bypassing ProcessInternal (no probe gate).
             // Native callbacks mutate args[] directly for out params (in shipped —
             // the write goes through GPropAddr inside the native).
-            if (fn.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Native))
+            if (plan.IsNative)
             {
                 int idx = fn.NativeToken;
                 var cb = idx > 0
                        ? Natives.GetByIndex(idx)
                        : Natives.GetByName(fn.Name?.ToString());
-                if (cb == null) {
+                if (cb == null)
+                {
                     Natives.OnUnknownNative(idx, fn.Name?.ToString(),
                         $"{frame.Object?.Class?.Name}.{fn.Name}");
                     return null;
@@ -606,7 +631,7 @@ namespace HP1.UEScript
             }
 
             // Bytecode path.
-            frame.Tokens = LoadTokens(fn);
+            frame.Tokens = memo.Tokens(fn);
             // Import-stub native fallback. A native function referenced across
             // packages (e.g. Object.DynamicLoadObject called from UWindow.u) can be
             // resolved to an IMPORT-STUB UFunction that lost its Native flag — so the
@@ -631,7 +656,7 @@ namespace HP1.UEScript
                 if (!ReferenceEquals(decl, fn))
                 {
                     if (!decl.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Native))
-                        { Pool.ReleaseFrame(frame); return Invoke(obj, decl, args); }
+                    { Pool.ReleaseFrame(frame); return Invoke(obj, decl, args); }
                     string dname = decl.Name?.ToString();
                     var dcb = decl.NativeToken > 0 ? Natives.GetByIndex(decl.NativeToken) : Natives.GetByName(dname);
                     if (dcb != null) { NativeCoverageHook?.Invoke(dname); return dcb(this, frame, args); }
@@ -678,7 +703,7 @@ namespace HP1.UEScript
                                     if (string.Equals(f.Name?.ToString(), sfName,
                                                       StringComparison.OrdinalIgnoreCase)
                                      && !ReferenceEquals(f, fn) && LoadTokens(f).Count > 0)
-                                        { Pool.ReleaseFrame(frame); return Invoke(obj, f, args); }
+                                    { Pool.ReleaseFrame(frame); return Invoke(obj, f, args); }
                             }
                     }
                 }
@@ -696,7 +721,7 @@ namespace HP1.UEScript
                             if (string.Equals(f.Name?.ToString(), fname, StringComparison.OrdinalIgnoreCase))
                             {
                                 if (!ReferenceEquals(f, fn) && LoadTokens(f).Count > 0)
-                                    { Pool.ReleaseFrame(frame); return Invoke(obj, f, args); }
+                                { Pool.ReleaseFrame(frame); return Invoke(obj, f, args); }
                                 // The real declaration is a NATIVE: run its handler
                                 // by index; no handler — loud, not an empty
                                 // body returning null.
@@ -714,7 +739,7 @@ namespace HP1.UEScript
                 // Measured over 8 maps × 1500 ticks: zero hits; the path is loud.
                 Natives.OnUnknownNative(0, fn.Name?.ToString(), $"{obj?.Class?.Name}.{fn.Name} (unresolved import stub, decl={declName})");
                 return null;
-                stubUnresolved:
+            stubUnresolved:
                 Natives.OnUnknownNative(0, fn.Name?.ToString(), $"{obj?.Class?.Name}.{fn.Name} (import stub resolves to an empty declaration)");
                 return null;
             }
@@ -730,15 +755,15 @@ namespace HP1.UEScript
             // if bit 0x20 is set in ObjectFlags the body does not run, otherwise it
             // is set for the body's duration. A skip yields a zero result.
             UEObject self = frame.Object;
-            if (self is not null && !IsProbing(self, fn.Name?.ToString())) { Pool.ReleaseFrame(frame); return null; }
-            bool singular = self is not null && ((ulong)fn.FunctionFlags & 0x20UL) != 0;
+            if (self is not null && !IsProbing(self, memo.ProbeBit(fn, out int probeBit), probeBit)) { Pool.ReleaseFrame(frame); return null; }
+            bool singular = self is not null && plan.Singular;
             if (singular)
             {
                 if (self.InSingularFunction) { Pool.ReleaseFrame(frame); return null; }
                 self.InSingularFunction = true;
             }
             bool savedGate = AllowValueLocalStructWrites;
-            if (fn.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Static))
+            if (plan.IsStatic)
                 AllowValueLocalStructWrites = true;
             UEHp3Perf.AddD(UEHp3Perf.Count.ScriptCall);
             try { using (UEHp3Perf.EnterD2(UEHp3Perf.Phase.Script)) using (UEHp3Perf.NoteCall(UEHp3Perf.Table.ScriptCall, fn)) Run(frame); }
@@ -752,7 +777,7 @@ namespace HP1.UEScript
             // back into the caller's args[] slot so the
             // FinalFunction/NativeFunction handler can write through to the
             // caller's lvalue.
-            WriteOutParamsBack(frame, memo.Params(fn), args);
+            if (plan.Params.AnyOut) WriteOutParamsBack(frame, plan.Params, args);
             object ret = frame.ReturnValue;
             Pool.ReleaseFrame(frame);
             return ret;
@@ -944,67 +969,75 @@ namespace HP1.UEScript
             frame.InRun = true;
             try
             {
-            // STATE code: the AActor::ProcessState loop (Engine 0x1040efba..0x1040f00e)
-            // checks bDeleteMe (+0x28 & 0x200) before each statement and exits;
-            // after a statement it counts StateNode changes and aborts on the fifth.
-            UEObject stateOwner = ReferenceEquals(frame, frame.Object?.StateFrame) ? frame.Object : null;
-            string stateNode = stateNodeBeforePoll;
-            int stateChanges = 0;
-            while (frame.Cursor < frame.Tokens.Count)
-            {
-                if (stateOwner is not null && stateOwner.Destroyed) return;
-                var stmtTok = frame.Tokens[frame.Cursor];
-                var tap = StatementTap;
-                object tapState = tap?.Before(frame);
-                var result = EvalNext(frame);
-                if (tapState != null) tap.After(frame, tapState, result);
-                // GotoState(None) (Core.dll.c:58247): StateNode = class, Code =
-                // NULL — the ProcessState loop halts; here a statement may have
-                // dropped all states (Func = null) — the body aborts immediately.
-                if (frame.Func == null) return;
-                // A latent native (Sleep/MoveToward/...) sets LatentState on
-                // this frame and we suspend immediately, preserving Cursor.
-                // TickStateFrame resumes once the latent completes. ProcessState
-                // (Engine.dll.c:45801) steps only while LatentAction == 0.
-                if (frame.LatentState != LatentRunState.Continue) return;
-                if (stateOwner is not null
-                 && !string.Equals(stateOwner.CurrentStateName, stateNode, StringComparison.OrdinalIgnoreCase))
+                // STATE code: the AActor::ProcessState loop (Engine 0x1040efba..0x1040f00e)
+                // checks bDeleteMe (+0x28 & 0x200) before each statement and exits;
+                // after a statement it counts StateNode changes and aborts on the fifth.
+                UEObject stateOwner = ReferenceEquals(frame, frame.Object?.StateFrame) ? frame.Object : null;
+                string stateNode = stateNodeBeforePoll;
+                int stateChanges = 0;
+                while (frame.Cursor < frame.Tokens.Count)
                 {
-                    stateNode = stateOwner.CurrentStateName;
-                    if (++stateChanges > 4) return;
-                }
-                switch (result.Result)
-                {
-                    case UEStmtResult.Next:
-                        continue;
-                    case UEStmtResult.Return:
-                        frame.ReturnValue = result.Value;
-                        return;
-                    case UEStmtResult.Stop:
-                        frame.LatentState = LatentRunState.Stop;
-                        return;
-                    case UEStmtResult.Jump:
-                        if (frame.OffsetToIndex != null
-                         && frame.OffsetToIndex.TryGetValue(result.JumpAddress, out var idx)) {
-                            frame.Cursor = idx;
+                    if (stateOwner is not null && stateOwner.Destroyed) return;
+                    int cur = frame.Cursor;
+                    var stmtTok = frame.Tokens[cur];
+                    var tap = StatementTap;
+                    object tapState = tap?.Before(frame);
+                    // The statement's compiled node (UEInterpreter.Plan.cs) where EvalNext would run its token's handler
+                    // slot: the frame's arrays belong to this interpreter, no DebugInfo before it (the node of a DebugInfo is null).
+                    Node[] roots = frame.Roots;
+                    Node sn = roots is not null && ReferenceEquals(frame.HandlerOwner, this) && (uint)cur < (uint)roots.Length ? roots[cur] : null;
+                    UEEvalResult result;
+                    if (sn is not null) { frame.Cursor = cur + 1; result = sn.Exec(this, frame); }
+                    else result = EvalNext(frame);
+                    if (tapState != null) tap.After(frame, tapState, result);
+                    // GotoState(None) (Core.dll.c:58247): StateNode = class, Code =
+                    // NULL — the ProcessState loop halts; here a statement may have
+                    // dropped all states (Func = null) — the body aborts immediately.
+                    if (frame.Func == null) return;
+                    // A latent native (Sleep/MoveToward/...) sets LatentState on
+                    // this frame and we suspend immediately, preserving Cursor.
+                    // TickStateFrame resumes once the latent completes. ProcessState
+                    // (Engine.dll.c:45801) steps only while LatentAction == 0.
+                    if (frame.LatentState != LatentRunState.Continue) return;
+                    if (stateOwner is not null
+                     && !string.Equals(stateOwner.CurrentStateName, stateNode, StringComparison.OrdinalIgnoreCase))
+                    {
+                        stateNode = stateOwner.CurrentStateName;
+                        if (++stateChanges > 4) return;
+                    }
+                    switch (result.Result)
+                    {
+                        case UEStmtResult.Next:
                             continue;
-                        }
-                        UETrace.Error(
-                            $"[VM] Jump to unknown offset 0x{result.JumpAddress:X} in " +
-                            $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
-                        return;
-                    case UEStmtResult.Switch:
-                        ProcessSwitch(frame, result.Value);
-                        if (UECoverage.On && stmtTok is Tok.SwitchToken && frame.Cursor < frame.Tokens.Count)
-                            UECoverage.Hit(frame.Func, stmtTok.Position, frame.Tokens[frame.Cursor].Position);
-                        continue;
-                    default:
-                        // Switch/GotoLabel/Iterator land in subsequent commits.
-                        UETrace.Error($"[VM] Run: unhandled StmtResult={result.Result} " +
-                                       $"in {frame.Object?.Class?.Name}.{frame.Func?.Name}");
-                        return;
+                        case UEStmtResult.Return:
+                            frame.ReturnValue = result.Value;
+                            return;
+                        case UEStmtResult.Stop:
+                            frame.LatentState = LatentRunState.Stop;
+                            return;
+                        case UEStmtResult.Jump:
+                            if (frame.OffsetToIndex != null
+                             && frame.OffsetToIndex.TryGetValue(result.JumpAddress, out var idx))
+                            {
+                                frame.Cursor = idx;
+                                continue;
+                            }
+                            UETrace.Error(
+                                $"[VM] Jump to unknown offset 0x{result.JumpAddress:X} in " +
+                                $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
+                            return;
+                        case UEStmtResult.Switch:
+                            ProcessSwitch(frame, result.Value);
+                            if (UECoverage.On && stmtTok is Tok.SwitchToken && frame.Cursor < frame.Tokens.Count)
+                                UECoverage.Hit(frame.Func, stmtTok.Position, frame.Tokens[frame.Cursor].Position);
+                            continue;
+                        default:
+                            // Switch/GotoLabel/Iterator land in subsequent commits.
+                            UETrace.Error($"[VM] Run: unhandled StmtResult={result.Result} " +
+                                           $"in {frame.Object?.Class?.Name}.{frame.Func?.Name}");
+                            return;
+                    }
                 }
-            }
             }
             finally
             {
@@ -1026,7 +1059,8 @@ namespace HP1.UEScript
             while (frame.Cursor < frame.Tokens.Count && IsDebugInfoAt(frame, frame.Cursor))
                 frame.Cursor++;
 
-            if (frame.Cursor >= frame.Tokens.Count) {
+            if (frame.Cursor >= frame.Tokens.Count)
+            {
                 UETrace.Error($"[VM] EvalNext: unexpected end of bytecode in " +
                                $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
                 return new UEEvalResult { Result = UEStmtResult.Return };
@@ -1041,7 +1075,9 @@ namespace HP1.UEScript
                 StreamSlots slots = HandlersFor(frame.Tokens);
                 frame.HandlerCache = hc = slots.Handlers;
                 frame.NativeSites = slots.Natives;
+                frame.VirtualSites = slots.Virtuals;
                 frame.ConstBoxes = slots.Consts;
+                frame.Roots = slots.Roots;
                 frame.HandlerOwner = this;
             }
             var handler = hc[idx];
@@ -1121,8 +1157,43 @@ namespace HP1.UEScript
             byte _empty;   // 0 unknown, 1 empty, 2 not empty
             int _portVersion = -1; UEPortScriptOverrides.Handler _port;
             List<Tok.Token> _tokens; Dictionary<int, int> _offsets; StreamSlots _handlers; TokenKind[] _kinds; UEPropRef[] _propRefs;
+            List<Tok.Token> _body; UEPropLayout _layout; object _probeTable; bool _probeIn; int _probeBit;
             public UFunction Decl(UEInterpreter interp, UFunction fn) => _decl ??= interp.ResolveStubDeclaration(fn);
+            // LoadTokens(fn): a non-empty stream is the deserialized list, never replaced; an empty one (import stub) is
+            // asked again each time, as before.
+            public List<Tok.Token> Tokens(UFunction fn)
+            {
+                if (_body is not null) return _body;
+                List<Tok.Token> t = LoadTokens(fn);
+                if (t.Count > 0) _body = t;
+                return t;
+            }
+            public UEPropLayout Layout(UFunction fn) => _layout ??= UEPropLayout.ForStruct(fn);
+            // UEProbe.TryBit(fn.Name) while the game's probe name table is the same object.
+            public bool ProbeBit(UFunction fn, out int bit)
+            {
+                object table = UEProbe.Table;
+                if (!ReferenceEquals(_probeTable, table))
+                {
+                    _probeIn = UEProbe.TryBit(fn.Name?.ToString(), out _probeBit);
+                    _probeTable = table;
+                }
+                bit = _probeBit;
+                return _probeIn;
+            }
             public ParamDesc Params(UFunction fn) => _params ??= ParamsOf(fn);
+            CallPlan _plan;
+            public CallPlan Plan(UFunction fn) => _plan ??= new CallPlan(fn, Params(fn), Layout(fn));
+            // CollectArgsWithOuts' answers for a call of this function: the declaration's parameter descriptor and whether
+            // the declaration is native.
+            bool _declNativeKnown, _declNative;
+            public ParamDesc DeclParams(UEInterpreter interp, UFunction fn, out bool declNative)
+            {
+                ParamDesc pd = DeclParams(interp, fn);
+                if (!_declNativeKnown) { _declNative = pd != null && Decl(interp, fn).FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Native); _declNativeKnown = true; }
+                declNative = _declNative;
+                return pd;
+            }
             public ParamDesc DeclParams(UEInterpreter interp, UFunction fn) => _declParams ??= ParamsOf(Decl(interp, fn));
             public bool IsEmptyBody(UFunction fn)
             {
@@ -1146,9 +1217,36 @@ namespace HP1.UEScript
                     _propRefs = PropRefsFor(toks); _tokens = toks;
                 }
                 frame.OffsetToIndex = _offsets;
-                frame.HandlerCache = _handlers.Handlers; frame.NativeSites = _handlers.Natives; frame.ConstBoxes = _handlers.Consts;
+                frame.HandlerCache = _handlers.Handlers; frame.NativeSites = _handlers.Natives; frame.VirtualSites = _handlers.Virtuals;
+                frame.ConstBoxes = _handlers.Consts;
+                frame.Roots = _handlers.Roots;
                 frame.HandlerOwner = interp;
                 frame.TokenKinds = _kinds; frame.PropRefs = _propRefs;
+            }
+        }
+        // Per-function call plan (port, CPU only): what Invoke read from the function on every call — its flags (native,
+        // static, singular 0x20), parameter descriptor, locals layout — and the parameter slots BindParams writes in that
+        // layout (SlotForKey of each parameter's key, taken on the first call and kept: a slot never moves once assigned).
+        // The flags and the descriptor are immutable after load; the plan lives in the function memo.
+        internal sealed class CallPlan
+        {
+            public readonly bool IsNative, IsStatic, Singular;
+            public readonly ParamDesc Params;
+            public readonly UEPropLayout Layout;
+            int[] _slots;
+            public CallPlan(UFunction fn, ParamDesc pd, UEPropLayout layout)
+            {
+                IsNative = fn.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Native);
+                IsStatic = fn.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Static);
+                Singular = ((ulong)fn.FunctionFlags & 0x20UL) != 0;
+                Params = pd; Layout = layout;
+            }
+            public int[] ParamSlots(UEPropLayout layout)
+            {
+                if (_slots is not null) return _slots;
+                int[] keys = Params.KeyIds, s = new int[keys.Length];
+                for (int i = 0; i < keys.Length; i++) s[i] = layout.SlotForKey(keys[i]);
+                return _slots = s;
             }
         }
         readonly Dictionary<UFunction, FnMemo> _fnMemo = new(UERefComparer<UFunction>.Instance);
@@ -1169,15 +1267,21 @@ namespace HP1.UEScript
         // CallFunction (Core.dll.c:7715): parameters along the Children/Next chain
         // are written to locals at Offset. Here — picks UProperty fields flagged Parm (excluding
         // ReturnParm), writes the corresponding args[] slot into Variables.
-        void BindParams(UEFrame frame, ParamDesc pd, object[] args)
+        void BindParams(UEFrame frame, CallPlan plan, object[] args)
         {
-            int[] keys = pd.KeyIds;
+            int[] keys = plan.Params.KeyIds;
             int n = Math.Min(keys.Length, args.Length);
             var vars = frame.Variables;
+            // The parameter slots of the layout the locals bag has (the function's own, LayoutHint): SlotForKey's answers,
+            // kept by the plan; a key's slot never changes once the layout has it. Another layout: by key as before.
+            int[] slots = n > 0 && ReferenceEquals(vars.Layout, plan.Layout) ? plan.ParamSlots(vars.Layout) : null;
             // CallFunction copies the parameter value into frame memory (CopyCompleteValue): a struct or array
             // passed by value is the callee's OWN copy (an out-param is written back separately).
             for (int i = 0; i < n; i++)
-                vars.Set(keys[i], UEValue.CopyValue(args[i]));
+            {
+                if (slots is not null) vars.SetSlot(slots[i], UEValue.CopyValue(args[i]));
+                else vars.Set(keys[i], UEValue.CopyValue(args[i]));
+            }
         }
 
         // UELib parses a function/state's LabelTable (name → code offset) into

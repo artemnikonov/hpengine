@@ -958,7 +958,7 @@ namespace HP1.UEScript.Render
             throw new NotSupportedException($"emitter loader: {t}");
         }
 
-        static float Fl(object o) => o == null ? 0f : Convert.ToSingle(o);
+        internal static float Fl(object o) => o == null ? 0f : Convert.ToSingle(o);
         static uint By(object o) => o == null ? 0u : Convert.ToUInt32(o);
         static FRange Range(object v, Func<object, string, object> m) => v == null ? default : new FRange(Fl(m(v, "Min")), Fl(m(v, "Max")));
     }

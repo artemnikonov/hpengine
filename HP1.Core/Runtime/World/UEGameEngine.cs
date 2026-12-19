@@ -274,6 +274,34 @@ namespace HP1.UEScript
             }
             return "";
         }
+        // Script-call probe (the live original probe's `pcall=<label> <frame> <actor> <function> [args]`, hp1drawlog.c RunPCall):
+        // the function as UObject::FindFunction finds it on the actor of that Name (state first), called with the literal
+        // arguments b:<n> / i:<n> / f:<x> / v:<x,y,z> / player in parameter order; parameters not given stay zero (RunPCall
+        // zero-fills the parms). Not a route: one call.
+        public string PCallProbe(string name, string function, IReadOnlyList<string> args)
+        {
+            foreach (UEObject a in new List<UEObject>(Runtime.Actors))
+            {
+                if (a is null || a.Destroyed || !string.Equals(a.GetProp(PK.Name)?.ToString(), name, StringComparison.OrdinalIgnoreCase)) continue;
+                var fn = Interp.FindEventFunction(a, function) ?? throw new InvalidDataException($"PCallProbe: {name} has no {function}");
+                var parms = new object[args.Count];
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                for (int k = 0; k < args.Count; k++)
+                {
+                    string t = args[k];
+                    parms[k] = t == "player" ? Runtime.PlayerPawn
+                        : t.StartsWith("b:") ? (object)(byte)int.Parse(t[2..], inv)
+                        : t.StartsWith("i:") ? int.Parse(t[2..], inv)
+                        : t.StartsWith("f:") ? float.Parse(t[2..], inv)
+                        : t.StartsWith("v:") && t[2..].Split(',') is { Length: 3 } v
+                            ? new HP1.UEScript.UEVector(float.Parse(v[0], inv), float.Parse(v[1], inv), float.Parse(v[2], inv))
+                        : throw new InvalidDataException($"PCallProbe: argument {t} (b:/i:/f:/v:/player)");
+                }
+                Interp.Invoke(a, fn, parms);
+                return $"{name}.{function} state={a.CurrentStateName}";
+            }
+            return "";
+        }
         // Event probe (window script `exec event <actor> <Event>`): that event on the actor of that Name, the player where
         // it stands (a chest's HandleSpellAlohomora as the spell hit would call it). Not a route: one event.
         public string EventProbe(string name, string ev)

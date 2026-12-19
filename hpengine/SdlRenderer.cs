@@ -648,7 +648,7 @@ namespace HPEngine
         SDL_GPUBuffer* _dvb, _dib;
         uint _dvbCap, _dibCap;
         // frag: fragment mode (classic.hlsl mode.x); fog: vertex fog admission (uvoff.z).
-        readonly List<(uint first, uint count, nint tex, int mode, int frag, bool mover, float ou, float ov, bool cull, bool fog, int group, bool noSmooth, bool alphaTest, int mirror, int polyFlags, int frameView, int actorId)> _actorDraws = new();
+        readonly List<(uint first, uint count, nint tex, int mode, int frag, bool mover, float ou, float ov, bool cull, bool fog, int group, bool noSmooth, bool alphaTest, int mirror, int polyFlags, int frameView, int actorId, int moverFog)> _actorDraws = new();
         Vertex[] _dynV = Array.Empty<Vertex>();
         uint[] _dynI = Array.Empty<uint>();
         UETextureSource _src;
@@ -705,7 +705,8 @@ namespace HPEngine
                 if (d.WorldMode < 0 && d.LogKind == null && d.Points.Count == d.Vertices.Count)   // actor mesh batch (SdlMeshClip)
                 { _meshFirst.Add((uint)oi); d.Points.CopyTo(_dynP, ov); }
                 _actorDraws.Add(((uint)oi, (uint)d.Indices.Count, t, mode, frag, d.MoverAtlas, d.UvOffU, d.UvOffV, !d.TwoSided && d.WorldMode < 0, fog, d.Group, d.NoSmooth, d.AlphaTest,
-                    d.MirrorPlane >= 0 ? _levelMirrors + d.MirrorPlane : -1, d.PolyFlags, d.FrameView, d.WorldMode < 0 ? d.ActorId : -1));
+                    d.MirrorPlane >= 0 ? _levelMirrors + d.MirrorPlane : -1, d.PolyFlags, d.FrameView, d.WorldMode < 0 ? d.ActorId : -1,
+                    (d.NoFogFold ? 1 : 0) | (d.FogPass ? 2 : 0)));
                 ov += d.Vertices.Count; oi += d.Indices.Count;
             }
             _dynVCount = ov; _dynICount = oi;
@@ -726,7 +727,7 @@ namespace HPEngine
             SDL_GPUBlendFactor.SDL_GPU_BLENDFACTOR_DST_COLOR => "DESTCOLOR",
             _ => f.ToString(),
         };
-        readonly List<(uint first, uint count, nint tex, int mode, int frag, bool mover, float ou, float ov, bool cull, bool fog, int group, bool noSmooth, bool alphaTest, int mirror, int polyFlags, int frameView, int actorId)> _actorScratch = new();
+        readonly List<(uint first, uint count, nint tex, int mode, int frag, bool mover, float ou, float ov, bool cull, bool fog, int group, bool noSmooth, bool alphaTest, int mirror, int polyFlags, int frameView, int actorId, int moverFog)> _actorScratch = new();
         int _dynVCount, _dynICount;
         readonly Dictionary<uint, ActorDraw> _logSrc = new();   // DrawLog: batch by index offset
         List<(float, float, float, float, float, float)> DynVerts(uint first, uint count)
@@ -1132,6 +1133,9 @@ namespace HPEngine
                 fu[0] = d.frag; fu[1] = d.alphaTest ? 1 : 0; fu[2] = Dbg == "red" || (Dbg == "movers" && d.mover) ? 1 : 0; fu[3] = 0; fu[4] = d.ou; fu[5] = d.ov;
                 fu[6] = d.fog ? 1 : 0; fu[7] = d.mode == 6 ? 1 : 0;
                 SetClip(fu);
+                // Mover fog map (Core LevelFogMaps.MoverTiles, the scene's fog atlas): folded into the lightmap pass as a level
+                // surface's (classic.hlsl mode 0); a Modulated batch never folds it and draws its own pass below (WorldMesh FogPass).
+                if ((d.moverFog & 1) != 0) fu[14] = 1;
                 SDL_PushGPUFragmentUniformData(cmd, 0, (nint)fu, 64);
                 samplers[0] = new SDL_GPUTextureSamplerBinding { texture = (SDL_GPUTexture*)d.tex, sampler = d.noSmooth ? _point : World };
                 samplers[1] = new SDL_GPUTextureSamplerBinding { texture = _atlas2 != null ? _atlas2 : _atlas, sampler = _lmSampler };
@@ -1139,7 +1143,15 @@ namespace HPEngine
                 SDL_BindGPUFragmentSamplers(pass, 0, samplers, 3);
                 var (first, count) = _clipped.TryGetValue(d.first, out var cr) ? cr : (d.first, d.count);
                 if (count == 0) continue;   // every face clipped away (SdlMeshClip): the original sends no call
-                if (DrawLog.On && _logSrc.GetValueOrDefault(d.first) is { } ld) DrawLog.Draw(ld.LogKind ?? "MESH", d.group, pidx, d.alphaTest, d.polyFlags, ld.Texture, ld.LogOwner, null, count, DrawLog.Geom(_curView == 0 ? _rows : _viewRows, DynVerts(first, count), pidx / Modes));
+                if (DrawLog.On && _logSrc.GetValueOrDefault(d.first) is { } ld) DrawLog.Draw(ld.LogKind ?? "MESH", d.group, pidx, d.alphaTest, d.polyFlags, ld.Texture, ld.LogOwner, null, count, DrawLog.Geom(_curView == 0 ? _rows : _viewRows, DynVerts(first, count), pidx / Modes) + (ld.LogFog is null ? "" : "\tfogown=" + ld.LogFog));
+                SDL_DrawGPUIndexedPrimitives(pass, count, 1, first, 0, 0);
+                if ((d.moverFog & 2) == 0) continue;
+                // The fog map pass right after the surface, SetBlending(0x10000000) = ONE/INVSRCALPHA (D3DDrv.dll.c:6258-6265), as
+                // DrawWorld's.
+                SDL_BindGPUGraphicsPipeline(pass, _pipe[7]); bound = 7;
+                fu[0] = 3; fu[1] = 0;
+                SDL_PushGPUFragmentUniformData(cmd, 0, (nint)fu, 64);
+                if (DrawLog.On && _logSrc.GetValueOrDefault(d.first) is { } lf) DrawLog.Draw("MOVERFOG", d.group, 7, false, 0x10000000, lf.Texture, lf.LogOwner, null, count);
                 SDL_DrawGPUIndexedPrimitives(pass, count, 1, first, 0, 0);
             }
         }

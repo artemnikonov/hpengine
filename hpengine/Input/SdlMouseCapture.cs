@@ -63,6 +63,16 @@ namespace HPEngine.Input
             Log("[Focus] activation requested: " + MacActivation(w));
         }
 
+        // Whether the frontmost app is this process's parent (the launcher that started the game) and this app is not active.
+        public static bool MacFrontmostIsParent()
+        {
+            IntPtr app = Msg(ObjcClass("NSApplication"), Sel("sharedApplication"));
+            if (app == IntPtr.Zero || MsgBool(app, Sel("isActive")) != 0) return false;
+            IntPtr front = Msg(Msg(ObjcClass("NSWorkspace"), Sel("sharedWorkspace")), Sel("frontmostApplication"));
+            return front != IntPtr.Zero && (int)Msg(front, Sel("processIdentifier")) == getppid();
+        }
+        [DllImport("libc")] static extern int getppid();
+
         // Diagnostics only (author 2026-11-27): who holds activation when the game asks for it.
         public static string MacActivation(SDL_Window* w)
         {

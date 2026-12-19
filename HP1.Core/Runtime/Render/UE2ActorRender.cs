@@ -129,7 +129,7 @@ namespace HP1.UEScript.Render
         // declares a bHidden of its own; its spawned controllers keep Actor.bHidden = True from the Controller defaults and are not drawn)
         static bool Hidden(UEObject a) => UEValue.ToBool(a.GetDeclared("Actor", "bHidden"));
         static float Fl(UEObject o, int k) => UEValue.AsFloat(o.GetProp(k));
-        static int Int(UEObject o, int k) => Convert.ToInt32(o.GetProp(k) ?? 0);
+        static int Int(UEObject o, int k) => o.GetProp(k) is { } v ? Convert.ToInt32(v) : 0;   // unset: 0 (without boxing one)
         static UEObject Obj(UEObject o, int k) => o.GetProp(k) as UEObject;
 
         readonly IUE2ActorAssets A;
@@ -262,14 +262,9 @@ namespace HP1.UEScript.Render
             // +8: DT_Mesh with a Mesh: Mesh->MeshGetInstance(actor) (vtable +0x94) ->MeshToWorld (+0x128) [0x104996c5..0x104996e3];
             // else AActor::LocalToWorld (vtable +0xb4, AActor's body 0x10321510 in every shipped class's vtable)
             IUE2MeshInstance inst = dt == 2 && a.GetProp(PK.Mesh) != null ? Instance(a) : null;
-            d.LocalToWorld = inst is not null ? MeshToWorld(inst) : UEHp3Matrix.LocalToWorld(new UEOctreeActor
-            {
-                Location = UEValue.AsVector3(a.GetProp(PK.Location)),
-                Rotation = UEValue.AsRotator(a.GetProp(PK.Rotation)),
-                DrawScale = Fl(a, PK.DrawScale),
-                DrawScale3D = UEValue.AsVector3(a.GetProp(PK.DrawScale3D)),
-                PrePivot = UEValue.AsVector3(a.GetProp(PK.PrePivot)),
-            });
+            // AActor::LocalToWorld over the actor object's own five fields (no actor view: the object is the one owner)
+            d.LocalToWorld = inst is not null ? MeshToWorld(inst) : UEHp3Matrix.LocalToWorld(UEValue.AsVector3(a.GetProp(PK.Location)),
+                UEValue.AsRotator(a.GetProp(PK.Rotation)), Fl(a, PK.DrawScale), UEValue.AsVector3(a.GetProp(PK.DrawScale3D)), UEValue.AsVector3(a.GetProp(PK.PrePivot)));
             d.WorldToLocal = UE2SceneMatrices.Inverse(d.LocalToWorld);
             d.Determinant = UEHp3CoreMath.Determinant(d.LocalToWorld);
             if (dt == 10)

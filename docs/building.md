@@ -1,6 +1,6 @@
 # Building from source
 
-Requirements: .NET SDK 9 or newer (the projects target `net9.0`). Nothing else: SDL3 comes from the `ppy.SDL3-CS` NuGet
+Requirements: .NET SDK 11 or newer (the projects target `net11.0`). Nothing else: SDL3 comes from the `ppy.SDL3-CS` NuGet
 package, and the shader blobs are committed (`hpengine/shaders/build.sh` rebuilds them with DXC and SPIRV-Cross).
 
     dotnet build hpengine/HPEngine.csproj -c Release

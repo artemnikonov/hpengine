@@ -68,7 +68,7 @@ namespace HP1.UEScript.Render
         static readonly ConditionalWeakTable<UEObject, UE2RenderTarget[]> s_targets = new();   // TextureInterfaces[2] (+0x54)
         static UEMaterialNode s_proxy;                                                         // UProxyBitmapMaterial [0x1094ae24]
         static UE2CanvasFinalBlend s_blend;                                                    // UFinalBlend [0x1094ae20]
-        public static void ResetStatics() { s_proxy = null; s_blend = null; UE2ShadowInterface.ResetStatics(); }
+        public static void ResetStatics() { s_proxy = null; s_blend = null; s_tiles.Clear(); UE2ShadowInterface.ResetStatics(); }
 
         static bool Bit(UEObject o, string n) => UEValue.ToBool(o.GetProp(n));
         static float Fl(UEObject o, string n) => UEValue.AsFloat(o.GetProp(n));
@@ -195,13 +195,10 @@ namespace HP1.UEScript.Render
             return node;
         }
 
-        // [0x104e0a44..0x104e0d06]
+        // Original: Engine.dll not exported: the blur of ?Get@UShadowBitmapMaterial@@UAEPAVUBitmapMaterial@@NPAVUViewport@@@Z [HP3 body 0x104e0580, part 0x104e0a44..0x104e0d06]
+        static readonly float[] BlurKernel = { 1, 1, 1, 1, 1, 1, 1, 1, 1 };   // [ebp-0xc4..-0xa4] (read only)
         static void Blur(UE2RenderList ri, UE2RenderTarget[] t, int usize, int vsize)
         {
-            var kernel = new float[] { 1, 1, 1, 1, 1, 1, 1, 1, 1 };   // [ebp-0xc4..-0xa4]
-            X87Ext sum = X(0f);
-            float total = 0f;
-            for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { sum = X(total) + X(kernel[i + 2 * j + j]); total = sum.ToFloat(); }
             if (s_proxy is null)
             {
                 // a native class (no script class in the shipped packages): the fields below are all SetTextureInterface writes;
@@ -223,18 +220,47 @@ namespace HP1.UEScript.Render
                 s_blend = new UE2CanvasFinalBlend { FrameBufferBlending = 8, Material = s_proxy, Flags44 = flags & ~3u, AlphaRef = (byte)d.U("AlphaRef") };
             }
             ri.EnableLighting(false, true, false, null, false, new FSphere4(0, 0, 0, 0));   // [0x104e0bce]
+            // Render scheduling only: each tile's draw is DrawTile into a new FCanvasUtil and its Flush, whose vertices are a
+            // function of (USize, VSize, the proxied target's size) alone (the kernel's weights are constants, the material
+            // the static FinalBlend, no anchor, no nudge); they are made once per key (TileVertices) and every tile's Flush
+            // (FCanvasUtil.Emit) records them as a new array, in the same tile order. Every tile's FCanvasUtil is still its
+            // own object (the stream's owner), sharing the first one's ScreenToClip (the same target's, never written).
+            float[][] tiles = TileVertices(ri, usize, vsize, tex.Width, tex.Height);
+            UE2CanvasUtil first = null;
+            for (int k = 0; k < 9; k++)
+            {
+                var cu = first is null ? first = new UE2CanvasUtil(t[0].Width, t[0].Height, ri) : new UE2CanvasUtil(first, 0);
+                cu.Emit(0, s_blend, (float[])tiles[k].Clone(), 2);                            // DrawTile, then ~FCanvasUtil's Flush
+            }
+        }
+
+        // The nine tiles' vertices per (USize, VSize, the proxied target's width and height): DrawTile's of each tile as the
+        // loop [0x104e0a44..0x104e0d06] makes them (into a scratch FCanvasUtil that never flushes: its first BeginPrimitive
+        // has nothing to flush), in tile order.
+        static readonly Dictionary<(int, int, int, int), float[][]> s_tiles = new();
+        static float[][] TileVertices(UE2RenderList ri, int usize, int vsize, int texW, int texH)
+        {
+            if (s_tiles.TryGetValue((usize, vsize, texW, texH), out var kept)) return kept;
+            var kernel = BlurKernel;
+            X87Ext sum = X(0f);
+            float total = 0f;
+            for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { sum = X(total) + X(kernel[i + 2 * j + j]); total = sum.ToFloat(); }
             float fu = usize, fv = vsize;
+            var tiles = new float[9][];
             for (int i = 0; i < 3; i++)
                 for (int j = 0; j < 3; j++)
                 {
-                    var cu = new UE2CanvasUtil(t[0].Width, t[0].Height, ri);
+                    var cu = new UE2CanvasUtil(1, 1, ri, vertexFloats: 36);
                     float w = X87Ext.Div53(X(kernel[i + 2 * j + j]), X(total)).ToFloat();
                     uint color = UE2Canvas.FColorFromPlane(1f, 1f, 1f, w);
                     X87Ext si = X87Ext.From((double)i) * X(1.5f), sj = X87Ext.From((double)j) * X(1.5f);
                     cu.DrawTile(0f, 0f, fu, fv, (X(1.5f) - sj).ToFloat(), (X(1.5f) - si).ToFloat(), (X(fu) - sj + X(1.5f)).ToFloat(), (X(fv) - si + X(1.5f)).ToFloat(),
-                        1f, s_blend, color, mt => (tex.Width, tex.Height));
-                    cu.Flush();                                                              // ~FCanvasUtil
+                        1f, s_blend, color, mt => (texW, texH));
+                    if (cu.NumPrimitives != 2 || cu.PrimitiveType != 0) throw new InvalidOperationException("shadow blur tile: DrawTile did not leave one quad");
+                    tiles[3 * i + j] = cu.Vertices.ToArray();
                 }
+            s_tiles[(usize, vsize, texW, texH)] = tiles;
+            return tiles;
         }
 
         static uint CeilLogTwo(int v) { uint r = 0; while ((1L << (int)r) < v) r++; return r; }

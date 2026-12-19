@@ -1491,9 +1491,10 @@ namespace HP1.UEScript
             UEPropKeys.Id("ParticlesPerSec"), UEPropKeys.Id("Lifetime"), UEPropKeys.Id("MainScale"), UEPropKeys.Id("PostScale"),
         };
 
-        sealed class ProjMemo
+        internal sealed class ProjMemo
         {
             public ActorSnapshot Snap;
+            public int Seq;   // bumped by every Capture: (memo, Seq) names one Snap value
             public int Version;
             public UELib.Core.UClass Class;
             public UEFrame State; public UELib.Core.UStruct Func; public LatentRunState Latent;
@@ -1530,25 +1531,40 @@ namespace HP1.UEScript
             return true;
         }
 
-        // Appends the actor's snapshot to `list` (one struct copy on a hit, instead of a return copy plus the Add copy).
-        static void ProjectMemoInto(UEObject a, List<ActorSnapshot> list)
+        // Writes the actor's snapshot into slot n of `list` (appending when n == list.Count). The buffer is the one this
+        // projector filled three frames ago (ProjectScratch): a slot that still holds this memo's snapshot of the same
+        // Capture (slotMemo/slotSeq) already has these bytes and is not copied again. Render scheduling only: the list's
+        // content is the same as a fresh fill (HP1_FRAME_CACHE_VERIFY=1 compares every kept slot).
+        static void ProjectMemoAt(UEObject a, List<ActorSnapshot> list, int n, ProjMemo[] slotMemo, int[] slotSeq)
         {
+            bool inPlace = n < list.Count;
             if (a.FrameProjMemo is ProjMemo m && MemoValid(a, m))
             {
                 if (FrameCacheVerify.Enabled)
                     FrameCacheVerify.Hit("projection", FrameCacheVerify.Diff(Project(a), m.Snap, m.Snap.Name));
-                list.Add(m.Snap);
+                if (!inPlace) list.Add(m.Snap);
+                else if (ReferenceEquals(slotMemo[n], m) && slotSeq[n] == m.Seq)
+                {
+                    if (FrameCacheVerify.Enabled)
+                        FrameCacheVerify.Hit("projection_slot", FrameCacheVerify.Diff(m.Snap, list[n], m.Snap.Name));
+                }
+                else System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list)[n] = m.Snap;
+                slotMemo[n] = m; slotSeq[n] = m.Seq;
                 return;
             }
             if (FrameCacheVerify.Enabled) FrameCacheVerify.Miss("projection");
-            list.Add(Project(a));
-            ref readonly ActorSnapshot snap = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list)[list.Count - 1];
-            a.FrameProjMemo = TimeDependentLight(snap.Light.Type) ? null : Capture(a, in snap, a.FrameProjMemo as ProjMemo ?? new ProjMemo());
+            if (inPlace) System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list)[n] = Project(a);
+            else list.Add(Project(a));
+            ref readonly ActorSnapshot snap = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list)[n];
+            ProjMemo c = TimeDependentLight(snap.Light.Type) ? null : Capture(a, in snap, a.FrameProjMemo as ProjMemo ?? new ProjMemo());
+            a.FrameProjMemo = c;
+            slotMemo[n] = c; slotSeq[n] = c?.Seq ?? 0;
         }
 
         static ProjMemo Capture(UEObject a, in ActorSnapshot snap, ProjMemo m)
         {
             m.Snap = snap;
+            m.Seq++;
             m.Version = a.Props.Version;   // after Project: TouchList may have created the array
             m.Class = a.Class;
             m.State = a.StateFrame; m.Func = a.StateFrame?.Func; m.Latent = a.StateFrame?.LatentState ?? default;
@@ -2036,6 +2052,9 @@ namespace HP1.UEScript
             // reads N-1, and N-2 may hold the frame being drawn; N-3 is overwritten.
             internal readonly List<ActorSnapshot>[] Buffers = { new List<ActorSnapshot>(), new List<ActorSnapshot>(), new List<ActorSnapshot>() };
             internal int Index;
+            // Per buffer and slot: the memo whose snapshot (of Capture number SlotSeq) the slot holds (ProjectMemoAt).
+            internal readonly ProjMemo[][] SlotMemo = { System.Array.Empty<ProjMemo>(), System.Array.Empty<ProjMemo>(), System.Array.Empty<ProjMemo>() };
+            internal readonly int[][] SlotSeq = { System.Array.Empty<int>(), System.Array.Empty<int>(), System.Array.Empty<int>() };
         }
 
         static int _projectStamp;
@@ -2063,16 +2082,31 @@ namespace HP1.UEScript
             // change. With owner buffers (scratch) no array is allocated at all - see ProjectScratch.
             int count = actors is ICollection<UEObject> known ? known.Count : 0;
             List<ActorSnapshot> list;
+            ProjMemo[] slotMemo; int[] slotSeq;
             if (scratch is null)
             {
                 list = new List<ActorSnapshot>(count);
+                slotMemo = new ProjMemo[count]; slotSeq = new int[count];
             }
             else
             {
+                // The buffer is overwritten slot by slot (ProjectMemoAt) and cut to the new count at the end: not cleared.
                 scratch.Index = (scratch.Index + 1) % scratch.Buffers.Length;
                 list = scratch.Buffers[scratch.Index];
-                list.Clear();
                 list.EnsureCapacity(count);   // geometric: an actor count creeping up by spawns does not re-allocate the ~1 MB buffer each time
+                slotMemo = scratch.SlotMemo[scratch.Index]; slotSeq = scratch.SlotSeq[scratch.Index];
+            }
+            int n = 0;
+            void Put(UEObject a)
+            {
+                if (n == slotMemo.Length)
+                {
+                    int len = System.Math.Max(16, System.Math.Max(count, n * 2));
+                    System.Array.Resize(ref slotMemo, len); System.Array.Resize(ref slotSeq, len);
+                    if (scratch is not null) { scratch.SlotMemo[scratch.Index] = slotMemo; scratch.SlotSeq[scratch.Index] = slotSeq; }
+                }
+                ProjectMemoAt(a, list, n, slotMemo, slotSeq);
+                n++;
             }
             // "Already projected in this walk" is a per-object stamp of this call (a HashSet of ~2k actors per tick
             // before; same membership by reference).
@@ -2094,13 +2128,14 @@ namespace HP1.UEScript
                     actors0 ??= a;
                     if (a.FrameProjStamp == stamp) continue;
                     a.FrameProjStamp = stamp;
-                    ProjectMemoInto(a, list);
+                    Put(a);
                 }
             // Destroyed actors a Canvas.DrawActor drew this frame (UEWorldFrameProducer.CanvasMeshDraw: a pickup prop's corpse
             // still in HPHud.propArray): their last state, Destroyed = true; only their posed mesh is drawn.
             if (canvasCorpses is not null)
                 foreach (UEObject c in canvasCorpses)
-                    if (c.FrameProjStamp != stamp) { c.FrameProjStamp = stamp; ProjectMemoInto(c, list); }
+                    if (c.FrameProjStamp != stamp) { c.FrameProjStamp = stamp; Put(c); }
+            if (n < list.Count) list.RemoveRange(n, list.Count - n);
             bool paused = !string.IsNullOrEmpty(actors0?.GetProp(PK.Pauser)?.ToString());
             bool tracing = string.Equals(player?.CurrentStateName, "SpellLearning", System.StringComparison.OrdinalIgnoreCase);
             bool control = player is { Destroyed: false } && !paused && drawWorld && !tracing

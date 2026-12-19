@@ -1331,7 +1331,12 @@ namespace HP1.UEScript
 
         internal void RenderNodeFlags(int i, out int flags) => flags = _nodes[i].NodeFlags & 0xff;
         internal void RenderNodeLeaves(int i, out int leaf0, out int leaf1) { leaf0 = _nodes[i].Leaf0; leaf1 = _nodes[i].Leaf1; }
-        internal void SetRenderNodeFlags(int i, int flags) => _nodes[i].NodeFlags = flags & 0xff;
+        internal void SetRenderNodeFlags(int i, int flags)
+        {
+            // The render's own bits are 0x08 and 0x10 (OccludeBsp); any other change is one a trace can see.
+            if (((_nodes[i].NodeFlags ^ flags) & 0xe7) != 0) CollisionVersion++;
+            _nodes[i].NodeFlags = flags & 0xff;
+        }
         internal int RenderVertexPoint(int vertPool, int k) => _vertices[vertPool + k];
         internal int SurfPolyFlagsOf(int surf) => surf >= 0 && surf < _surfFlags.Length ? _surfFlags[surf] : 0;
         // A write into the level's Surfs[surf].PolyFlags (+4), the one array collision reads too: HP2 OccludeBsp's Lumos mark.

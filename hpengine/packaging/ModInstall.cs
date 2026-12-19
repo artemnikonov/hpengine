@@ -22,7 +22,7 @@ namespace HPEngine.Packaging
     public static class ModInstall
     {
         // Install directories that are not game data (ModOverlay never links them into the working copy).
-        public static readonly string[] NotGameData = { "Mods", InstallRoot.DataDirName, "HPEngine" };
+        public static readonly string[] NotGameData = { "Mods", InstallRoot.DataDirName, "HPEngine", "Languages" };   // HP2 / HP3 kept disc languages (GameLanguage.LanguagesDirName)
 
         // Adds the mod and returns its name. InvalidDataException: refused (the message says why, for the Launchers).
         public static string Add(string install, string source)

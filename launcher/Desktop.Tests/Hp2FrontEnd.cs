@@ -87,7 +87,7 @@ static partial class T
     {
         string sd = Hp2FrontEnd.SaveDir(a[1]), root = a[2];
         var fs = new Hp2FrontEnd.Files(sd);
-        string L(string s, string k) => Hp2FrontEnd.Localize(root, "Startup", s, k);
+        string L(string s, string k) => Hp2FrontEnd.Localize(root, "Startup", s, k, sd);
         var slots = Hp2FrontEnd.Scan("", fs, Hp2FrontEnd.PortSave);
         var o = new List<string> { "savedir=" + sd,
             "main=" + string.Join("|", new[] { "IDC_Title", "IDC_Instructions", "IDC_NewGame", "IDC_LoadGame", "IDC_Options" }.Select(k => L("IDDIALOG_FrontEndPageMainMenu", k))) };
@@ -97,7 +97,7 @@ static partial class T
             o.Add(p + "=" + L(s, "IDC_Title") + "|" + string.Join("|", slots.Select(x => Hp2FrontEnd.Label(x, L(s, "IDC_SlotEmpty"), L(s, "IDC_SlotUsed")))));
         }
         o.Add("slots=" + string.Join(";", slots.Select(s => $"{s.N}:{(s.Used ? 1 : 0)}:{s.Thumb ?? "-"}")));
-        o.Add("ask=" + Hp2FrontEnd.Localize(root, "HPMenu", "All", "Select_Game_0002") + "|" + Hp2FrontEnd.Localize(root, "HPMenu", "All", "Select_Game_0001"));
+        o.Add("ask=" + Hp2FrontEnd.Localize(root, "HPMenu", "All", "Select_Game_0002", sd) + "|" + Hp2FrontEnd.Localize(root, "HPMenu", "All", "Select_Game_0001", sd));
         if (a.Length == 6)
         {
             var what = a[3] == "new" ? Hp2FrontEnd.Launch.NewGame : Hp2FrontEnd.Launch.LoadGame;
@@ -148,7 +148,8 @@ static partial class T
             void Click(string n) { Find<Button>(w, n)?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs(); }
             string Label(int n) => ((Find<Button>(w, $"Hp2Slot{n}")?.Content as Border)?.Child as Grid)?.Children.OfType<TextBlock>().Last().Text ?? "-";
             Click("TabHp2");
-            Check("hp2 tab: HP1 panels hidden, menu shown", !Find<StackPanel>(w, "ReadyPanel").IsVisible && Find<StackPanel>(w, "Hp2Panel").IsVisible && Find<Button>(w, "Hp2NewGame") != null);
+            Check("hp2 tab: HP1's Play hidden, the menu and the game card (Language, Mods) shown", !Find<Button>(w, "PlayButton").IsEffectivelyVisible && Find<StackPanel>(w, "Hp2Panel").IsVisible
+                && Find<Button>(w, "Hp2NewGame") != null && Find<StackPanel>(w, "ReadyPanel").IsVisible && Find<Button>(w, "ModsRow").IsEffectivelyVisible);
             Check("hp2 tab: the scan made Slot1..6 and cleared the unused Slot1 (port save dir)", Directory.Exists(Path.Combine(sd, "Slot6")) && !File.Exists(Path.Combine(sd, "Slot1", "stray.txt"))
                 && !Directory.Exists(Path.Combine(sd, "Slot1", "cache")) && File.Exists(Path.Combine(sd, "Slot2", "save0.hp1sav")));
             Check("hp2 tab: a used slot makes Load Game the gold primary, New Game secondary", Find<Button>(w, "Hp2LoadGame").Classes.Contains("gold") && !Find<Button>(w, "Hp2NewGame").Classes.Contains("gold"));
@@ -174,7 +175,7 @@ static partial class T
             }
             Click("Hp2Back");   // Windows: still on the New Game page (no stand-in engine run)
             Check("hp2 tab: New Game and Load Game only (Options are the game's own menu, author 2026-11-16)", Find<Button>(w, "Hp2Options") == null
-                && Find<StackPanel>(w, "Hp2Panel").GetLogicalDescendants().OfType<Button>().Select(b => b.Name).Where(n => n != null).SequenceEqual(new[] { "Hp2NewGame", "Hp2LoadGame", "Hp2ModsRow" }));
+                && Find<StackPanel>(w, "Hp2Panel").GetLogicalDescendants().OfType<Button>().Select(b => b.Name).Where(n => n != null).SequenceEqual(new[] { "Hp2NewGame", "Hp2LoadGame" }));
             Eq("hp2 tab: nothing in the install touched (its Save folder: the player's real saves)", before, Tree(h2));
             Click("TabHp1");
             Check("hp1 tab: the ready panel and Play back, the HP2 menu hidden", Find<StackPanel>(w, "ReadyPanel").IsVisible && Find<Button>(w, "PlayButton").IsVisible && !Find<StackPanel>(w, "Hp2Panel").IsVisible);

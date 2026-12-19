@@ -696,6 +696,7 @@ namespace HP1.UEScript
         // In shipped the sprite Setup sits between the brush branch and the shadow (0x10b2fdb8..0x10b302b2), and the shadow
         // Update body (ActorShadow.Update -> Owner.BonePos -> ApplyAnim(rootOnly)) sees the cache header AFTER the frame and
         // BEFORE the frame's GetFrame (DrawFrame runs after all SetupDynamics, Render.dll.c:2659-2660).
+        // Original: Render.dll ?SetupDynamics@URender@@QAEXPAUFSceneNode@@PAVAActor@@@Z [HP1 0x10b2fb30] [HP2 0x10b30190]
         public static void SetupDynamicsPass(UESceneNode frame, IList<UEObject> levelActors,
             UEObject viewer, UEObject exclude, bool highDetailActors, int rendMap, Action<UEObject> sprite,
             Action<UEObject> update, Action<UEObject> brushUpdate, int recursion = 0, Action<UEObject> light = null,
@@ -703,11 +704,13 @@ namespace HP1.UEScript
         {
             if (viewer is null) return;
             if ((UEValue.ToInt(viewer.GetProp(PK.ShowFlags)) & 8) == 0) return;
+            var vr = new ViewerReads(viewer);
             for (int i = 0; i < levelActors.Count; i++)
             {
                 UEObject a = levelActors[i];
-                if (!DynamicsHeadPasses(a, viewer, highDetailActors, recursion)) continue;
-                if (DynamicsActorPassesAfterHead(frame, a, viewer, exclude))
+                vr.Refresh();   // the callbacks below run script, which may write the viewer
+                if (!DynamicsHeadPasses(a, vr, highDetailActors, recursion)) continue;
+                if (DynamicsActorPassesAfterHead(frame, a, viewer, exclude, vr))
                 {
                     Vector3 loc = UEValue.AsVector3(a.GetProp(PK.Location));
                     if (a.GetProp(PK.Brush) is not null && UEInterpreter.ClassIsA(a.Class, "Brush")
@@ -732,11 +735,37 @@ namespace HP1.UEScript
         // empty slot, bHighDetail (+0x28 & 0x400000) without HighDetailActors, and the ViewTarget of a frame with
         // Recursion 0 (+0x1c) seen without bBehindView (Viewport->Actor +0x25c bit 0, ViewTarget +0x4f4).
         public static bool DynamicsHeadPasses(UEObject a, UEObject viewer, bool highDetailActors, int recursion)
+            => DynamicsHeadPasses(a, new ViewerReads(viewer), highDetailActors, recursion);
+
+        static bool DynamicsHeadPasses(UEObject a, in ViewerReads vr, bool highDetailActors, int recursion)
         {
             if (a is null || a.Destroyed) return false;
             if (UEValue.ToBool(a.GetProp(PK.bHighDetail)) && !highDetailActors) return false;
-            bool behind = UEValue.ToBool(viewer.GetProp(PK.bBehindView));
-            return !(recursion == 0 && !behind && ReferenceEquals(a, viewer.GetProp(PK.ViewTarget)));
+            return !(recursion == 0 && !vr.Behind && ReferenceEquals(a, vr.ViewTarget));
+        }
+
+        // The viewport actor's values the loop's gates read for every actor (bBehindView, ViewTarget, IsA PlayerPawn), read
+        // again only when its bag changed a value (UEProps.Version; neither key is version-blind), its class changed or the
+        // class registry moved (Generation: what IsA resolves).
+        // Render scheduling only: every gate sees the value a fresh read at that actor would give.
+        struct ViewerReads
+        {
+            readonly UEObject _v;
+            int _version, _generation; UELib.Core.UClass _class;
+            public bool Behind, IsPlayerPawn; public object ViewTarget;
+            public ViewerReads(UEObject v) { _v = v; _version = _generation = 0; _class = null; Behind = IsPlayerPawn = false; ViewTarget = null; Read(); }
+            void Read()
+            {
+                _version = _v.Props.Version; _class = _v.Class; _generation = HP1.Core.UEClassRegistry.Shared.Generation;
+                Behind = UEValue.ToBool(_v.GetProp(PK.bBehindView));
+                ViewTarget = _v.GetProp(PK.ViewTarget);
+                IsPlayerPawn = UEInterpreter.ClassIsA(_v.Class, "PlayerPawn");
+            }
+            public void Refresh()
+            {
+                if (_version != _v.Props.Version || !ReferenceEquals(_class, _v.Class) || _generation != HP1.Core.UEClassRegistry.Shared.Generation)
+                    Read();
+            }
         }
 
         // Actor selection in the URender::SetupDynamics loop (0x10b2fba2..0x10b2fd8f) — before the brush branch,
@@ -745,17 +774,18 @@ namespace HP1.UEScript
         public static bool DynamicsActorPasses(UESceneNode frame, UEObject a, UEObject viewer, UEObject exclude,
             bool highDetailActors, int recursion)
         {
-            return DynamicsHeadPasses(a, viewer, highDetailActors, recursion)
-                && DynamicsActorPassesAfterHead(frame, a, viewer, exclude);
+            var vr = new ViewerReads(viewer);
+            return DynamicsHeadPasses(a, vr, highDetailActors, recursion)
+                && DynamicsActorPassesAfterHead(frame, a, viewer, exclude, vr);
         }
 
         // The gates after DynamicsHeadPasses (which only reads properties): SetupDynamicsPass has already run the head.
-        static bool DynamicsActorPassesAfterHead(UESceneNode frame, UEObject a, UEObject viewer, UEObject exclude)
+        static bool DynamicsActorPassesAfterHead(UESceneNode frame, UEObject a, UEObject viewer, UEObject exclude, in ViewerReads vr)
         {
-            bool behind = UEValue.ToBool(viewer.GetProp(PK.bBehindView));
+            bool behind = vr.Behind;
             if (ReferenceEquals(a, exclude)) return false;
             if (UEValue.ToBool(a.GetProp(PK.bHidden)) && !HiddenShownAsPath(a, viewer)) return false;
-            if (!UEInterpreter.ClassIsA(viewer.Class, "PlayerPawn")) return false;   // IsA APlayerPawn failed -> 0x10b3051a
+            if (!vr.IsPlayerPawn) return false;   // IsA APlayerPawn failed -> 0x10b3051a
             // APlayerPawn::IsActorVisible is always true (0x10379720).
             Vector3 loc = UEValue.AsVector3(a.GetProp(PK.Location));
             Vector3 org = frame.Coords.Origin;

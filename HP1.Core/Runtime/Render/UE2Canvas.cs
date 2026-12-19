@@ -32,7 +32,7 @@ namespace HP1.UEScript.Render
         public object Material;                     // +0xc
         public int NumPrimitives;                   // +0x10
         public readonly UE2RenderList RI;           // +0x14
-        public readonly List<float> Vertices = new();   // +0x98: X, Y, Z, FColor bits, U, V per vertex
+        public readonly List<float> Vertices;           // +0x98: X, Y, Z, FColor bits, U, V per vertex
         public readonly bool OpenGL;                // GIsOpenGL [Core export]: FColor channel order and the half-pixel offset
         // NOT ORIGINAL (UE2HudAnchor, DECISIONS 2026-12-12 "HP3 HUD on wide screens"): the HUD's wide-screen layout holds each
         // group's batches and places them when the group ends; null in the original.
@@ -48,9 +48,10 @@ namespace HP1.UEScript.Render
         // scale (NOT ORIGINAL, 1 in the original; D-44 Interface Size, UE2Gui.InterfaceScale): a canvas unit is `scale` target
         // pixels, ScreenToClip = diag(scale, scale, 1, 1) * T * S; the target size and originX stay in pixels.
         public readonly int Scale;
-        public UE2CanvasUtil(int sizeX, int sizeY, UE2RenderList ri, bool openGL = false, int originX = 0, int scale = 1)
+        // vertexFloats (allocation only): the vertex list's initial capacity
+        public UE2CanvasUtil(int sizeX, int sizeY, UE2RenderList ri, bool openGL = false, int originX = 0, int scale = 1, int vertexFloats = 0)
         {
-            RI = ri; OpenGL = openGL; Scale = scale;
+            RI = ri; OpenGL = openGL; Scale = scale; Vertices = new List<float>(vertexFloats);
             float w = sizeX, h = sizeY;
             float[] s = { (float)(2.0 / w), 0, 0, 0, 0, (float)(-2.0 / h), 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
             float tx = openGL ? (float)((double)w * -0.5) : (float)((double)w * -0.5 - 0.5 + originX);
@@ -59,6 +60,13 @@ namespace HP1.UEScript.Render
             float[] t = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, tx, ty, 0, 1 };
             ScreenToClip = UE2Math.MatMul(t, s);
             if (scale != 1) ScreenToClip = UE2Math.MatMul(new float[] { scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }, ScreenToClip);
+        }
+
+        // Allocation only: a canvas util as the constructor above makes it for the same target and list as `like`, sharing its
+        // ScreenToClip (never written after the constructor), the vertex list sized for vertexFloats at once
+        public UE2CanvasUtil(UE2CanvasUtil like, int vertexFloats)
+        {
+            RI = like.RI; OpenGL = like.OpenGL; Scale = like.Scale; ScreenToClip = like.ScreenToClip; Vertices = new List<float>(vertexFloats);
         }
 
         // Original: Engine.dll ?BeginPrimitive@FCanvasUtil@@QAEXW4EPrimitiveType@@PAVUMaterial@@@Z [HP3 thunk 0x10304bb0, body 0x104b6bd0]

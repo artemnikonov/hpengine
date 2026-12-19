@@ -156,6 +156,42 @@ static partial class T
         }
     }
 
+    // HP2 / HP3 (DECISIONS 2026-12-17, option (a)): Languages/<code>/ from setup. The choice goes to the data overlay apart from the
+    // install; the working copy is the install with EVERY file of the chosen folder over it at its relative path (any folder:
+    // Movies too); the installed language's own files stay beside them; Languages/ itself is not game data.
+    static void LanguagesFolder()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), "hp-languages-folder-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string game = Path.Combine(tmp, "game"), data = Path.Combine(tmp, "HP3Data", "HPEngineData");
+            void Put(string rel, string text) { string p = Path.Combine(game, rel); Directory.CreateDirectory(Path.GetDirectoryName(p)); File.WriteAllText(p, text); }
+            Put("System/Default.ini", "[Engine.Engine]\r\nLanguage=int\r\n"); Put("System/HpDialog.int", "english");
+            Put("Sounds/alldialog.uax", "english voices"); Put("Movies/EAG_640.bik", "english logo"); Put("System/credits.txt", "english credits");
+            Put("Languages/dan/System/Default.ini", "[Engine.Engine]\r\nLanguage=Dan\r\n"); Put("Languages/dan/System/HpDialog.Dan", "danish");
+            Put("Languages/dan/Sounds/alldialog.dan_uax", "danish voices"); Put("Languages/dan/Movies/EAG_640.bik", "danish logo");
+            Put("Languages/dan/System/credits.txt", "danish credits");
+            Seq("Languages folder: installed + kept languages", new[] { "dan", "int" }, GameLanguage.Available(game).Select(l => l.Code));
+            Eq("no choice: the install itself", game, ModOverlay.Prepare(game, data, withMods: false).GameRoot);
+            Check("choice saved to the data overlay", GameLanguage.Save(game, "dan", data));
+            string saved = File.ReadAllText(Path.Combine(data, "Default.ini"));
+            Check("Language as the folder spells it, no HP1 narrator key", saved.Contains("Language=Dan") && !saved.Contains("CurLanguageName"));
+            Check("install's HPEngineData untouched", !Directory.Exists(Path.Combine(game, "HPEngineData")));
+            string root = ModOverlay.Prepare(game, data, withMods: false).GameRoot;
+            Check("working copy built", root != game);
+            Eq("its Default.ini", "[Engine.Engine]\r\nLanguage=Dan\r\n", File.ReadAllText(Path.Combine(root, "System", "Default.ini")));
+            Eq("plain-named movie replaced", "danish logo", File.ReadAllText(Path.Combine(root, "Movies", "EAG_640.bik")));
+            Eq("plain-named credits replaced", "danish credits", File.ReadAllText(Path.Combine(root, "System", "credits.txt")));
+            Eq("language-named voices added", "danish voices", File.ReadAllText(Path.Combine(root, "Sounds", "alldialog.dan_uax")));
+            Eq("installed language's files stay", "english voices", File.ReadAllText(Path.Combine(root, "Sounds", "alldialog.uax")));
+            Check("Languages/ not linked into the working copy", !Directory.Exists(Path.Combine(root, "Languages")));
+            Eq("install unchanged", "english logo", File.ReadAllText(Path.Combine(game, "Movies", "EAG_640.bik")));
+            Check("back to the game default", GameLanguage.Save(game, null, data));
+            Eq("default: the install itself", game, ModOverlay.Prepare(game, data, withMods: false).GameRoot);
+        }
+        finally { try { Directory.Delete(tmp, true); } catch (IOException) { } }
+    }
+
     static void LanguageShot(string game, string path)
     {
         AppBuilder.Configure<App>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();

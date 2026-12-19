@@ -1,5 +1,5 @@
 // HP3 display interpolation (NOT ORIGINAL, render only; D-93 "HP3 display interpolation", design
-// in DECISIONS.md). Logic ticks stay on the pacer's grid (at most 90 a second,
+// in DECISIONS.md). Logic ticks follow the pacer (at most 90 a second,
 // UEHp3Map.MinTickSeconds); the display frames between two ticks draw the current tick's finished frame with its tagged
 // transforms placed between the previous tick's and the current one's: the camera's and the scene nodes' views
 // (UE2RenderCommand.InterpKey a string) and the actors' root transforms (an actor object: skeletal, vertex and static meshes);
@@ -43,6 +43,7 @@ namespace HPEngine.Hp3
             // across garbage collections (render scheduling only: the same values are read)
             public UE2FinishedFrame Frame;
             public bool HasFrame; public int ViewCut;
+            public long Seq = long.MaxValue;   // the frame's sequence number (none: MaxValue); its arrays are held while the table is
             public void Retire(bool keepPoses)
             {
                 Frame = null;
@@ -66,6 +67,12 @@ namespace HPEngine.Hp3
         }
 
         Table _prev2, _prev, _cur;
+        // Render scheduling only (the same values are drawn): a display frame's list and its posed / moved vertex streams are
+        // built into buffers reused from the last display frame of the same stream (a display frame's list is executed before
+        // the next one is built, and the device copies a draw's vertices at the draw); dropped with the tick frames' keys.
+        sealed class StreamSlot { public float[] Buf; public readonly UE2VertexStream S = new(); public UE2VertexStream[] Arr; public readonly UE2RenderCommand Cmd = new(); }
+        readonly Dictionary<Key, StreamSlot> _slots = new(), _slotsNext = new();
+        readonly List<UE2RenderCommand> _copy = new();
         public long Lerped, Cuts, Unmatched, InterpFrames;   // the run's counts: transforms placed between ticks, cut, without a previous one
         // the run's counts: skin streams posed between ticks, sprite streams moved, projections following an actor (material
         // passes and batch ranges), material passes re-aimed at an interpolated camera
@@ -83,7 +90,7 @@ namespace HPEngine.Hp3
 
         static Table Extract(UE2FinishedFrame f)
         {
-            var t = new Table { Frame = f, HasFrame = f is not null, ViewCut = f?.ViewCut ?? 0 };
+            var t = new Table { Frame = f, HasFrame = f is not null, ViewCut = f?.ViewCut ?? 0, Seq = f?.Seq ?? long.MaxValue };
             if (f?.List is null || f.List.MovieSurface is not null) return t;
             var nth = new Dictionary<Key, int>();
             var skinNth = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
@@ -167,11 +174,20 @@ namespace HPEngine.Hp3
         {
             if (_cur is not null && ReferenceEquals(_cur.Frame, f)) return;
             _prev2 = _prev; _prev = _cur; _cur = Extract(f);
+            foreach (var (_, k) in _cur.SkinAt) if (_slots.Remove(k, out var sl)) _slotsNext[k] = sl;
+            foreach (var (_, k) in _cur.VertAt) if (_slots.Remove(k, out var sl)) _slotsNext[k] = sl;
+            _slots.Clear();
+            foreach (var kv in _slotsNext) _slots[kv.Key] = kv.Value;
+            _slotsNext.Clear();
             _prev2?.Retire(false);   // only its world transforms are read (the jerk test)
             _prev?.Retire(true);
             if (_prev is { HasFrame: true } && f is not null && f.ViewCut != _prev.ViewCut) { ViewCuts++; Console.WriteLine($"[HP3] view cut: frame {f.Name}"); }
         }
-        public void Reset() { _prev2 = _prev = _cur = null; }
+        public void Reset() { _prev2 = _prev = _cur = null; _slots.Clear(); }
+        // the pose arrays the history holds (HP3_OVERLAP_CHECK)
+        public void HeldPoses(List<float[]> into) { foreach (var t in new[] { _prev2, _prev, _cur }) if (t is not null) into.AddRange(t.Skin.Values); }
+        // the lowest sequence number of the tick frames whose arrays the history still reads (UE2FrameRecycle; MaxValue: none)
+        public long OldestSeq => Math.Min(_prev2?.Seq ?? long.MaxValue, Math.Min(_prev?.Seq ?? long.MaxValue, _cur?.Seq ?? long.MaxValue));
 
         // The command list of the display frame at alpha (0 < alpha < 1) between the previous tick's frame and f; null: f's own
         // list (alpha 1, no previous frame, nothing tagged moved).
@@ -223,7 +239,7 @@ namespace HPEngine.Hp3
                 if (k.Type == 2)
                 {
                     if (k.Tag is string ps && cutViews.Contains(ps)) continue;
-                    copy ??= new List<UE2RenderCommand>(cmds);
+                    copy ??= Copy(cmds);
                     var pm = new float[16];
                     for (int e = 0; e < 16; e++) pm[e] = m0[e] + (m1[e] - m0[e]) * alpha;
                     copy[i] = new UE2RenderCommand { Slot = c.Slot, I = c.I, F = pm, Ref = c.Ref, InterpKey = c.InterpKey };
@@ -235,7 +251,7 @@ namespace HPEngine.Hp3
                     && Interp.IsJerk(T(mm), T(m0), T(m1))) { Cuts++; Cut(k, cut, cutViews); continue; }
                 float[] m = k.Type == 1 ? LerpView(m0, m1, alpha) : LerpWorld(m0, m1, alpha);
                 if (m is null) { Cuts++; Cut(k, cut, cutViews); continue; }
-                copy ??= new List<UE2RenderCommand>(cmds);
+                copy ??= Copy(cmds);
                 copy[i] = new UE2RenderCommand { Slot = c.Slot, I = c.I, F = m, Ref = c.Ref, InterpKey = c.InterpKey };
                 if (k.Nth == 0 && k.Type == 0 && k.Tag is not (string or UE2InterpPart)) moved[k.Tag] = (m1, m);
                 if (k.Tag is UE2InterpPart ip) { if (ip.HasLocation) MeshParticles++; else EmitterTransforms++; }
@@ -253,11 +269,12 @@ namespace HPEngine.Hp3
                 float[] s1 = st.Data;
                 if (s0.Length != s1.Length || ReferenceEquals(s0, s1)) continue;
                 bool normals = st.Kind == "VertStream" && st.Stride == 32;
-                float[] d = normals ? LerpSkin(s0, s1, alpha) : LerpPositions(s0, s1, st.Stride / 4, alpha);
-                if (d is null) continue;
-                copy ??= new List<UE2RenderCommand>(cmds);
-                var ns = Clone(st); ns.Data = d;
-                copy[i] = new UE2RenderCommand { Slot = c.Slot, I = c.I, F = c.F, Ref = c.Ref, Streams = new[] { ns } };
+                if (!normals && st.Stride / 4 < 3) continue;
+                var sl = Slot(k, s1.Length);
+                if (!(normals ? LerpSkin(s0, s1, alpha, sl.Buf) : LerpPositions(s0, s1, st.Stride / 4, alpha, sl.Buf))) continue;
+                copy ??= Copy(cmds);
+                var nc = SlotCommand(sl, c, st); sl.S.Data = sl.Buf;
+                copy[i] = nc;
                 if (normals) VertFrames++; else EmitterStreams++;
             }
             // lights: an FDynamicLight's position, direction and radius between the previous tick's copy and this one's
@@ -278,7 +295,7 @@ namespace HPEngine.Hp3
                            n1 = Math.Sqrt((double)l1.Direction.x * l1.Direction.x + (double)l1.Direction.y * l1.Direction.y + (double)l1.Direction.z * l1.Direction.z);
                     if (n > 0) nl.Direction = new UEVector((float)(x / n * n1), (float)(y / n * n1), (float)(z / n * n1));
                 }
-                copy ??= new List<UE2RenderCommand>(cmds);
+                copy ??= Copy(cmds);
                 copy[i] = new UE2RenderCommand { Slot = c.Slot, I = c.I, F = c.F, Ref = c.Ref, Light = nl };
                 Lights++;
             }
@@ -290,11 +307,13 @@ namespace HPEngine.Hp3
                 UE2VertexStream st = c.Streams[0];
                 float[] s1 = st.Upload;
                 if (s0.Length != s1.Length || ReferenceEquals(s0, s1)) continue;
-                float[] d = LerpSkin(s0, s1, alpha);
-                if (d is null) continue;
-                copy ??= new List<UE2RenderCommand>(cmds);
-                var ns = Clone(st); ns.Upload = d;   // the same cache id: an upload of its own (the device compares the data's identity)
-                copy[i] = new UE2RenderCommand { Slot = c.Slot, I = c.I, F = c.F, Ref = c.Ref, Streams = new[] { ns } };
+                var sl = Slot(k, s1.Length);
+                if (!LerpSkin(s0, s1, alpha, sl.Buf)) continue;
+                copy ??= Copy(cmds);
+                // the same cache id: an upload of its own (the device compares the data's identity: the slot's buffer differs from
+                // the tick's array, and a display frame drawing the slot's buffer again copies its new values at the draw)
+                var nc = SlotCommand(sl, c, st); sl.S.Upload = sl.Buf;
+                copy[i] = nc;
                 Poses++;
             }
             // sprite particles moved back along their last move; projector batch coordinates moved with the projector's actor
@@ -336,7 +355,7 @@ namespace HPEngine.Hp3
                         Projectors++;
                     }
                 if (data is null) continue;
-                copy ??= new List<UE2RenderCommand>(cmds);
+                copy ??= Copy(cmds);
                 var ns = Clone(st); ns.Data = data;
                 copy[i] = new UE2RenderCommand { Slot = c.Slot, I = c.I, F = c.F, Ref = c.Ref, Streams = new[] { ns } };
             }
@@ -373,13 +392,37 @@ namespace HPEngine.Hp3
                     }
                     passes[p] = np;
                 }
-                copy ??= new List<UE2RenderCommand>(cmds);
+                copy ??= Copy(cmds);
                 copy[i] = new UE2RenderCommand { Slot = c.Slot, I = c.I, F = c.F, Ref = c.Ref, Passes = passes, InterpKey = c.InterpKey };
                 if (back is not null) Projectors++; else Texgen++;
             }
             Lerped += LastLerped;
             if (copy is not null) InterpFrames++;
             return copy;
+        }
+
+        List<UE2RenderCommand> Copy(IReadOnlyList<UE2RenderCommand> cmds)
+        {
+            _copy.Clear();
+            if (cmds is List<UE2RenderCommand> l) _copy.AddRange(l); else for (int i = 0; i < cmds.Count; i++) _copy.Add(cmds[i]);
+            return _copy;
+        }
+        // the key's reused stream slot, its buffer at n floats
+        StreamSlot Slot(Key k, int n)
+        {
+            if (!_slots.TryGetValue(k, out var sl)) _slots[k] = sl = new StreamSlot();
+            if (sl.Buf is null || sl.Buf.Length != n) sl.Buf = new float[n];
+            sl.Arr ??= new[] { sl.S };
+            return sl;
+        }
+        // the command of a slot: c's arguments with the slot's stream (a copy of st with Data / Upload set by the caller)
+        static UE2RenderCommand SlotCommand(StreamSlot sl, UE2RenderCommand c, UE2VertexStream st)
+        {
+            CopyInto(st, sl.S);
+            var nc = sl.Cmd;
+            nc.Slot = c.Slot; nc.I = c.I; nc.F = c.F; nc.Ref = c.Ref; nc.Streams = sl.Arr;
+            nc.Passes = null; nc.Light = null; nc.InterpKey = null;
+            return nc;
         }
 
         static void Cut(Key k, HashSet<object> cut, HashSet<string> cutViews)
@@ -391,48 +434,45 @@ namespace HPEngine.Hp3
 
         // Positions (floats 0..2 of each `fl`-float vertex) between the two ticks; a vertex moving more than CutDistance keeps the
         // whole stream the tick's (null).
-        static float[] LerpPositions(float[] s0, float[] s1, int fl, float a)
+        // d: the output (s1's length), false: cut (d's contents then undefined).
+        static bool LerpPositions(float[] s0, float[] s1, int fl, float a, float[] d)
         {
-            if (fl < 3) return null;
-            var d = (float[])s1.Clone();
+            if (fl < 3) return false;
+            Array.Copy(s1, d, s1.Length);
             for (int o = 0; o + 2 < d.Length; o += fl)
             {
                 float dx = s1[o] - s0[o], dy = s1[o + 1] - s0[o + 1], dz = s1[o + 2] - s0[o + 2];
-                if (dx * dx + dy * dy + dz * dz > Interp.CutDistance * Interp.CutDistance) return null;
+                if (dx * dx + dy * dy + dz * dz > Interp.CutDistance * Interp.CutDistance) return false;
                 d[o] = s0[o] + dx * a; d[o + 1] = s0[o + 1] + dy * a; d[o + 2] = s0[o + 2] + dz * a;
             }
-            return d;
+            return true;
         }
 
         // Positions (floats 0..2) and normals (3..5) of a 32-byte skin vertex between the two ticks; the normal renormalized. A
         // vertex moving more than CutDistance (an animation cut) keeps the whole stream the tick's (null).
-        static float[] LerpSkin(float[] s0, float[] s1, float a)
+        static bool LerpSkin(float[] s0, float[] s1, float a, float[] d)
         {
-            var d = (float[])s1.Clone();
+            Array.Copy(s1, d, s1.Length);
             for (int o = 0; o + 7 < d.Length; o += 8)
             {
                 float dx = s1[o] - s0[o], dy = s1[o + 1] - s0[o + 1], dz = s1[o + 2] - s0[o + 2];
-                if (dx * dx + dy * dy + dz * dz > Interp.CutDistance * Interp.CutDistance) return null;
+                if (dx * dx + dy * dy + dz * dz > Interp.CutDistance * Interp.CutDistance) return false;
                 d[o] = s0[o] + dx * a; d[o + 1] = s0[o + 1] + dy * a; d[o + 2] = s0[o + 2] + dz * a;
                 double nx = s0[o + 3] + (s1[o + 3] - s0[o + 3]) * a, ny = s0[o + 4] + (s1[o + 4] - s0[o + 4]) * a, nz = s0[o + 5] + (s1[o + 5] - s0[o + 5]) * a;
                 double n = Math.Sqrt(nx * nx + ny * ny + nz * nz);
                 if (n > 0) { d[o + 3] = (float)(nx / n); d[o + 4] = (float)(ny / n); d[o + 5] = (float)(nz / n); }
             }
-            return d;
+            return true;
         }
 
-        static UE2VertexStream Clone(UE2VertexStream s) => new()
+        static UE2VertexStream Clone(UE2VertexStream s) { var n = new UE2VertexStream(); CopyInto(s, n); return n; }
+        // n = a copy of s's device fields (the interpolation data left empty)
+        static void CopyInto(UE2VertexStream s, UE2VertexStream n)
         {
-            Owner = s.Owner,
-            Kind = s.Kind,
-            Stride = s.Stride,
-            Data = s.Data,
-            Components = s.Components,
-            Revision = s.Revision,
-            CacheId = s.CacheId,
-            CacheSize = s.CacheSize,
-            Upload = s.Upload,
-        };
+            n.Owner = s.Owner; n.Kind = s.Kind; n.Stride = s.Stride; n.Data = s.Data; n.Components = s.Components;
+            n.Revision = s.Revision; n.CacheId = s.CacheId; n.CacheSize = s.CacheSize; n.Upload = s.Upload;
+            n.InterpDelta = null; n.InterpProjected = null; n.InterpKey = null;
+        }
 
         // The log's counts (the run's, and the last display frame's).
         public string RunSummary() =>
@@ -477,11 +517,11 @@ namespace HPEngine.Hp3
             float dx = m1[12] - m0[12], dy = m1[13] - m0[13], dz = m1[14] - m0[14];
             if (dx * dx + dy * dy + dz * dz > Interp.CutDistance * Interp.CutDistance) return null;
             var r = new float[16];
-            double[] l0 = L(m0), l1 = L(m1);
+            D9 l0 = L(m0), l1 = L(m1);
             double d0 = Det(l0), d1 = Det(l1);
             if (d0 == 0 || d1 == 0 || (d0 < 0) != (d1 < 0)) return null;
-            double[] rel = Mul(Inv(l0, d0), l1);
-            double[] la;
+            D9 rel = Mul(Inv(l0, d0), l1);
+            D9 la;
             if (IsRotation(rel))
             {
                 (double qw, double qx, double qy, double qz) = Quat(rel);
@@ -494,7 +534,7 @@ namespace HPEngine.Hp3
             }
             else
             {
-                la = new double[9];
+                la = default;
                 for (int i = 0; i < 9; i++) la[i] = l0[i] + (l1[i] - l0[i]) * a;
             }
             for (int row = 0; row < 3; row++) for (int col = 0; col < 3; col++) r[row * 4 + col] = (float)la[row * 3 + col];
@@ -502,21 +542,20 @@ namespace HPEngine.Hp3
             return r;
         }
 
-        static double[] L(float[] m) => new double[] { m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10] };
-        static double Det(double[] m) => m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
-        static double[] Inv(double[] m, double d) => new[]
-        {
+        static D9 L(float[] m) { D9 r = default; r[0] = m[0]; r[1] = m[1]; r[2] = m[2]; r[3] = m[4]; r[4] = m[5]; r[5] = m[6]; r[6] = m[8]; r[7] = m[9]; r[8] = m[10]; return r; }
+        static double Det(in D9 m) => m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+        static D9 Inv(in D9 m, double d) => D9.Of(
+
             (m[4] * m[8] - m[5] * m[7]) / d, (m[2] * m[7] - m[1] * m[8]) / d, (m[1] * m[5] - m[2] * m[4]) / d,
             (m[5] * m[6] - m[3] * m[8]) / d, (m[0] * m[8] - m[2] * m[6]) / d, (m[2] * m[3] - m[0] * m[5]) / d,
-            (m[3] * m[7] - m[4] * m[6]) / d, (m[1] * m[6] - m[0] * m[7]) / d, (m[0] * m[4] - m[1] * m[3]) / d,
-        };
-        static double[] Mul(double[] a, double[] b)
+            (m[3] * m[7] - m[4] * m[6]) / d, (m[1] * m[6] - m[0] * m[7]) / d, (m[0] * m[4] - m[1] * m[3]) / d);
+        static D9 Mul(in D9 a, in D9 b)
         {
-            var r = new double[9];
+            D9 r = default;
             for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) r[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
             return r;
         }
-        static bool IsRotation(double[] m)
+        static bool IsRotation(in D9 m)
         {
             for (int i = 0; i < 3; i++)
                 for (int j = 0; j < 3; j++)
@@ -527,7 +566,7 @@ namespace HPEngine.Hp3
             return Det(m) > 0;
         }
         // the rotation's unit quaternion (w >= 0: the shorter arc)
-        static (double, double, double, double) Quat(double[] m)
+        static (double, double, double, double) Quat(in D9 m)
         {
             double tr = m[0] + m[4] + m[8], w, x, y, z;
             if (tr > 0) { double s = Math.Sqrt(tr + 1) * 2; w = s / 4; x = (m[5] - m[7]) / s; y = (m[6] - m[2]) / s; z = (m[1] - m[3]) / s; }
@@ -539,23 +578,30 @@ namespace HPEngine.Hp3
             return (w / n, x / n, y / n, z / n);
         }
         // the inverse of Quat (row-vector convention, as Quat reads it)
-        static double[] FromQuat(double w, double x, double y, double z) => new[]
-        {
+        static D9 FromQuat(double w, double x, double y, double z) => D9.Of(
+
             1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y),
             2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x),
-            2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y),
-        };
+            2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y));
         static float[] InverseAffine(float[] m)
         {
-            double[] l = L(m);
+            D9 l = L(m);
             double d = Det(l);
             if (d == 0) return null;
-            double[] li = Inv(l, d);
+            D9 li = Inv(l, d);
             var r = new float[16];
             for (int row = 0; row < 3; row++) for (int col = 0; col < 3; col++) r[row * 4 + col] = (float)li[row * 3 + col];
             for (int col = 0; col < 3; col++) r[12 + col] = (float)-(m[12] * li[col] + m[13] * li[3 + col] + m[14] * li[6 + col]);
             r[15] = 1f;
             return r;
+        }
+        // nine doubles (a 3x3) on the stack: the interpolation's temporaries allocate nothing (render scheduling only)
+        [System.Runtime.CompilerServices.InlineArray(9)]
+        struct D9
+        {
+            double _e;
+            public static D9 Of(double a, double b, double c, double d, double e, double f, double g, double h, double i)
+            { D9 r = default; r[0] = a; r[1] = b; r[2] = c; r[3] = d; r[4] = e; r[5] = f; r[6] = g; r[7] = h; r[8] = i; return r; }
         }
     }
 }

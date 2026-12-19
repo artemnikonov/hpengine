@@ -133,6 +133,8 @@ namespace HP1.UEScript.Render
         // MaterialBlendingOp is set, else as UModel::AttachProjector chooses it from the section's; a dynamic item (the
         // vertices reversed) into the batch keyed likewise. Without batches (the walk judges; a frame without the projector world,
         // listed in its NotPorted) none.
+        readonly UE2Poly _projPoly = new();
+        List<UEVector> _projSpare = new();
         void AddProjectors(int iNode, FBspSection s, IReadOnlyList<UE2WalkProjector> projectors, UE2ProjectorBatches batches)
         {
             ref FBspNode n = ref Model.Nodes[iNode];
@@ -153,13 +155,19 @@ namespace HP1.UEScript.Render
                 UE2ProjectorRenderInfo ri = batches.Infos[wp.Id];
                 if (unlit && (ri.Flags & 2) == 0) continue;
                 if (n.NumVertices > 16) throw new NotSupportedException($"FBspDrawList::AddNode: node {iNode} has {n.NumVertices} vertices (FPoly holds 16)");
-                var poly = new UE2Poly { Normal = new UEVector(n.Plane.X, n.Plane.Y, n.Plane.Z) };
+                // the FPoly is scratch of this draw list (its vertices leave as the array below): one poly and a spare list
+                var poly = _projPoly;
+                poly.Normal = new UEVector(n.Plane.X, n.Plane.Y, n.Plane.Z);
+                poly.V.Clear();
                 for (int k = 0; k < n.NumVertices; k++) poly.V.Add(Model.Points[Model.Verts[n.iVertPool + k].pVertex]);
                 bool kept = true;
                 foreach (FPlane P in ri.FrustumPlanes)
                 {
                     var b = new UEVector(R(X(P.X) * X(P.W)).ToFloat(), R(X(P.Y) * X(P.W)).ToFloat(), R(X(P.Z) * X(P.W)).ToFloat());   // FPlane::operator*(W)
-                    if (!UE2BspWalk.Split(poly, new UEVector(P.X, P.Y, P.Z), b)) { kept = false; break; }
+                    List<UEVector> before = poly.V;
+                    bool front = UE2BspWalk.Split(poly, new UEVector(P.X, P.Y, P.Z), b, _projSpare);
+                    if (!ReferenceEquals(poly.V, before)) _projSpare = before;
+                    if (!front) { kept = false; break; }
                 }
                 if (!kept || poly.V.Count <= 0) continue;
                 UEMaterialNode mat = null;

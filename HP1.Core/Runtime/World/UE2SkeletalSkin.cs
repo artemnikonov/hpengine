@@ -5,6 +5,7 @@
 // is a double, every store to a float rounds once; which partial sums are stored differs per branch and is followed here.
 // Judge: tools/hp3/mesh_judge.py (the real skinning body under unicorn after the real GetFrame).
 using System;
+using System.Collections.Generic;
 using HP1.UEScript;
 using HP1.UEScript.Render;
 
@@ -67,12 +68,23 @@ namespace HP1.Core
         // Original: Engine.dll not exported: FUN_104edb60 [HP3 0x104edb60] (callers: USkeletalMeshInstance::Render's
         // dynamic stream (instance +0x80, GetStreamData), GetMeshVerts 0x104f5f60, GetMeshVertsAndNormals 0x104f6120,
         // MeshSkinVertsCallback 0x104f6390)
-        public static float[] Skin(UE2SkeletalMesh mesh, FCoords[] boneCoords, int lod)
+        [ThreadStatic] static Dictionary<int, float[]>[] t_scratch;
+        static float[] Scratch(int n, int which = 0)
+        {
+            var d = (t_scratch ??= new[] { new Dictionary<int, float[]>(), new Dictionary<int, float[]>() })[which];
+            if (!d.TryGetValue(n, out float[] a)) d[n] = a = new float[n];
+            return a;
+        }
+        // into: a buffer to write the output into when it is exactly the LOD's vertex count x 8 floats (UE2FrameRecycle: every
+        // float of it is written below, as a new array's would be); null or another length: a new array
+        public static float[] Skin(UE2SkeletalMesh mesh, FCoords[] boneCoords, int lod, float[] into = null)
         {
             FSkelLodModel L = mesh.LodModels1F0[lod];
             FCoords[] refInv = RefPoseInverse(mesh);
             // per bone: bone FCoords (+0xbc) times the inverse reference pose, 12 floats (origin, X, Y, Z)
-            var m = new float[boneCoords.Length * 12];
+            // m and cache are scratch of this call (never returned): reused per thread by exact length (the same bounds as a new
+            // array), cache cleared to a new array's zeros; m is written whole below
+            var m = Scratch(boneCoords.Length * 12);
             for (int b = 0; b < boneCoords.Length; b++)
             {
                 FCoords C = boneCoords[b], R = refInv[b];
@@ -90,10 +102,13 @@ namespace HP1.Core
             }
             uint[] s = L.Dwords00;
             FSkelLodItem0C[] vd = L.Items0C;
-            var cache = new float[Math.Max(0, L.Int110) * 6 + 6];
+            int cacheLen = Math.Max(0, L.Int110) * 6 + 6;
+            var cache = Scratch(cacheLen, 1);
+            Array.Clear(cache);
             int cacheAt = 0, si = 0, vi = 0;
             // the output written in place (the LOD's vertex count, grown if the stream emits more; trimmed at the end)
-            var outv = new float[Math.Max(0, L.Int18) * 8];
+            int outLen = Math.Max(0, L.Int18) * 8;
+            var outv = into is not null && into.Length == outLen ? into : new float[outLen];
             int outAt = 0;
             double nx = 0, ny = 0, nz = 0;
             void Normal(in FSkelLodItem0C v)

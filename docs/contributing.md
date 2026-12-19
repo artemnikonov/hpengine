@@ -15,7 +15,7 @@ difference is allowed only when it is better for the player, agreed with the mai
 
 ## Quick start
 
-Requirements: the .NET SDK 9 or newer (projects target `net9.0`). SDL3 comes from the `ppy.SDL3-CS` NuGet package;
+Requirements: the .NET SDK 11 or newer (projects target `net11.0`). SDL3 comes from the `ppy.SDL3-CS` NuGet package;
 the compiled shader blobs are committed, so no shader compiler is needed unless you edit a shader.
 
     dotnet build hpengine/HPEngine.csproj -c Release

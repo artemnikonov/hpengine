@@ -216,6 +216,23 @@ namespace HPEngine
                     if (fixedFiles > 0) Console.Error.WriteLine($"[Install] {fixedFiles} read-only files made writable");
                 }
                 catch (Exception e) when (e is UnauthorizedAccessException or IOException) { Console.Error.WriteLine("[Install] read-only repair: " + e.Message); }
+            // HP3's language (launcher redesign, option (a)): the windowed game runs on the working copy with the chosen
+            // Languages/<code> files over the install (GameLanguage, ModOverlay; no mods: HP3 has no Mods page). Settings and
+            // saves stay in hp3DataDir / hp3SaveDir.
+            if (hp3 && (windowedGame || ModsInJudgeWindow))
+                try
+                {
+                    var language = HPEngine.Packaging.ModOverlay.Prepare(root, hp3DataDir, withMods: false);
+                    if (HPEngine.Packaging.GameLanguage.Selected(root, hp3DataDir) is string chosen)
+                        Console.Error.WriteLine("[Language] " + chosen + " -> " + language.GameRoot);
+                    root = language.GameRoot;
+                }
+                catch (Exception e) when (e is HPEngine.Packaging.ModOverlayException or IOException or UnauthorizedAccessException)
+                {
+                    Console.Error.WriteLine("[Language] " + e.Message);
+                    if (dialog) FatalBox("Language: " + e.Message);
+                    return HPEngine.Packaging.ModOverlay.ExitCode;
+                }
             if (hp3) return Hp3.Hp3Game.Run(root, map, HiddenGame, QuitAfter, shot, sizeFromArgs ? (w, h) : null, hp3Checks, hp3DataDir, hp3SaveDir);
             // An edition UEEdition does not recognise runs, with its warning in the console and the run log.
             if (UEEdition.Of(root).Warning is string editionWarning) Console.Error.WriteLine("[Edition] " + editionWarning);
@@ -244,7 +261,7 @@ namespace HPEngine
                     var mods = HPEngine.Packaging.ModOverlay.Prepare(install, DataDir(install));
                     root = mods.GameRoot;
                     activeMods = mods.Active;
-                    if (HPEngine.Packaging.GameLanguage.Selected(install) is string language)
+                    if (HPEngine.Packaging.GameLanguage.Selected(install, DataDir(install)) is string language)
                         Console.Error.WriteLine("[Language] " + language + " -> " + root);
                     Console.Error.WriteLine(mods.Active.Count == 0 ? "[Mods] none"
                         : $"[Mods] active: {string.Join(", ", mods.Active)} ({mods.Replaced} game files replaced, {mods.Added} added) -> {root}");
@@ -325,8 +342,8 @@ namespace HPEngine
             // (Tut1b, Tut3, Lev3_Intro) does not start. Snapshots go without it (frame determinism).
             if (shot is null) host.SetRealFramePacing(true);
             Console.WriteLine($"core boot {sw.ElapsedMilliseconds} ms");
-            int tIdx = Array.IndexOf(args, "--travel-at");   // travel probe: --travel-at <tick> <map>
-            if (tIdx >= 0) host.SetTravelProbe(int.Parse(args[tIdx + 1]), args[tIdx + 2]);
+            for (int tIdx = 0; tIdx < args.Length; tIdx++)   // travel probe: --travel-at <tick> <map>, repeatable (a travel and back)
+                if (args[tIdx] == "--travel-at") host.SetTravelProbe(int.Parse(args[tIdx + 1]), args[tIdx + 2]);
             Metrics = new UETextureMetrics(root);
             Anim = new UETextureAnim(root);
             // Fire and water (hpengine/ProcTex). The procedural-texture RNG ring is seeded from a SEPARATE presentation
@@ -658,7 +675,8 @@ namespace HPEngine
             HashSet<int> fogZones = LevelFogMaps.Zones(g, frame);
             HashSet<int> warpZones = Warp.ZoneSet(g, frame);
             WorldMesh mesh = WorldMesh.Build(g, texInfo, atlas.Place, LightmapAtlas.Width, atlas.Height, coplanarPieces: Host.Runtime.LevelCoplanarPieces, coplanarBackPieces: Host.Runtime.LevelCoplanarBackPieces, coplanarNearBackPieces: Host.Runtime.LevelCoplanarNearBackPieces, zonePan: pan, fogOf: (node, zone, pf) => fogMaps?.FogRecord(node, zone, pf) ?? -1, defaultTexture: defaultTexture, warpZones: warpZones, backZones: true);
-            Fog = new FogScene(mesh);   // BEFORE upload: rewrites vertex UV3 into the fog atlas
+            Fog = new FogScene(mesh, Movers.Mesh, Movers.FogKeys);   // BEFORE upload: rewrites vertex UV3 into the fog atlas (level and mover meshes)
+            Movers.Fog = Fog;
             r.Proc ??= Proc; r.IceDefs ??= IceDefs;
             r.Upload(mesh, atlas, Src);
             r.CreateFogAtlas(Fog);
@@ -1019,7 +1037,8 @@ namespace HPEngine
         // A live-probe command (--probe-exec-at, window script `exec`): the probe's `causeevent <Tag>` (a cheat exec, not
         // UEConsoleCommand), its pcall `<actor> Trigger player player` (`trigger <actor>`), `kill` (death -> slot reload, as
         // --kill), `event <actor> <Event>` (that event, the player not moved: a chest's
-        // HandleSpellAlohomora), else the console through UEGameEngine.ConsoleProbe (live actors).
+        // HandleSpellAlohomora), `pcall <actor> <function> [args]` (the probe's pcall: UEGameEngine.PCallProbe), else the console
+        // through UEGameEngine.ConsoleProbe (live actors).
         static string ProbeExec(UEGameEngine host, string cmd)
             => cmd.StartsWith("causeevent ", StringComparison.OrdinalIgnoreCase) ? $"{host.CauseEventProbe(cmd[11..].Trim())} actor(s)"
             : cmd.StartsWith("trigger ", StringComparison.OrdinalIgnoreCase) ? host.TriggerProbe(cmd[8..].Trim())
@@ -1028,6 +1047,7 @@ namespace HPEngine
             : cmd.StartsWith("peek ", StringComparison.OrdinalIgnoreCase) && cmd.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: 3 } pk ? host.PeekProbe(pk[1], pk[2])
             : cmd.StartsWith("bump ", StringComparison.OrdinalIgnoreCase) ? $"bump {host.ReachProbe(cmd[5..].Trim(), "Bump")}"
             : cmd.StartsWith("event ", StringComparison.OrdinalIgnoreCase) && cmd.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: 3 } ev ? $"event {host.EventProbe(ev[1], ev[2])}"
+            : cmd.StartsWith("pcall ", StringComparison.OrdinalIgnoreCase) && cmd.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: >= 3 } pc ? $"pcall {host.PCallProbe(pc[1], pc[2], pc[3..])}"
             : host.ConsoleProbe(cmd);
 
         static int Shot(UEGameEngine host, Renderer r, string path, int bench)
@@ -1154,6 +1174,7 @@ namespace HPEngine
             int nz = 0; byte[] fa = Fog.Atlases.Count > 0 ? Fog.Atlases[0] : Array.Empty<byte>();
             for (int i = 0; i < fa.Length; i += 4) if ((fa[i] | fa[i + 1] | fa[i + 2] | fa[i + 3]) != 0) nz++;
             Console.WriteLine($"fog: sources in the frame {Host.Runtime.FogMaps?.LastLights}, tiles {Fog.Surfaces.Count}, non-zero texels {nz} (master atlas)");
+            Console.WriteLine($"movers: fog slots {Movers.FogKeys.Count}, fog-mapped polygons (master) {(Fog.MoverBuilt.Count > 0 ? Fog.MoverBuilt[0].Count : 0)}, fog records spanning tiles {Host.Runtime.FogMaps?.MoverSpanning}");
             Console.WriteLine($"movers: zone changes (lightmap layer) during the measurement {Host.Runtime.MoverLightmaps?.ZoneSwitches}; world: panned batches {r.PannedBatches}, animated {r.AnimatedBatches}");
             return 0;
         }
@@ -1300,7 +1321,9 @@ namespace HPEngine
             }
         }
         static long traceLast;
-        static void TracePresent(char kind, long drawStart = 0, double acquireWait = -1)
+        // t: wall seconds (Stopwatch) at the end of the present; a: the interpolation fraction the frame was built with
+        // (-1: none). Pacing evenness from t, a and the "post" lines: tools/pacing_metrics.py.
+        static void TracePresent(char kind, long drawStart = 0, double acquireWait = -1, float alpha = -1f)
         {
             if (FrameTrace is null) return;
             long now = Stopwatch.GetTimestamp();
@@ -1308,7 +1331,9 @@ namespace HPEngine
             {
                 if (traceLast != 0) FrameTrace.WriteLine(FormattableString.Invariant($"frame gap={(now - traceLast) * 1000.0 / Stopwatch.Frequency:F2} kind={kind}")
                     + (drawStart != 0 ? FormattableString.Invariant($" draw={(now - drawStart) * 1000.0 / Stopwatch.Frequency:F2} walloc={GC.GetAllocatedBytesForCurrentThread() / 1048576.0:F2}") : "")
-                    + (acquireWait >= 0 ? FormattableString.Invariant($" acq={acquireWait * 1000.0:F2}") : ""));
+                    + (acquireWait >= 0 ? FormattableString.Invariant($" acq={acquireWait * 1000.0:F2}") : "")
+                    + FormattableString.Invariant($" t={now / (double)Stopwatch.Frequency:F5}")
+                    + (alpha >= 0 ? FormattableString.Invariant($" a={alpha:F4}") : ""));
                 traceLast = now;
             }
         }
@@ -1592,7 +1617,9 @@ namespace HPEngine
             }
             if (threaded) SwitchPair();
             Script?.Push(0);
-            bool activationAsked = false;   // macOS: the one activation request, on the first loop pass (events already pumped)
+            bool activationAsked = false;   // macOS: the activation request, on the first loop pass (events already pumped)
+            bool focusEverGained = false;   // macOS: until the window first has input focus, a launcher holding activation is asked again
+            double activationAskedAt = 0;
             while (running)
             {
                 // PACING (NOT ORIGINAL, FramePacing.cs). Logic: Core tick 60 times per second (--fps overrides);
@@ -1679,7 +1706,7 @@ namespace HPEngine
                         if (isolated) continue;   // judge/bench window: scripted input only
                         HPEngine.Input.TouchControls.Feed(e);
                         var type = (SDL_EventType)e.type;
-                        if (type == SDL_EventType.SDL_EVENT_WINDOW_FOCUS_GAINED) Console.WriteLine("[Focus] gained");
+                        if (type == SDL_EventType.SDL_EVENT_WINDOW_FOCUS_GAINED) { Console.WriteLine("[Focus] gained"); focusEverGained = true; }
                         if (!input.OnWindowEvent(e, sink, audio.Focus)) { running = false; break; }
                         // NOT ORIGINAL: F12 (unbound in HP1's and HP2's DefUser.ini) = report this spot (SpotReport); not passed to the game.
                         if (type == SDL_EventType.SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_Scancode.SDL_SCANCODE_F12)
@@ -1705,7 +1732,14 @@ namespace HPEngine
                         input.Feed(e);
                     }
                 }
-                if (!activationAsked && !isolated && OperatingSystem.IsMacOS()) { activationAsked = true; HPEngine.Input.SdlMouseCapture.MacActivate(r.Window); }
+                if (!activationAsked && !isolated && OperatingSystem.IsMacOS()) { activationAsked = true; activationAskedAt = sw.Elapsed.TotalSeconds; HPEngine.Input.SdlMouseCapture.MacActivate(r.Window); }
+                // macOS: activation can go back to the launcher before the window ever had focus (focus log 2026-12-18, HP2:
+                // game 0.3 s, launcher 11.9 s, the game only after a click at 13.5 s); the launcher keeps yielding while it is
+                // active, so the game asks again, at most twice a second, only while the frontmost app is its parent (the
+                // launcher), never taking activation from another app the player switched to.
+                else if (activationAsked && !focusEverGained && !isolated && OperatingSystem.IsMacOS()
+                         && sw.Elapsed.TotalSeconds - activationAskedAt >= 0.5 && HPEngine.Input.SdlMouseCapture.MacFrontmostIsParent())
+                { activationAskedAt = sw.Elapsed.TotalSeconds; HPEngine.Input.SdlMouseCapture.MacActivate(r.Window); }
                 // Stress: every second tick ends between the poll and the dispatch decision (its requests served meanwhile).
                 if (stress && !coreIdle && (tickIndex & 1) == 0)
                 {
@@ -1735,6 +1769,7 @@ namespace HPEngine
                         var (pxw, pxh) = r.PixelSize();
                         int menuRegion = MenuRegionFor(pxw, pxh);
                         Script?.Inject(input, tickIndex);
+                        if (FrameTrace is not null) lock (FrameTrace) FrameTrace.WriteLine(FormattableString.Invariant($"post {tickIndex} t={t0 / (double)Stopwatch.Frequency:F5} dt={dt * 1000.0:F3}"));
                         TickJob(dt, pxw, pxh, menuRegion, tickIndex++);
                         TakeTickResult(ref now);
                         Script?.Push(tickIndex);
@@ -1766,6 +1801,7 @@ namespace HPEngine
                         if (padActive) padOk = padRead(out padState);   // after the tick's input (the scripted pad is part of it)
                         int k = tickIndex++;
                         long t0 = Stopwatch.GetTimestamp();
+                        if (FrameTrace is not null) lock (FrameTrace) FrameTrace.WriteLine(FormattableString.Invariant($"post {k} t={t0 / (double)Stopwatch.Frequency:F5} dt={dt * 1000.0:F3}"));
                         coreThread.Start(() => TickJob(dt, pxw, pxh, menuRegion, k));
                         Script?.Push(tickIndex);
                         jobPending = true; ticked = true; ticks++; allTicks++;
@@ -1791,7 +1827,7 @@ namespace HPEngine
                 if (hold.View is HPEngine.Travel.TravelView.LoadingScreen or HPEngine.Travel.TravelView.HeldFrame)
                     Console.Error.WriteLine($"[Travel] view {hold.View} not supported by the window (screen — synchronous, no frame copy)");
                 r.RenderToWindow(fly);
-                TracePresent(r.HideWorld ? 'g' : 'w', t1, r.Offscreen ? -1 : r.Presents.LastWait);   // g: the travel gate (black, no world); draw: this frame's build + render; walloc: MB the window thread allocated so far
+                TracePresent(r.HideWorld ? 'g' : 'w', t1, r.Offscreen ? -1 : r.Presents.LastWait, prevFrame is null ? -1f : alpha);   // g: the travel gate (black, no world); draw: this frame's build + render; walloc: MB the window thread allocated so far
                 {
                     // Hitch record: a presented frame more than two draw periods after the previous one (window side: this
                     // frame's draw, acquire wait, new textures; Core side: the last finished tick, which may still be running).

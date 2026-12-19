@@ -85,8 +85,8 @@ static partial class T
             void Click(string n) { Find<Button>(w, n)?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs(); }
             string Rows() => string.Join("|", Find<StackPanel>(w, "ModsList").GetLogicalDescendants().OfType<ToggleSwitch>().Select(c => c.Name[4..] + (c.IsChecked == true ? "+" : "-")));
             Click("TabHp2");
-            Eq("hp2 mods: the row on the main page", "None", Find<TextBlock>(w, "Hp2ModsSummary")?.Text);
-            Click("Hp2ModsRow");
+            Eq("hp2 mods: the row on the main page", "None", Find<TextBlock>(w, "ModsSummary")?.Text);
+            Click("ModsRow");
             Check("hp2 mods: the Mods page, HP2's (no HP1 mod listed)", Find<StackPanel>(w, "ModsPage").IsVisible && !Find<StackPanel>(w, "Hp2Panel").IsVisible && Rows() == "", Rows());
             Eq("hp2 mods: added (ModsIni.Add) into HP2's Mods folder", null, ModsIni.Add(h2, src));
             Click("RefreshMods");

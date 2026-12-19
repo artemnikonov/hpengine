@@ -281,7 +281,15 @@ namespace HP1.Core
                     // The device [HP3 D3DDrv 0x1001bdd0] asks the revision and, when its resource's differs, the size and
                     // the data (GetStreamData [HP3 0x104e3b60] -> instance vtable +0x14c [0x104f6390] -> the skinning core)
                     int rev = pe.GetRevision(inst.SkinStreamRevision98);
-                    if (rev != pe.DataRevision) { pe.Data = UE2SkeletalSkin.Skin(mesh, inst.BoneCoords, inst.CurrentLOD); pe.DataRevision = rev; }
+                    if (rev != pe.DataRevision)
+                    {
+                        // NOT ORIGINAL, allocation only: the skinned vertices go into a buffer no held frame carries (UE2FrameRecycle)
+                        // and the replaced one is retired: only finished frames still carry it
+                        float[] old = pe.Data;
+                        pe.Data = UE2SkeletalSkin.Skin(mesh, inst.BoneCoords, inst.CurrentLOD, UE2FrameRecycle.RentFloats(Math.Max(0, L.Int18) * 8));
+                        pe.DataRevision = rev;
+                        UE2FrameRecycle.RetireFloats(old);
+                    }
                     ri.SetVertexStreams(0, new[] { new UE2VertexStream { Owner = inst, Kind = "SkinStream", Stride = 0x20,
                         Components = SkinComponents, CacheId = pe, Revision = rev, CacheSize = pe.Capacity, Upload = pe.Data } });
                     if (mesh.Float130 > 1f) throw new NotSupportedException("skeletal Render: N-patch tesselation (mesh +0x130 > 1)");

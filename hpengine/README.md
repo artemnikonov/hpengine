@@ -1,6 +1,6 @@
 # HPEngine — our own engine (2026-10-04)
 
-HPEngine, the project's own engine frontend: .NET 9 + SDL3 (ppy.SDL3-CS) + SDL_GPU: Metal (Mac), Vulkan (Linux, Steam
+HPEngine, the project's own engine frontend: .NET 11 + SDL3 (ppy.SDL3-CS) + SDL_GPU: Metal (Mac), Vulkan (Linux, Steam
 Deck), D3D12 (Windows). Core brings up and ticks the world the same way as headless: `UEGameEngine` in Core
 (`HP1.Core/Runtime/World/UEGameEngine.cs`); the engine draws the Core frame
 (`WorldFrame`). The engine does not reference `runtime_poc`.
@@ -99,7 +99,7 @@ is a refusal (`REFUSED`, rc=3). Exit codes: 0 PASS, 1 FAIL, 2 no GPU, 3 REFUSED.
 
     cd hpengine
     dotnet build -c Release
-    SDL_VIDEO_DRIVER=offscreen ./bin/Release/net9.0/HPEngine --selftest-gpu out.png
+    SDL_VIDEO_DRIVER=offscreen ./bin/Release/net11.0/HPEngine --selftest-gpu out.png
     sh selftest_redtest.sh         # red mutations + base in all HP1_DBG modes
 
 Result (Ubuntu 24.04, lavapipe: llvmpipe LLVM 20.1.2 / Vulkan 1.4.318, libSDL3 from ppy.SDL3-CS 2026.1002.1; .NET 10

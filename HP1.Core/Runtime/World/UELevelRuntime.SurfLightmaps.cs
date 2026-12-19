@@ -91,6 +91,10 @@ namespace HP1.UEScript
 
         // Zone fog maps of the CURRENT world, per frame of the tick's occlusion tree (LevelFogMaps); built with the
         // per-frame lightmaps (ComputeSurfaceLightmapsInFrame). A new world gets a new object.
+        // Built only by UpdateFogMaps, inside the world's own engine frame: the fog zones are read from that frame's actors.
+        // The getter never builds: a reader between a travel's publish of the new world and that world's first frame (the
+        // frontend's tick read over the held loading screen, which carries no actors) built it with no fog zone, and the
+        // object stayed for the world (no fog after a death reload or a return to a visited map).
         LevelFogMaps _fogMaps;
         WorldStatic _fogMapsWorld;
         public LevelFogMaps FogMaps
@@ -98,23 +102,27 @@ namespace HP1.UEScript
             get
             {
                 HP1.Core.UECoreOwner.Check("UELevelRuntime.FogMaps");
-                WorldStatic w = LatestWorldStatic;
-                if (w?.Geometry is null || LatestFrame is null) return null;
-                if (_fogMaps is not null && ReferenceEquals(_fogMapsWorld, w)) return _fogMaps;
-                _fogMaps = new LevelFogMaps(w.Geometry, SurfTexturePolyFlags, LevelFogMaps.Zones(w.Geometry, LatestFrame));
-                _fogMapsWorld = w;
-                return _fogMaps;
+                return _fogMaps is not null && ReferenceEquals(_fogMapsWorld, LatestWorldStatic) ? _fogMaps : null;
             }
         }
 
         // After the tick's DrawWorld: the frames that drew this tick (no occlusion -> no tiles).
         internal void UpdateFogMaps()
         {
-            LevelFogMaps fm = FogMaps;
-            if (fm is null) return;
+            WorldStatic w = LatestWorldStatic;
+            if (w?.Geometry is null || LatestFrame is null) return;
+            if (!ReferenceEquals(_latestFrameWorld, w))
+                throw new InvalidOperationException("fog maps: the engine frame is not of the current world (LatestFrameWorld)");
+            if (_fogMaps is null || !ReferenceEquals(_fogMapsWorld, w))
+            {
+                _fogMaps = new LevelFogMaps(w.Geometry, SurfTexturePolyFlags, LevelFogMaps.Zones(w.Geometry, LatestFrame));
+                _fogMapsWorld = w;
+            }
+            LevelFogMaps fm = _fogMaps;
             if (LatestFrame.Drawn is null) { fm.Update(null, null, 0f); return; }
             fm.Update(FrameProducer.LastMasterFrame, LatestFrame.Actors, FrameProducer.LightmapFx?.LevelBrightness
-                ?? throw new InvalidOperationException("fog maps: the frame drew but has no Level.Brightness (LightmapFx)"));
+                ?? throw new InvalidOperationException("fog maps: the frame drew but has no Level.Brightness (LightmapFx)"),
+                Bsp?.Tracker is null ? null : MoverLightmaps);
         }
 
         // Zone ambient for seeding the lightmap: bytes of the zone actor

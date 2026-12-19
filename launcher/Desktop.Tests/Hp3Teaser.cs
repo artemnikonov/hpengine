@@ -28,18 +28,16 @@ static partial class T
             var w = new MainWindow(g, tmp, "1.2.2", false); w.Show(); Dispatcher.UIThread.RunJobs();
             void Click(string n) { Find<Button>(w, n)?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs(); }
             var tab = Find<Button>(w, "TabHp3");
-            Check("hp3 teaser: the third tab, \"Coming soon\", no status dot", tab is { IsEnabled: true } && ((StackPanel)tab.Content).Children.OfType<TextBlock>().Any(t => t.IsVisible && t.Text == "· Coming soon")
-                && !((StackPanel)tab.Content).Children.OfType<Avalonia.Controls.Shapes.Ellipse>().First().IsVisible);
+            Check("hp3 teaser: the third tab, its name alone (no promise under it)", tab is { IsEnabled: true } && ((Grid)tab.Content).Children.OfType<TextBlock>().Single().Text == "Harry Potter 3");
             Click("TabHp3");
-            Check("hp3 teaser: its title and \"Coming soon\", nothing to set up or play", Find<TextBlock>(w, "Title")?.Text == Hp3Release.Title
-                && Find<TextBlock>(w, "HeroSub") is { IsVisible: true } sub && sub.Text == Hp3Release.SoonText
+            Check("hp3 teaser: its title and \"Not in this build\", nothing to set up or play", Find<TextBlock>(w, "Title")?.Text == Hp3Release.Title
+                && Find<TextBlock>(w, "Status").Text == "Not in this build" && !Find<TextBlock>(w, "HeroSub").IsVisible
                 && !Find<StackPanel>(w, "ReadyPanel").IsVisible && !Find<StackPanel>(w, "SetupPanel").IsVisible && !Find<StackPanel>(w, "Hp2Panel").IsVisible
                 && !w.GetLogicalDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && b.Classes.Contains("gold")));
-            var menu = Find<Button>(w, "MenuButton"); menu.Flyout.ShowAt(menu); Dispatcher.UIThread.RunJobs();
-            var items = ((MenuFlyout)menu.Flyout).Items.OfType<MenuItem>().Where(m => m.IsVisible && m.Name != null).Select(m => m.Name).ToList();
-            Eq("hp3 teaser: the Menu has only the Launcher's items", "CheckUpdates About" + (OperatingSystem.IsLinux() ? " AddToSteam" : ""),
-                string.Join(" ", items.OrderBy(x => x == "About" ? 1 : 0).ThenBy(x => x == "AddToSteam" ? 1 : 0)));
-            menu.Flyout.Hide(); Dispatcher.UIThread.RunJobs();
+            Find<Button>(w, "SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
+            var items = Find<StackPanel>(w, "SettingsPage").GetLogicalDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible && b.Name != null && b.Name != "SettingsBack").Select(b => b.Name).ToList();
+            Eq("hp3 teaser: Settings has only the Launcher's card", "CheckUpdates" + (OperatingSystem.IsLinux() ? " AddToSteam" : "") + " About", string.Join(" ", items));
+            Find<Button>(w, "SettingsBack").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             w.Add(tmp); Dispatcher.UIThread.RunJobs();
             Check("hp3 teaser: a dropped folder is not taken", !Find<StackPanel>(w, "SetupPanel").IsVisible);
             w.Pad(PadMap.LB); Dispatcher.UIThread.RunJobs();
@@ -53,12 +51,12 @@ static partial class T
             // the palettes and the window
             var bg = w.GetVisualDescendants().OfType<Border>().Select(b => b.Background).OfType<Avalonia.Media.LinearGradientBrush>().First(b => b.GradientStops.Count == 3);
             var tops = new List<Avalonia.Media.Color>();
-            foreach (var (t, hue) in new[] { ("TabHp1", "purple"), ("TabHp2", "emerald"), ("TabHp3", "gold") })
+            foreach (var (t, hue) in new[] { ("TabHp1", "purple"), ("TabHp2", "emerald"), ("TabHp3", "steel blue") })
             {
                 Click(t);
                 var top = bg.GradientStops[0].Color; tops.Add(top);
                 var h = top.ToHsv().H;
-                bool hueOk = hue switch { "purple" => h is > 250 and < 300, "emerald" => h is > 140 and < 175, _ => h is > 30 and < 50 };
+                bool hueOk = hue switch { "purple" => h is > 250 and < 300, "emerald" => h is > 140 and < 175, _ => h is > 200 and < 235 };   // palette 1 (DECISIONS 2026-12-17)
                 var fg = ((Avalonia.Media.ISolidColorBrush)w.Foreground).Color;
                 Check($"looks {t}: {hue} {top}, dark, text {Contrast(fg, top):0.00}:1 >= 4.5", hueOk && Lum(top) < 0.08 && Contrast(fg, top) >= 4.5);
             }

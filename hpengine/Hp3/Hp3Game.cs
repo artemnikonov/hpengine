@@ -228,7 +228,7 @@ namespace HPEngine.Hp3
                     {
                         Png.WriteOpaque(loadShot, dev.Width, dev.Height, px);
                         checks.Shots.RemoveAll(s => s.Tick == -1);
-                        Console.WriteLine($"[HP3] shot {loadShot} of loading frame {f.Name} (wide HUD groups={UE2HudAnchor.LastGroups} pictures={UE2HudAnchor.LastPictures})");
+                        Console.WriteLine($"[HP3] shot {loadShot} of loading frame {f.Name} (wide HUD groups={UE2HudAnchor.LastGroups} pictures={UE2HudAnchor.LastPictures} scaled={UE2HudAnchor.LastScaled} k={UE2HudAnchor.LastK})");
                     }
                     if (window != null) dev.PresentLast();
                 }
@@ -314,7 +314,10 @@ namespace HPEngine.Hp3
             // frames fit again. With no display rate (a hidden run without HP3_PACE_HZ) the plain 1/90 s minimum.
             // Under gamescope (Steam Deck Game Mode) the rate frames are shown at is Steam's published frame limit / panel
             // refresh (GamescopeRate, read once a second as HP1/HP2's loop does; the window's mode says 90 whatever the limit);
-            // HP3_PACE_HZ (a measurement) still wins
+            // HP3_PACE_HZ (a measurement) still wins.
+            // With display interpolation (SmoothMotion, the default) there is no grid (DECISIONS 2026-12-17 "HP3 logic rate without
+            // the refresh grid"): a tick starts when the last one ended and 1/90 s passed (Hp3Pacer.Mode.Free), and the display
+            // shows each refresh the game time a measured lag back (PresentTimed / ShowSlots); the grid stays for SmoothMotion=False.
             double gsHz = 0, gsReadAt = double.NegativeInfinity;
             double PaceHz() => gsHz > 0 && Environment.GetEnvironmentVariable("HP3_PACE_HZ") is null ? gsHz : DisplayHz(window);
             void ReadGamescope(double now)
@@ -328,12 +331,21 @@ namespace HPEngine.Hp3
                 gsHz = hz;
             }
             ReadGamescope(0);
-            var pace = new Hp3Pacer(PaceHz(), MinTickSeconds, perTickWork: interp is not null);
+            var paceMode = Environment.GetEnvironmentVariable("HP3_PACING") switch
+            {
+                "grid" => Hp3Pacer.Mode.Grid,
+                _ => Hp3Pacer.Mode.Free,
+            };
+            var pace = new Hp3Pacer(PaceHz(), MinTickSeconds, perTickWork: interp is not null, paceMode);
             if (!hidden || pace.Hz > 0) Console.WriteLine($"[HP3] frame pacing: {pace}");
             // HP3_FRAME_LOG=1 (a measurement aid): one line per presented frame - its tick's wall start, DeltaTime and Core ms, the
             // frame's executor and EndFrame+present ms and the wall time it was handed to the display (tools/hp3/frame_pacing.py)
             bool frameLog = Environment.GetEnvironmentVariable("HP3_FRAME_LOG") == "1";
             double pendStart = 0, pendDt = 0, pendCore = 0;
+            // HP3_FRAME_LOG: the presented display frame's refresh time and alpha ([HP3disp]); the pending frame's tick start and
+            // DeltaTime (the game time it shows: start - (1 - alpha) * dt)
+            double dispW = 0, dispA = 1, pendingStart = 0, pendingDt = 0; bool dispSeq = false;
+            double seqStart = 0, seqDt = 0, nextW = double.NaN; bool seqTimed = false;
             double fpsT0 = 0, fpsCore = 0, fpsExec = 0, fpsPresent = 0;
             int fpsTicks0 = 0, fpsFrames0 = 0;
             double next = 0;
@@ -341,6 +353,9 @@ namespace HPEngine.Hp3
             // its start to the next tick's start longer than max(50 ms, 3 pacer periods) is one "[HP3] hitch" line in the journal, at
             // most one per second (the rest counted: "N more suppressed"); a level load / travel is marked `load`, a tick Core ended before Draw (queued save, travel) `noframe`, never hidden.
             // HPENGINE_TEST_STALL_TICK=<n>: a test hook (tools/hp3/hitch_log_check.py), 200 ms sleep inside tick n; inert unset.
+            // HPENGINE_TEST_CORE_SCALE=<k> (a test hook, a slower machine's Core on a fast one): the Core thread spins (k - 1) times the
+            // tick's own time after each tick; inert unset
+            double coreScale = double.TryParse(Environment.GetEnvironmentVariable("HPENGINE_TEST_CORE_SCALE"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double csk) ? csk : 1;
             int stallTick = int.TryParse(Environment.GetEnvironmentVariable("HPENGINE_TEST_STALL_TICK"), out int st) ? st : -1;
             // pump-gap: the longest interval between the window thread's turns of its wait loop while Core ticked (each turn serves
             // Core's requests and pumps the OS events with a window): a level load that keeps the window answering the OS shows a
@@ -353,7 +368,7 @@ namespace HPEngine.Hp3
             void HitchEnd(double now, Hp3Pacer pc)
             {
                 if (hStart < 0) return;
-                double totalMs = (now - hStart) * 1000, periodMs = 1000 * (pc.Hz > 0 ? pc.Div / pc.Hz : MinTickSeconds);
+                double totalMs = (now - hStart) * 1000, periodMs = 1000 * pc.PeriodSeconds;
                 if (totalMs <= Math.Max(50, 3 * periodMs)) return;
                 var tags = new List<string>();
                 if (hTravel is not null) tags.Add($"load travel={hTravel}");
@@ -381,6 +396,10 @@ namespace HPEngine.Hp3
             bool frameSeq = Environment.GetEnvironmentVariable("HP3_FRAME_SEQ") == "1";
             bool overlapCheck = Environment.GetEnvironmentVariable("HP3_OVERLAP_CHECK") == "1";
             UE2FinishedFrame checkFrame = null; long[] checkFp = null; int overlapChecked = 0, overlapChanged = 0;
+            // the same check over every frame the window holds when it posts a tick (UE2FrameRecycle: Core reuses only the buffers
+            // of frames below the lowest it is told): the frames' fingerprints and the interpolation history's pose arrays
+            var heldFrames = new List<(UE2FinishedFrame F, long[] Fp)>(); var heldPoses = new List<float[]>(); var heldPoseFp = new List<long>();
+            int heldChecked = 0, heldChanged = 0;
             // A finished frame executed on the device and presented: the executor's list, the movie surface, a check's shot.
             // between: a display frame between two ticks (UE2Interp; cmds its command list, null: the tick's own) - no shot, SHOT
             // or movie count of the tick's frame; betweenShot: a check's picture of it
@@ -409,7 +428,7 @@ namespace HPEngine.Hp3
                 hExec += (f1 - f0) * 1000.0 / Stopwatch.Frequency;
                 hPresent += (fEnd - f1) * 1000.0 / Stopwatch.Frequency;
                 if (perf is not null) { long f2 = Stopwatch.GetTimestamp(); if (Hp3Perf.GpuWait) dev.WaitIdle(); perf.Frame(f0, f1, f2, Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread() - a0); }
-                if (shotNow is not null && last is not null) { Png.WriteOpaque(shotNow, dev.Width, dev.Height, last); Console.WriteLine($"[HP3] shot {shotNow} after tick {tick} (wide HUD groups={UE2HudAnchor.LastGroups} pictures={UE2HudAnchor.LastPictures})"); }
+                if (shotNow is not null && last is not null) { Png.WriteOpaque(shotNow, dev.Width, dev.Height, last); Console.WriteLine($"[HP3] shot {shotNow} after tick {tick} (wide HUD groups={UE2HudAnchor.LastGroups} pictures={UE2HudAnchor.LastPictures} scaled={UE2HudAnchor.LastScaled} k={UE2HudAnchor.LastK})"); }
                 if (!between && checks.PresentShots.FirstOrDefault(s => s.Tick == tick).Png is { } presentShot)
                 {
                     Png.WriteOpaque(presentShot, dev.Width, dev.Height, dev.PresentedPixels());
@@ -418,6 +437,12 @@ namespace HPEngine.Hp3
                 frames++;
                 // HP3_FRAME_SEQ=1 (a check aid): one line per presented frame - the tick it is of, the wall time, movie or not
                 if (frameLog) Console.WriteLine(FormattableString.Invariant($"[HP3frame] {frames} tick={tick} start={pendStart * 1000:F3} dt={pendDt * 1000:F3} core={pendCore:F3} exec={(f1 - f0) * 1000.0 / Stopwatch.Frequency:F3} end={(fEnd - f1) * 1000.0 / Stopwatch.Frequency:F3} done={wall.Elapsed.TotalMilliseconds:F3} div={pace.Div}"));
+                if (frameLog)
+                {
+                    double ts = dispSeq ? seqStart : pendingStart, td = dispSeq ? seqDt : pendingDt, a = dispSeq ? dispA : 1, w = dispSeq ? dispW : wall.Elapsed.TotalSeconds;
+                    Console.WriteLine(FormattableString.Invariant($"[HP3disp] tick={tick} w={w * 1000:F3} g={(ts - (1 - a) * td) * 1000:F3} a={a:F4} ts={ts * 1000:F3} dt={td * 1000:F3} done={wall.Elapsed.TotalMilliseconds:F3} iv={pace.PeriodSeconds * 1000:F2}"));
+                }
+                dispSeq = false;
                 if (frameSeq) Console.WriteLine($"[HP3] present {frames} tick {tick} t={wall.Elapsed.TotalSeconds:F4} {(f.List.MovieSurface is null ? "frame" : "movie")} commands={f.List.Commands.Count}");
                 if (frames <= 3 && !between)
                 {
@@ -432,6 +457,46 @@ namespace HPEngine.Hp3
             // last is the tick's own list, untouched. Off (SmoothMotion=False), with no display rate or one slot: the tick's frame
             // once, as before.
             UE2FinishedFrame seq = null; int seqTick = 0, seqSlots = 0, seqShown = -1; double seqT0 = 0, seqPeriod = 0;
+            // the shown frame's tick start and DeltaTime (frame log); seqTimed: seq belongs to the timed display below
+            // The timed display (pacer Free: no tick grid) is a buffer of tick frames: at each refresh W of its own clock
+            // (nextW, 1 / Hz apart) it shows game time G = W - lag - seq (the frame interpolated toward: tick start seqStart,
+            // DeltaTime seqDt) at alpha (G - (seqStart - seqDt)) / seqDt, clamped to [0, 1] - and takes the queued next frame
+            // when G reaches seqStart, so the game time shown advances with the display whatever the tick times. lag follows the
+            // 95th percentile (+1 ms) of what the last LagWindow frames needed to be in time (the refresh before their first one, minus their previous
+            // tick's start), up by at most LagUp and down by at most LagDown per refresh (the speed of the shown time changes by
+            // at most LagUp / refresh); a frame not in time holds the last one (a stall); more than QueueMax waiting frames take the
+            // oldest at once. The tick's own frame is shown at alpha 1, once.
+            const int LagWindow = 90;
+            const double LagUp = 0.0005, LagDown = 0.0002;
+            // HP3_PACE_LAG_Q=<0..1> (a measurement aid): the quantile of the frames' need the lag follows
+            double LagQuantile = double.TryParse(Environment.GetEnvironmentVariable("HP3_PACE_LAG_Q"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double lq) && lq > 0 && lq <= 1 ? lq : 0.95;
+            const int QueueMax = 3;
+            var queued = new Queue<(UE2FinishedFrame F, int Tick, double Start, double Dt)>();
+            int needN = 0, needAt = 0; double lag = double.NaN;
+            bool seqOwnShown = false;
+            double[] needs = new double[LagWindow], needSorted = new double[LagWindow];
+            void TakeQueued()
+            {
+                var q = queued.Dequeue();
+                interp.Advance(q.F);
+                seq = q.F; seqTick = q.Tick; seqStart = q.Start; seqDt = q.Dt; seqOwnShown = false;
+            }
+            void PresentTimed(UE2FinishedFrame f, int tick, double now, double start, double dt)
+            {
+                if (!seqTimed) FinishSeq();
+                seqTimed = true;
+                if (seq is not null && dt > 0 && !double.IsNaN(nextW))
+                {
+                    // in time when it is here at the first refresh showing past its previous tick's start: the refresh at or after
+                    // its arrival, one refresh back, is at most lag after that start
+                    double r = 1 / pace.Hz, at = nextW + Math.Ceiling((now - nextW) / r) * r;
+                    needs[needAt] = at - r - (start - dt); needAt = (needAt + 1) % LagWindow; if (needN < LagWindow) needN++;
+                }
+                if (queued.Count >= QueueMax) { while (queued.Count > 0) TakeQueued(); lag = double.NaN; }   // far behind (a lag grown on a hitch): the newest, then the lag again from it
+                queued.Enqueue((f, tick, start, dt));
+                if (seq is null || !(dt > 0)) { while (queued.Count > 0) TakeQueued(); lag = double.NaN; }
+                ShowSlots(now);
+            }
             void Present(UE2FinishedFrame f, int tick, double now, double period, int slots)
             {
                 FinishSeq();
@@ -439,7 +504,8 @@ namespace HPEngine.Hp3
                 // a check's between shot (--hp3-between-shot-at) is taken even when the loop is late (a shot's PNG costs a tick)
                 bool shotDue = slots > 1 && checks.BetweenShots.Any(x => x.Tick == tick);
                 if (interp is null || slots <= 1 || !(period > 0) && !shotDue) { Show(f, tick); return; }
-                seq = f; seqTick = tick; seqSlots = slots; seqShown = -1; seqT0 = now; seqPeriod = Math.Max(period, 1e-3);
+                seq = f; seqTick = tick; seqSlots = slots; seqShown = -1; seqT0 = now; seqPeriod = Math.Max(period, 1e-3); seqTimed = false;
+                seqStart = pendingStart; seqDt = pendingDt;
                 if (shotDue) ShowSlot(slots / 2 - 1);
                 ShowSlots(now);
             }
@@ -447,6 +513,29 @@ namespace HPEngine.Hp3
             void ShowSlots(double now)
             {
                 if (seq is null) return;
+                if (seqTimed)
+                {
+                    double r = 1 / pace.Hz;
+                    if (double.IsNaN(nextW)) nextW = now;
+                    if (now < nextW) return;
+                    double w = nextW + Math.Floor((now - nextW) / r) * r;   // the latest refresh (a late loop skips to it)
+                    nextW = w + r;
+                    if (double.IsNaN(lag)) lag = w - seqStart;
+                    if (needN >= 8)
+                    {
+                        Array.Copy(needs, needSorted, needN); Array.Sort(needSorted, 0, needN);
+                        double target = needSorted[Math.Min(needN - 1, (int)(LagQuantile * needN))] + 0.001;
+                        lag += Math.Clamp(target - lag, -LagDown, LagUp);
+                    }
+                    double g = w - lag;
+                    while (queued.Count > 0 && g >= seqStart) TakeQueued();
+                    double a = seqDt > 0 ? Math.Clamp((g - (seqStart - seqDt)) / seqDt, 0, 1) : 1;
+                    dispW = w; dispSeq = true;
+                    if (a >= 1) { if (!seqOwnShown) { seqOwnShown = true; dispA = 1; Show(seq, seqTick); } else dispSeq = false; return; }
+                    dispA = a;
+                    Show(seq, seqTick, between: true, interp.Build(seq, (float)a));
+                    return;
+                }
                 int j = Math.Min(seqSlots - 1, (int)Math.Floor((now - seqT0) * seqSlots / seqPeriod));
                 if (j > seqShown) ShowSlot(j);
             }
@@ -454,8 +543,9 @@ namespace HPEngine.Hp3
             {
                 seqShown = j;
                 var f = seq;
-                if (j == seqSlots - 1) { seq = null; Show(f, seqTick); return; }
+                if (j == seqSlots - 1) { seq = null; dispW = seqT0 + j * seqPeriod / seqSlots; dispA = 1; dispSeq = true; Show(f, seqTick); return; }
                 float alpha = (float)(j + 1) / seqSlots;
+                dispW = seqT0 + j * seqPeriod / seqSlots; dispA = alpha; dispSeq = true;
                 var cmds = interp.Build(f, alpha);
                 // a check's picture: the first display frame from halfway on (a late loop skips display frames)
                 string bs = j >= seqSlots / 2 - 1 ? checks.BetweenShots.FirstOrDefault(x => x.Tick == seqTick).Png : null;
@@ -465,13 +555,28 @@ namespace HPEngine.Hp3
             // a sequence the next tick's frame cuts short: the tick's own frame still shown when a shot or SHOT asks for it
             void FinishSeq()
             {
+                if (seqTimed) { queued.Clear(); seqTimed = false; lag = double.NaN; needN = 0; if (seqOwnShown) seq = null; }
                 if (seq is null) return;
                 var f = seq; seq = null;
                 if (f.ShotFile is not null || checks.Shots.Any(x => x.Tick == seqTick) || checks.PresentShots.Any(x => x.Tick == seqTick)) Show(f, seqTick);
             }
             // the next display frame's time (+infinity: none waits)
-            double SlotDue() => seq is null ? double.PositiveInfinity : seqT0 + (seqShown + 1) * seqPeriod / seqSlots;
+            double SlotDue() => seq is null ? double.PositiveInfinity : seqTimed ? (double.IsNaN(nextW) ? 0 : nextW) : seqT0 + (seqShown + 1) * seqPeriod / seqSlots;
             int FixedSlots() => pace.Hz > 0 ? Math.Max(1, (int)Math.Round(step * pace.Hz)) : 1;
+            // NOT ORIGINAL, render scheduling only (UE2FrameRecycle): the lowest sequence number of a finished frame the window still
+            // holds - the pending one, the timed display's queue, the one shown between ticks, the interpolation history, the device's
+            // texture source, an overlap check's - or past the newest taken when it holds none. Core is told so with the next tick's
+            // input (UEHp3Game.FramesReleased) and may reuse the buffers of the frames below it; the window reads no other frame.
+            long newestSeq = 0;
+            long HeldFrom()
+            {
+                long m = newestSeq + 1;
+                void H(UE2FinishedFrame f) { if (f is not null && f.Seq < m) m = f.Seq; }
+                H(pending); H(seq); H(frame); H(checkFrame);
+                foreach (var q in queued) H(q.F);
+                if (interp is not null) m = Math.Min(m, interp.OldestSeq);
+                return m;
+            }
             // The exe's main loop runs while GIsRequestingExit is clear (hppoa 0x1090f2b0): EXIT / QUIT, or the closed window's next
             // tick ("All Windows Closed"). --quit-after and --hp3-ticks end a check run without the engine's exit.
             while (!game.Map.Level.RequestingExit && (quitAfter <= 0 || wall.Elapsed.TotalSeconds < quitAfter) && (checks.Ticks <= 0 || ticks < checks.Ticks))
@@ -502,6 +607,8 @@ namespace HPEngine.Hp3
                     pace.Ready(now);
                     if (double.IsNaN(hWaitFrom)) hWaitFrom = now;
                     if (pending is not null && pace.Hz <= 0) { Show(pending, pendingTick); pending = null; continue; }
+                    // the timed display takes a frame as soon as it is finished (its buffer decides when it is shown)
+                    if (pending is not null && pace.Timed && interp is not null) { PresentTimed(pending, pendingTick, now, pendingStart, pendingDt); pending = null; continue; }
                     ShowSlots(now);
                     // a 1 ms wake-up sleep while more than 1.5 ms remain, then yields: a sleep's own lateness would lower the rate
                     double rest = pace.Due(lastTime) - now;
@@ -548,9 +655,19 @@ namespace HPEngine.Hp3
                 {
                     var events = input.TakeEvents();
                     var midTick = checks.SdlMidTick.Where(q => q.Tick == ticks).ToList();
+                    long heldFrom = HeldFrom();
+                    if (overlapCheck)
+                    {
+                        heldFrames.Clear(); heldPoses.Clear(); heldPoseFp.Clear();
+                        void Hold(UE2FinishedFrame f) { if (f?.List is not null && !heldFrames.Exists(x => ReferenceEquals(x.F, f))) heldFrames.Add((f, FrameFingerprint(f))); }
+                        Hold(pending); Hold(seq); Hold(frame); foreach (var q in queued) Hold(q.F);
+                        interp?.HeldPoses(heldPoses);
+                        foreach (var a in heldPoses) heldPoseFp.Add(PoseFingerprint(a));
+                    }
                     core.Start(() =>
                     {
                         jobStart = Stopwatch.GetTimestamp();
+                        game.FramesReleased(heldFrom);
                         if (logPawn || logPad) Console.WriteLine($"[HP3] tick {ticks} before input: {PawnLine(game)}{PadLine(game)}");
                         if (logPad && padGraph) Console.WriteLine($"[HP3] tick {ticks} padgraph {game.Map.PadGraph()}");
                         foreach (var ev in events) ev(game.Map);
@@ -558,6 +675,7 @@ namespace HPEngine.Hp3
                         ticked = game.Tick(dt);
                         vpFull = game.Map.Fullscreen; vpCapture = game.Map.MouseCaptured; vpLook = game.Map.WindowedMouseLook; vpGamma = game.Map.PresentedGammaRamp;
                         if (audio is not null) tickAudio = game.Map.Audio.Drain();
+                        if (coreScale > 1) { long spinTo = Stopwatch.GetTimestamp() + (long)((Stopwatch.GetTimestamp() - jobStart) * (coreScale - 1)); while (Stopwatch.GetTimestamp() < spinTo) Thread.SpinWait(50); }
                         jobEnd = Stopwatch.GetTimestamp();
                     });
                     // the previous tick's frame is executed and presented while Core ticks this one (render scheduling only,
@@ -566,6 +684,7 @@ namespace HPEngine.Hp3
                     if (pending is not null)
                     {
                         if (fixedStep) Present(pending, pendingTick, now, step, FixedSlots());
+                        else if (pace.Timed && interp is not null) PresentTimed(pending, pendingTick, now, pendingStart, pendingDt);
                         else Present(pending, pendingTick, now, pace.Hz > 0 ? pace.Div / pace.Hz : 0, pace.Hz > 0 ? pace.Div : 1);
                         pending = null;
                     }
@@ -596,6 +715,7 @@ namespace HPEngine.Hp3
                 coreMs += tickMs;
                 hCore = tickMs;
                 perf?.Core(tickMs);
+                perf?.Spike(tickMs, ticks, game.Map.Name);
                 fpsCore += tickMs;
                 ticks++;
                 if (game.Map.Name != mapBefore) hTravel = $"{mapBefore}->{game.Map.Name}";
@@ -613,13 +733,27 @@ namespace HPEngine.Hp3
                     overlapChecked++;
                     checkFrame = null;
                 }
+                if (overlapCheck)
+                {
+                    foreach (var (hf, fp) in heldFrames)
+                    {
+                        long[] now3 = FrameFingerprint(hf);
+                        for (int i = 0; i < now3.Length; i++)
+                            if (now3[i] != fp[i] && heldChanged++ < 20) Console.WriteLine($"[HP3] overlap check: held frame {hf.Name} {FingerprintParts[i]} changed by tick {ticks - 1}");
+                        heldChecked++;
+                    }
+                    for (int i = 0; i < heldPoses.Count; i++)
+                        if (PoseFingerprint(heldPoses[i]) != heldPoseFp[i] && heldChanged++ < 20) Console.WriteLine($"[HP3] overlap check: a held pose changed by tick {ticks - 1}");
+                    heldChecked += heldPoses.Count;
+                }
                 ApplyViewport(ticked, vpFull, vpCapture);
                 if (input.Look(vpLook)) Console.WriteLine($"[HP3] tick {ticks - 1}: mouse look {(vpLook ? "on" : "off")}: {input.MouseState}");
                 dev.GammaRamp = vpGamma;   // the device gamma ramp Core says the display shows
                 GapFrame(gaps, game, ticked);
                 if (ticked is null) { hSave = true; interp?.Reset(); continue; }   // noframe: the tick returned before Draw (the queued save)
+                newestSeq = Math.Max(newestSeq, ticked.Seq);
                 if (ticked.List is null) { coreRefused++; interp?.Reset(); if (coreRefused <= 3) Console.WriteLine($"[HP3] frame {ticked.Name}: refused by Core: {ticked.Refused}"); continue; }
-                pending = ticked; pendingTick = ticks; pendCore = tickMs;
+                pending = ticked; pendingTick = ticks; pendCore = tickMs; pendingStart = hStart; pendingDt = pendDt;
                 if (overlapCheck) { checkFrame = ticked; checkFp = FrameFingerprint(ticked); }
                 if (perf is not null && ticks % Hp3Perf.Window == 0) perf.Print(ticks, game.Map.Name);
                 if (ticks % 30 == 0) Console.WriteLine($"[HP3] tick {ticks}: frames {frames}, device draws {dev.Draws}, Core {coreMs / ticks:F1} ms/tick"
@@ -645,8 +779,10 @@ namespace HPEngine.Hp3
                 catch (Exception e) { Console.Error.WriteLine($"[HP3] STOP: state digest: {e.GetType().Name}: {e.Message}"); return 1; }
                 Console.WriteLine($"[HP3] state digest {digest}");
             }
+            try { OnCore(core, () => Console.WriteLine($"[HP3] frame recycle: {HP1.UEScript.Render.UE2FrameRecycle.Reused} buffers reused, {HP1.UEScript.Render.UE2FrameRecycle.Retired} retired")); }
+            catch (Exception) { }
             if (hSuppressed > 0) Console.WriteLine($"[HP3] hitch: {hSuppressed} more suppressed");
-            if (overlapCheck) Console.WriteLine($"[HP3] overlap check: {overlapChecked} frames checked across the next tick, {overlapChanged} changes");
+            if (overlapCheck) Console.WriteLine($"[HP3] overlap check: {overlapChecked} frames checked across the next tick, {overlapChanged} changes; {heldChecked} held frames and poses checked across a tick, {heldChanged} changes");
             if (shot is not null && last is not null) Png.WriteOpaque(shot, dev.Width, dev.Height, last);
             foreach (var kv in dev.Refused) { refused["device: " + kv.Key] = refused.GetValueOrDefault("device: " + kv.Key) + kv.Value; gaps.Note("device", kv.Key, "the device's count over the whole run, booked at its end", kv.Value, script: false); }
             Console.WriteLine($"[HP3] {(game.Map.Name == map ? map : $"{map} -> {game.Map.Name}")}: ticks={ticks} frames={frames} core-refused={coreRefused} device-draws={dev.Draws} movie-frames={movieFrames} Core {(ticks == 0 ? 0 : coreMs / ticks):F1} ms/tick");
@@ -708,6 +844,7 @@ namespace HPEngine.Hp3
         // arguments and light snapshots, the streams' and index buffers' data, the passes, the texture pixels, the movie
         // surface). Read-only; taken while Core is idle.
         static readonly string[] FingerprintParts = { "commands", "vertex streams", "index buffers", "material passes", "texture pixels", "movie surface" };
+        static long PoseFingerprint(float[] a) { var c = new HashCode(); c.Add(a.Length); c.AddBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(a.AsSpan())); return c.ToHashCode(); }
         static long[] FrameFingerprint(UE2FinishedFrame f)
         {
             var h = new HashCode[FingerprintParts.Length];
@@ -1224,6 +1361,11 @@ namespace HPEngine.Hp3
         // inside every tick's work (issue #21: 30-41 ticks/s at 56-57 display frames/s while Core took 8-10 ms).
         sealed class Hp3Pacer
         {
+            // Grid: the whole-refresh grid above. Free (display interpolation only; the default, HP3_PACING=grid a measurement
+            // aid): no grid, a tick as soon as the last one ended and the logic cap's minimum passed (the minimum keeps its phase
+            // while the ticks keep up); the display interpolates on a refresh clock of its own (Hp3Game's PresentTimed).
+            public enum Mode { Grid, Free }
+            public readonly Mode Kind;
             readonly double _minTick;
             readonly bool _perTickWork;
             public double Hz { get; private set; }
@@ -1231,16 +1373,23 @@ namespace HPEngine.Hp3
             int _base, _winTicks, _over, _overLower, _fitWindows, _overWindows;
             double _due = double.NegativeInfinity, _start = double.NegativeInfinity, _winT0;
             bool _ready;
-            public Hp3Pacer(double hz, double minTick, bool perTickWork) { _minTick = minTick; _perTickWork = perTickWork; SetHz(hz); }
+            public Hp3Pacer(double hz, double minTick, bool perTickWork, Mode kind = Mode.Grid)
+            {
+                _minTick = minTick; _perTickWork = perTickWork; Kind = perTickWork ? kind : Mode.Grid; SetHz(hz);
+            }
+            // the display frames between ticks follow a refresh clock, not the tick grid
+            public bool Timed => Kind != Mode.Grid && Hz > 0;
             public void SetHz(double hz)
             {
                 if (Math.Abs(hz - Hz) < 0.01) return;
                 Hz = hz;
                 _base = hz > 0 ? Math.Max(1, (int)Math.Ceiling(hz * _minTick - 1e-6)) : 0;
-                Div = _base;
+                Div = Kind == Mode.Grid ? _base : 1;
                 _due = double.NegativeInfinity;
             }
-            double Period => Div / Hz;
+            double Period => Kind == Mode.Grid ? Div / Hz : _minTick;
+            // the pacer's tick interval (the hitch line's period)
+            public double PeriodSeconds => Hz > 0 ? Period : _minTick;
             public double Due(double lastTime) => Hz > 0 ? Math.Max(_due, lastTime + _minTick) : lastTime + _minTick;
             // the loop is ready for the next tick (before its wait): the tick's work is done
             public void Ready(double now)
@@ -1252,7 +1401,8 @@ namespace HPEngine.Hp3
             // Core's own time of the tick (perTickWork: the tick's work)
             public void CoreDone(double seconds)
             {
-                if (_perTickWork && Hz > 0 && !double.IsNegativeInfinity(_start)) Count(seconds);
+                if (!_perTickWork || Hz <= 0 || double.IsNegativeInfinity(_start)) return;
+                if (Kind == Mode.Grid) Count(seconds);
             }
             void Count(double work)
             {
@@ -1266,6 +1416,7 @@ namespace HPEngine.Hp3
                 Ready(now);   // no wait before this tick: its work took the whole interval
                 _start = now; _ready = false;
                 _due = double.IsNegativeInfinity(_due) || now - _due >= Period ? now + Period : _due + Period;
+                if (Kind != Mode.Grid) return;
                 if (now - _winT0 < 1) return;
                 _overWindows = _over * 4 > _winTicks && Hz / (Div + 1) >= 20 ? _overWindows + 1 : 0;
                 _fitWindows = Div > _base && _overLower * 8 <= _winTicks ? _fitWindows + 1 : 0;
@@ -1273,7 +1424,9 @@ namespace HPEngine.Hp3
                 else if (_fitWindows >= 2) { Div--; _overWindows = _fitWindows = 0; _due = now + Period; }
                 _winT0 = now; _winTicks = _over = _overLower = 0;
             }
-            public override string ToString() => Hz > 0 ? FormattableString.Invariant($"{Hz:F2} Hz display, a tick every {Div} refresh(es) ({Hz / Div:F1} ticks/s at most)") : FormattableString.Invariant($"no display rate: at most {1 / _minTick:F0} ticks/s");
+            public override string ToString() => Hz <= 0 ? FormattableString.Invariant($"no display rate: at most {1 / _minTick:F0} ticks/s")
+                : Kind == Mode.Grid ? FormattableString.Invariant($"{Hz:F2} Hz display, a tick every {Div} refresh(es) ({Hz / Div:F1} ticks/s at most)")
+                : FormattableString.Invariant($"{Hz:F2} Hz display interpolated, ticks back to back (at most {1 / _minTick:F0} ticks/s)");
         }
 
         sealed class Hp3Perf
@@ -1290,6 +1443,34 @@ namespace HPEngine.Hp3
             int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
             double pause = GC.GetTotalPauseDuration().TotalMilliseconds; long alloc = GC.GetTotalAllocatedBytes();
             public void Core(double ms) { core += ms; coreMax = Math.Max(coreMax, ms); n++; }
+            // HP3_PERF_SPIKE_MS=<ms> (a measurement aid, with HP3_PERF_DETAIL for the tables): one "[HP3spike]" line for a tick whose
+            // Core time is over ms - its phases (exclusive ms, the ones over 1 ms), GC counts, and the per-name tables' top 8 each by
+            // inclusive time ("[HP3spikeD]"). The tables are taken every tick (the [HP3perfD] window lines then stay empty).
+            static readonly double SpikeMs = double.TryParse(Environment.GetEnvironmentVariable("HP3_PERF_SPIKE_MS"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double sm) ? sm : 0;
+            double[] spikePh = UEHp3Perf.Totals();
+            long[] spikeCn = UEHp3Perf.CountTotals();
+            int sg0 = GC.CollectionCount(0), sg1 = GC.CollectionCount(1), sg2 = GC.CollectionCount(2);
+            public void Spike(double ms, int tick, string map)
+            {
+                if (SpikeMs <= 0) return;
+                double[] now = UEHp3Perf.Totals(); long[] cn = UEHp3Perf.CountTotals();
+                var tables = UEHp3Perf.Detail ? UEHp3Perf.TakeTables(UEHp3Perf.KeyName).ToList() : null;
+                int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
+                if (ms > SpikeMs)
+                {
+                    var inv = System.Globalization.CultureInfo.InvariantCulture;
+                    var parts = new List<string>();
+                    double named = 0;
+                    for (int i = 1; i < now.Length; i++) { double d = now[i] - spikePh[i]; named += d; if (d >= 1) parts.Add($"{UEHp3Perf.Names[i]}={d.ToString("F1", inv)}"); }
+                    parts.Add($"other={(ms - named).ToString("F1", inv)}");
+                    for (int i = 0; i < cn.Length; i++) if (cn[i] != spikeCn[i]) parts.Add($"n:{UEHp3Perf.CountNames[i]}={cn[i] - spikeCn[i]}");
+                    Console.WriteLine($"[HP3spike] {map} tick {tick}: core={ms.ToString("F1", inv)} gc={g0 - sg0}/{g1 - sg1}/{g2 - sg2} {string.Join(" ", parts)}");
+                    if (tables is not null)
+                        foreach (var (table, key, st) in tables.GroupBy(t => t.Table).SelectMany(g => g.OrderByDescending(t => t.S.Ticks).Take(8)))
+                            Console.WriteLine($"[HP3spikeD] tick {tick}: {table} {key} n={st.N} ms={(st.Ticks * 1000.0 / Stopwatch.Frequency).ToString("F2", inv)} kb={(st.Alloc / 1024.0).ToString("F0", inv)}");
+                }
+                spikePh = now; spikeCn = cn; sg0 = g0; sg1 = g1; sg2 = g2;
+            }
             public void Frame(long f0, long f1, long f2, long f3, long allocated)
             {
                 double Ms(long a, long b) => (b - a) * 1000.0 / Stopwatch.Frequency;

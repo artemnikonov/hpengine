@@ -285,6 +285,7 @@ namespace HP1.UEScript
             // teardown would make the frontend build the previous level's mesh unknowingly.
             PublishWorldStatic(null);
             CollisionHash = null;
+            MlcStorageReset();   // the MultiLineCheck reuse cache keeps nothing of this level
             _hashHandle.Clear();
             _coll = new CollDense[64];
             _collCold = new CollDenseCold[64];

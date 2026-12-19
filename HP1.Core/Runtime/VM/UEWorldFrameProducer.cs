@@ -35,7 +35,7 @@ namespace HP1.UEScript
         readonly Hp1FontCatalog _fonts;
 
         // A plain viewport (headless, SetRes) has no interface scale: its canvas, world frame and screen are one size.
-        public void SetViewport(int x, int y) { _viewportX = x; _viewportY = y; _screenX = x; _screenY = y; _canvasScale = 1; }
+        public void SetViewport(int x, int y) { _viewportX = x; _viewportY = y; _screenX = x; _screenY = y; _canvasScale = 1; _standardCanvasY = y; }
         // The window's pixel size before a step: Core picks the interface scale (NOT ORIGINAL, D-44 Interface Size:
         // UEConfig.UIScaleFor by the height and [HPEngine] UIScaleStep) and makes the canvas screen / scale. The scale
         // is read here once and travels with the frames built on that canvas (WorldFrame.CanvasScale).
@@ -47,8 +47,13 @@ namespace HP1.UEScript
             SetViewport((screenW + scale - 1) / scale, (screenH + scale - 1) / scale);
             _canvasScale = scale;
             _screenX = screenW; _screenY = screenH;
+            int standard = UEConfig.UIScaleFor(screenH, 0);
+            _standardCanvasY = (screenH + standard - 1) / standard;
         }
-        int _canvasScale = 1, _screenX, _screenY;
+        int _canvasScale = 1, _screenX, _screenY, _standardCanvasY;
+        // The canvas height the Standard Interface Size step makes on this screen (the canvas height itself without an interface
+        // scale): HP2's HUD scale is capped at it (NOT ORIGINAL, DECISIONS 2026-12-18 "HP2 HUD scale", UEPortScriptOverrides.Hp2Hud).
+        public int StandardCanvasY => _standardCanvasY;
 
         // THE WORLD FRAME IS THE WINDOW, NOT THE CANVAS. Shipped DrawWorld gets the viewport's FSceneNode (Engine.dll.c
         // 117935-117939), the same size as the canvas, i.e. the window pixels. D-44 scales only the interface: the canvas

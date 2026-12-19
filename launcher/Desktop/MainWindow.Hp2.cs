@@ -11,7 +11,6 @@ using Avalonia.Platform.Storage;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
-using Ellipse = Avalonia.Controls.Shapes.Ellipse;
 using Rectangle = Avalonia.Controls.Shapes.Rectangle;
 
 namespace HPEngine.Launcher;
@@ -30,7 +29,7 @@ public sealed partial class MainWindow
     string Hp2Game => DataDir.Hp2(_home);
     bool Hp2Installed => File.Exists(Path.Combine(Hp2Game, ".hp1-installed"));
     // Without an installed copy: an HP2 game folder the player chose (an installed HP2: System/Engine.dll and
-    // System/Startup.int; Menu "Change game folder…"), kept beside the HP1 data directory; HP1's data is not touched.
+    // System/Startup.int; Settings "Change Game Folder…"), kept beside the HP1 data directory; HP1's data is not touched.
     string Hp2RootFile => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_home)) ?? _home, "hp2-root.txt");
     string Hp2Root
     {
@@ -42,28 +41,27 @@ public sealed partial class MainWindow
     bool OwnHp2 => DataDir.OwnHp2(_appDir) && Hp2Valid(_appDir);
     static bool Hp2Valid(string r) => r != null && File.Exists(Path.Combine(r, "System", "Engine.dll")) && File.Exists(Path.Combine(r, "System", "Startup.int"));
 
-    // The game switcher's two segments: status dot, name, caption (MainWindow.Tab fills them).
+    // The game tabs (text, the selected one underlined: MainWindow.Tab).
     Button[] BuildTabs()
     {
         foreach (var (b, text) in new[] { (_tabHp1, "Harry Potter 1"), (_tabHp2, "Harry Potter 2") })
         {
             b.Classes.Add("tab");
-            b.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = {
-                new Ellipse { Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center },
-                new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center },
-                new TextBlock { FontSize = 12, FontWeight = FontWeight.Medium, Foreground = Th.Dim, VerticalAlignment = VerticalAlignment.Center } } };
+            b.Content = TabContent(text);
         }
-        _tabHp1.Click += (_, _) => { if (_running) return; SwitchTo(false); _modsOpen = false; Refresh(); };
+        _tabHp1.Click += (_, _) => { if (_running) return; SwitchTo(false); _modsOpen = false; Refresh(); };   // Settings stays open (Launcher.swift topBar)
         _tabHp2.Click += (_, _) => { if (!Hp2Release.Available || _running) return; SwitchTo(true); _modsOpen = false; _hp2Page = "Main"; Hp2Scan(); Refresh(); };
         return new[] { _tabHp1, _tabHp2 };
     }
 
     // The setup state (chosen files, steps, warning, edition) is the selected tab's game: a switch starts the other's afresh.
     // hp3: the HP3 tab (MainWindow.Hp3.cs; _hp2Tab false there).
+    // A switch to another tab shows another of its shots (Shots.Random without the one it showed last); Settings stays open.
     void SwitchTo(bool hp2, bool hp3 = false)
     {
         if (_hp2Tab == hp2 && _hp3Tab == hp3) return;
         _hp2Tab = hp2; _hp3Tab = hp3; _inputs.Clear(); _step = -1; _warning = null; _edition = Edition();
+        TabShots[GameTab] = Shots.Random(GameTab, TabShots[GameTab]); _shotSince = DateTime.UtcNow; FadeFrom(null);   // the slideshow starts again from it
     }
 
     // The dialog's OnInitDialog: the slot scan (MakeDirectory, used/unused, an unused slot cleared) — each time the menu
@@ -74,10 +72,10 @@ public sealed partial class MainWindow
         _hp2Slots = root == null ? new() : Hp2FrontEnd.Scan("", new Hp2FrontEnd.Files(Hp2FrontEnd.SaveDir(_home)), Hp2FrontEnd.PortSave);
     }
 
-    // "Choose game folder…" (the empty tab) and Menu → "Change game folder…".
+    // "Choose game folder…" (the empty tab) and Settings → "Change Game Folder…".
     async Task Hp2ChooseFolder()
     {
-        foreach (var f in await StorageProvider.OpenFolderPickerAsync(new() { Title = "Installed Harry Potter and the Chamber of Secrets" }))
+        foreach (var f in await StorageProvider.OpenFolderPickerAsync(new() { Title = Tr.T("Installed Harry Potter and the Chamber of Secrets") }))
             if (f.TryGetLocalPath() is { } p)
             {
                 if (!Hp2Valid(p)) { _hp2Error = $"Not an installed HP2 game folder (no System/Engine.dll and System/Startup.int): {p}"; break; }
@@ -95,17 +93,17 @@ public sealed partial class MainWindow
 
     void RefreshHp2()
     {
-        _setupPanel.IsVisible = _readyPanel.IsVisible = _modsPage.IsVisible = _actions.IsVisible = _resumeNote.IsVisible = false; _hp2Panel.IsVisible = true;
+        _setupPanel.IsVisible = _readyPanel.IsVisible = _modsPage.IsVisible = _actions.IsVisible = _resumeNote.IsVisible = _hp3Panel.IsVisible = false; _hp2Panel.IsVisible = true;
         var root = Hp2Root;
-        _title.Text = Hp2Title; _editionDetail.IsVisible = false;
+        _title.Text = Tr.T(Hp2Title);
         if (root == null || _running || _inputs.Count > 0)
         {
             // Not installed, or files chosen to install (again): HP1's setup view, installing HP2 (HP1Setup --game hp2).
-            _hp2Panel.IsVisible = _metaExtra.IsVisible = _startMapBox.IsVisible = false; _hero.IsVisible = _setupPanel.IsVisible = _actions.IsVisible = true;
-            var (s, c, i) = _running ? ("Installing…", Th.Accent, Spark) : Hp2Installed ? ("Ready to play", Th.Ok, Check) : ("Not installed", Th.Dim, Ring);
-            Status(s, c, i);
-            _heroSub.Text = "Set up once from your own copy of the game. Nothing of the game is included."; _heroSub.IsVisible = !Hp2Installed && !_running;
+            _hp2Panel.IsVisible = _metaExtra.IsVisible = false; _hero.IsVisible = _setupPanel.IsVisible = _actions.IsVisible = true;
+            if (_running) Status(Tr.T("Installing…"), Th.Title); else if (Hp2Installed) Status(Tr.T("Ready to play"), Th.Ok); else Status(Tr.T("Not installed"), Th.Dim, false);
+            _heroSub.Text = Tr.T("Set up once from your own copy of the game. Nothing of the game is included."); _heroSub.IsVisible = !Hp2Installed && !_running;
             RefreshSetup(Hp2Installed, true, false);
+            _resumeNote.IsVisible = _running;
             return;
         }
         LoadMods();
@@ -115,76 +113,64 @@ public sealed partial class MainWindow
             UpdateBanners();
             return;
         }
-        var (st, col, icon) = _playing ? ("Playing", Th.Ok, Check) : ("Ready to play", Th.Ok, Check);
-        Status(st, col, icon);
+        Status(Tr.T(_playing ? "Playing" : "Ready to play"), Th.Ok);
         RefreshSetup(Hp2Installed, false, false);   // the edition chip (an installed copy)
         int used = _hp2Slots.Count(s => s.Used);
-        _metaExtra.Text = used == 1 ? "1 saved game" : $"{used} saved games"; _metaExtra.IsVisible = true;
+        _metaExtra.Text = Tr.SavedGames(used); _metaExtra.IsVisible = true;
         _heroSub.IsVisible = false;
-        _hero.IsVisible = _hp2Page == "Main";
+        _hero.IsVisible = _readyPanel.IsVisible = _hp2Page == "Main";   // the game card under the choices, as HP1's
         UpdateBanners();
         _hp2Panel.Children.Clear();
-        _hp2Panel.Margin = new Thickness(24, _hero.IsVisible ? 20 : 16, 24, 0);
-        string L(string page, string key) => Hp2FrontEnd.Localize(root, "Startup", page, key);
+        _hp2Panel.Margin = new Thickness(0, _hero.IsVisible ? 22 : 0, 0, 0);
+        // the game's own words: System/Startup.<Language>, then .int (Hp2FrontEnd.Localize)
+        string Loc(string page, string key) => Hp2FrontEnd.Localize(root, "Startup", page, key, Hp2FrontEnd.SaveDir(_home));
         string section = "IDDIALOG_FrontEndPage" + (_hp2Page == "Main" ? "MainMenu" : _hp2Page);
-        // A sub-page: Back + the page's title (Startup.int) in the serif, its instructions under it.
+        // A sub-page: Back + the page's title in the serif, its instructions under it.
         Button SubPage(string parent)
         {
             var back = new Button { Name = "Hp2Back" }; Back(back);
             back.Click += (_, _) => { _hp2Page = parent; Refresh(); };
-            _hp2Panel.Children.Add(SubHeader(back, L(section, "IDC_Title")));
+            _hp2Panel.Children.Add(SubHeader(back, new TextBlock { Text = Loc(section, "IDC_Title") }));
             // no such line (Localize returns the key): none, as Launcher.swift
-            if (L(section, "IDC_Instructions") is { Length: > 0 } ins && ins != "IDC_Instructions") _hp2Panel.Children.Add(new TextBlock { Text = ins, FontSize = 13, Foreground = Th.Dim, TextWrapping = TextWrapping.Wrap });
+            if (Loc(section, "IDC_Instructions") is { Length: > 0 } ins && ins != "IDC_Instructions") _hp2Panel.Children.Add(new TextBlock { Text = ins, FontSize = 13, Foreground = Th.Dim, TextWrapping = TextWrapping.Wrap });
             return back;
         }
         if (_hp2Page == "Main")
         {
-            // New Game and Load Game in the original's order (its Options: the game's own menu, author 2026-11-16); the accent:
+            // New Game and Load Game in the original's order (its Options: the game's own menu, author 2026-11-16); the primary:
             // Load Game when a slot is used, else New Game.
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
             string primary = used > 0 ? "Hp2LoadGame" : "Hp2NewGame";
             foreach (var (name, key, to) in new[] { ("Hp2NewGame", "IDC_NewGame", "NewGame"), ("Hp2LoadGame", "IDC_LoadGame", "LoadGame") })
             {
-                var b = Hp2Button(name, L(section, key), name == primary ? "gold" : "quiet", !_playing);
-                if (name != primary) b.MinHeight = 52;
+                var b = Hp2Button(name, Loc(section, key), name == primary ? "gold" : "quiet", !_playing);
+                if (name != primary) b.Classes.Add("tall");
                 b.Click += (_, _) => { _hp2Page = to; Refresh(); };
                 row.Children.Add(b);
                 if (name == primary) _primary = b;
             }
             _hp2Panel.Children.Add(row);
-            // Mods: a summary row that opens the Mods page, as HP1's (BuildReadyPanel)
-            var mods = new Button { Name = "Hp2ModsRow", Margin = new Thickness(0, 8, 0, 0) }; mods.Classes.Add("row");
-            var line = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), ColumnSpacing = 8 };
-            line.Children.Add(new TextBlock { Text = "Mods", VerticalAlignment = VerticalAlignment.Center });
-            var alert = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center, Background = Th.Warn, IsVisible = _modsAlert.IsVisible };
-            var value = new TextBlock { Name = "Hp2ModsSummary", Text = _modsValue.Text, FontSize = 13, Foreground = Th.Dim, VerticalAlignment = VerticalAlignment.Center };
-            var chev = Glyph24(Chev, Th.Dim, 16);
-            Grid.SetColumn(alert, 1); Grid.SetColumn(value, 2); Grid.SetColumn(chev, 3);
-            line.Children.Add(alert); line.Children.Add(value); line.Children.Add(chev);
-            mods.Content = line;
-            mods.Click += (_, _) => { _modsOpen = true; Refresh(); };
-            _hp2Panel.Children.Add(new Border { Background = Th.Well, BorderBrush = Th.Stroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), ClipToBounds = true, Child = mods });
         }
         else
         {
             // Load Game / New Game: the six slots 3x2, the save's thumbnail; an empty slot dashed (inert for Load, chosen for New Game).
             var back = SubPage("Main");
-            var grid = new UniformGrid { Columns = 3 };
+            var grid = new UniformGrid { Columns = 3, Margin = new Thickness(-7, 9, -7, 0) };
             Control first = null;
             foreach (var s in _hp2Slots)
             {
                 // The card (author 2026-11-16, both launchers): the save's thumbnail fills it (aspect-fill, cropped, clipped to the
                 // rounded corners) and the label sits on it at the bottom over a dark scrim (text >= 4.5:1 on any picture).
-                var label = new TextBlock { Text = Hp2FrontEnd.Label(s, L(section, "IDC_SlotEmpty"), L(section, "IDC_SlotUsed")), FontSize = 13, FontWeight = FontWeight.SemiBold,
+                var label = new TextBlock { Text = Hp2FrontEnd.Label(s, Loc(section, "IDC_SlotEmpty"), Loc(section, "IDC_SlotUsed")), FontSize = 13, FontWeight = FontWeight.SemiBold,
                     Foreground = s.Used ? Th.Text : Th.Dim, Margin = new Thickness(10, 0, 10, 9), VerticalAlignment = VerticalAlignment.Bottom };
                 var card = new Grid();
                 if (s.Used && Hp2Thumb(Hp2FrontEnd.SaveDir(_home), s.Thumb) is { } bmp) card.Children.Add(new Image { Source = bmp, Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
-                else if (!s.Used) card.Children.Add(new TextBlock { Text = L(section, "IDC_SlotEmpty"), Foreground = Th.Dim, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 24) });
+                else if (!s.Used) card.Children.Add(new TextBlock { Text = Loc(section, "IDC_SlotEmpty"), Foreground = Th.Dim, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 24) });
                 if (s.Used) card.Children.Add(new Border { Height = 64, VerticalAlignment = VerticalAlignment.Bottom, Background = new LinearGradientBrush { StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
                     GradientStops = { new(Color.FromArgb(0, 0, 0, 0), 0), new(Color.FromArgb(204, 0, 0, 0), 0.55), new(Color.FromArgb(217, 0, 0, 0), 1) } } });
                 card.Children.Add(label);
-                var content = new Border { CornerRadius = new CornerRadius(12), ClipToBounds = true, Child = card };
-                var b = new Button { Name = $"Hp2Slot{s.N}", Content = content, Margin = new Thickness(6), Height = 132, Padding = new Thickness(0), CornerRadius = new CornerRadius(12), HorizontalAlignment = HorizontalAlignment.Stretch,
+                var content = new Border { CornerRadius = new CornerRadius(14), ClipToBounds = true, Child = card };
+                var b = new Button { Name = $"Hp2Slot{s.N}", Content = content, Margin = new Thickness(7), Height = 140, Padding = new Thickness(0), CornerRadius = new CornerRadius(14), HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, IsEnabled = !_playing && (s.Used || _hp2Page == "NewGame") };
                 b.Classes.Add("quiet"); b.FontWeight = FontWeight.Normal;
                 if (!s.Used) { b.Background = Brushes.Transparent; b.BorderThickness = new Thickness(0); }
@@ -194,8 +180,8 @@ public sealed partial class MainWindow
                     if (_hp2Page == "NewGame")
                     {
                         // MessageBoxW(MB_YESNO, HPMenu [All] Select_Game_0001, caption Select_Game_0002) for a used slot
-                        bool yes = !Hp2FrontEnd.AsksToReplace(slot) || await Confirm(Hp2FrontEnd.Localize(root, "HPMenu", "All", "Select_Game_0002"),
-                            Hp2FrontEnd.Localize(root, "HPMenu", "All", "Select_Game_0001"), "Yes");
+                        bool yes = !Hp2FrontEnd.AsksToReplace(slot) || await Confirm(Hp2FrontEnd.Localize(root, "HPMenu", "All", "Select_Game_0002", Hp2FrontEnd.SaveDir(_home)),
+                            Hp2FrontEnd.Localize(root, "HPMenu", "All", "Select_Game_0001", Hp2FrontEnd.SaveDir(_home)), "Yes");
                         if (Hp2FrontEnd.NewGame(slot, () => yes, new Hp2FrontEnd.Files(Hp2FrontEnd.SaveDir(_home))))
                             Hp2Play(root, Hp2FrontEnd.CommandLine(Hp2FrontEnd.Launch.NewGame, slot.N, ""));
                     }
@@ -203,7 +189,7 @@ public sealed partial class MainWindow
                 };
                 // the dashed outline of an empty slot, drawn over the transparent button
                 var cell = new Panel { Children = { b } };
-                if (!s.Used) cell.Children.Add(new Rectangle { Margin = new Thickness(6), RadiusX = 12, RadiusY = 12, StrokeThickness = 1, Stroke = Th.Stroke, StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 4, 3 }, IsHitTestVisible = false });
+                if (!s.Used) cell.Children.Add(new Rectangle { Margin = new Thickness(7), RadiusX = 14, RadiusY = 14, StrokeThickness = 1, Stroke = Th.Stroke, StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 5, 4 }, IsHitTestVisible = false });
                 grid.Children.Add(cell);
                 if (first == null && b.IsEnabled) first = b;
             }

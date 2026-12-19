@@ -89,7 +89,7 @@ namespace HP1.UEScript
             {
                 // 0x10541a11: ExtraNodeFlags goes through a float (fild, ftol) on its way to the context [0x1053f530];
                 // exact below 2^24, and only the low byte is read.
-                var c = new LeafCheck(r, o, extent, extraNodeFlags) { Loc = location, Best = 100000f };
+                var c = LeafCheck.Begin(ref t_point, r, o, extent, extraNodeFlags); c.Loc = location; c.Best = 100000f;
                 return !PointBoxWalk(c, 0, 0, outside);
             }
             float[] m = o != null ? UEHp3Matrix.LocalToWorld(o) : new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
@@ -192,7 +192,7 @@ namespace HP1.UEScript
             if (extent.x != 0f || extent.y != 0f || extent.z != 0f)   // Core ??8FVector [HP3 import 0x10965600]
             {
                 r.Time = 2f;
-                var c = new LeafCheck(r, o, extent, extraNodeFlags) { End = end, Start = start };
+                var c = LeafCheck.Begin(ref t_line, r, o, extent, extraNodeFlags); c.End = end; c.Start = start;
                 var dir = new Vector3(F(X(end.x) - X(start.x)), F(X(end.y) - X(start.y)), F(X(end.z) - X(start.z)));
                 float len = F(X53.Sqrt53(R(R(R(X(dir.x) * X(dir.x)) + R(X(dir.y) * X(dir.y))) + R(X(dir.z) * X(dir.z)))));
                 LineBoxWalk(c, 0, 0, Model.RootOutside != 0);
@@ -240,14 +240,16 @@ namespace HP1.UEScript
         // The context of the two extent checks (0x6d4 bytes on the callers' stack): the base part
         // [not exported: FUN_1053f150, HP3 0x1053f150, thunk 0x1030301c; called by the line context's constructor
         // 0x1053ff30 and the point one's 0x1053f530] plus the line's or the point's own members.
+        // One context per thread and kind, reset by Begin to a new one's values (the checks do not nest).
+        [ThreadStatic] static LeafCheck t_line, t_point;
         sealed class LeafCheck
         {
-            public readonly UEOctreeCheckResult R;          // +0x00
-            public readonly UEOctreeActor Owner;            // +0x08
-            public readonly float[] M, TA;                  // +0x0c LocalToWorld or identity, +0x90 its transpose adjoint
-            public readonly bool Mirrors;                   // UEHp3CoreMath.Mirrors(M), asked once per check
-            public readonly Vector3 Extent;                 // +0x4c
-            public readonly uint Flags;                     // +0x58 ExtraNodeFlags
+            public UEOctreeCheckResult R;                   // +0x00
+            public UEOctreeActor Owner;                     // +0x08
+            public float[] M, TA;                           // +0x0c LocalToWorld or identity, +0x90 its transpose adjoint
+            public bool Mirrors;                            // UEHp3CoreMath.Mirrors(M), asked once per check
+            public Vector3 Extent;                          // +0x4c
+            public uint Flags;                              // +0x58 ExtraNodeFlags
             public int Count, Hull;                         // +0x5c planes of the leaf, +0x5d0 where its list starts in LeafHulls
             public Vector3 Normal;                          // +0x60
             public readonly float[] Box = new float[6];     // +0x6c the leaf's box
@@ -257,12 +259,16 @@ namespace HP1.UEScript
             public Vector3 End, Start;                      // line: +0x5d4, +0x5e0
             public bool Hit;                                // line: +0x5fc
             public Vector3 Loc; public float Best;          // point: +0x5d4, +0x5e0
-            public LeafCheck(UEOctreeCheckResult r, UEOctreeActor o, Vector3 extent, uint flags)
+            public static LeafCheck Begin(ref LeafCheck slot, UEOctreeCheckResult r, UEOctreeActor o, Vector3 extent, uint flags)
             {
-                R = r; Owner = o; Extent = extent; Flags = flags;
-                M = o != null ? UEHp3Matrix.LocalToWorld(o) : Identity;
-                TA = UEHp3CoreMath.TransposeAdjoint(M);
-                Mirrors = o != null && UEHp3CoreMath.Mirrors(M);   // read only with an owner
+                var c = slot ??= new LeafCheck();
+                c.R = r; c.Owner = o; c.Extent = extent; c.Flags = flags;
+                c.M = o != null ? UEHp3Matrix.LocalToWorld(o) : Identity;
+                c.TA = UEHp3CoreMath.TransposeAdjoint(c.M);
+                c.Mirrors = o != null && UEHp3CoreMath.Mirrors(c.M);   // read only with an owner
+                c.Count = c.Hull = 0; c.Normal = default; c.T0 = c.T1 = 0f; c.End = c.Start = c.Loc = default; c.Hit = false; c.Best = 0f;
+                Array.Clear(c.Box); Array.Clear(c.Planes); Array.Clear(c.Signs);
+                return c;
             }
         }
 
@@ -291,19 +297,26 @@ namespace HP1.UEScript
 
         // The six planes of the leaf's box, 0.1 out - except +X and +Y, which the original moves 0.1 in (fsub where the
         // others add). Moved by the owner's matrix like the hull planes.
-        bool BoxPlanes(LeafCheck c, Func<FPlane, bool> clip)
+        // point: each plane against the point walk's PointPlane (item -1), else the line walk's ClipLine
+        bool BoxPlanes(LeafCheck c, bool point)
         {
             X53 tenth = X53.From(0.1);   // [HP3 0x10675058], a double
-            FPlane[] six =
+            for (int k = 0; k < 6; k++)
             {
-                Pl(0f, 0f, -1f, F(tenth - X(c.Box[2]))), Pl(0f, 0f, 1f, F(X(c.Box[5]) + tenth)),
-                Pl(-1f, 0f, 0f, F(tenth - X(c.Box[0]))), Pl(1f, 0f, 0f, F(X(c.Box[3]) - tenth)),
-                Pl(0f, -1f, 0f, F(tenth - X(c.Box[1]))), Pl(0f, 1f, 0f, F(X(c.Box[4]) - tenth)),
-            };
-            foreach (FPlane p in six)
-                if (!clip(c.Owner != null ? UEHp3CoreMath.TransformByUsingAdjointT(p, c.M, c.TA, c.Mirrors) : p)) return false;
+                FPlane p = k switch
+                {
+                    0 => Pl(0f, 0f, -1f, F(tenth - X(c.Box[2]))),
+                    1 => Pl(0f, 0f, 1f, F(X(c.Box[5]) + tenth)),
+                    2 => Pl(-1f, 0f, 0f, F(tenth - X(c.Box[0]))),
+                    3 => Pl(1f, 0f, 0f, F(X(c.Box[3]) - tenth)),
+                    4 => Pl(0f, -1f, 0f, F(tenth - X(c.Box[1]))),
+                    _ => Pl(0f, 1f, 0f, F(X(c.Box[4]) - tenth)),
+                };
+                if (!Clip(c, c.Owner != null ? UEHp3CoreMath.TransformByUsingAdjointT(p, c.M, c.TA, c.Mirrors) : p, point)) return false;
+            }
             return true;
         }
+        bool Clip(LeafCheck c, FPlane p, bool point) => point ? PointPlane(c, p, -1) : ClipLine(c, p);
 
         static X53 Dot(Vector3 a, Vector3 b, int i, int j, int k)
         {
@@ -334,7 +347,7 @@ namespace HP1.UEScript
         // The bevel planes of both leaf walks (line 0x105423af, point 0x10541076): for two planes of the leaf whose
         // normals have opposite signs along an axis, the plane through their common line that holds the axis. The two
         // bodies sum the turn test and W in different orders.
-        bool Bevels(LeafCheck c, bool point, Func<FPlane, bool> clip)
+        bool Bevels(LeafCheck c, bool point)
         {
             static X53 Z(float v) => R(X(v) * X(0f));
             for (int i = 0; i < c.Count; i++)
@@ -372,7 +385,7 @@ namespace HP1.UEScript
                         X53 turn = point ? (axis == 2 ? Dot(n, an, 2, 0, 1) : Dot(n, an, 0, 2, 1)) : axis == 2 ? Dot(n, an, 1, 2, 0) : Dot(n, an, 0, 1, 2);
                         if (Lt(turn, X(0f))) n = new Vector3(-n.x, -n.y, -n.z);
                         float w = F(!point && axis == 2 ? Dot(n, on, 2, 0, 1) : Dot(n, on, 1, 2, 0));
-                        if (!clip(Pl(n.x, n.y, n.z, w))) return false;
+                        if (!Clip(c, Pl(n.x, n.y, n.z, w), point)) return false;
                     }
                 }
             return true;
@@ -431,7 +444,7 @@ namespace HP1.UEScript
             c.T1 = c.R.Time;
             c.Normal = default;
             for (int i = 0; i < c.Count; i++) if (!ClipLine(c, c.Planes[i])) return;
-            if (!BoxPlanes(c, p => ClipLine(c, p)) || !Bevels(c, false, p => ClipLine(c, p))) return;
+            if (!BoxPlanes(c, false) || !Bevels(c, false)) return;
             if (Gt(X(c.T0), X(-1f)) && Lt(X(c.T0), X(c.T1)) && Gt(X(c.T1), X(0f)))
             {
                 c.R.Time = c.T0;
@@ -491,7 +504,7 @@ namespace HP1.UEScript
             if (leaf.iCollisionBound == -1) return clear;
             SetupHull(c, leaf);
             for (int i = 0; i < c.Count; i++) if (!PointPlane(c, c.Planes[i], Model.LeafHulls[c.Hull + i] & ~0x40000000)) return clear;
-            if (!BoxPlanes(c, p => PointPlane(c, p, -1)) || !Bevels(c, true, p => PointPlane(c, p, -1))) return clear;
+            if (!BoxPlanes(c, true) || !Bevels(c, true)) return clear;
             return false;
         }
 

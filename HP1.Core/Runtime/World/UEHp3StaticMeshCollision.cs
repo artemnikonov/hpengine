@@ -40,12 +40,14 @@ namespace HP1.UEScript
         }
 
         // Original: Engine.dll ?LocalToWorld@AActor@@UBE?AVFMatrix@@XZ [HP3 0x10321510] (export thunk 0x10306c80)
-        public static float[] LocalToWorld(UEOctreeActor a)
+        public static float[] LocalToWorld(UEOctreeActor a) => LocalToWorld(a.Location, a.Rotation, a.DrawScale, a.DrawScale3D, a.PrePivot);
+        // The same body over the five actor fields it reads (an actor object's own values: no view of the actor is made)
+        public static float[] LocalToWorld(Vector3 location, UERotator rotation, float drawScale, Vector3 drawScale3D, Vector3 prePivot)
         {
             float[] tab = Tab;
-            float SR = tab[(a.Rotation.Roll >> 2) & 0x3fff], SP = tab[(a.Rotation.Pitch >> 2) & 0x3fff], SY = tab[(a.Rotation.Yaw >> 2) & 0x3fff];
-            float CR = tab[((a.Rotation.Roll + 0x4000) >> 2) & 0x3fff], CP = tab[((a.Rotation.Pitch + 0x4000) >> 2) & 0x3fff], CY = tab[((a.Rotation.Yaw + 0x4000) >> 2) & 0x3fff];
-            float sx = F(X(a.DrawScale3D.x) * X(a.DrawScale)), sy = F(X(a.DrawScale3D.y) * X(a.DrawScale)), sz = F(X(a.DrawScale3D.z) * X(a.DrawScale));
+            float SR = tab[(rotation.Roll >> 2) & 0x3fff], SP = tab[(rotation.Pitch >> 2) & 0x3fff], SY = tab[(rotation.Yaw >> 2) & 0x3fff];
+            float CR = tab[((rotation.Roll + 0x4000) >> 2) & 0x3fff], CP = tab[((rotation.Pitch + 0x4000) >> 2) & 0x3fff], CY = tab[((rotation.Yaw + 0x4000) >> 2) & 0x3fff];
+            float sx = F(X(drawScale3D.x) * X(drawScale)), sy = F(X(drawScale3D.y) * X(drawScale)), sz = F(X(drawScale3D.z) * X(drawScale));
             var m = new float[16];
             m[0] = F(R(X(sx) * X(CY)) * X(CP));
             m[1] = F(R(X(sx) * X(CP)) * X(SY));
@@ -59,15 +61,15 @@ namespace HP1.UEScript
             m[9] = F(R(R(X(CY) * X(SR)) - R(X(crsy) * X(SP))) * X(sz));
             m[10] = F(R(X(sz) * X(CP)) * X(CR));
             // 0x103216ee: the scaled PrePivot; its Y stays in the register for the next product.
-            float px = F(X(sx) * X(a.PrePivot.x)), pz = F(X(sz) * X(a.PrePivot.z));
-            X53 pyReg = R(X(sy) * X(a.PrePivot.y));
+            float px = F(X(sx) * X(prePivot.x)), pz = F(X(sz) * X(prePivot.z));
+            X53 pyReg = R(X(sy) * X(prePivot.y));
             float py = pyReg.ToFloat();
             float q = F(R(pyReg * X(CR)) + R(X(pz) * X(SR)));
-            m[12] = F(R(R(R(X(a.Location.x) - R(R(X(px) * X(CY)) * X(CP))) + R(R(R(X(pz) * X(CY)) * X(CR)) * X(SP)))
+            m[12] = F(R(R(R(X(location.x) - R(R(X(px) * X(CY)) * X(CP))) + R(R(R(X(pz) * X(CY)) * X(CR)) * X(SP)))
                         - R(R(R(X(py) * X(CY)) * X(SP)) * X(SR))) + R(X(q) * X(SY)));
-            m[13] = F(X(a.Location.y) - R(R(R(R(R(X(px) * X(CP)) * X(SY)) + R(X(q) * X(CY))) - R(R(R(X(pz) * X(CR)) * X(SY)) * X(SP)))
+            m[13] = F(X(location.y) - R(R(R(R(R(X(px) * X(CP)) * X(SY)) + R(X(q) * X(CY))) - R(R(R(X(pz) * X(CR)) * X(SY)) * X(SP)))
                         + R(R(R(X(py) * X(SY)) * X(SP)) * X(SR))));
-            m[14] = F(X(a.Location.z) - R(R(R(R(X(pz) * X(CP)) * X(CR)) + R(X(px) * X(SP))) - R(R(X(py) * X(CP)) * X(SR))));
+            m[14] = F(X(location.z) - R(R(R(R(X(pz) * X(CP)) * X(CR)) + R(X(px) * X(SP))) - R(R(X(py) * X(CP)) * X(SR))));
             m[15] = 1f;
             return m;
         }

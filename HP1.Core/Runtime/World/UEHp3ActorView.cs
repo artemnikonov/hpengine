@@ -67,6 +67,8 @@ namespace HP1.UEScript
         public static bool Z(UEObject o, int k) => Get(o, k) is { } v && UEValue.ToBool(v);
         public static bool NotNone(UEObject o, int k) => Get(o, k) is { } v && !(v is UEName n && (string.IsNullOrEmpty(n.Value) || n.Value.Equals("None", StringComparison.OrdinalIgnoreCase)));
         public static void Set(UEObject o, int k, object v) => o.Props.Set(k, v);
+        // a bool field: the shared boxes (UEProps compares values, not boxes)
+        public static void Set(UEObject o, int k, bool v) => o.Props.Set(k, v ? UEInterpreter.BoxTrue : UEInterpreter.BoxFalse);
         public static UEObject Obj(UEOctreeActor v) => v is null ? null : v.Obj ?? throw new InvalidOperationException($"{v.Name}: an unbound view stored into a bound actor");
         public static UEObject Obj(UEHp3TickActor v) => v is null ? null : v.Obj ?? throw new InvalidOperationException("an unbound tick record stored into a bound actor");
 

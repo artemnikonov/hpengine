@@ -1,5 +1,52 @@
 # Changelog
 
+## 1.4.0 — 2026-12-19
+
+New:
+
+- **A new launcher** on macOS, Windows and Linux: each game has its own tab with a framed picture from the game (a
+  different one each time you open the tab), a **Settings** page (the gear button, or Start on a gamepad) that gathers
+  the language, files, update check and reset actions, and a Russian interface next to the English one (**Launcher
+  language** in Settings; it follows the system language by default).
+- **Language on every tab.** Chamber of Secrets and Prisoner of Azkaban now keep every language of a multi-language disc
+  when you set the game up, and the **Language** row on their tabs switches between them, as Philosopher's Stone's
+  already did. A game installed by an earlier version keeps its one language until you set it up again. Language
+  names are shown in the launcher's language.
+- Chamber of Secrets: the New Game / Load Game pages of the launcher use the game's own text in the chosen language.
+
+Faster and smoother:
+
+- **Performance round** (measured on the Steam Deck, game logic time per tick against 1.3.2): Chamber of Secrets 18 to
+  20 % faster (Entrance Hall, Grounds), Philosopher's Stone 11 %, Prisoner of Azkaban 14 to 25 % (Hogwarts Express,
+  the hubs). The game itself plays exactly as before.
+- All three games spend less time in the game's own work per tick (script interpreter, collision, animation) and
+  allocate far less, so the occasional stutter from memory clean-up is rarer.
+- Prisoner of Azkaban runs smoothly on the Steam Deck: with smooth motion, frames follow your display's rate, and the
+  game logic no longer slows down when drawing is slow (issue #21); drawing is cheaper on big screens.
+- Philosopher's Stone and Chamber of Secrets: the game logic holds exactly 60 ticks per second and smooth motion holds
+  the display's frame rate (before, 58 to 59 ticks per second and a repeated frame once or twice a second were
+  possible; issue #21).
+- The games now run on .NET 11. It is bundled: nothing to install.
+
+Changed:
+
+- Chamber of Secrets: the HUD follows **Interface Size** and is scaled from the screen height, so on wide screens the
+  duel's spell column no longer runs over the enemy's health bar, and Smaller really makes the HUD smaller. It never
+  grows beyond Standard. Prisoner of Azkaban: the HUD icons follow Interface Size too. Improved, not original.
+- macOS: the game window takes focus at start when the launcher was holding it, so the keyboard works at once.
+
+Fixed:
+
+- Philosopher's Stone and Chamber of Secrets: zone fog no longer disappears after you die, load a save or come back to a
+  level you have already visited (for example the Forbidden Forest in Chamber of Secrets); it is the same as on the
+  first visit.
+- Chamber of Secrets: moving objects in fog (the rocks in the Forbidden Forest) are fogged as in the original
+  game; before, they were drawn without fog.
+- Chamber of Secrets saves: the secrets, beans and cards you found in each level are now kept whatever the letter case
+  of the map's name, and they survive moving the save to another computer or reinstalling the game (a level's state is
+  matched by the map's content, not its file date). Before, such levels could start fresh, with the counters back to
+  zero. A save made by 1.4.0 may not restore those levels in an older version. Improved, not original.
+
 ## 1.3.2 — 2026-12-17
 
 Changed:

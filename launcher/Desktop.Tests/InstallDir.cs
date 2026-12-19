@@ -40,9 +40,9 @@ static partial class T
             File.SetUnixFileMode(setup, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             w = new MainWindow(home, tmp, "1.2.1", false); w.Show(); Dispatcher.UIThread.RunJobs();
             Check("dir: not installed -> the location row, the default shown", Find<Button>(w, "InstallDirButton").IsEffectivelyVisible
-                && Find<TextBlock>(w, "InstallDirText").Text == "Install to: " + home);
+                && Find<TextBlock>(w, "InstallDirText").Text == home);
             w.InstallDir(chosen);
-            Check("dir: chosen -> shown and kept in the settings", Find<TextBlock>(w, "InstallDirText").Text == "Install to: " + chosen && DataDir.Hp1(home) == chosen);
+            Check("dir: chosen -> shown and kept in the settings", Find<TextBlock>(w, "InstallDirText").Text == chosen && DataDir.Hp1(home) == chosen);
             w.Add(Path.Combine(tmp, "CD"));
             Find<Button>(w, "InstallButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             for (int i = 0; i < 300 && !Find<Button>(w, "PlayButton").IsVisible; i++) { Thread.Sleep(20); Dispatcher.UIThread.RunJobs(); }
@@ -80,9 +80,9 @@ static partial class T
             w = new MainWindow(home, tmp, "1.2.1", false); w.Show(); Dispatcher.UIThread.RunJobs();
             Find<Button>(w, "TabHp2").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             Check("dir2: HP2 not installed -> the location row in the drop zone, the default shown", Find<Button>(w, "InstallDirButton").IsEffectivelyVisible
-                && Find<TextBlock>(w, "InstallDirText").Text == "Install to: " + hp2Default && Find<DockPanel>(w, "InstallDirRow").Parent == Find<Button>(w, "ChooseButton").Parent?.Parent);
+                && Find<TextBlock>(w, "InstallDirText").Text == hp2Default && Avalonia.LogicalTree.LogicalExtensions.FindLogicalAncestorOfType<Grid>(Find<DockPanel>(w, "InstallDirRow")) == Avalonia.LogicalTree.LogicalExtensions.FindLogicalAncestorOfType<Grid>(Find<Button>(w, "ChooseButton")));
             w.InstallDir(chosen2);
-            Check("dir2: chosen -> shown and kept in the settings, HP1's untouched", Find<TextBlock>(w, "InstallDirText").Text == "Install to: " + chosen2
+            Check("dir2: chosen -> shown and kept in the settings, HP1's untouched", Find<TextBlock>(w, "InstallDirText").Text == chosen2
                 && DataDir.Hp2(home) == chosen2 && DataDir.Hp1(home) == moved);
             w.Add(Path.Combine(tmp, "HP2 CD"));
             Find<Button>(w, "InstallButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();

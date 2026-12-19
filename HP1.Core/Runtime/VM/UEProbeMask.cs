@@ -86,6 +86,8 @@ namespace HP1.UEScript
 
         static readonly Dictionary<string, int> _bitUe1 = Build(Names), _bitHp3 = Build(NamesHp3);
         static Dictionary<string, int> _bit => UEGameProfile.Current.Game == UEEdition.Game.HP3 ? _bitHp3 : _bitUe1;
+        // The current game's name table (immutable): a memo of a TryBit answer is valid while this is the same object.
+        internal static object Table => _bit;
 
         // The probe names of the current game, bit order (for judges).
         internal static IReadOnlyList<string> ProbeNames => UEGameProfile.Current.Game == UEEdition.Game.HP3 ? NamesHp3 : Names;

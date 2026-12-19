@@ -205,8 +205,11 @@ namespace HP1.UEScript
         {
             public Vector3 BoxLo, BoxHi;    // MeshPrimitiveLocalBox
             public BrushCoords Rot;         // BrushCoords.Identity.DivRotator(Rot) under the recorded math window
+            public BrushCoords Brush;       // BrushToWorld under the recorded math window, valid while the two scale bags
+            public UEObject MainScale, PostScale;   // are the same objects at the same Version (their values are other bags)
+            public int MainScaleVersion, PostScaleVersion;
         }
-        const byte HaveBase = 1, HavePrim = 2, HaveMeshBox = 4, HaveRot64 = 8, HaveRot24 = 16;
+        const byte HaveBase = 1, HavePrim = 2, HaveMeshBox = 4, HaveRot64 = 8, HaveRot24 = 16, HaveBrush64 = 32, HaveBrush24 = 64;
         CollDense[] _coll = new CollDense[64];
         CollDenseCold[] _collCold = new CollDenseCold[64];
         static readonly bool CollDenseVerify = Environment.GetEnvironmentVariable("HP1_COLL_DENSE_VERIFY") == "1";
@@ -312,6 +315,30 @@ namespace HP1.UEScript
             else if (CollDenseVerify && !SameBits(RotCoords(d.Rot), c.Rot))
                 throw new InvalidOperationException($"collision dense: stale rotation coords of {d.Actor.GetProp(PK.Name)}");
             return c.Rot;
+        }
+
+        // BrushToWorld of a valid entry's (brush) actor, under the current math window (TransformPoint/Vector round by it).
+        // The actor's own values (Location, Rotation, PrePivot, the MainScale/PostScale references) are covered by the
+        // entry's Version; the scale structs are bags of their own, so their identity and Version are kept beside it.
+        static readonly int K_MainScale = UEPropKeys.Id("MainScale"), K_PostScale = UEPropKeys.Id("PostScale");
+        BrushCoords DenseBrushCoords(int handle)
+        {
+            byte bit = UEWorldFrameProducer.FastMathWindow ? HaveBrush24 : HaveBrush64;
+            ref CollDense d = ref _coll[handle];
+            ref CollDenseCold c = ref _collCold[handle];
+            UEObject main = d.Actor.GetProp(K_MainScale) as UEObject, post = d.Actor.GetProp(K_PostScale) as UEObject;
+            if ((d.Have & bit) == 0 || !ReferenceEquals(main, c.MainScale) || !ReferenceEquals(post, c.PostScale)
+                || (main is not null && main.Props.Version != c.MainScaleVersion)
+                || (post is not null && post.Props.Version != c.PostScaleVersion))
+            {
+                c.Brush = BrushToWorld(d.Actor);
+                c.MainScale = main; c.PostScale = post;
+                c.MainScaleVersion = main?.Props.Version ?? 0; c.PostScaleVersion = post?.Props.Version ?? 0;
+                d.Have = (byte)((d.Have & ~(HaveBrush24 | HaveBrush64)) | bit);
+            }
+            else if (CollDenseVerify && !SameBits(BrushToWorld(d.Actor), c.Brush))
+                throw new InvalidOperationException($"collision dense: stale brush coords of {d.Actor.GetProp(PK.Name)}");
+            return c.Brush;
         }
 
         static BrushCoords RotCoords(UERotator rot)

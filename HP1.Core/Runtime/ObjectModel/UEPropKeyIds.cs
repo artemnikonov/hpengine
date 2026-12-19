@@ -288,6 +288,7 @@ namespace HP1.UEScript
         public static readonly int Outer = UEPropKeys.Id("Outer");
         public static readonly int Owner = UEPropKeys.Id("Owner");
         public static readonly int P = UEPropKeys.Id("P");
+        public static readonly int PainTime = UEPropKeys.Id("PainTime");
         public static readonly int ParentWindow = UEPropKeys.Id("ParentWindow");
         public static readonly int ParticlesAlive = UEPropKeys.Id("ParticlesAlive");
         public static readonly int ParticlesEmitted = UEPropKeys.Id("ParticlesEmitted");
@@ -319,6 +320,7 @@ namespace HP1.UEScript
         public static readonly int ReducedDamageType = UEPropKeys.Id("ReducedDamageType");
         public static readonly int Region = UEPropKeys.Id("Region");
         public static readonly int RemainingPause = UEPropKeys.Id("RemainingPause");
+        public static readonly int RemoteRole = UEPropKeys.Id("RemoteRole");
         public static readonly int RenderPrimitive = UEPropKeys.Id("RenderPrimitive");
         public static readonly int RendMap = UEPropKeys.Id("RendMap");
         public static readonly int Role = UEPropKeys.Id("Role");
@@ -364,6 +366,8 @@ namespace HP1.UEScript
         public static readonly int ThirdPersonScale = UEPropKeys.Id("ThirdPersonScale");
         public static readonly int ThumbHeight = UEPropKeys.Id("ThumbHeight");
         public static readonly int ThumbStart = UEPropKeys.Id("ThumbStart");
+        public static readonly int TickParent = UEPropKeys.Id("TickParent");
+        public static readonly int TickParent2 = UEPropKeys.Id("TickParent2");
         public static readonly int TimeDilation = UEPropKeys.Id("TimeDilation");
         public static readonly int TimeSeconds = UEPropKeys.Id("TimeSeconds");
         public static readonly int TrackingPoint = UEPropKeys.Id("TrackingPoint");

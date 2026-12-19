@@ -223,6 +223,86 @@ namespace HP1.UEScript
             // call is HP1's two calls merged (Owner ? ToWorld coords : NULL), the world bodies agree with the port; with an
             // owner HP2 keeps the node plane's W in the register (BrushCoords.KeepsPlaneW, judged against the HP2 body).
             results.Clear();
+            // Answer reuse (UELevelRuntime.LineCheckReuse.cs); the diagnostic captures take the full path.
+            bool actorPhase = (checkActors || levelInfo is not null) && CollisionHash is not null;
+            int rec = -1;
+            bool found = false;
+            if (!CaptureLineCheckPreSort && !TraceTies)
+            {
+                MlcStoragePrepare();
+                var key = new MlcKey(start, end, extent, checkActors, levelInfo, UEWorldFrameProducer.FastMathWindow);
+                _mlcUse++;
+                found = _mlcCache.TryGetValue(key, out int ei);
+                if (found && MlcValid(ref _mlcEnt[ei], levelInfo, actorPhase))
+                {
+                    ref MlcEntry en = ref _mlcEnt[ei];
+                    en.LastUse = _mlcUse;
+                    MlcReused++;
+                    MoveHit[] hits = _mlcHits.Items;
+                    if (!MlcReuseVerify)
+                    {
+                        for (int i = 0; i < en.HitCount; i++) results.Add(hits[en.HitOff + i]);
+                        CoincidentFaceHits += en.Coincident;
+                        return results;
+                    }
+                    int before = CoincidentFaceHits;
+                    MultiLineCheckFull(start, end, extent, checkActors, levelInfo, results);
+                    bool same = results.Count == en.HitCount && CoincidentFaceHits - before == en.Coincident;
+                    for (int i = 0; same && i < en.HitCount; i++) same = SameHit(results[i], hits[en.HitOff + i]);
+                    if (!same)
+                        throw new InvalidOperationException($"MultiLineCheck reuse: stale answer start={start} end={end} "
+                            + $"extent={extent} cached {en.HitCount} hits, computed {results.Count}");
+                    MlcReuseVerified++;
+                    return results;
+                }
+                MlcComputed++;
+                // A stale entry of the same key is refilled in place; a new key takes a free slot (none free: not kept).
+                rec = found ? ei : MlcRent(key);
+                if (rec >= 0)
+                {
+                    ref MlcEntry r = ref _mlcEnt[rec];
+                    r.CandOff = -1; r.CandCount = 0; r.HitOff = -1; r.HitCount = 0; r.Coincident = 0; r.ActorHits = 0;
+                    r.Bsp = levelInfo is not null ? Bsp : null;
+                    r.BspVersion = r.Bsp?.CollisionVersion ?? 0;
+                    r.Hash = CollisionHash;
+                    r.MeshHook = MeshHashFieldsHook; r.BrushHook = BrushModelHook;
+                    r.ActorPhase = actorPhase;
+                    _mlcCandScratchCount = 0;
+                    _mlcRecording = rec;
+                }
+            }
+            int coincident0 = CoincidentFaceHits;
+            bool done = false;
+            try { MultiLineCheckFull(start, end, extent, checkActors, levelInfo, results); done = true; }
+            finally
+            {
+                _mlcRecording = -1;
+                if (rec >= 0 && !done)
+                {
+                    // The query threw: the slot keeps nothing.
+                    if (found) _mlcCache.Remove(_mlcEnt[rec].Key);
+                    Array.Clear(_mlcCandScratch, 0, _mlcCandScratchCount);
+                    _mlcCandScratchCount = 0;
+                    MlcFreeSlot(rec);
+                }
+            }
+            if (rec >= 0)
+            {
+                ref MlcEntry r = ref _mlcEnt[rec];
+                r.Coincident = CoincidentFaceHits - coincident0;
+                MlcKeep(rec, results);
+                r.LastUse = _mlcUse;
+                _mlcCache[r.Key] = rec;
+            }
+            return results;
+        }
+
+        // The query itself (no reuse): world trace, actor phase, sort. Fills `results` (cleared by the caller).
+        // Original: Engine.dll ?MultiLineCheck@ULevel@@UAEPAUFCheckResult@@AAVFMemStack@@VFVector@@11HPAVALevelInfo@@E@Z [HP1 0x103ac620] [HP2 0x103b67a0]
+        void MultiLineCheckFull(Vector3 start, Vector3 end, Vector3 extent,
+            bool checkActors, UEObject levelInfo, List<MoveHit> results)
+        {
+            results.Clear();
             bool haveWorld = false;
             Vector3 worldNormal = Vector3.zero, worldLoc = Vector3.zero;
             // Disasm (MultiLineCheck 0x103ac620): factor is [ebp-0x18] (1.0 at 0x103ac666,
@@ -316,7 +396,6 @@ namespace HP1.UEScript
                         HP1.Core.UETrace.Info($"trace_tie frac={results[i].Fraction:R} "
                             + $"a={results[i - 1].Actor?.GetProp(PK.Name)} "
                             + $"b={results[i].Actor?.GetProp(PK.Name)}");
-            return results;
         }
 
         // The swept box of ActorLineCheck: an empty FBox += Start, then += End (Core FBox::operator+= 0x1011ba10), then
@@ -339,6 +418,7 @@ namespace HP1.UEScript
         // its OWN primitive — GetPrimitive (+0xa4) -> LineCheck (+0x5c). Shipped
         // PREPENDS every hit, so the returned order is reverse discovery and
         // MultiLineCheck sorts afterwards; kept in that shape.
+        // Original: Engine.dll ?ActorLineCheck@FCollisionHash@@UAEPAUFCheckResult@@AAVFMemStack@@VFVector@@11E@Z [HP1 0x10365cc0] [HP2 0x1036c8c0]
         List<MoveHit> ActorLineCheck(Vector3 start, Vector3 end, Vector3 extent)
         {
             // Per-thread lists: both callers (MultiLineCheck, CoronaPawnClear) read the hits before the next ActorLineCheck and
@@ -346,16 +426,24 @@ namespace HP1.UEScript
             var found = t_actorLineScratch ??= new List<MoveHit>();
             found.Clear();
             (Vector3 qmin, Vector3 qmax) = ActorLineCheckBox(start, end, extent);
+            int rec = _mlcRecording;
+            _mlcRecording = -1;   // CoronaPawnClear's ActorLineCheck and any later one record nothing
+            if (rec >= 0) { _mlcEnt[rec].QMin = qmin; _mlcEnt[rec].QMax = qmax; }
             foreach (int handle in CollisionHash.EncroachmentCandidates(qmin, qmax, t_candidateScratch ??= new List<int>()))
             {
                 // The candidate's fields from the dense collision data (UELevelRuntime.CollisionHash.cs: Dense).
                 ref CollDense d = ref Dense(handle);
                 UEObject candidate = d.Actor;
-                if (candidate.Destroyed) continue;
-                if (!d.CollideActors) continue;
-                if (DensePrim(handle) == UEPrimitiveKind.Brush)
+                if (candidate.Destroyed || !d.CollideActors)
                 {
-                    BspHit b = TraceBrushActor(candidate, start, end, extent);
+                    if (rec >= 0) MlcRecord(handle, ref d, UEPrimitiveKind.Cylinder);
+                    continue;
+                }
+                UEPrimitiveKind kind = DensePrim(handle);
+                if (rec >= 0) MlcRecord(handle, ref d, kind);
+                if (kind == UEPrimitiveKind.Brush)
+                {
+                    BspHit b = TraceBrushActor(handle, start, end, extent);
                     if (!b.Blocked) continue;
                     found.Insert(0, new MoveHit(b.Fraction, b.Normal, candidate, false, b.Node, b.Location));
                     continue;
@@ -364,6 +452,7 @@ namespace HP1.UEScript
                 if (!a.Blocked) continue;
                 found.Insert(0, new MoveHit(a.Time, a.Normal, candidate, false, -1, a.Location));
             }
+            if (rec >= 0) _mlcEnt[rec].ActorHits = found.Count;
             return found;
         }
 

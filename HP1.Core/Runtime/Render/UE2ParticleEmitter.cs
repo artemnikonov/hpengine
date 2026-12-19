@@ -632,7 +632,7 @@ namespace HP1.UEScript.Render
                     {
                         float f = F(UE2Math.Fractional(F(((double)SizeScaleRepeats + 1.0) * rel)));
                         var ss = SizeScale;   // one read of the table for this particle (each read of a bound view converts it)
-                        int k = FindScale(ss.Count, j => ss[j].RelativeTime, f);
+                        int k = FindScale(ss, f);
                         if (k >= 0)
                         {
                             B("update size scale table"); float curT = ss[k].RelativeTime, curS = ss[k].RelativeSize;
@@ -651,7 +651,7 @@ namespace HP1.UEScript.Render
                 {
                     float f = F(UE2Math.Fractional(F(((double)ColorScaleRepeats + 1.0) * rel)));
                     var cs = ColorScale;   // one read of the table for this particle
-                    int k = FindScale(cs.Count, j => cs[j].RelativeTime, f);
+                    int k = FindScale(cs, f);
                     if (k >= 0)
                     {
                         B("update color scale"); float curT = cs[k].RelativeTime; uint cur = cs[k].Color;
@@ -745,15 +745,26 @@ namespace HP1.UEScript.Render
             return new UEVector(F((double)n.x * k + at.x), F((double)n.y * k + at.y), F((double)F((double)n.z * k) + at.z));
         }
         // First entry whose RelativeTime >= f; -1 if none.
-        static int FindScale(int count, Func<int, float> rt, float f)
+        // (one body per table type: no delegate per particle)
+        static int FindScale(List<ParticleSizeScale> s, float f)
         {
-            for (int j = 0; j < count; j++) if (rt(j) >= f) return j;   // `fcomp; test ah,1; je`: unordered is not a match
+            for (int j = 0; j < s.Count; j++) if (s[j].RelativeTime >= f) return j;   // `fcomp; test ah,1; je`: unordered is not a match
+            return -1;
+        }
+        static int FindScale(List<ParticleColorScale> s, float f)
+        {
+            for (int j = 0; j < s.Count; j++) if (s[j].RelativeTime >= f) return j;
+            return -1;
+        }
+        static int FindScale(List<ParticleVectorScale> s, float f)
+        {
+            for (int j = 0; j < s.Count; j++) if (s[j].RelativeTime >= f) return j;
             return -1;
         }
         static void VectorScale(List<ParticleVectorScale> s, float repeats, float rel, ref UEVector target)
         {
             float f = F(UE2Math.Fractional(F(((double)repeats + 1.0) * rel)));
-            int k = FindScale(s.Count, j => s[j].RelativeTime, f);
+            int k = FindScale(s, f);
             if (k < 0) return;
             B("update vector scale"); float curT = s[k].RelativeTime; UEVector cur = s[k].Value;
             float prevT = k > 0 ? s[k - 1].RelativeTime : 0f; UEVector prev = k > 0 ? s[k - 1].Value : new UEVector(1, 1, 1);

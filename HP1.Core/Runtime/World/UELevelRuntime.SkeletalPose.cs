@@ -105,11 +105,12 @@ namespace HP1.UEScript
             public Hp1Box RenderBox;
             // Diagnostics (not a shipped field): number of full ApplyAnim calls — the "one GetFrame per frame" fixture.
             public int FullApplies;
-            // MeshCoordsOf memo (not a shipped field): the input property values it was computed from (by
-            // reference — values are immutable boxes, the same reference is the same value) and the precision window.
+            // MeshCoordsOf memo (not a shipped field): the input property values it was computed from (compared by value,
+            // MeshCoordsMemo.SameInput) and the precision window.
             public object[] CoordsInputs;
             public bool CoordsPc24;
             public object CoordsHook;
+            public BrushCoords CoordsBeforeLocation;   // MeshCoordsBeforeLocation of the same inputs
         }
         readonly Dictionary<UEObject, SkelCache> _skelCache = new();
 
@@ -166,13 +167,31 @@ namespace HP1.UEScript
         static BonePlace RefPlace(Hp1Bone b)
             => new BonePlace { QX = b.OrientX, QY = b.OrientY, QZ = b.OrientZ, QW = b.OrientW, Pos = b.Position };
 
-        static int TrackOf(Hp1AnimSequence sequence, string boneName)
+        static int TrackOf(Hp1AnimMove movement, string boneName)
         {
-            Hp1AnimBone[] refBones = sequence.Movement.RefBones;
+            Hp1AnimBone[] refBones = movement.RefBones;
             for (int k = 0; k < refBones.Length; k++)
                 if (refBones[k].Name.Equals(boneName, StringComparison.OrdinalIgnoreCase))
-                    return k < sequence.Movement.Tracks.Length ? k : -1;
+                    return k < movement.Tracks.Length ? k : -1;
             return -1;
+        }
+
+        // TrackOf for every bone of a mesh against one animation's movement: package data (the bone names, RefBones and
+        // Tracks are not written after loading), so the map is computed once per (movement, mesh bone array) pair.
+        sealed class TrackMaps { public Hp1Bone[] Bones; public int[] Map; public TrackMaps Next; }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Hp1AnimMove, TrackMaps> _trackMaps = new();
+        static int[] TrackMapOf(Hp1AnimMove movement, Hp1Bone[] bones)
+        {
+            TrackMaps head = _trackMaps.GetValue(movement, static _ => new TrackMaps());
+            lock (head)
+            {
+                for (TrackMaps t = head.Next; t is not null; t = t.Next)
+                    if (ReferenceEquals(t.Bones, bones)) return t.Map;
+                var map = new int[bones.Length];
+                for (int i = 0; i < map.Length; i++) map[i] = TrackOf(movement, bones[i].Name);
+                head.Next = new TrackMaps { Bones = bones, Map = map, Next = head.Next };
+                return map;
+            }
         }
 
         // ── USkeletalMesh::ApplyAnim (Engine.dll.c:141771-142980) ──────────
@@ -331,6 +350,7 @@ namespace HP1.UEScript
             PK.Mesh, PK.DrawScale, PK.Wideness, PK.PrePivot, PK.Rotation, PK.Location,
             PK.bAlignBottom, PK.bCollideWorld, PK.Physics, PK.CollideType, PK.CollisionHeight,
         };
+        const int LocationInput = 5;   // Input(5) = CoordsInputKeys[5] = PK.Location (input 0 is the mesh reference in PK.Mesh's place)
         // HP2's GetMeshCoords reads two more (SavedPrePivotZ, bAlignBottomAlways: MeshCoordsOf, AlignBottomActive).
         static readonly string[] CoordsInputsHp2 = { "SavedPrePivotZ", "bAlignBottomAlways" };
 
@@ -343,8 +363,28 @@ namespace HP1.UEScript
             object Input(int i) => i == 0 ? meshRef : i < CoordsInputKeys.Length ? actor.GetProp(CoordsInputKeys[i])
                 : actor.GetProp(CoordsInputsHp2[i - CoordsInputKeys.Length]);
             bool same = inputs is not null && inputs.Length == nInputs && cache.CoordsPc24 == pc24 && ReferenceEquals(cache.CoordsHook, MeshHashFieldsHook);
-            for (int i = 0; same && i < nInputs; i++)
-                same = ReferenceEquals(inputs[i], Input(i));
+            // Every input but Location the same value: the coords before the Location add are the kept ones. Inputs are
+            // compared by value (SameInput): script rewrites box the same Rotation / Location again.
+            bool sameButLocation = same;
+            for (int i = 0; sameButLocation && i < nInputs; i++)
+            {
+                object now = Input(i);
+                if (SameInput(inputs[i], now)) { inputs[i] = now; continue; }
+                same = false;
+                sameButLocation = i == LocationInput;
+                if (sameButLocation) inputs[i] = now;
+            }
+            if (sameButLocation && !same)
+            {
+                BrushCoords moved = WithLocation(cache.CoordsBeforeLocation, actor);
+                if (FrameCacheVerify.Enabled)
+                {
+                    BrushCoords fresh = MeshCoordsOf(actor, meshRef);
+                    FrameCacheVerify.Hit("mesh_coords_moved", SameCoords(fresh, moved) ? null
+                        : $"{actor.GetProp(PK.Name)} memo={moved.Origin} fresh={fresh.Origin}");
+                }
+                return moved;
+            }
             if (same)
             {
                 if (FrameCacheVerify.Enabled)
@@ -356,12 +396,37 @@ namespace HP1.UEScript
                 return cache.MeshCoords;
             }
             if (FrameCacheVerify.Enabled) FrameCacheVerify.Miss("mesh_coords");
-            BrushCoords c = MeshCoordsOf(actor, meshRef);
+            BrushCoords before = MeshCoordsBeforeLocation(actor, meshRef);
+            cache.CoordsBeforeLocation = before;
+            BrushCoords c = WithLocation(before, actor);
             if (inputs is null || inputs.Length != nInputs) inputs = cache.CoordsInputs = new object[nInputs];
             for (int i = 0; i < nInputs; i++) inputs[i] = Input(i);
             cache.CoordsPc24 = pc24;
             cache.CoordsHook = MeshHashFieldsHook;
             return c;
+        }
+
+        // The same input value for GetMeshCoords: the same reference, or a boxed scalar / vector / rotator of the same type
+        // and bits (it reads them through AsFloat / ToInt / ToBool / AsVector3 / AsRotator), or equal strings.
+        static bool SameInput(object a, object b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a is null || b is null || a.GetType() != b.GetType()) return false;
+            switch (a)
+            {
+                case float f: return BitConverter.SingleToInt32Bits(f) == BitConverter.SingleToInt32Bits((float)b);
+                case int i: return i == (int)b;
+                case bool x: return x == (bool)b;
+                case byte y: return y == (byte)b;
+                case Vector3 u:
+                    Vector3 w = (Vector3)b;
+                    return BitConverter.SingleToInt32Bits(u.x) == BitConverter.SingleToInt32Bits(w.x)
+                        && BitConverter.SingleToInt32Bits(u.y) == BitConverter.SingleToInt32Bits(w.y)
+                        && BitConverter.SingleToInt32Bits(u.z) == BitConverter.SingleToInt32Bits(w.z);
+                case UERotator r: UERotator t = (UERotator)b; return r.Pitch == t.Pitch && r.Yaw == t.Yaw && r.Roll == t.Roll;
+                case string str: return string.Equals(str, (string)b, StringComparison.Ordinal);
+                default: return false;
+            }
         }
 
         static bool SameCoords(in BrushCoords a, in BrushCoords b)
@@ -372,6 +437,9 @@ namespace HP1.UEScript
             return V(a.Origin, b.Origin) && V(a.X, b.X) && V(a.Y, b.Y) && V(a.Z, b.Z);
         }
 
+        // The main sampling loop of USkeletalMesh::ApplyAnim (the track of each mesh bone found by name in the animation's
+        // RefBones, then sampled).
+        // Original: Engine.dll ?ApplyAnim@USkeletalMesh@@ABEXPAVAActor@@PAUCFSkelHeader@1@_N@Z [HP1 0x1041ba60] [HP2 0x1042A520]
         void SampleBones(UEObject actor, Hp1SkeletalMesh mesh, Hp1AnimSequence sequence, SkelCache cache,
             string seq, float frame, float alpha, int count, BonePlace[] copyTo)
         {
@@ -381,9 +449,10 @@ namespace HP1.UEScript
             // fStack_38 = (+0x14 && TweenRate≠0) ? 1 − TweenAlpha : 0 (142186-142191).
             float wOld = cache.HasPose && tweenRate != 0f ? 1f - alpha : 0f;
             bool animMove = UEInterpreter.ToBool(actor.GetProp(PK.bAnimMove));
+            int[] tracks = TrackMapOf(sequence.Movement, mesh.Bones);
             for (int i = 0; i < count; i++)
             {
-                int track = TrackOf(sequence, mesh.Bones[i].Name);
+                int track = tracks[i];
                 BonePlace place;
                 if (track < 0) place = RefPlace(mesh.Bones[i]);
                 else

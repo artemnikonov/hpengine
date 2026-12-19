@@ -233,6 +233,7 @@ namespace HP1.UEScript
             foreach (string d in new[] { "Maps", "Animations", "System" })
                 if (UEInstallPath.Dir(Path.Combine(root, d)) is { } dir && Directory.Exists(dir))
                     foreach (string f in Directory.GetFiles(dir)) files.TryAdd(Path.GetFileNameWithoutExtension(f), f);
+            var filesBySpan = files.GetAlternateLookup<ReadOnlySpan<char>>();   // the package name without a substring
             var readers = new Dictionary<string, UEPackageReader>(StringComparer.OrdinalIgnoreCase) { [map.PackageName] = map };
             var made = new Dictionary<(string, int), object>();
             var anims = new Dictionary<(string, int), UE2MeshAnimation>();
@@ -242,7 +243,7 @@ namespace HP1.UEScript
                 if (idx > 0) return (from, idx);
                 path ??= from.ObjectFullPath(idx) ?? throw new InvalidDataException($"import {idx} of {from.PackageName}");
                 int dot = path.IndexOf('.');
-                if (dot < 0 || !files.TryGetValue(path[..dot], out string file)) throw new InvalidDataException($"{path}: no package file");
+                if (dot < 0 || !filesBySpan.TryGetValue(path.AsSpan(0, dot), out string file)) throw new InvalidDataException($"{path}: no package file");
                 if (!readers.TryGetValue(file, out UEPackageReader rd)) readers[file] = rd = new UEPackageReader(file);
                 int other = 0;
                 foreach (int i in rd.ExportsAt(path))
@@ -274,7 +275,23 @@ namespace HP1.UEScript
                             q.Notifys1C[k].Obj = ReferenceEquals(rd, map) ? q.Notifys1C[k].Object08
                                 : new UEResourceRef("Object", null, rd.ObjectFullPath(q.Notifys1C[k].Object08) ?? throw new InvalidDataException($"notify object {q.Notifys1C[k].Object08} of {rd.PackageName}"));
             }
-            return (v =>
+            // The answer for a path reference depends only on its ObjectPath (Find and the VertMesh retry read nothing else)
+            // and, after the first call, is the `made` / `anims` entry (or null) again: kept per path (the frame and the
+            // animation natives ask per actor per tick).
+            var byPath = new Dictionary<string, object>(StringComparer.Ordinal);
+            var animByPath = new Dictionary<string, UE2MeshAnimation>(StringComparer.Ordinal);
+            return (v => v is UEResourceRef pr && pr.ObjectPath is { } op
+                ? (byPath.TryGetValue(op, out object known) ? known : byPath[op] = MeshOf(v))
+                : MeshOf(v),
+                r => r.ObjectPath is { } op ? (animByPath.TryGetValue(op, out var known) ? known : animByPath[op] = AnimOf(r)) : AnimOf(r));
+            UE2MeshAnimation AnimOf(UEResourceRef r)
+            {
+                (UEPackageReader ard, int aexp) = Find(map, 0, r.ObjectPath ?? throw new InvalidDataException($"MeshAnimation {r}: no path"), "MeshAnimation");
+                if (!"MeshAnimation".Equals(ard.ClassName(ard.Exports[aexp - 1]), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"{r.ObjectPath}: a {ard.ClassName(ard.Exports[aexp - 1])}, not a MeshAnimation");
+                return Anim(ard, aexp);
+            }
+            object MeshOf(object v)
             {
                 (UEPackageReader rd, int exp) = v switch
                 {
@@ -312,14 +329,7 @@ namespace HP1.UEScript
                 var mats = Array.ConvertAll(mesh.Objects70, i => i == 0 ? null : ReferenceEquals(rd, map) ? (object)i
                     : new UEResourceRef("Object", null, rd.ObjectFullPath(i) ?? throw new InvalidDataException($"material {i} of {rd.PackageName}")));
                 return made[(rd.PackageName, exp)] = new UEHp3SkeletalMeshAsset { Mesh = mesh, DefaultAnim = anim, Materials = mats };
-            }, r =>
-            {
-                (UEPackageReader ard, int aexp) = Find(map, 0, r.ObjectPath ?? throw new InvalidDataException($"MeshAnimation {r}: no path"), "MeshAnimation");
-                if (!"MeshAnimation".Equals(ard.ClassName(ard.Exports[aexp - 1]), StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException($"{r.ObjectPath}: a {ard.ClassName(ard.Exports[aexp - 1])}, not a MeshAnimation");
-                return Anim(ard, aexp);
             }
-            );
             UE2MeshAnimation Anim(UEPackageReader ard, int aexp)
             {
                 if (anims.TryGetValue((ard.PackageName, aexp), out var known)) return known;
@@ -394,9 +404,10 @@ namespace HP1.UEScript
         public static Func<string, UEObject> PackageObjectLoader(string root, UEClassRegistry reg)
         {
             var readers = new Dictionary<string, UEPackageReader>(StringComparer.OrdinalIgnoreCase);
-            return path =>
+            // the miss in a function of its own: a hit allocates no closure of the miss's lambdas
+            return path => PackageObjects.TryGetValue(path, out UEObject done) ? done : Load(path);
+            UEObject Load(string path)
             {
-                if (PackageObjects.TryGetValue(path, out UEObject done)) return done;
                 int dot = path.IndexOf('.');
                 string pkg = dot > 0 ? path[..dot] : throw new InvalidDataException($"{path}: no package");
                 string file = UEInstallPath.PackageFile(root, pkg) ?? throw new InvalidDataException($"{path}: package {pkg} not found on the Paths");
@@ -415,7 +426,7 @@ namespace HP1.UEScript
                     return PackageObjects[path] = o;
                 }
                 throw new InvalidDataException($"{path} not found in {file}");
-            };
+            }
         }
     }
 }

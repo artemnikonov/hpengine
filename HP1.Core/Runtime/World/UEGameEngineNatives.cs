@@ -383,10 +383,17 @@ namespace HP1.UEScript
         {
             string provider = _registering;
             if (!string.IsNullOrEmpty(name)) _provider[name] = provider;
+            // The journal line is written on the first call of a name (any of its handlers); _journaledNatives only grows,
+            // so once this handler has run its name is in the set and later calls skip the set (a case-insensitive hash
+            // per native call).
+            bool seen = string.IsNullOrEmpty(name);
             base.Pair(idx, name, (interp, frame, args) =>
             {
-                if (!string.IsNullOrEmpty(name) && _journaledNatives.Add(name))
-                    _journal.Add($"native {name} provider={provider}");
+                if (!seen)
+                {
+                    seen = true;
+                    if (_journaledNatives.Add(name)) _journal.Add($"native {name} provider={provider}");
+                }
                 return handler(interp, frame, args);
             });
         }

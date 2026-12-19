@@ -97,21 +97,20 @@ static partial class T
             }
             Check("hp3 tab: the HP3 folder is not written", Directory.GetFileSystemEntries(h3, "*", SearchOption.AllDirectories).Length == 3);
 
-            // the Menu on the HP3 tab: the same items as HP1 / HP2 where HP3 has them (saves, logs, folder, Remove game)
-            var menu = Find<Button>(w, "MenuButton"); menu.Flyout.ShowAt(menu); Dispatcher.UIThread.RunJobs();
-            MenuItem Item(string n) => ((MenuFlyout)menu.Flyout).Items.OfType<MenuItem>().FirstOrDefault(m => m.Name == n);
-            Check("hp3 menu: Open saved games, Open logs, Install again, Change game folder and Remove game shown and enabled",
-                new[] { "OpenSaves", "OpenLogs", "InstallAgain", "Hp3Folder", "RemoveGame" }.All(n => Item(n) is { IsVisible: true, IsEnabled: true }));
-            Check("hp3 menu: no HP1-only items (Reset settings, Reset gamepad)",
-                new[] { "ResetSettings", "ResetPad" }.All(n => Item(n) is { IsVisible: false }));
-            menu.Flyout.Hide(); Dispatcher.UIThread.RunJobs();
+            // Settings on the HP3 tab: every row of HP1 / HP2 (author 2026-12-13), Change game folder for a chosen folder
+            Find<Button>(w, "SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
+            Button Item(string n) => Find<Button>(w, n);
+            Check("hp3 settings: Open saved games, Open logs, Install again, Change game folder, Reset settings, Reset gamepad and Remove game shown and enabled",
+                new[] { "OpenSaves", "OpenLogs", "InstallAgain", "Hp3Folder", "ResetSettings", "ResetPad", "RemoveGame" }.All(n => Item(n) is { IsEffectivelyVisible: true, IsEnabled: true }));
+            Check("hp3 settings: no Mods row in its Game card", !Find<Button>(w, "ModsRow").IsVisible && Find<Border>(w, "SettingsGame").IsEffectivelyVisible);
             fired.Add("hp3:menu");
 
             // Remove game on HP3 forgets the chosen folder (hp3-root.txt), the HP3 files untouched; the tab asks for a folder again
-            Item("RemoveGame").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); Dispatcher.UIThread.RunJobs();
+            Item("RemoveGame").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             var dlg = w.OwnedWindows.FirstOrDefault();
             dlg?.GetLogicalDescendants().OfType<Button>().FirstOrDefault(b => b.Content as string == "Remove")?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 100 && File.Exists(Hp3Scope.RootFile(g)); i++) { Thread.Sleep(10); Dispatcher.UIThread.RunJobs(); }
+            Find<Button>(w, "SettingsBack").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             Check("hp3 remove: the folder forgotten, its files untouched, the setup view again",
                 dlg != null && !File.Exists(Hp3Scope.RootFile(g)) && Directory.GetFileSystemEntries(h3, "*", SearchOption.AllDirectories).Length == 3 && Find<StackPanel>(w, "SetupPanel").IsVisible);
             fired.Add("hp3:remove");
@@ -134,14 +133,16 @@ static partial class T
             File.WriteAllText(Path.Combine(h3, "system", "HGame.u"), "x");   // as HP3 ships it: not an HP2 folder for that (OwnHp2)
             var w3 = new MainWindow(g, h3, "0.1.0-beta", false); w3.Show(); Dispatcher.UIThread.RunJobs();
             Find<Button>(w3, "TabHp3").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
-            var menu3 = Find<Button>(w3, "MenuButton"); menu3.Flyout.ShowAt(menu3); Dispatcher.UIThread.RunJobs();
-            MenuItem Item3(string n) => ((MenuFlyout)menu3.Flyout).Items.OfType<MenuItem>().FirstOrDefault(m => m.Name == n);
             w3.Add(Path.Combine(tmp, "HP3 CD"));
+            Find<Button>(w3, "SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
+            Button Item3(string n) => Find<Button>(w3, n);
+            bool rows3 = Item3("RemoveGame") is { IsEnabled: false } && Item3("Hp3Folder") is { IsVisible: false } && Item3("InstallAgain") is { IsVisible: false };
+            Find<Button>(w3, "SettingsBack").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             Check("hp3 own: unpacked into an HP3 folder -> Play on the HP3 tab, Remove off, no Change folder or Install again, a dropped copy "
                 + "ignored; not HP1's or HP2's (its System/HGame.u)",
-                Find<Button>(w3, "Hp3Play") != null && Item3("RemoveGame") is { IsEnabled: false } && Item3("Hp3Folder") is { IsVisible: false } && Item3("InstallAgain") is { IsVisible: false }
+                Find<Button>(w3, "Hp3Play") != null && rows3
                 && !Find<StackPanel>(w3, "SetupPanel").IsVisible && !DataDir.OwnGame(h3, g) && !DataDir.OwnHp2(h3) && Directory.GetFileSystemEntries(h3, "*", SearchOption.AllDirectories).Length == 4);
-            menu3.Flyout.Hide(); w3.Close();
+            w3.Close();
             fired.Add("hp3:own");
         }
         finally { Hp3Release.Available = false; Directory.Delete(tmp, true); }
@@ -172,11 +173,11 @@ static partial class T
             void Click(string n) { Find<Button>(w, n)?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs(); }
             Click("TabHp3");
             Check("hp3 install: not installed -> the setup view with the location row (<HP3Data>/game)", Find<StackPanel>(w, "SetupPanel").IsVisible
-                && Find<Button>(w, "InstallDirButton").IsEffectivelyVisible && Find<TextBlock>(w, "InstallDirText").Text == "Install to: " + Path.Combine(tmp, "HP3Data", "game"));
+                && Find<Button>(w, "InstallDirButton").IsEffectivelyVisible && Find<TextBlock>(w, "InstallDirText").Text == Path.Combine(tmp, "HP3Data", "game"));
             var chosen = Path.Combine(tmp, "My Games", "HP3"); Directory.CreateDirectory(chosen);
             w.InstallDir(chosen);
             Check("hp3 install: Install location chosen -> shown and kept in hp3-dir.txt, HP1's and HP2's untouched",
-                Find<TextBlock>(w, "InstallDirText").Text == "Install to: " + chosen && DataDir.Hp3(g) == chosen && File.Exists(Path.Combine(tmp, "hp3-dir.txt"))
+                Find<TextBlock>(w, "InstallDirText").Text == chosen && DataDir.Hp3(g) == chosen && File.Exists(Path.Combine(tmp, "hp3-dir.txt"))
                 && DataDir.Hp1(g) == g && !File.Exists(DataDir.Hp2File(g)));
             fired.Add("hp3:install-dir");
 
@@ -196,9 +197,8 @@ static partial class T
             Click("InstallButton");
             for (int i = 0; i < 250 && Find<ProgressBar>(w, "ProgressBar").Value < 0.5; i++) { Thread.Sleep(20); Dispatcher.UIThread.RunJobs(); }
             Click("TabHp1");
-            Check("hp3 install: running, the tabs stay (HP3 installing, its tab's caption)", Find<StackPanel>(w, "SetupPanel").IsVisible && Find<TextBlock>(w, "Title").Text == Hp3Release.Title
-                && Find<TextBlock>(w, "Status").Text == "Installing…" && ((StackPanel)Find<Button>(w, "TabHp3").Content).Children.OfType<TextBlock>().Last().Text == "· installing"
-                && ((StackPanel)Find<Button>(w, "TabHp1").Content).Children.OfType<TextBlock>().Last() is { IsVisible: false });
+            Check("hp3 install: running, the tabs stay (HP3 installing, its tab selected)", Find<StackPanel>(w, "SetupPanel").IsVisible && Find<TextBlock>(w, "Title").Text == Hp3Release.Title
+                && Find<TextBlock>(w, "Status").Text == "Installing…" && Find<Button>(w, "TabHp3").Classes.Contains("on") && !Find<Button>(w, "TabHp1").Classes.Contains("on"));
             for (int i = 0; i < 300 && Find<Button>(w, "Hp3Play") == null; i++) { Thread.Sleep(20); Dispatcher.UIThread.RunJobs(); }
             Eq("hp3 install: HP1Setup --game hp3 into the chosen location", $"--game|hp3|--dest|{chosen}|{Path.Combine(tmp, "HP3 CD.iso")}",
                 File.Exists(setup + ".args") ? string.Join("|", File.ReadAllLines(setup + ".args")) : "-");
@@ -206,11 +206,11 @@ static partial class T
                 && !Find<StackPanel>(w, "SetupPanel").IsVisible && !Find<TextBlock>(w, "MetaExtra").IsVisible && !Find<TextBlock>(w, "EditionText").IsEffectivelyVisible);
             fired.Add("hp3:install");
 
-            var menu = Find<Button>(w, "MenuButton"); menu.Flyout.ShowAt(menu); Dispatcher.UIThread.RunJobs();
-            MenuItem Item(string n) => ((MenuFlyout)menu.Flyout).Items.OfType<MenuItem>().FirstOrDefault(m => m.Name == n);
-            Check("hp3 install menu: Install again and Remove game, no Change game folder (an installed copy)", Item("InstallAgain") is { IsVisible: true, IsEnabled: true }
+            Find<Button>(w, "SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
+            Button Item(string n) => Find<Button>(w, n);
+            Check("hp3 install settings: Install again and Remove game, no Change game folder (an installed copy)", Item("InstallAgain") is { IsVisible: true, IsEnabled: true }
                 && Item("RemoveGame") is { IsVisible: true, IsEnabled: true } && Item("Hp3Folder") is { IsVisible: false });
-            menu.Flyout.Hide(); Dispatcher.UIThread.RunJobs();
+            Find<Button>(w, "SettingsBack").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             w.Add(Path.Combine(tmp, "other"));
             Check("hp3 install: files chosen again -> the setup view, Install Again", Find<StackPanel>(w, "SetupPanel").IsVisible
                 && ((StackPanel)Find<Button>(w, "InstallButton").Content).Children.OfType<TextBlock>().Any(t => t.Text == "Install Again"));
@@ -220,11 +220,12 @@ static partial class T
             var h3 = Path.Combine(tmp, "hp3"); foreach (var d in new[] { "system", "maps" }) Directory.CreateDirectory(Path.Combine(h3, d));
             File.WriteAllText(Path.Combine(h3, "system", "hppoa.exe"), "x"); File.WriteAllText(Hp3Scope.RootFile(g), h3);
             Directory.CreateDirectory(Hp3Scope.SaveDir(g)); File.WriteAllText(Path.Combine(Hp3Scope.SaveDir(g), "slot"), "s");
-            menu.Flyout.ShowAt(menu); Dispatcher.UIThread.RunJobs();
-            Item("RemoveGame").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); Dispatcher.UIThread.RunJobs();
+            Find<Button>(w, "SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
+            Item("RemoveGame").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             var dlg = w.OwnedWindows.FirstOrDefault();
             dlg?.GetLogicalDescendants().OfType<Button>().FirstOrDefault(b => b.Content as string == "Remove")?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 100 && File.Exists(Path.Combine(chosen, ".hp1-installed")); i++) { Thread.Sleep(10); Dispatcher.UIThread.RunJobs(); }
+            Find<Button>(w, "SettingsBack").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             Check("hp3 remove copy: the copy removed (Save kept), the chosen folder forgotten, HP3's saves kept, the setup view again",
                 dlg != null && !File.Exists(Path.Combine(chosen, ".hp1-installed")) && !Directory.Exists(Path.Combine(chosen, "System")) && File.Exists(Path.Combine(chosen, "Save", "mine"))
                 && !File.Exists(Hp3Scope.RootFile(g)) && File.Exists(Path.Combine(Hp3Scope.SaveDir(g), "slot")) && File.Exists(Path.Combine(h3, "system", "hppoa.exe"))

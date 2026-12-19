@@ -49,7 +49,7 @@ The launcher keeps itself up to date and only installs updates signed by HPEngin
 3. Pick the game's tab and add your game with **Choose folder…** or **Choose files…** (or drop it onto the window),
    click **Install**, then **Play**. A disc image (`.iso`, `.bin`+`.cue`, `.mdf`+`.mds`) can be added as it is.
 
-Steam Deck: in Desktop Mode, close Steam and choose **Menu → Add to Steam…** in the launcher (it keeps a backup of
+Steam Deck: in Desktop Mode, close Steam and choose **Settings → Launcher → Add to Steam…** in the launcher (it keeps a backup of
 Steam's shortcut list), or in Steam → **Add a Game → Add a Non-Steam Game…** → browse to `HPEngine-Launcher`. Then
 start it from the Steam library (in Game Mode, and in Desktop Mode too). Started from Steam, the Deck's controls work
 as a gamepad; started from a desktop shortcut, Steam keeps its desktop layout (trackpad as mouse, triggers as clicks)
@@ -119,7 +119,7 @@ Harry Potter 2 is installed into `HP2Data/game` beside the first game's default 
 game is, kept when you install again or remove the game (unless you ask to delete them too).
 
 Without the launcher the HP1 game folder is `HPEngine/game/` (HP1Setup) or your own game folder (manual install). The
-launcher's **Menu** opens the saves and the logs folder (**This game**). The shipped `.ini` files are never rewritten. Saves are in
+launcher's **Settings → Files** opens the saves and the logs folder. The shipped `.ini` files are never rewritten. Saves are in
 HPEngine's own format: they stay loadable across HPEngine versions, but saves of the original games are not read.
 
 ## Game language

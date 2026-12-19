@@ -24,20 +24,21 @@ static partial class T
 
     static int Main(string[] args)
     {
+        Tr.Fixed = "en";   // the checks read the English UI whatever the system's language (Tr); the other languages' set it themselves
         // The language modes of launcher/Launcher.swift, run on GameLanguage.cs (the owner): launcher/test_update.sh compares.
-        if (args.Length == 3 && args[0] == "--language-select")
+        if (args.Length is 3 or 4 && args[0] == "--language-select")   // <game> <code|default> [data dir]
         {
             try
             {
-                if (HPEngine.Packaging.GameLanguage.Save(args[1], args[2] == "default" ? null : args[2])) { Console.WriteLine("OK"); return 0; }
+                if (HPEngine.Packaging.GameLanguage.Save(args[1], args[2] == "default" ? null : args[2], args.Length == 4 ? args[3] : null)) { Console.WriteLine("OK"); return 0; }
                 Console.WriteLine("FAIL HPEngineData/Default.ini is not writable"); return 1;
             }
             catch (InvalidDataException e) { Console.WriteLine("FAIL " + e.Message); return 1; }
         }
-        if (args.Length == 2 && args[0] == "--language-list")
+        if (args.Length is 2 or 3 && args[0] == "--language-list")   // <game> [data dir]
         {
-            foreach (var l in HPEngine.Packaging.GameLanguage.Available(args[1])) Console.WriteLine($"{l.Code}|{l.Label}|{l.Folder ?? "-"}");
-            Console.WriteLine("selected=" + (HPEngine.Packaging.GameLanguage.Selected(args[1]) ?? "-"));
+            foreach (var l in HPEngine.Packaging.GameLanguage.Available(args[1])) Console.WriteLine($"{l.Code}|{l.Label}|{l.Folder ?? "-"}|{l.Languages ?? "-"}|{l.Value ?? "-"}");
+            Console.WriteLine("selected=" + (HPEngine.Packaging.GameLanguage.Selected(args[1], args.Length == 3 ? args[2] : null) ?? "-"));
             return 0;
         }
         if (args.Length == 2 && args[0] == "--override-warning")
@@ -62,7 +63,12 @@ static partial class T
         { Console.WriteLine(HPEngine.Packaging.ModOverlay.NewerPackage(args[1], int.Parse(args[2])) ?? "-"); return 0; }
         if (args.Length == 3 && args[0] == "--language-shot")
         { LanguageShot(args[1], args[2]); return 0; }
-        if (args.Length == 2 && args[0] == "--shots") { Shots(args[1]); return 0; }
+        // <dir> [code]: offscreen pictures of the window's states (Avalonia.Headless, no window opens); code: that UI language
+        // (Tr.Codes; the pictures' names get "<code>_"), else English.
+        if ((args.Length == 2 || (args.Length == 3 && Tr.Codes.Contains(args[2]))) && args[0] == "--render-states") { RenderStates(args[1], args.Length == 3 ? args[2] : "en"); return 0; }
+        // The owners launcher/test_update.sh compares with launcher/Launcher.swift: the shot sets and picks, the UI table.
+        if (args.Length == 1 && args[0] == "--shots") { foreach (var l in HPEngine.Launcher.Shots.Table()) Console.WriteLine(l); return 0; }
+        if (args.Length == 1 && args[0] == "--ui-strings") { foreach (var l in Tr.Dump()) Console.WriteLine(l); return 0; }
         // <game dir>: the Mods notice lines the window shows for it (MainWindow: ModsIni.Load, ModsNotice.Lines), one per
         // output line — for saves the engine wrote (audit/mods_saves_e2e.sh).
         if (args.Length == 2 && args[0] == "--mods-notice")
@@ -87,7 +93,7 @@ static partial class T
         }
         // The checks below run the preview build's HP2 tab; Hp2Off checks the release switch off.
         bool releaseDefault = Hp2Release.Available; Hp2Release.Available = true;
-        Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); Hp3Tab(); Hp3Install(); InstallDirCases(); Hp3Teaser(); ReadOnlyInstall(); DiscLanguages();
+        Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); LanguagesFolder(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); Hp3Tab(); Hp3Install(); InstallDirCases(); Hp3Teaser(); ReadOnlyInstall(); DiscLanguages(); Redesign();
         Console.WriteLine("branches: " + string.Join(" ", fired.OrderBy(x => x)));
         if (fails > 0) return 1;
         foreach (var b in new[] { "language:overlay", "language:window", "language:missing", "language:stale", "language:default", "language:readonly", "language:edition" })
@@ -104,6 +110,8 @@ static partial class T
             if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         foreach (var b in new[] { "banner:run-log", "banner:console", "banner:dismiss" })
             if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
+        foreach (var b in new[] { "redesign:shots", "redesign:settings", "redesign:ru", "redesign:uilanguage", "redesign:languages", "redesign:slideshow", "settings:toggle" })
+            if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         foreach (var b in new[] { "hp3:teaser", "looks:tabs", "hp3:not-own", "readonly:repair", "readonly:remove" })
             if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         if (!fired.Contains("dir:rule")) { Console.WriteLine("NOVERDICT: branch did not execute: dir:rule"); return 3; }
@@ -405,7 +413,7 @@ static partial class T
 
             List("Replace");
             var w = new MainWindow(g, tmp, "0.1.0-beta", false); w.Show(); Dispatcher.UIThread.RunJobs();
-            var box = Find<StackPanel>(w, "StartMapBox"); var combo = Find<ComboBox>(w, "StartMap");
+            var box = Find<Control>(w, "StartMapBox"); var combo = Find<ComboBox>(w, "StartMap");
             string Items() => string.Join("|", combo.Items.Cast<string>()) + " #" + combo.SelectedIndex;
             Check("window: no added map, no choice", !box.IsVisible && Find<Button>(w, "PlayButton").IsVisible);
             Find<ToggleSwitch>(w, "Mod_Xmas").IsChecked = true; Dispatcher.UIThread.RunJobs();
@@ -550,7 +558,7 @@ static partial class T
         foreach (var hp2 in new[] { false, true })
             yield return $"game hp2={(hp2 ? 1 : 0)} data={GameScope.DataDir(game, hp2)} logs={GameScope.LogsDir(game, hp2)} console={GameScope.ConsoleLog("/d/HPEngine.log", hp2)}";
         foreach (var on in new[] { false, true }) foreach (var folder in new[] { false, true })
-            yield return $"hp2tab available={(on ? 1 : 0)} folder={(folder ? 1 : 0)} caption={Hp2Release.Caption(on, folder) ?? "-"} tip={Hp2Release.Tip(on) ?? "-"}";
+            yield return $"hp2tab available={(on ? 1 : 0)} folder={(folder ? 1 : 0)} tip={Hp2Release.Tip(on) ?? "-"}";
         foreach (var tab in new[] { false, true }) foreach (var h1 in new[] { null, "e1" }) foreach (var h2 in new[] { null, "e2" }) foreach (var l in new[] { null, "eL" })
         {
             var d = GameScope.Dismiss(tab, h1, h2, l);
@@ -638,7 +646,7 @@ static partial class T
         finally { Directory.Delete(tmp, true); }
     }
 
-    // The release switch off (Hp2Release, release 0.4.0): the HP2 tab disabled, "Coming soon", its tooltip; no click, Ctrl+2
+    // The release switch off (Hp2Release, release 0.4.0): the HP2 tab disabled, its tooltip; no click, Ctrl+2
     // or pad RB selects it; a saved HP2 folder is ignored. The plain build (no -p:HPEngineHp2) is the release.
     static void Hp2Off(bool releaseDefault)
     {
@@ -654,8 +662,8 @@ static partial class T
             File.WriteAllText(Path.Combine(tmp, "hp2-root.txt"), h2);   // a saved HP2 folder: ignored while off
             var w = new MainWindow(game, tmp, "0.4.0", false); w.Show(); Dispatcher.UIThread.RunJobs();
             var tab = Find<Button>(w, "TabHp2");
-            Check("hp2 off: the tab disabled, \"Coming soon\", its tooltip", !tab.IsEnabled && ((StackPanel)tab.Content).Children.OfType<TextBlock>().Any(t => t.IsVisible && t.Text == "· Coming soon")
-                && (ToolTip.GetTip(tab) as string) == "Harry Potter 2 is coming soon. Wait for updates.");
+            Check("hp2 off: the tab disabled, its name alone, its tooltip", !tab.IsEnabled && ((Grid)tab.Content).Children.OfType<TextBlock>().Single().Text == "Harry Potter 2"
+                && (ToolTip.GetTip(tab) as string) == "Harry Potter 2 is not in this build.");
             tab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             w.Pad(PadMap.RB); Dispatcher.UIThread.RunJobs();
             w.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = Avalonia.Input.InputElement.KeyDownEvent, Key = Avalonia.Input.Key.D2, KeyModifiers = Avalonia.Input.KeyModifiers.Control }); Dispatcher.UIThread.RunJobs();
@@ -857,10 +865,18 @@ static partial class T
             void Press(Avalonia.Input.Key k, Avalonia.Input.KeyModifiers m = Avalonia.Input.KeyModifiers.None) { w.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = Avalonia.Input.InputElement.KeyDownEvent, Key = k, KeyModifiers = m }); Dispatcher.UIThread.RunJobs(); }
             Press(Avalonia.Input.Key.Escape);
             Check("keys: Escape leaves the Mods page", !Find<StackPanel>(w, "ModsPage").IsVisible && Find<StackPanel>(w, "ReadyPanel").IsVisible);
+            var before = w.FocusManager?.GetFocusedElement();
             Press(Avalonia.Input.Key.OemComma, Avalonia.Input.KeyModifiers.Control);
-            Check("keys: Ctrl+, opens the Menu, its button shown pressed while open", Find<Button>(w, "MenuButton").Classes.Contains("held"));
-            Find<Button>(w, "MenuButton").Flyout.Hide(); Dispatcher.UIThread.RunJobs();
-            Check("menu closed: its button no longer pressed", !Find<Button>(w, "MenuButton").Classes.Contains("held"));
+            Check("keys: Ctrl+, opens Settings in place of the page, its button held, the focus on Back", w.SettingsOpen && Find<StackPanel>(w, "SettingsPage").IsVisible
+                && !Find<StackPanel>(w, "ReadyPanel").IsVisible && Find<Button>(w, "SettingsButton").Classes.Contains("held") && w.FocusManager?.GetFocusedElement() == Find<Button>(w, "SettingsBack"));
+            Press(Avalonia.Input.Key.Escape);
+            Check("keys: Escape closes Settings, its button released, the focus where it was", !w.SettingsOpen && !Find<StackPanel>(w, "SettingsPage").IsVisible
+                && !Find<Button>(w, "SettingsButton").Classes.Contains("held") && Find<StackPanel>(w, "ReadyPanel").IsVisible && w.FocusManager?.GetFocusedElement() == before);
+            w.Pad(PadMap.Start); Dispatcher.UIThread.RunJobs();
+            Check("pad: Start opens Settings (focus on Back), B closes it", w.SettingsOpen && w.FocusManager?.GetFocusedElement() == Find<Button>(w, "SettingsBack"));
+            w.Pad(PadMap.B); Dispatcher.UIThread.RunJobs();
+            Check("pad: B closed Settings, the focus back", !w.SettingsOpen && w.FocusManager?.GetFocusedElement() == before);
+            fired.Add("settings:toggle");
             Press(Avalonia.Input.Key.D2, Avalonia.Input.KeyModifiers.Control);
             Check("keys: Ctrl+2 selects Harry Potter 2", Find<Button>(w, "TabHp2").Classes.Contains("on") && Find<TextBlock>(w, "Title").Text == MainWindow.Hp2Title);
             Press(Avalonia.Input.Key.D1, Avalonia.Input.KeyModifiers.Control);
@@ -871,18 +887,23 @@ static partial class T
         finally { Directory.Delete(tmp, true); }
     }
 
-    // The open popup: a drop-down's (in its template) or the Menu flyout's (not in the window's visual tree; its protected Popup).
+    // The open popup: a drop-down's (in its template).
     static Avalonia.Controls.Primitives.Popup OpenPopup(MainWindow w) =>
-        w.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.Popup>().FirstOrDefault(p => p.IsOpen)
-        ?? (typeof(Avalonia.Controls.Primitives.PopupFlyoutBase).GetProperty("Popup", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
-            ?.GetValue(Find<Button>(w, "MenuButton").Flyout) is Avalonia.Controls.Primitives.Popup { IsOpen: true } m ? m : null);
+        w.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.Popup>().FirstOrDefault(p => p.IsOpen);
 
     static void Put(string root, string rel, string text) { var p = Path.Combine(root, rel); Directory.CreateDirectory(Path.GetDirectoryName(p)); File.WriteAllText(p, text); }
 
     // Screenshots of every state of the window (Skia, headless; no window opens): dotnet run --project launcher/Desktop.Tests -- --shots <dir>
-    static void Shots(string dir)
+    static void RenderStates(string dir, string lang)
     {
-        AppBuilder.Configure<App>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+        Tr.Fixed = lang;
+        // The UI font: this launcher runs on Windows and Linux; on a macOS host Skia's default Helvetica drops the accents of
+        // capitals (Ü À Ż drawn as U A Z), so the pictures take Arial there (about Segoe UI's widths), or
+        // HPENGINE_RENDER_FONT (e.g. Verdana: about DejaVu Sans's widths, the wide Linux case).
+        var font = Environment.GetEnvironmentVariable("HPENGINE_RENDER_FONT") is { Length: > 0 } rf ? rf : OperatingSystem.IsMacOS() ? "Arial" : null;
+        var builder = AppBuilder.Configure<App>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
+        if (font != null) builder = builder.With(new Avalonia.Media.FontManagerOptions { DefaultFamilyName = font });
+        builder.SetupWithoutStarting();
         Directory.CreateDirectory(dir);
         var tmp = Path.Combine(Path.GetTempPath(), "hp1-shots-" + Guid.NewGuid().ToString("N"));
         void Frame() { Dispatcher.UIThread.RunJobs(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); Dispatcher.UIThread.RunJobs(); }
@@ -913,7 +934,7 @@ static partial class T
         try
         {
             Directory.CreateDirectory(tmp);
-            Hp2Release.Available = false;   // the HP1 shots as released (HP2 tab "Coming soon"); the HP2 shots as a preview build
+            Hp2Release.Available = false;   // the HP1 pictures as released (HP2 tab off); the HP2 pictures as a preview build
             var empty = Path.Combine(tmp, "empty");
             var first = Show(new MainWindow(empty, tmp, "0.4.0", false));
             Console.WriteLine("title font: " + Find<TextBlock>(first, "Title").FontFamily.Name);
@@ -978,8 +999,8 @@ static partial class T
             Save(w, "polish_desktop_startmap_scrolled.png");
             for (int k = 1; k <= 30; k++) File.Delete(Path.Combine(game, "Mods", "Alpha", "Maps", $"Map{k:00}.unr"));
             w = Show(new MainWindow(game, tmp, "0.4.0", false));
-            Find<Button>(w, "MenuButton").Flyout.ShowAt(Find<Button>(w, "MenuButton")); Frame();
-            Save(w, "desktop_hp1_menu.png");
+            Click(w, "SettingsButton");
+            Save(w, "desktop_hp1_settings.png");
             Directory.CreateDirectory(Path.Combine(game, "Save"));
             File.WriteAllBytes(Path.Combine(game, "Save", "save2.hp1sav"), SaveHead(5, "Alpha"));
             w = Show(new MainWindow(game, tmp, "0.4.0", false));
@@ -1009,6 +1030,9 @@ static partial class T
             w = Show(new MainWindow(game, tmp, "0.4.0", false));
             Click(w, "TabHp2");
             Save(w, "desktop_hp2_main.png", false);
+            Click(w, "SettingsButton");
+            Save(w, "desktop_hp2_settings.png", false);
+            Click(w, "SettingsBack");
             Click(w, "Hp2LoadGame");
             w.Pad(PadMap.Right); Frame();
             Save(w, "desktop_hp2_load_pad.png");
@@ -1047,7 +1071,9 @@ static partial class T
             File.WriteAllText(Path.Combine(h3, "System", "hppoa.exe"), "x"); File.WriteAllText(Hp3Scope.RootFile(game), h3);
             w = Show(new MainWindow(game, tmp, "0.4.0", false));
             Click(w, "TabHp3");
-            Save(w, "desktop_hp3_ready.png");
+            Save(w, "desktop_hp3_ready.png", false);
+            Click(w, "SettingsButton");
+            Save(w, "desktop_hp3_settings.png");
             // the installed copy (HP1Setup's marker in <HP3Data>/game): played from there
             var h3i = DataDir.Hp3(game); foreach (var d in new[] { "System", "Maps" }) Directory.CreateDirectory(Path.Combine(h3i, d));
             File.WriteAllText(Path.Combine(h3i, ".hp1-installed"), "data=HP3_RU_EA\nedition=RU EA: supported\n");
@@ -1076,10 +1102,10 @@ static partial class T
             w.MouseUp(new Point(5, 550), MouseButton.Left); w.MouseMove(new Point(5, 550));
             Find<Button>(w, "ModsRow").Focus(NavigationMethod.Tab); Settle();
             Save(w, "polish_desktop_focus.png", false);
-            Find<Button>(w, "MenuButton").Flyout.ShowAt(Find<Button>(w, "MenuButton")); Settle();
-            HoverItem(w, c => c is MenuItem { Name: "OpenLogs" });
-            Save(w, "polish_desktop_menu_open.png", false);
-            Find<Button>(w, "MenuButton").Flyout.Hide(); Settle();
+            Find<Button>(w, "SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Settle();
+            HoverItem(w, c => c is Button { Name: "OpenLogs" });
+            Save(w, "polish_desktop_settings_hover.png", false);
+            Find<Button>(w, "SettingsBack").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Settle();
             Find<ComboBox>(w, "GameLanguage").IsDropDownOpen = true; Settle();
             HoverItem(w, c => c is ComboBoxItem { Content: string t } && t != Find<ComboBox>(w, "GameLanguage").SelectedItem as string);
             Save(w, "polish_desktop_language_open.png", false);

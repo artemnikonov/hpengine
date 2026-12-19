@@ -59,14 +59,53 @@ static class Program
             double draw = FramePacer.DrawHz(hz, true);
             var s = new FramePacer(60, draw);
             int frames = 0, ticks = 0;
+            double lastF = -1, minIv = double.MaxValue, maxIv = 0;   // evenness: a tick-forced frame between grid frames (11.1/5.6 ms)
             for (double t = 0; t < 10.0; t += 1e-4)
             {
                 bool tk = false;
                 if (s.LogicDue(t)) { s.LogicDone(t); tk = true; ticks++; }
-                if (s.DrawNow(t, tk)) { s.RenderDone(t); frames++; }
+                if (s.DrawNow(t, tk))
+                {
+                    s.RenderDone(t); frames++;
+                    if (lastF >= 0) { minIv = Math.Min(minIv, t - lastF); maxIv = Math.Max(maxIv, t - lastF); }
+                    lastF = t;
+                }
             }
-            Check($"frames per second at {hz} Hz = draw rate {draw}", Math.Abs(frames / 10.0 - draw) <= draw * 0.02, $"{frames / 10.0} fps, {ticks / 10.0} ticks/s");
+            Check($"frames per second at {hz} Hz = draw rate {draw}", Math.Abs(frames / 10.0 - draw) <= draw * 0.02 && maxIv - minIv < 3e-4,
+                $"{frames / 10.0} fps, {ticks / 10.0} ticks/s, frame interval {minIv * 1000:F2}..{maxIv * 1000:F2} ms");
         }
+        // ── frame grid: every wake is late (0.3 ms, as WaitOne/SDL_DelayPrecise on macOS) and the draw rate still holds
+        // (issue #21: restarting the step at the late `now` drew 117.8 frames/s asked 120) ──
+        foreach (double hz in new[] { 120.0, 144.0 })
+        {
+            var s = new FramePacer(60, hz);
+            int frames = 0; double t = 0;
+            while (t < 10.0)
+            {
+                if (s.LogicDue(t)) s.LogicDone(t);
+                if (s.DrawNow(t, false)) { s.RenderDone(t); frames++; }
+                t += Math.Max(1e-5, s.SleepUntil(t)) + 0.0003;
+            }
+            Check($"frame grid: late wakes keep {hz} frames/s", Math.Abs(frames / 10.0 - hz) <= hz * 0.002, $"{frames / 10.0} fps");
+        }
+        // ── tick grid (author 2026-12-18, option A): late wakes keep 60 ticks/s, on a 60 Hz display (one frame per tick) too ──
+        foreach (double hz in new[] { 60.0, 120.0 })
+        {
+            var s = new FramePacer(60, hz);
+            int ticks = 0; double t = 0;
+            while (t < 10.0)
+            {
+                bool tk = false;
+                if (s.LogicDue(t)) { s.LogicDone(t); tk = true; ticks++; }
+                if (s.DrawNow(t, tk)) s.RenderDone(t);
+                t += Math.Max(1e-5, s.SleepUntil(t)) + 0.0003;
+            }
+            Check($"tick grid: late wakes keep 60 ticks/s at draw {hz}", Math.Abs(ticks / 10.0 - 60) <= 60 * 0.002, $"{ticks / 10.0} ticks/s");
+        }
+        var lateTick = new FramePacer(60, 120); lateTick.LogicDone(1.0); lateTick.LogicDone(1.5);
+        Check("tick grid: a tick more than a step late restarts the grid (no catch-up)", !lateTick.LogicDue(1.5 + 1 / 120.0));
+        var late = new FramePacer(60, 120); late.RenderDone(1.0); late.RenderDone(1.1);
+        Check("frame grid: a frame more than a step late restarts the grid (no burst)", !late.RenderDue(1.1 + 1 / 240.0));
         var n = new FramePacer(60, 60); n.LogicDone(0); n.RenderDone(0);
         Check("not interpolating: a tick draws its frame", n.DrawNow(1 / 60.0, true));
 

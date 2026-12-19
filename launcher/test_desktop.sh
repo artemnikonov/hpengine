@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks of the Windows/Linux Launcher (launcher/Desktop): HP1Setup protocol parsing, Mods.ini round-trip, data directory
 # per OS, release choice, self-update (signature, swap, rollback, helper), Add to Steam (binary VDF), title by edition, and a
-# headless Avalonia window in both states (no window opens). Needs .NET SDK 9 (+ NuGet).
+# headless Avalonia window in both states (no window opens). Needs .NET SDK 11 (+ NuGet).
 #   sh launcher/test_desktop.sh
 # On macOS with swiftc the signature of the release signer (launcher/update_sign.swift) is checked against the C# verifier too.
 # Red mutations: sh launcher/test_desktop_redtest.sh. Exit: 0 all passed, 1 a check failed, 2 build, 3 NOVERDICT.

@@ -53,10 +53,21 @@ namespace HPEngine
         public bool Interpolates => RenderStep < LogicStep;
 
         public bool LogicDue(double now) => now - _last >= LogicStep;
-        public void LogicDone(double now) { _prev = _last; _last = now; }
+        // Ticks keep a fixed 60 Hz grid (author 2026-12-18, option A of issue #21): the next tick is due a LogicStep after the
+        // previous one was DUE, not after it was posted. Restarting at the late `now` added each wake's lateness (and a frame
+        // draw the tick waited behind) to every step: 58.4-59.0 ticks/s asked 60. Render scheduling only: the tick's dt is
+        // still the wall clock since the previous post (HPEngineProgram: now - last), as in the original's MainLoop. More
+        // than a step late (a load, a hold, a GC) restarts the grid at `now`: no catch-up ticks.
+        public void LogicDone(double now) { _prev = _last; _last = now - _last < 2 * LogicStep ? _last + LogicStep : now; }
 
         public bool RenderDue(double now) => now - _lastRender >= RenderStep;
-        public void RenderDone(double now) => _lastRender = now;
+        // Interpolating, frames keep a fixed grid: the next one is due a RenderStep after the previous one was DUE, not after
+        // it was drawn. Restarting the step at `now` added each wake's lateness to every frame: 117.8 frames/s asked 120
+        // (tools/pacing_metrics.py, issue #21, 2026-12-18), so a 120 Hz display repeated a refresh ~2 times a second (a
+        // visible stutter). A frame more than a step late (a load, a GC) restarts the grid at `now` instead of drawing a
+        // burst. Not interpolating, a frame belongs to its tick (DrawNow, on the tick grid of LogicDone) and the step restarts at `now`.
+        public void RenderDone(double now)
+            => _lastRender = Interpolates && now - _lastRender < 2 * RenderStep ? _lastRender + RenderStep : now;
 
         // Draw a frame now? Interpolating: only on the monitor step — a tick alone does not force a frame, otherwise at
         // 90 Hz the ticks between monitor steps add frames (120 a second, 11.1/5.6 ms apart: uneven, seen on a Steam Deck).

@@ -42,6 +42,11 @@ namespace HPEngine
         public string LogKind, LogOwner;   // DrawLog: batch kind (null = actor mesh) and owners   // a decal piece only in its own frame (DecalPiece.View)
         public int PolyFlags;          // mover surface flags (PolyFlags | texture flags), for RenderRules.MirrorSurfaceDrawn
         public float UvOffU, UvOffV;   // clock UV shift (mover surfaces)
+        // Mover fog map (Core LevelFogMaps.MoverTiles): NoFogFold — a Modulated batch, the fog map is its own pass, never folded
+        // into the surface pass; FogPass — that pass is drawn (a polygon of the draw has a fog map this frame); LogFog — DrawLog:
+        // the owners with a fog-mapped polygon in the draw.
+        public bool NoFogFold, FogPass;
+        public string LogFog;
         public TexLod Lod = TexLod.Client;   // Lock path for Texture Detail: mesh skin / particle / other (-1)
         public int Group = RenderRules.Actors;
         public bool AlphaTest;  // mask alpha test (RenderRules.AlphaTest): Masked, Masked+Modulated, mover batch by BSP flags

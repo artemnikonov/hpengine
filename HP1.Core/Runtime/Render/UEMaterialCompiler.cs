@@ -32,8 +32,19 @@ namespace HP1.UEScript
     {
         public string Id;
         public string[] Classes;
-        public readonly Dictionary<string, uint> V = new(StringComparer.Ordinal);
-        public readonly Dictionary<string, UEMaterialNode> R = new(StringComparer.Ordinal);
+        public readonly UEMaterialFields<uint> V;
+        public readonly UEMaterialFields<UEMaterialNode> R;
+        public UEMaterialNode() { V = new(this); R = new(this); }
+        // Port (CPU only): bumped by every write that changes a field of V or R or RenderInterface (UEMaterialFields), so a
+        // pass list compiled from this node is known to be stale (UE2MaterialBinder's bind memo). Writes counts them all.
+        public int Version;
+        public static int Writes;
+        internal void Touched() { Version++; Writes++; }
+        // The binder's last compile of this node as a root (UE2MaterialBinder.BindMemo), null: none.
+        internal object BindMemo;
+        // The material graph's last read of this node's object (UE2MaterialGraph.Read, with the graph that made it), null:
+        // a node no graph reads (Core's own nodes).
+        internal object GraphRead;
         // string.Equals is the ordinal test Array.IndexOf's default comparer makes, without its comparer dispatch per element
         public bool IsA(string c)
         {
@@ -47,9 +58,44 @@ namespace HP1.UEScript
         public void SetF(string k, float f) => V[k] = BitConverter.SingleToUInt32Bits(f);
         // GetRenderInterface (vtable) of a material whose texture is a render target (UProxyBitmapMaterial,
         // UShadowBitmapMaterial: UE2ShadowBitmap.cs): the object a stage binds instead of the node's pixels; null: the node.
-        public object RenderInterface;
+        public object RenderInterface
+        {
+            get => _renderInterface;
+            set { if (!ReferenceEquals(_renderInterface, value)) { _renderInterface = value; Touched(); } else _renderInterface = value; }
+        }
+        object _renderInterface;
         // FColor in memory is B, G, R, A (the script struct declares them in that order): the dword the original copies.
         public uint Color(string k) => U(k + ".B") | U(k + ".G") << 8 | U(k + ".R") << 16 | U(k + ".A") << 24;
+    }
+
+    // A node's V or R: the dictionary as before (same order, same answers), every write that changes a value or removes a key
+    // reported to the owner (UEMaterialNode.Touched). A write of the value a key already holds changes nothing and is not
+    // reported.
+    public sealed class UEMaterialFields<T> : IEnumerable<KeyValuePair<string, T>>
+    {
+        readonly Dictionary<string, T> _d = new(StringComparer.Ordinal);
+        readonly UEMaterialNode _owner;
+        internal UEMaterialFields(UEMaterialNode owner) { _owner = owner; }
+        public T this[string k]
+        {
+            get => _d[k];
+            set
+            {
+                bool same = _d.TryGetValue(k, out T old) && EqualityComparer<T>.Default.Equals(old, value);
+                _d[k] = value;
+                if (!same) _owner.Touched();
+            }
+        }
+        public bool TryGetValue(string k, out T v) => _d.TryGetValue(k, out v);
+        public bool ContainsKey(string k) => _d.ContainsKey(k);
+        public bool Remove(string k) { bool r = _d.Remove(k); if (r) _owner.Touched(); return r; }
+        public void Clear() { if (_d.Count > 0) { _d.Clear(); _owner.Touched(); } }
+        public int Count => _d.Count;
+        public Dictionary<string, T>.KeyCollection Keys => _d.Keys;
+        public Dictionary<string, T>.ValueCollection Values => _d.Values;
+        public Dictionary<string, T>.Enumerator GetEnumerator() => _d.GetEnumerator();
+        IEnumerator<KeyValuePair<string, T>> IEnumerable<KeyValuePair<string, T>>.GetEnumerator() => _d.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => _d.GetEnumerator();
     }
 
     /// <summary>Device caps, device configuration and the render-interface state SetMaterial reads.</summary>
@@ -76,16 +122,27 @@ namespace HP1.UEScript
         public bool Modulate2X;                  // +0x198
         public bool LightingOnly;                // +0x19c
         public bool Lightmap;                    // +0x1a0 (an FD3DTexture*: only its presence matters here)
-        public uint[] Camera = new uint[16];     // +0x78 (16 float bits): the matrix env-map sources use
+        public uint[] Camera                     // +0x78 (16 float bits): the matrix env-map sources use
+        { get { CameraRead = true; return _camera; } set => _camera = value; }
+        uint[] _camera = new uint[16];
         // Viewport->Actor +0x5c4 bit 30 clear
         public bool UseFallbacks;
-        public float Time;                       // Viewport->Actor->Level->TimeSeconds (+0x488)
+        public float Time                        // Viewport->Actor->Level->TimeSeconds (+0x488)
+        { get { TimeRead = true; return _time; } set => _time = value; }
+        float _time;
         // UTexture::Update(Viewport +0x13c CurrentTime) [HP3 Engine 0x10538d50], which UTexture::Get runs before it answers
         // (UE2ProceduralTextures.Update with the viewport clock); null: no texture ticks (judges of the bind alone)
         public Action<UEMaterialNode> UpdateTexture;
         // UShadowBitmapMaterial::Get (Core's UE2ShadowBitmap.Get: it renders into the interface SetMaterial runs on); null: a
         // ShadowBitmapMaterial stage is refused
-        public Func<UEMaterialNode, UEMaterialNode> ShadowGet;
+        public Func<UEMaterialNode, UEMaterialNode> ShadowGet
+        { get { ShadowGetRead = true; return _shadowGet; } set => _shadowGet = value; }
+        Func<UEMaterialNode, UEMaterialNode> _shadowGet;
+        // Port (CPU only): whether a compile read Camera / Time / ShadowGet since the binder cleared them (UE2MaterialBinder's
+        // bind memo keys a pass list by what its compile read); the raw values without marking a read.
+        internal bool CameraRead, TimeRead, ShadowGetRead;
+        internal uint[] CameraRaw => _camera;
+        internal float TimeRaw => _time;
     }
 
     public sealed class UEMaterialPass
@@ -345,9 +402,9 @@ namespace HP1.UEScript
 
         // Original: Engine.dll ?PreSetMaterial@UMaterial@@UAEXM@Z [HP3 0x1031dd80] (empty), UModifier's [HP3 0x1032a4e0],
         // UShader's [HP3 0x10441b00], UCombiner's [HP3 0x10441d50]; UMaterialSequence's then goes on as UModifier's.
-        static void PreSetMaterial(UEMaterialNode m, float time)
+        static void PreSetMaterial(UEMaterialNode m, UEMaterialConfig c)
         {
-            if (m.IsA("MaterialSequence")) AdvanceSequence(m, time);
+            if (m.IsA("MaterialSequence")) AdvanceSequence(m, c.Time);
             if (m.IsA("Modifier")) Pre(m.O("Material"));
             else if (m.IsA("Shader"))
                 foreach (string f in new[] { "Diffuse", "Opacity", "Specular", "SpecularityMask", "SelfIllumination", "SelfIlluminationMask", "Detail" })
@@ -358,7 +415,7 @@ namespace HP1.UEScript
                 Pre(m1); Pre(m2);
                 if (mask is not null && mask != m1 && mask != m2) Pre(mask);
             }
-            void Pre(UEMaterialNode x) { if (x is not null) PreSetMaterial(CheckFallback(x), time); }
+            void Pre(UEMaterialNode x) { if (x is not null) PreSetMaterial(CheckFallback(x), c); }
         }
 
         // Original: Engine.dll ?MaterialUSize@UMaterial@@UAEHXZ [HP3 0x1031dda0] (0), UBitmapMaterial/UTexture [HP3 0x1031e400],
@@ -1889,7 +1946,7 @@ namespace HP1.UEScript
             {
                 if (guard > 64) throw new UEMaterialUnported("SetMaterial: the fallback loop does not end (the original would hang)");
                 var info = new Info();
-                PreSetMaterial(CheckFallback(material), C.Time);
+                PreSetMaterial(CheckFallback(material), C);   // the time is read where a sequence uses it
                 UEMaterialNode r; bool ok;
                 if ((r = Check("Shader", material, info, C.UseFallbacks)) is not null) ok = SetShaderMaterial(r, info.Clone());
                 else if ((r = Check("Combiner", material, info, C.UseFallbacks)) is not null

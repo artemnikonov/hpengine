@@ -153,6 +153,13 @@ namespace HP1.UEScript
                     LightBrightness = UEValue.AsByte(F("LightBrightness")),
                 };
             }
+            // Actor(id).AmbientSound is None: the same Actor.AmbientSound slot, None -> null in ALSound (no record built).
+            public bool? AmbientSoundNone(int id)
+            {
+                UEObject a = id != 0 ? _rt.FindActorById(id) : null;
+                if (a is null) return null;
+                return a.GetProp(UEObject.PropKey(a.Class, "Actor", "AmbientSound")) is null;
+            }
             public int ViewActor => View?.ObjectId ?? 0;
             public int ViewTarget => (View?.GetProp(PK.ViewTarget) as UEObject)?.ObjectId ?? 0;
             public int ShowFlags => UEValue.ToInt(View?.GetProp(PK.ShowFlags));

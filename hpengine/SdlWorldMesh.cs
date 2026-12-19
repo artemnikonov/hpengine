@@ -216,7 +216,7 @@ namespace HPEngine
                             {
                                 if (!m._fogByRecord.TryGetValue(fogRec, out FogSurf fsf))
                                 {
-                                    fsf = new FogSurf { Record = fogRec, LightMap = s.LightMap, UClamp = lm.UClamp, VClamp = lm.VClamp };
+                                    fsf = new FogSurf { Record = fogRec, LightMap = s.LightMap, UClamp = lm.UClamp, VClamp = lm.VClamp, Mover = carrier == "mover" };
                                     m._fogByRecord[fogRec] = fsf; m.FogSurfaces.Add(fsf);
                                 }
                                 fsf.Pieces.Add(((int)first, piece.Length));

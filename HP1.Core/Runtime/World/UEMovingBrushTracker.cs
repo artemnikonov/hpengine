@@ -101,6 +101,10 @@ namespace HP1.UEScript
         public int LiveNodeCount => _nodes.Length;
         public int LivePointCount => _pointNum;
         public MovingBrushTracker Tracker { get; private set; }
+        // Moved by every change of what a collision trace of this model reads (nodes, planes, points, vertices, the
+        // CSG node flags): tracker construction, Update with brushes to re-add, DeleteTracker, a render write of a node
+        // flag outside the render-only bits. A cache of trace answers is exact while it is unchanged (port only).
+        internal int CollisionVersion;
 
         public BspSurfRecord Surf(int i) => _surfRec[i];
         public int SurfCount => _surfRec.Length;
@@ -217,6 +221,7 @@ namespace HP1.UEScript
         {
             if (Tracker is not null) throw new InvalidOperationException("GNewBrushTracker: model tracker already exists");
             SnapshotLoaded();
+            CollisionVersion++;
             return Tracker = new MovingBrushTracker(this);
         }
 
@@ -227,6 +232,7 @@ namespace HP1.UEScript
             MovingBrushTracker t = Tracker;
             if (t is null) return;
             Tracker = null;
+            CollisionVersion++;
             Array.Resize(ref _surfRec, t.Surfs0);
             Array.Resize(ref _surfFlags, t.Surfs0);
             Array.Resize(ref _surfMaterial, t.Surfs0);
@@ -342,6 +348,7 @@ namespace HP1.UEScript
             public void SetupActorBrush(TrackedBrushModel bm, bool specialLit)
             {
                 if (_ready) throw new InvalidOperationException("SetupActorBrush after the constructor");
+                M.CollisionVersion++;
                 bm.FirstNode = -1;
                 int n = bm.Polys.Length;
                 int s0 = M._surfRec.Length;
@@ -373,6 +380,7 @@ namespace HP1.UEScript
             public void FinishConstruction()
             {
                 if (_ready) throw new InvalidOperationException("tracker constructor called twice");
+                M.CollisionVersion++;
                 _firstMaster = M._pointNum;
                 int num = M._nodes.Length;
                 int target = Math.Min(0x200 + num * 2, 0x10000);
@@ -427,6 +435,7 @@ namespace HP1.UEScript
                     if (UEGameProfile.Current.Game == UEEdition.Game.HP2) FlushAllRelatedMovers(host, only, levelActors);
                 }
 
+                if (_list is not null) M.CollisionVersion++;
                 for (Link l = _list; l is not null; l = l.Next)
                     for (int i = host.ModelOf(l.B).FirstNode; i != -1; i = M._nodes[i].Link)
                         ForceGroupFlush(host, i);

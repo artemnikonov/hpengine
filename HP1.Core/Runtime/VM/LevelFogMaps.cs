@@ -29,6 +29,18 @@ namespace HP1.UEScript
     // Tiles: Tiles[frame][record] = UClamp·VClamp texels, BGRA7 as the FColor before the D3DDrv ×2 (FogMap.Build).
     // Which run reads which record — and whether a draw takes a fog map at all — is Core's (FogRecord); the
     // frontend only copies the tiles into its atlases.
+    // MOVER SURFACES: a tracker fragment (a DrawnPolys node past the level's own nodes) goes through the same fog test.
+    // SetupForSurf takes a tracker surface (BrushTracker->SurfIsDynamic) into the level branch with the mover's brush model
+    // (no bDynamicLightMover) or the mover branch (bDynamicLightMover); both continue to the common fog test with the draw
+    // record's zone actor (HP1 0x10b07a4c/0x10b07a59/0x10b07a66/0x10b07a7f -> 0x10b07bf3, level branch end 0x10b07d14 ->
+    // 0x10b07bf6, test 0x10b07bf6..0x10b07c1a; HP2 0x10b075e2..0x10b0760f -> 0x10b07837, 0x10b0782a -> 0x10b07837, test
+    // 0x10b07837..0x10b0786x: edx = the record's +0x34 in every path), so a mover surface is fogged exactly as a level one.
+    // Its fog map's texel grid is the brush lightmap's (piVar32 = Brush->Model->LightMaps[iLightMap]: pan, scale, clamp,
+    // HP1 Render.dll.c:19856-19857) on the face the caller hands SetupForSurf (FUN_10b064e0's lazy basis from DAT_10b5f688 =
+    // param_2, the tracker surface: UEMoverLightmaps.TrackerFace) — IMoverFragments.Basis. Records merge by (tracker
+    // surface, zone) under the same 0x4010047 rule. The frontend draws a mover polygon whole: per frame MoverTiles[frame]
+    // keyed (mover ObjectId, FPoly) holds the tile of the polygon's records (null: none of them has a fog zone — no fog
+    // map, an empty tile); records of one polygon whose tiles differ keep the first record's (MoverSpanning, counted).
     public sealed class LevelFogMaps
     {
         public sealed class Surf { public int LightMap, UClamp, VClamp; public SurfLightmap.Basis Basis; }
@@ -53,6 +65,30 @@ namespace HP1.UEScript
         // non-empty light list); checked against the live original's journal.
         public readonly List<Dictionary<int, int>> RecordPolys = new();
         public int LastLights;
+        // Per frame: (mover ObjectId, FPoly) -> the polygon's fog tile this frame (null: no fog-zone record, empty tile), and
+        // the polygons whose record has a fog map in the original's sense (a non-empty light list: the journal's fogmap=1).
+        public readonly List<Dictionary<(int MoverId, int Poly), byte[]>> MoverTiles = new();
+        public readonly List<HashSet<(int MoverId, int Poly)>> MoverBuilt = new();
+        public bool HasFogZones => _fogZones.Count > 0;
+        public int MoverSpanning;   // cumulative: a drawn polygon whose fragments' records give different tiles (first kept)
+
+        // A drawn tracker fragment of a mover surface, as the fog test sees it.
+        public struct MoverFrag
+        {
+            public int MoverId, Poly;    // the mover and its brush FPoly (the polygon the frontend draws)
+            public int Zone;             // iZone[side] of the fragment node
+            public bool NoMerge;         // record flags (surface | texture) have any of 0x4010047: a record of its own
+            public int UClamp, VClamp;   // the brush lightmap's clamp (the fog map's size)
+            public int LightMap;         // the lightmap record (the basis' pan/scale)
+        }
+        public interface IMoverFragments
+        {
+            // false: not a mover fragment that takes a fog map (no lightmap, PF_Invisible surface, PF_Unlit or PF_Translucent
+            // record flags — the level surfaces' rule).
+            bool Fragment(int surf, int node, bool back, out MoverFrag frag);
+            // The fog map's texel grid: the tracker face of `surf` with the brush lightmap's pan and scale.
+            SurfLightmap.Basis Basis(int surf, in MoverFrag frag);
+        }
 
         // texFlags(surf): the surface texture's PolyFlags word (Surf->Texture->PolyFlags).
         public LevelFogMaps(StaticGeometry g, Func<int, int> texFlags, HashSet<int> fogZones)
@@ -214,10 +250,12 @@ namespace HP1.UEScript
         static float Dot(UEVector a, UEVector b) => a.x * b.x + a.y * b.y + a.z * b.z;
 
         // master — the tick's occlusion tree (null: no frame drew, no tiles); levelBrightness — Level.Brightness.
-        public void Update(UESceneNode master, IReadOnlyList<ActorSnapshot> actors, float levelBrightness)
+        // movers — the tracker fragments' source (null: mover surfaces take no fog map).
+        public void Update(UESceneNode master, IReadOnlyList<ActorSnapshot> actors, float levelBrightness, IMoverFragments movers = null)
         {
-            Tiles.Clear(); RecordPolys.Clear();
+            Tiles.Clear(); RecordPolys.Clear(); MoverTiles.Clear(); MoverBuilt.Clear();
             if (master is null) return;
+            if (_fogZones.Count == 0) movers = null;
             var frames = new List<UESceneNode>();
             void Walk(UESceneNode f) { frames.Add(f); foreach (UESceneNode c in f.Children) Walk(c); }
             Walk(master);
@@ -229,6 +267,13 @@ namespace HP1.UEScript
             {
                 var tiles = new Dictionary<int, byte[]>();
                 Tiles.Add(tiles);
+                var mtiles = new Dictionary<(int, int), byte[]>(); var mbuilt = new HashSet<(int, int)>();
+                MoverTiles.Add(mtiles); MoverBuilt.Add(mbuilt);
+                // Records in the order of their first polygon (static and mover ones: FogMap.Build's DAT_10b658d8 state
+                // runs through them in that order).
+                var order = new List<object>();
+                var moverRecs = new Dictionary<(bool Own, int Id, int Zone), MoverRec>();
+                var moverPolys = new Dictionary<(int, int), List<MoverRec>>();   // drawn polygon -> its records (null: no fog zone)
                 var drawn = new List<Record>();
                 // One tile per draw record (surface + zone, or the polygon itself when no-merge); the record's +0x40 list
                 // collects, per polygon merged into it, the volumetric lights of the walk so far that pass the polygon's
@@ -241,14 +286,33 @@ namespace HP1.UEScript
                 for (int pi = 0; pi < fr.DrawnPolys.Count; pi++)
                 {
                     var (surf, node, _, back) = fr.DrawnPolys[pi];
-                    if (!_byNode.ContainsKey(node) || (_translucentMirror.Contains(node) && opaqued?.Contains(node) != true)) continue;
+                    if (!_byNode.ContainsKey(node))
+                    {
+                        if (movers is null || node < _g.Nodes.Length || !movers.Fragment(surf, node, back, out MoverFrag mf)) continue;
+                        var pk = (mf.MoverId, mf.Poly);
+                        if (!moverPolys.TryGetValue(pk, out List<MoverRec> of)) moverPolys[pk] = of = new List<MoverRec>();
+                        MoverRec mr = null;
+                        if (_fogZones.Contains(mf.Zone))
+                        {
+                            var rk = (mf.NoMerge, mf.NoMerge ? node : surf, mf.Zone);
+                            if (!moverRecs.TryGetValue(rk, out mr)) { moverRecs[rk] = mr = new MoverRec { Surf = surf, Frag = mf }; order.Add(mr); }
+                            mr.Polys.Add(pi);
+                        }
+                        if (!of.Contains(mr)) of.Add(mr);
+                        continue;
+                    }
+                    if (_translucentMirror.Contains(node) && opaqued?.Contains(node) != true) continue;
                     int zone = back ? _g.Nodes[node].Zone0 : _g.Nodes[node].Zone1;
                     if (!_fogZones.Contains(zone)) continue;
                     Record rec = RecordOf(node, zone);
-                    if (!tiles.ContainsKey(rec.Key)) { tiles[rec.Key] = null; drawn.Add(rec); polysOf[rec.Key] = new List<int>(); }
+                    if (!tiles.ContainsKey(rec.Key)) { tiles[rec.Key] = null; drawn.Add(rec); order.Add(rec); polysOf[rec.Key] = new List<int>(); }
                     polysOf[rec.Key].Add(pi); counts[rec.Key] = polysOf[rec.Key].Count;
                 }
-                if (drawn.Count == 0) continue;
+                if (drawn.Count == 0 && moverRecs.Count == 0)
+                {
+                    foreach (var pk in moverPolys.Keys) mtiles[pk] = null;
+                    continue;
+                }
                 BrushCoords c = fr.Coords;
                 UEVector cam = c.Origin, ax = c.X, ay = -c.Y, az = c.Z;
                 var vol = new HashSet<int>();
@@ -285,31 +349,65 @@ namespace HP1.UEScript
                 }
                 LastLights += _lights.Count;
                 int outsideState = 0;
-                foreach (Record rec in drawn)
+                byte[] Tile(List<int> polys, int uClamp, int vClamp, in SurfLightmap.Basis b, out bool lit)
                 {
-                    Surf s = rec.Of;
                     var recLights = new List<FogMap.Light>();
                     for (int li = 0; li < _lights.Count; li++)
-                        foreach (int pi in polysOf[rec.Key])
+                        foreach (int pi in polys)
                         {
                             var (mark, edges) = fr.DrawnPolyVolumetrics[pi];
                             if (lightJoin[li] < mark && UEOcclusion.PassesEdges(edges, lightAt[li], lightVrad[li])) { recLights.Add(_lights[li]); break; }
                         }
-                    // SetupForSurf gives the record a fog map only when its +0x40 list is not empty (Render.dll.c:19944-19947):
-                    // without lights the tile stays all zero — the same pixels as no fog map (light·(1 − 0) + 0) — and the
-                    // record is not counted in RecordPolys (the journal's SURF fogmap=0).
-                    if (recLights.Count == 0) counts.Remove(rec.Key);
+                    lit = recLights.Count != 0;
                     FogMap.SortFarFirst(recLights);
-                    var buf = new byte[s.UClamp * s.VClamp * 4];
-                    SurfLightmap.Basis b = s.Basis;
+                    var buf = new byte[uClamp * vClamp * 4];
                     var p0 = new UEVector(b.StartX - cam.x, b.StartY - cam.y, b.StartZ - cam.z);
                     var su = new UEVector(b.UsX, b.UsY, b.UsZ);
                     var sv = new UEVector(b.VsX, b.VsY, b.VsZ);
-                    FogMap.Build(recLights, s.UClamp, s.VClamp, Dot(p0, ax), Dot(p0, ay), Dot(p0, az),
+                    FogMap.Build(recLights, uClamp, vClamp, Dot(p0, ax), Dot(p0, ay), Dot(p0, az),
                         Dot(su, ax), Dot(su, ay), Dot(su, az), Dot(sv, ax), Dot(sv, ay), Dot(sv, az), buf, ref outsideState);
-                    tiles[rec.Key] = buf;
+                    return buf;
+                }
+                foreach (object o in order)
+                {
+                    if (o is MoverRec mr)
+                    {
+                        mr.Buf = Tile(mr.Polys, mr.Frag.UClamp, mr.Frag.VClamp, movers.Basis(mr.Surf, in mr.Frag), out mr.Lit);
+                        continue;
+                    }
+                    var rec = (Record)o;
+                    Surf s = rec.Of;
+                    // SetupForSurf gives the record a fog map only when its +0x40 list is not empty (Render.dll.c:19944-19947):
+                    // without lights the tile stays all zero — the same pixels as no fog map (light·(1 − 0) + 0) — and the
+                    // record is not counted in RecordPolys (the journal's SURF fogmap=0).
+                    tiles[rec.Key] = Tile(polysOf[rec.Key], s.UClamp, s.VClamp, in s.Basis, out bool lit);
+                    if (!lit) counts.Remove(rec.Key);
+                }
+                // A mover polygon: the tile of its first record; a record without a fog zone is an empty tile.
+                foreach (var (pk, of) in moverPolys)
+                {
+                    MoverRec first = of[0];
+                    for (int k = 1; k < of.Count; k++)
+                        if (!SameTile(first, of[k])) { MoverSpanning++; break; }
+                    mtiles[pk] = first?.Buf;
+                    if (first is { Lit: true }) mbuilt.Add(pk);
                 }
             }
+        }
+
+        static bool SameTile(MoverRec a, MoverRec b)
+        {
+            static bool Empty(byte[] t) => t is null || t.AsSpan().IndexOfAnyExcept((byte)0) < 0;
+            if (a?.Buf is null || b?.Buf is null) return Empty(a?.Buf) && Empty(b?.Buf);
+            return a.Buf.AsSpan().SequenceEqual(b.Buf);
+        }
+
+        // One draw record of a tracker surface in a frame.
+        sealed class MoverRec
+        {
+            public int Surf; public MoverFrag Frag;
+            public readonly List<int> Polys = new();
+            public byte[] Buf; public bool Lit;
         }
     }
 }

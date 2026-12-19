@@ -12,7 +12,7 @@
 // only: the walk reuses them after the arena's Reset, values are as freshly allocated).
 //
 // Bodies (Render.dll addresses, disassembly):
-//   AllocIndex            0x10b2e3a0 (export 0x11f9)    AllocIndexForScreen 0x11fe
+//   AllocIndex            0x10b2e4d0 (export 0x11f9)    AllocIndexForScreen 0x11fe
 //   CopyIndexFrom         export 0x119a                 CopyFromRaster      export 0x109b (0x10b2eb..)
 //   CopyFromRasterUpdate  0x10b2e830..0x10b2eb44        MergeWith           export 0x11c7 (0x10b2ee..)
 //   BoxIsVisible          0x10b2e7c0..0x10b2e829
@@ -61,12 +61,14 @@ namespace HP1.UEScript
             return b;
         }
 
-        public UESpan[] Index(int length)
+        // clear: false only for UESpanBuffer.AllocIndex, whose callers write every row before reading one (a reused array
+        // then keeps the earlier tree's row heads until they are overwritten, as shipped leaves garbage there).
+        public UESpan[] Index(int length, bool clear = true)
         {
             if (length == 0) return System.Array.Empty<UESpan>();
             if (!_index.TryGetValue(length, out Bucket k)) _index[length] = k = new Bucket();
             UESpan[] a;
-            if (k.N < k.L.Count) { a = k.L[k.N]; System.Array.Clear(a); }
+            if (k.N < k.L.Count) { a = k.L[k.N]; if (clear) System.Array.Clear(a); }
             else k.L.Add(a = new UESpan[length]);
             k.N++;
             return a;
@@ -87,11 +89,16 @@ namespace HP1.UEScript
 
         public UESpan Line(int y) => Index[y - StartY];
 
-        // AllocIndex(StartY, EndY): rows are not filled (shipped leaves garbage; the caller writes them).
+        // AllocIndex(StartY, EndY): rows are not filled (shipped leaves garbage; the caller writes them). Every caller
+        // (UEOcclusion: Surface, PreRenderCore, the zone and child-frame buffers with an empty range) runs CopyFromRaster or
+        // CopyFromRasterUpdate over exactly [StartY, EndY) next, which writes every row (a head or null) before any read: an
+        // arena array is handed out without clearing it.
+        // Original: Render.dll ?AllocIndex@FSpanBuffer@@QAEXHHPAVFMemStack@@@Z [HP1 0x10B2E4D0] (thunk 0x10b011f9)
         public void AllocIndex(int startY, int endY)
         {
             StartY = startY; EndY = endY; ValidLines = 0;
-            Index = endY < startY ? System.Array.Empty<UESpan>() : NewIndex(endY - startY);
+            Index = endY < startY ? System.Array.Empty<UESpan>()
+                : Arena is not null ? Arena.Index(endY - startY, clear: false) : new UESpan[endY - startY];
         }
 
         // AllocIndexForScreen(SizeX, SizeY): StartY = 0, EndY = ValidLines = SizeY, one span [0, SizeX) per row.

@@ -52,7 +52,16 @@ namespace HP1.UEScript
         public bool ModelLineCheck(UEOctreeCheckResult r, Vector3 end, Vector3 start, Vector3 extent, uint traceFlags)
             => Model.LineCheck(r, null, end, start, extent, 0, traceFlags);
         // UModel's Zones is a fixed array of 64 (+0x120); past NumZones the entries are zero: no zone actor
-        public UEOctreeActor ZoneActor(int zone) => zone < Model.Model.Zones.Length ? V.Octree(_zoneObject(Model.Model.Zones[zone].ZoneActor)) : null;
+        // The object an index resolves to is fixed once the loader made it (it only adds absent exports), so a found zone
+        // actor is kept per zone; an unresolved one is asked again (MultiLineCheck / MultiPointCheck ask all 64 per call).
+        public UEOctreeActor ZoneActor(int zone)
+        {
+            var zones = Model.Model.Zones;
+            if (zone >= zones.Length) return null;
+            if (zone >= _zoneObjects.Length) return V.Octree(_zoneObject(zones[zone].ZoneActor));
+            return V.Octree(_zoneObjects[zone] ??= _zoneObject(zones[zone].ZoneActor));
+        }
+        readonly UEObject[] _zoneObjects = new UEObject[64];
         public bool IsTerrainZone(UEOctreeActor zoneInfo) => UEHp3View.Z(zoneInfo.Obj, PK.bTerrainZone);
         // The zone's Terrains array as views, read through on each access (Count, element): no list built per call (the line
         // and point checks ask it per terrain of every terrain zone).

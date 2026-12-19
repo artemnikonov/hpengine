@@ -156,6 +156,16 @@ namespace HP1.UEScript
                 : model.TraceWorldBox(from, to, extent, coords);
         }
 
+        // The same on a hash candidate's dense entry (UELevelRuntime.CollisionHash.cs: Dense), valid at this read.
+        BspHit TraceBrushActor(int handle, Vector3 from, Vector3 to, Vector3 extent)
+        {
+            HeadlessBspModel model = BrushModelOf(_coll[handle].Actor);
+            BrushCoords coords = DenseBrushCoords(handle);
+            return extent.x == 0f && extent.y == 0f && extent.z == 0f
+                ? model.TraceWorldLine(from, to, coords)
+                : model.TraceWorldBox(from, to, extent, coords);
+        }
+
         // Non-brush actor primitive for a trace: the CollideType dispatch —
         // UBox (2), UOrientedCylinder (1, tilt unsupported and loud), else the
         // shipped cylinder. Both trace bodies are validated against the

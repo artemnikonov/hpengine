@@ -31,20 +31,53 @@ namespace HPEngine
         readonly bool[] _isReflag;
         public int UnknownReflag;   // reflagged polygons without a run for Core's flags (drawn with their own flags), cumulative
         public int MirrorPlaneOf(int moverId, int poly) => _mirrorOf.TryGetValue((moverId, poly), out int mi) ? mi : -1;
+        // Fog atlas slot -> (mover ObjectId, FPoly); Fog — the scene's fog atlases (FogScene.MoverBuilt per Core frame), set
+        // by the caller after it builds them.
+        public readonly List<(int MoverId, int Poly)> FogKeys = new();
+        public FogScene Fog;
+        readonly Dictionary<int, string> _nameOf = new();
 
         public MoverScene(UELevelRuntime rt, WorldFrame frame, WorldMesh.TextureInfo tex, WorldMesh.ZonePan zonePan, string defaultTexture)
         {
             _rt = rt;
             var nameById = new Dictionary<int, string>();
-            foreach (ActorSnapshot a in frame.Actors) nameById[a.ObjectId] = a.Name;
-            Geo = (rt.MoverLightmaps ?? throw new InvalidOperationException("MoverScene: Core has no mover lightmaps for this world")).Geo;
+            foreach (ActorSnapshot a in frame.Actors) nameById[a.ObjectId] = _nameOf[a.ObjectId] = a.Name;
+            UEMoverLightmaps ml = rt.MoverLightmaps ?? throw new InvalidOperationException("MoverScene: Core has no mover lightmaps for this world");
+            Geo = ml.Geo;
             Atlas = new LightmapAtlas(Geo.Geometry);
-            Mesh = WorldMesh.Build(Geo.Geometry, tex, Atlas.Place, LightmapAtlas.Width, Atlas.Height, zonePan: zonePan, defaultTexture: defaultTexture, carrier: "mover");
+            // Fog map slots: a polygon Core can fog (UEMoverLightmaps.FogCapable) in a level with a fog zone; FogKeys[slot] is
+            // the polygon whose Core tile (LevelFogMaps.MoverTiles) the slot shows.
+            Func<int, int, int, int> fogOf = null;
+            if (rt.FogMaps?.HasFogZones == true)
+            {
+                var slotOf = new Dictionary<(int, int), int>();
+                fogOf = (n, zone, pf) =>
+                {
+                    var k = (Geo.Movers[Geo.MoverOfNode[n]].Actor.ObjectId, Geo.PolyOfSurf[Geo.Geometry.Nodes[n].Surf]);
+                    if (!ml.FogCapable(k.Item1, k.Item2)) return -1;
+                    if (!slotOf.TryGetValue(k, out int slot)) { slotOf[k] = slot = FogKeys.Count; FogKeys.Add(k); }
+                    return slot;
+                };
+            }
+            Mesh = WorldMesh.Build(Geo.Geometry, tex, Atlas.Place, LightmapAtlas.Width, Atlas.Height, zonePan: zonePan, fogOf: fogOf, defaultTexture: defaultTexture, carrier: "mover");
             // Batches -> dynamic batches (positions rewritten every frame).
             foreach (Batch b in Mesh.Batches)
-                _draws.Add(new ActorDraw { Texture = b.Material, Blend = ActorBlend.Opaque, Unlit = b.Unlit, WorldMode = (int)b.Blend, Lightmapped = !b.Unlit, MoverAtlas = true,
-                    MirrorPlane = b.MirrorPlane, PolyFlags = b.PolyFlags, Group = b.Group, AlphaTest = b.AlphaTest,
-                    LogKind = "MOVER", LogOwner = string.Join(",", b.Indices.Select(vi => Geo.MoverOfNode[Mesh.NodeOfVertex[(int)vi]]).Distinct().Select(mi => nameById.GetValueOrDefault(Geo.Movers[mi].Actor.ObjectId))) });
+                _draws.Add(new ActorDraw
+                {
+                    Texture = b.Material,
+                    Blend = ActorBlend.Opaque,
+                    Unlit = b.Unlit,
+                    WorldMode = (int)b.Blend,
+                    Lightmapped = !b.Unlit,
+                    MoverAtlas = true,
+                    NoFogFold = b.FogPass,
+                    MirrorPlane = b.MirrorPlane,
+                    PolyFlags = b.PolyFlags,
+                    Group = b.Group,
+                    AlphaTest = b.AlphaTest,
+                    LogKind = "MOVER",
+                    LogOwner = string.Join(",", b.Indices.Select(vi => Geo.MoverOfNode[Mesh.NodeOfVertex[(int)vi]]).Distinct().Select(mi => nameById.GetValueOrDefault(Geo.Movers[mi].Actor.ObjectId)))
+                });
             for (int n = 0; n < Geo.Geometry.Nodes.Length; n++)
             {
                 int surf = Geo.Geometry.Nodes[n].Surf;
@@ -256,6 +289,9 @@ namespace HPEngine
                 {
                     HashSet<long> set = _viewSets[v], re = _viewReflag[v];
                     if (set.Count == 0) continue;
+                    // Core's fog-mapped polygons of this view's frame (Drawn index v = fog atlas index v).
+                    HashSet<(int, int)> built = Fog is not null && v < Fog.MoverBuilt.Count && Fog.MoverBuilt[v].Count > 0 ? Fog.MoverBuilt[v] : null;
+                    _fogOwners.Clear();
                     ActorDraw o = null;
                     for (int t = 0; t < keys.Length; t++)
                     {
@@ -268,14 +304,22 @@ namespace HPEngine
                             o.MoverAtlas = d.MoverAtlas; o.MirrorPlane = d.MirrorPlane; o.PolyFlags = d.PolyFlags; o.Group = d.Group;
                             o.AlphaTest = d.AlphaTest; o.LogKind = d.LogKind; o.LogOwner = d.LogOwner; o.UvOffU = d.UvOffU; o.UvOffV = d.UvOffV;
                             o.FrameView = v - 1;
+                            o.NoFogFold = d.NoFogFold; o.FogPass = false; o.LogFog = null;
                             o.Vertices.Clear(); o.Vertices.AddRange(d.Vertices); o.Indices.Clear();
                             _out.Add(o);
                         }
                         o.Indices.Add(d.Indices[t * 3]); o.Indices.Add(d.Indices[t * 3 + 1]); o.Indices.Add(d.Indices[t * 3 + 2]);
+                        if (built is not null && built.Contains(((int)(keys[t] >> 32), (int)keys[t]))) _fogOwners.Add((int)(keys[t] >> 32));
+                    }
+                    if (o is not null && _fogOwners.Count > 0)
+                    {
+                        o.FogPass = o.NoFogFold;
+                        o.LogFog = string.Join(",", _fogOwners.Select(id => _nameOf.GetValueOrDefault(id)).Order(StringComparer.Ordinal));
                     }
                 }
             }
         }
+        readonly HashSet<int> _fogOwners = new();
 
         UEVector LocalOf(uint v) => Geo.LocalOfPoint[Mesh.PointOfVertex[(int)v]];
 
@@ -348,9 +392,22 @@ namespace HPEngine
         static Vertex Mix(Vertex a, Vertex b, Vertex c, double u, double v, double w)
         {
             float M(float x, float y, float z) => (float)(u * x + v * y + w * z);
-            return new Vertex { U = M(a.U, b.U, c.U), V = M(a.V, b.V, c.V), U2 = M(a.U2, b.U2, c.U2), V2 = M(a.V2, b.V2, c.V2),
-                R = M(a.R, b.R, c.R), G = M(a.G, b.G, c.G), B = M(a.B, b.B, c.B), U3 = M(a.U3, b.U3, c.U3), V3 = M(a.V3, b.V3, c.V3),
-                FogR = M(a.FogR, b.FogR, c.FogR), FogG = M(a.FogG, b.FogG, c.FogG), FogB = M(a.FogB, b.FogB, c.FogB), A = M(a.A, b.A, c.A) };
+            return new Vertex
+            {
+                U = M(a.U, b.U, c.U),
+                V = M(a.V, b.V, c.V),
+                U2 = M(a.U2, b.U2, c.U2),
+                V2 = M(a.V2, b.V2, c.V2),
+                R = M(a.R, b.R, c.R),
+                G = M(a.G, b.G, c.G),
+                B = M(a.B, b.B, c.B),
+                U3 = M(a.U3, b.U3, c.U3),
+                V3 = M(a.V3, b.V3, c.V3),
+                FogR = M(a.FogR, b.FogR, c.FogR),
+                FogG = M(a.FogG, b.FogG, c.FogG),
+                FogB = M(a.FogB, b.FogB, c.FogB),
+                A = M(a.A, b.A, c.A)
+            };
         }
     }
 }

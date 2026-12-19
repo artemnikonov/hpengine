@@ -36,12 +36,17 @@ namespace HP1.UEScript
         {
             UEProps v = _spareVars;
             _spareVars = null;
-            if (v is null) v = new UEProps(UEPropLayout.ForStruct(Func));
-            else v.ResetForReuse(UEPropLayout.ForStruct(Func));
+            UEPropLayout layout = LayoutHint is not null && ReferenceEquals(LayoutFunc, Func) ? LayoutHint : UEPropLayout.ForStruct(Func);
+            if (v is null) v = new UEProps(layout);
+            else v.ResetForReuse(layout);
             v.MaterializeStaticArrays();
             return v;
         }
         UEProps _vars;
+        // UEPropLayout.ForStruct(LayoutFunc), given by Invoke from the function memo (ForStruct's answer for a struct never
+        // changes); used only while Func is still that function.
+        internal UStruct LayoutFunc;
+        internal UEPropLayout LayoutHint;
         // Pooled frame (UEVmPool): the previous call's locals bag, emptied on first access (NewVariables). Not _vars, so
         // a pooled frame reads as fresh to every reader of _vars (the vmjudge tap reads it by reflection).
         UEProps _spareVars;
@@ -53,7 +58,7 @@ namespace HP1.UEScript
         // emptied). UEVmPool.Verify checks every field against a fresh frame on each release and each reuse.
         internal void ResetForPool()
         {
-            Object = null; Context = null; ClassContext = null; Func = null;
+            Object = null; Context = null; ClassContext = null; Func = null; LayoutFunc = null; LayoutHint = null;
             if (_vars is not null) { _vars.ResetForReuse(_vars.Layout); _spareVars = _vars; _vars = null; }
             Tokens = null; HandlerOwner = null; OffsetToIndex = null; Cursor = 0;
             ProbeMask = UEProbe.All; LatentState = LatentRunState.Continue; ReturnValue = null; InRun = false;
@@ -65,7 +70,7 @@ namespace HP1.UEScript
         public List<Tok.Token> Tokens
         {
             get => _tokens;
-            set { _tokens = value; PropRefs = null; HandlerCache = null; NativeSites = null; ConstBoxes = null; TokenKinds = null; }
+            set { _tokens = value; PropRefs = null; HandlerCache = null; NativeSites = null; VirtualSites = null; ConstBoxes = null; TokenKinds = null; Roots = null; }
         }
         List<Tok.Token> _tokens;
         // Resolved property accesses by token index (UEInterpreter.PropRefAt): bytecode addresses an object slot
@@ -76,8 +81,12 @@ namespace HP1.UEScript
         internal UETokenHandler[] HandlerCache;
         // The native call sites of the same stream and interpreter (UEInterpreter.NativeSite), set with HandlerCache.
         internal UEInterpreter.NativeSite[] NativeSites;
+        // The virtual call sites of the same stream and interpreter (UEInterpreter.FindEventFunctionAt), set with HandlerCache.
+        internal UEInterpreter.VirtualSite[] VirtualSites;
         // The boxed value of a rotator / vector literal by token index (UEInterpreter.ConstBox), set with HandlerCache.
         internal object[] ConstBoxes;
+        // The compiled tree's nodes by token index (UEInterpreter.Plan.cs), set with HandlerCache.
+        internal UEInterpreter.Node[] Roots;
         // Token kinds by token index (UEInterpreter.TokenKindAt), shared by the frames of one stream.
         internal UEInterpreter.TokenKind[] TokenKinds;
         internal object HandlerOwner;

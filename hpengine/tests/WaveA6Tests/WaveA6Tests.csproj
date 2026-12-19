@@ -3,7 +3,7 @@
        wave_a_A6.md). `dotnet run` -> 0 on success, otherwise code 1 and the names of the failures. No game files needed. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>

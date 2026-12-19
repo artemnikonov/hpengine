@@ -82,22 +82,17 @@ namespace HP1.UEScript
             ? UEObject.ZeroStructValue(p) : UEObject.ZeroValueForType(p.Type);
 
         static (object[] args, List<UELValueRef?> outRefs)
-            CollectArgsWithOuts(UEInterpreter interp, UEFrame frame, UFunction targetFn, string label)
+            CollectArgsWithOuts(UEInterpreter interp, UEFrame frame, UFunction targetFn, string label, ArgPlan plan = null)
         {
             // out flags come from the REAL declaration, not from the import stub.
-            ParamDesc pd = null;
-            if (targetFn != null)
-            {
-                FnMemo memo = interp.MemoOf(targetFn);
-                pd = memo.DeclParams(interp, targetFn);
-                targetFn = memo.Decl(interp, targetFn);
-            }
-            return CollectArgsWithOuts(interp, frame, pd, pd != null && targetFn.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Native), label);
+            ParamDesc pd = null; bool declNative = false;
+            if (targetFn != null) pd = interp.MemoOf(targetFn).DeclParams(interp, targetFn, out declNative);
+            return CollectArgsWithOuts(interp, frame, pd, declNative, label, plan);
         }
 
         // The same with the declaration's parameter descriptor (null: none) and whether the declaration is native.
         static (object[] args, List<UELValueRef?> outRefs)
-            CollectArgsWithOuts(UEInterpreter interp, UEFrame frame, ParamDesc pd, bool isNative, string label)
+            CollectArgsWithOuts(UEInterpreter interp, UEFrame frame, ParamDesc pd, bool isNative, string label, ArgPlan plan = null)
         {
             bool[] paramOutFlags = pd != null ? pd.IsOut : Array.Empty<bool>();
             int depth = interp._argDepth++;
@@ -110,7 +105,8 @@ namespace HP1.UEScript
             // Staging only (the stream is consumed by the same loop): a call without out-params stores its arguments
             // straight into a pooled array of the declaration's parameter count. More arguments than parameters move to
             // the staging list; fewer give an array of the count collected, as the list path does.
-            object[] direct = pd != null && !anyOut && paramOutFlags.Length > 0 ? interp.Pool.RentArgs(paramOutFlags.Length) : null;
+            // With out-params too: an out argument is stored in the array like any other (its lvalue goes to outRefs).
+            object[] direct = pd != null && paramOutFlags.Length > 0 ? interp.Pool.RentArgs(paramOutFlags.Length) : null;
             var outRefs = anyOut ? interp.Pool.RentOutRefs(paramOutFlags.Length) : NoOutRefs;
             int idx = 0;
             // UObject::CallFunction (Core.dll.c:7715): arguments are evaluated by
@@ -125,35 +121,76 @@ namespace HP1.UEScript
             frame.Context = frame.Object;
             try
             {
+                // A compiled call without out-params whose argument count is the parameter count: its arguments straight
+                // into the array while each is where the loop below would read it (the same steps as the loop's value
+                // branch); the first one that is not, and the terminator, go on in the loop.
+                if (plan is not null && direct is not null && !anyOut && plan.Args.Length == direct.Length)
+                {
+                    Node[] pargs = plan.Args;
+                    for (; idx < pargs.Length; idx++)
+                    {
+                        Node pa = pargs[idx];
+                        if (frame.Cursor != pa.Pre || !ReferenceEquals(frame.Tokens, plan.S)) break;
+                        frame.Cursor = pa.Index + 1;
+                        object v = pa.Eval(interp, frame);
+                        if (v is null && !pa.Skipped && isNative && idx < pd.Props.Length) v = ZeroOfParam(pd.Props[idx]);
+                        direct[idx] = v;
+                    }
+                    if (idx == pargs.Length && frame.Cursor == plan.EndPre && ReferenceEquals(frame.Tokens, plan.S))
+                    {
+                        frame.Cursor = plan.End;
+                        goto collected;
+                    }
+                }
                 while (true)
                 {
-                    while (frame.Cursor < frame.Tokens.Count && IsDebugInfoAt(frame, frame.Cursor))
-                        frame.Cursor++;
-                    if (frame.Cursor >= frame.Tokens.Count)
+                    // Compiled argument (UEInterpreter.Plan.cs): taken only where this loop would read it — the cursor at
+                    // the argument's start in the plan's stream; the terminator likewise. Anything else: the walk below.
+                    Node pa = null;
+                    if (plan is not null && ReferenceEquals(frame.Tokens, plan.S))
                     {
-                        UETrace.Error(
-                            $"[VM] {label}: unexpected EOF before EndFunctionParms in " +
-                            $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
-                        break;
+                        if (idx < plan.Args.Length) { if (frame.Cursor == plan.Args[idx].Pre) pa = plan.Args[idx]; }
+                        else if (frame.Cursor == plan.EndPre) { frame.Cursor = plan.End; break; }
                     }
-                    if (TokenKindAt(frame, frame.Cursor) == TokenKind.EndFunctionParms)
+                    if (pa is null)
                     {
-                        frame.Cursor++;
-                        break;
+                        while (frame.Cursor < frame.Tokens.Count && IsDebugInfoAt(frame, frame.Cursor))
+                            frame.Cursor++;
+                        if (frame.Cursor >= frame.Tokens.Count)
+                        {
+                            UETrace.Error(
+                                $"[VM] {label}: unexpected EOF before EndFunctionParms in " +
+                                $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
+                            break;
+                        }
+                        if (TokenKindAt(frame, frame.Cursor) == TokenKind.EndFunctionParms)
+                        {
+                            frame.Cursor++;
+                            break;
+                        }
                     }
 
                     bool isOut = idx < paramOutFlags.Length && paramOutFlags[idx];
                     if (isOut)
                     {
-                        var lref = interp.EvalLValue(frame);
-                        args.Add(ReadLValue(frame, lref));
+                        UELValueRef lref;
+                        if (pa is not null && pa.HasL) { frame.Cursor = pa.Index + 1; lref = pa.LEval(interp, frame); }
+                        else lref = interp.EvalLValue(frame);
+                        object ov = ReadLValue(frame, lref);
                         outRefs.Add(lref);
+                        // isOut implies idx < paramOutFlags.Length = direct.Length
+                        if (direct is not null) { direct[idx] = ov; idx++; continue; }
+                        args.Add(ov);
                     }
                     else
                     {
-                        bool skipped = TokenKindAt(frame, frame.Cursor) is TokenKind.Nothing or TokenKind.EmptyParm;
-                        var r = interp.EvalNext(frame);
-                        object v = r.Value;
+                        bool skipped; object v;
+                        if (pa is not null) { skipped = pa.Skipped; frame.Cursor = pa.Index + 1; v = pa.Eval(interp, frame); }
+                        else
+                        {
+                            skipped = TokenKindAt(frame, frame.Cursor) is TokenKind.Nothing or TokenKind.EmptyParm;
+                            v = interp.EvalNext(frame).Value;
+                        }
                         // A native's optional parameter (P_GET_X_OPTX, e.g. HP1 execSpawn 0x1040ca8f..: the default is
                         // written, then Stack.Step overwrites it) keeps its default only for a skipped argument (EX_Nothing
                         // writes nothing). Any other expression writes its value: a local or skipped script parameter the
@@ -162,7 +199,7 @@ namespace HP1.UEScript
                             v = ZeroOfParam(pd.Props[idx]);
                         if (direct is not null)
                         {
-                            if (idx < direct.Length) { direct[idx] = v; idx++; continue; }
+                            if (idx < direct.Length) { direct[idx] = v; if (anyOut) outRefs.Add(null); idx++; continue; }
                             for (int k = 0; k < direct.Length; k++) args.Add(direct[k]);
                             interp.Pool.ReleaseArgs(direct); direct = null;
                         }
@@ -171,6 +208,7 @@ namespace HP1.UEScript
                     }
                     idx++;
                 }
+            collected:;
             }
             finally { frame.Context = savedContext; interp._argDepth--; }
             if (direct is not null)
@@ -195,7 +233,8 @@ namespace HP1.UEScript
         // (&& on false / || on true) SKIP the EX_Skip-wrapped RHS without evaluating it
         // (so a None-guarding RHS — `X==None || X.foo()` — never derefs None); else eval
         // the RHS. Context pinned to Self while evaluating operands (as CollectArgsWithOuts).
-        public UEEvalResult EvalShortCircuit(UEFrame frame, int idx)
+        public UEEvalResult EvalShortCircuit(UEFrame frame, int idx) => EvalShortCircuit(frame, idx, null, null);
+        UEEvalResult EvalShortCircuit(UEFrame frame, int idx, Node lhsNode, Node rhsNode)
         {
             var savedContext = frame.Context;
             frame.Context = frame.Object;
@@ -203,7 +242,7 @@ namespace HP1.UEScript
             bool skipped = false;
             try
             {
-                bool lhs = ToBool(EvalNext(frame).Value);
+                bool lhs = ToBool(ChildR(lhsNode, this, frame).Value);
                 if ((idx == 130) ? !lhs : lhs)   // && decided by false, || by true
                 {
                     result = idx == 132;          // && → false, || → true
@@ -211,7 +250,7 @@ namespace HP1.UEScript
                 }
                 else
                 {
-                    result = ToBool(EvalNext(frame).Value);   // eval RHS through the SkipToken
+                    result = ToBool(ChildR(rhsNode, this, frame).Value);   // eval RHS through the SkipToken
                 }
             }
             finally { frame.Context = savedContext; }
@@ -283,7 +322,10 @@ namespace HP1.UEScript
             lock (_handlerCache)
             {
                 if (!_handlerCache.TryGetValue(toks, out var arr))
+                {
                     _handlerCache[toks] = arr = new StreamSlots(toks.Count);
+                    if (PlanOn) BuildPlans(toks, arr);   // native call-site plans (UEInterpreter.Plan.cs)
+                }
                 return arr;
             }
         }
@@ -504,52 +546,10 @@ namespace HP1.UEScript
             var tok = frame.Tokens[frame.Cursor++];
             switch (tok)
             {
-                case Tok.LocalVariableToken lv:
-                    {
-                        var pr = PropRefAt(frame, tok, lv.Object);
-                        if (pr.PropId >= 0)
-                        {
-                            var layout = frame.Variables.Layout;
-                            int slot = layout.SlotForProp(pr.PropId);
-                            return new UELValueRef
-                            {
-                                Kind = UELValueKind.Local,
-                                Name = layout.KeyAt(slot),
-                                SlotLayout = layout,
-                                Slot = slot,
-                            };
-                        }
-                        return new UELValueRef
-                        {
-                            Kind = UELValueKind.Local,
-                            Name = pr.Name,
-                        };
-                    }
-                case Tok.InstanceVariableToken iv:
-                    {
-                        var pr = PropRefAt(frame, tok, iv.Object);
-                        var ctx = frame.Context;
-                        if (ctx != null && pr.PropId >= 0)
-                        {
-                            var layout = ctx.Props.Layout;
-                            int slot = layout.SlotForProp(pr.PropId);
-                            return new UELValueRef
-                            {
-                                Kind = UELValueKind.Instance,
-                                Name = layout.KeyAt(slot),
-                                Target = ctx,
-                                SlotLayout = layout,
-                                Slot = slot,
-                            };
-                        }
-                        return new UELValueRef
-                        {
-                            Kind = UELValueKind.Instance,
-                            Name = UEObject.PropKey(ctx?.Class, PropDeclClass(iv.Object),
-                                                    iv.Object?.Name?.ToString()),
-                            Target = ctx,
-                        };
-                    }
+                case Tok.LocalVariableToken:
+                    return LocalLValue(frame, tok);
+                case Tok.InstanceVariableToken:
+                    return InstanceLValue(frame, tok);
                 case Tok.DefaultVariableToken dv:
                     {
                         // `default.X` as an lvalue (HP2: CutScript.GenerateUniqueCue `default.lastCueNum++`, CutScene's
@@ -573,40 +573,8 @@ namespace HP1.UEScript
                     // lvalue.
                     return EvalLValue(frame);
 
-                case Tok.StructMemberToken sm:
-                    // execStructMember (Core.dll.c:4845): GPropAddr += Offset — a member
-                    // write always lands in the parent's storage. Two cases:
-                    //  - parent is a UEObject bag (HUD curIconMessage/DrawColor,
-                    //    Cast[i]/Locs[i]) → reference-shared, write the member on the
-                    //    bag directly (always works).
-                    //  - parent is a VALUE struct (Vector/Rotator local or instance
-                    //    var) → read-modify-write the parent lvalue.
-                    // ALWAYS ON: gating this behind AllowValueLocalStructWrites dropped
-                    // member writes everywhere else, while shipped always writes to the
-                    // parent (execStructMember); the drop broke every `local.Z = ...`,
-                    // e.g. BaseCam.GeneralStationaryModeCamera line 704
-                    // `TargetPoint.Z = eye+CameraHeight` (the gameplay camera sat BELOW Harry).
-                    {
-                        var pr = PropRefAt(frame, tok, sm.Property);
-                        string fieldName = pr.Name;
-                        var pref = EvalLValue(frame);              // parent as lvalue
-                        var pval = ReadLValue(frame, pref);
-                        if (pval is UEObject bag)
-                        {
-                            if (fieldName is null)
-                                return new UELValueRef { Kind = UELValueKind.Instance, Name = fieldName, Target = bag };
-                            var layout = bag.Props.Layout;
-                            return new UELValueRef
-                            {
-                                Kind = UELValueKind.Instance,
-                                Name = fieldName,
-                                Target = bag,
-                                SlotLayout = layout,
-                                Slot = layout.SlotForKey(pr.NameKeyId)
-                            };
-                        }
-                        return new UELValueRef { Kind = UELValueKind.StructMember, Name = fieldName, ParentRef = pref };
-                    }
+                case Tok.StructMemberToken:
+                    return StructMemberLValue(frame, tok, null);
 
                 case Tok.DynamicArrayElementToken when Hp3:
                     return DynArrayElementHp3(frame, lvalue: true).Ref;
@@ -684,43 +652,7 @@ namespace HP1.UEScript
                     }
 
                 case Tok.ContextToken:
-                    // Assignment through a context chain: `A.B = X`. Mirrors
-                    // the read-side execContext (Core.dll.c:47177) but the
-                    // member side is resolved as an lvalue. Evaluate the
-                    // object side, switch Context to it, resolve the member
-                    // lvalue against that Context, then restore. (For HP1:
-                    // `me.actorName.DesiredRotation = ...` etc.)
-                    {
-                        var objR = EvalNext(frame);
-                        objR.Value = MapObject(objR.Value);
-                        if (objR.Value is null)
-                        {
-                            // execContext on None, as on the read side: "Accessed None" is logged and the member
-                            // expression skipped (Code += wSkip), GPropAddr stays NULL, so execLet writes nothing.
-                            string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
-                            if (_loggedAccessedNone.Add(anKey))
-                                UETrace.Info($"[VM] Accessed None in {anKey} (repeats suppressed)");
-                            AiDiagAccessedNone(frame, tok.Position);
-                            var ct = (Tok.ContextToken)tok;
-                            if (frame.Cursor < frame.Tokens.Count)
-                            {
-                                int targetByte = frame.Tokens[frame.Cursor].Position + ct.SkipSize;
-                                while (frame.Cursor < frame.Tokens.Count && frame.Tokens[frame.Cursor].Position < targetByte)
-                                    frame.Cursor++;
-                            }
-                            return default;
-                        }
-                        var savedCtx = frame.Context;
-                        // A texture reference uses the same proxy as reads
-                        // (ContextToken above): `LogoTexture1.bMasked = true`
-                        // (FEBook.uc:495) and `Background.bTransparent = true`
-                        // (baseWarning.uc:34) would otherwise lose the write (Target=null).
-                        frame.Context = objR.Value as UEObject ?? TextureProxyFor(objR.Value);
-                        UELValueRef inner;
-                        try { inner = EvalLValue(frame); }
-                        finally { frame.Context = savedCtx; }
-                        return inner;
-                    }
+                    return ContextLValue(frame, tok, null, null);
 
                 default:
                     UETrace.Error(
@@ -728,6 +660,120 @@ namespace HP1.UEScript
                         $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}");
                     return default;
             }
+        }
+
+        // EvalLValue's bodies for the token kinds the compiled trees take as lvalues (UEInterpreter.Plan.cs); the cursor is
+        // just past the token, children through ChildR / ChildL (null: EvalNext / EvalLValue).
+        UELValueRef LocalLValue(UEFrame frame, Tok.Token tok)
+        {
+            var pr = PropRefAt(frame, tok, ((Tok.LocalVariableToken)tok).Object);
+            if (pr.PropId >= 0)
+            {
+                var layout = frame.Variables.Layout;
+                int slot = layout.SlotForProp(pr.PropId);
+                return new UELValueRef
+                {
+                    Kind = UELValueKind.Local,
+                    Name = layout.KeyAt(slot),
+                    SlotLayout = layout,
+                    Slot = slot,
+                };
+            }
+            return new UELValueRef
+            {
+                Kind = UELValueKind.Local,
+                Name = pr.Name,
+            };
+        }
+
+        UELValueRef InstanceLValue(UEFrame frame, Tok.Token tok)
+        {
+            var iv = (Tok.InstanceVariableToken)tok;
+            var pr = PropRefAt(frame, tok, iv.Object);
+            var ctx = frame.Context;
+            if (ctx != null && pr.PropId >= 0)
+            {
+                var layout = ctx.Props.Layout;
+                int slot = layout.SlotForProp(pr.PropId);
+                return new UELValueRef
+                {
+                    Kind = UELValueKind.Instance,
+                    Name = layout.KeyAt(slot),
+                    Target = ctx,
+                    SlotLayout = layout,
+                    Slot = slot,
+                };
+            }
+            return new UELValueRef
+            {
+                Kind = UELValueKind.Instance,
+                Name = UEObject.PropKey(ctx?.Class, PropDeclClass(iv.Object),
+                                        iv.Object?.Name?.ToString()),
+                Target = ctx,
+            };
+        }
+
+        UELValueRef StructMemberLValue(UEFrame frame, Tok.Token tok, Node parentNode)
+        {
+            var sm = (Tok.StructMemberToken)tok;
+            var pr = PropRefAt(frame, tok, sm.Property);
+            string fieldName = pr.Name;
+            var pref = ChildL(parentNode, this, frame);              // parent as lvalue
+            var pval = ReadLValue(frame, pref);
+            if (pval is UEObject bag)
+            {
+                if (fieldName is null)
+                    return new UELValueRef { Kind = UELValueKind.Instance, Name = fieldName, Target = bag };
+                var layout = bag.Props.Layout;
+                return new UELValueRef
+                {
+                    Kind = UELValueKind.Instance,
+                    Name = fieldName,
+                    Target = bag,
+                    SlotLayout = layout,
+                    Slot = layout.SlotForKey(pr.NameKeyId)
+                };
+            }
+            return new UELValueRef { Kind = UELValueKind.StructMember, Name = fieldName, ParentRef = pref };
+        }
+
+        // Assignment through a context chain: `A.B = X`. Mirrors
+        // the read-side execContext (Core.dll.c:47177) but the
+        // member side is resolved as an lvalue. Evaluate the
+        // object side, switch Context to it, resolve the member
+        // lvalue against that Context, then restore. (For HP1:
+        // `me.actorName.DesiredRotation = ...` etc.)
+        UELValueRef ContextLValue(UEFrame frame, Tok.Token tok, Node objNode, Node innerNode)
+        {
+            var objR = ChildR(objNode, this, frame);
+            objR.Value = MapObject(objR.Value);
+            if (objR.Value is null)
+            {
+                // execContext on None, as on the read side: "Accessed None" is logged and the member
+                // expression skipped (Code += wSkip), GPropAddr stays NULL, so execLet writes nothing.
+                string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
+                if (_loggedAccessedNone.Add(anKey))
+                    UETrace.Info($"[VM] Accessed None in {anKey} (repeats suppressed)");
+                AiDiagAccessedNone(frame, tok.Position);
+                var ct = (Tok.ContextToken)tok;
+                if (frame.Cursor < frame.Tokens.Count)
+                {
+                    int targetByte = frame.Tokens[frame.Cursor].Position + ct.SkipSize;
+                    while (frame.Cursor < frame.Tokens.Count && frame.Tokens[frame.Cursor].Position < targetByte)
+                        frame.Cursor++;
+                }
+                return default;
+            }
+            var savedCtx = frame.Context;
+            // A texture reference uses the same proxy as reads
+            // (ContextToken above): `LogoTexture1.bMasked = true`
+            // (FEBook.uc:495) and `Background.bTransparent = true`
+            // (baseWarning.uc:34) would otherwise lose the write (Target=null).
+            frame.Context = objR.Value as UEObject ?? TextureProxyFor(objR.Value);
+            UELValueRef inner;
+            try { inner = ChildL(innerNode, this, frame); }
+            finally { frame.Context = savedCtx; }
+            return inner;
         }
 
         // LValue plumbing lives in the Core (UEValue); instance/static

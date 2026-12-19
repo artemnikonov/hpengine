@@ -193,7 +193,7 @@ namespace HP1.UEScript
         // the PCM size ov_pcm_total x channels x 2: the chunk (0x10000 bytes) the data ends in. A looping stream never ends.
         void StreamInfo(UEALAudio.Sound s, bool loops)
         {
-            UEOggVorbis ogg = UEMusicCatalog.Shared.OpenOggStream(s.Path);
+            var ogg = UEMusicCatalog.Shared.OggInfo(s.Path);
             if (ogg.Channels is not (1 or 2)) throw new NotSupportedException($"HP3 RegisterSound {s.Path}: {ogg.Channels} channels (GError 'Invalid sound data')");
             s.Hp3ChunkSeconds = 0x10000 / (2.0 * ogg.Channels * ogg.SampleRate);
             s.Hp3EofChunk = loops ? long.MaxValue : ogg.PcmTotal * ogg.Channels * 2 / 0x10000;

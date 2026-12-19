@@ -121,7 +121,8 @@ namespace HP1.UEScript.Render
         // +0x19c 0, +0x1a0 0, +0x78 FMatrix::Identity
         public bool DetailEnable = true, UseDynamicLighting, UseStaticLighting = true, Modulate2X, LightingOnly, Lightmap;
         public float[] View = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
-        public UE2MaterialState Clone() { var c = (UE2MaterialState)MemberwiseClone(); c.View = (float[])View.Clone(); return c; }
+        // View is shared with the copy: it is never written in place (SetTransform 1 stores a new array, Compile only reads it)
+        public UE2MaterialState Clone() => (UE2MaterialState)MemberwiseClone();
     }
 
     // Core's SetMaterial: compiles the material with UEMaterialCompiler under the recorded interface state, the device caps
@@ -165,14 +166,7 @@ namespace HP1.UEScript.Render
         public static UEMaterialNode CoreNode(object m, Func<object, UEMaterialNode> other)
         {
             if (m is UEMaterialNode node) return node;   // a node Core's drawing code made or wrote (UE2BspLightPass)
-            if (m is UE2CanvasFinalBlend fb)
-            {
-                var n = new UEMaterialNode { Id = "FinalBlend", Classes = new[] { "FinalBlend", "Modifier", "Material" } };
-                n.V["FrameBufferBlending"] = fb.FrameBufferBlending; n.V["AlphaRef"] = fb.AlphaRef;
-                n.V["ZWrite"] = fb.Flags44 & 1; n.V["ZTest"] = fb.Flags44 >> 1 & 1; n.V["AlphaTest"] = fb.Flags44 >> 2 & 1; n.V["TwoSided"] = fb.Flags44 >> 3 & 1;
-                if (fb.Material != null) n.R["Material"] = CoreNode(fb.Material, other);   // a Core material inside (the flash proxy)
-                return n;
-            }
+            if (m is UE2CanvasFinalBlend fb) return CanvasBlendNode(fb, fb.Material != null ? CoreNode(fb.Material, other) : null);
             if (m is UE2SolidColorProxy sp) return sp.Node;   // the screen flash's proxy (UE2ScriptCanvas.cs)
             if (m is UE2ParticleMaterial pm)
             {
@@ -215,6 +209,16 @@ namespace HP1.UEScript.Render
             }
             return other(m);
         }
+        // The canvas FinalBlend copy's node, its material's node already resolved (CoreNode of fb.Material; a Core material
+        // inside: the flash proxy). A new node per call.
+        static UEMaterialNode CanvasBlendNode(UE2CanvasFinalBlend fb, UEMaterialNode material)
+        {
+            var n = new UEMaterialNode { Id = "FinalBlend", Classes = new[] { "FinalBlend", "Modifier", "Material" } };
+            n.V["FrameBufferBlending"] = fb.FrameBufferBlending; n.V["AlphaRef"] = fb.AlphaRef;
+            n.V["ZWrite"] = fb.Flags44 & 1; n.V["ZTest"] = fb.Flags44 >> 1 & 1; n.V["AlphaTest"] = fb.Flags44 >> 2 & 1; n.V["TwoSided"] = fb.Flags44 >> 3 & 1;
+            if (fb.Material != null) n.R["Material"] = material;
+            return n;
+        }
         static readonly UEMaterialNode TerrainMaterialNode = new() { Id = "TerrainMaterial", Classes = new[] { "TerrainMaterial", "RenderedMaterial", "Material" } };
 
         // UShadowBitmapMaterial::Get (UE2ShadowBitmap.Get): the list SetMaterial records on and the material's node
@@ -253,16 +257,184 @@ namespace HP1.UEScript.Render
 
         UEMaterialPass[] Compile(object material, UE2MaterialState s, UE2RenderList list)
         {
-            _cfg.ShadowGet = ShadowGet is null || list is null ? null : n => ShadowGet(list, n);
+            _cfg.ShadowGet = ShadowGet is null || list is null ? null : ShadowGetFor(list);
             _cfg.DetailEnable = s.DetailEnable; _cfg.UseDynamicLighting = s.UseDynamicLighting; _cfg.UseStaticLighting = s.UseStaticLighting;
             _cfg.Modulate2X = s.Modulate2X; _cfg.LightingOnly = s.LightingOnly; _cfg.Lightmap = s.Lightmap;
-            for (int i = 0; i < 16; i++) _cfg.Camera[i] = BitConverter.SingleToUInt32Bits(s.View[i]);
+            uint[] camera = _cfg.CameraRaw;
+            for (int i = 0; i < 16; i++) camera[i] = BitConverter.SingleToUInt32Bits(s.View[i]);
             _cfg.UseFallbacks = UseFallbacks(); _cfg.Time = Time(); _cfg.UpdateTexture = UpdateTexture;
-            int n = _compiler.SetMaterial(material is null ? null : _resolve(material));
+            UEMaterialNode node;
+            if (MemoOn && TextureTicks is not null && material is UE2CanvasFinalBlend cfb && cfb.Material is not null)
+            {
+                // a canvas FinalBlend copy: its kept list is looked up before its node is made (a new node per bind, unused on a
+                // hit). The material's node is the call CoreNode makes for it (the binder's resolve is CoreNode over the owner's
+                // objects: UEHp3FrameHost, HeadlessHp3ListReplay), so the refresh it runs is the same.
+                UEMaterialNode inner = _resolve(cfb.Material);
+                if (inner is not null && !MemoVerify && Lookup(inner, CanvasKey(cfb)) is { } early) { MemoHits++; return early.Passes; }
+                node = CanvasBlendNode(cfb, inner);
+                if (MemoVerify && _resolve(material) is var viaCopy && !ReferenceEquals(viaCopy.O("Material"), inner))
+                    throw new InvalidOperationException($"HP3_BIND_MEMO_VERIFY: the canvas FinalBlend's material resolves to {inner?.Id} alone, {viaCopy.O("Material")?.Id} in the copy");
+            }
+            else node = material is null ? null : _resolve(material);
+            // the bind memo, at any depth (a nested bind runs inside a ShadowGet of the outer compile, which is then not kept: its
+            // read marks are kept across the nested one below)
+            // the slot: a Texture / Shader root's own node, or a Modifier / Combiner root's that the material graph reads (a
+            // package object's node, kept for the run); a canvas FinalBlend (a new node per bind, a function of the copy's
+            // fields and its material's node: CoreNode) the node of its material, keyed by those fields
+            UEMaterialNode slot = null; uint canvasKey = 0;
+            if (MemoOn && node is not null && TextureTicks is not null)
+            {
+                if (material is UE2CanvasFinalBlend fb) { if (node.O("Material") is { } inner) { slot = inner; canvasKey = CanvasKey(fb); } }
+                else if (node.IsA("Texture") || node.IsA("Shader") || node.GraphRead is not null && (node.IsA("Modifier") || node.IsA("Combiner"))) slot = node;
+            }
+            bool memo = slot is not null;
+            BindMemo hit = memo ? Lookup(slot, canvasKey) : null;
+            if (hit is not null && !MemoVerify) { MemoHits++; return hit.Passes; }
+            UEMaterialPass[] p;
+            if (memo)
+            {
+                var outer = (_cfg.CameraRead, _cfg.TimeRead, _cfg.ShadowGetRead, _ticked);
+                _cfg.CameraRead = _cfg.TimeRead = _cfg.ShadowGetRead = false;
+                _ticked = false; _cfg.UpdateTexture = _noteUpdate;
+                int writes = UEMaterialNode.Writes;
+                p = CompileNode(node);
+                bool cacheable = !_cfg.ShadowGetRead && !_ticked && UEMaterialNode.Writes == writes;
+                var mine = (_cfg.CameraRead, _cfg.TimeRead, _cfg.ShadowGetRead, _ticked);
+                if (hit is not null) { MemoVerified++; CheckHit(node, hit, p, cacheable); }
+                else if (cacheable) { MemoStores++; Store(slot, canvasKey, p); }
+                else { MemoRefused++; slot.BindMemo = null; }
+                // an enclosing compile (depth > 1) sees its own marks and this one's
+                (_cfg.CameraRead, _cfg.TimeRead, _cfg.ShadowGetRead, _ticked)
+                    = (outer.CameraRead | mine.CameraRead, outer.TimeRead | mine.TimeRead, outer.ShadowGetRead | mine.ShadowGetRead, outer._ticked | mine._ticked);
+            }
+            else p = CompileNode(node);
+            return p;
+        }
+
+        // the compile's ShadowGet of a list: one delegate per list while the list is the same (allocation only; each delegate
+        // keeps its own list, as a new one per compile did, and reads ShadowGet when called)
+        Func<UEMaterialNode, UEMaterialNode> ShadowGetFor(UE2RenderList list)
+        {
+            if (_sgFn is null || !ReferenceEquals(_sgList, list)) { _sgList = list; _sgFn = n => ShadowGet(list, n); }
+            return _sgFn;
+        }
+        UE2RenderList _sgList; Func<UEMaterialNode, UEMaterialNode> _sgFn;
+
+        UEMaterialPass[] CompileNode(UEMaterialNode node)
+        {
+            int n = _compiler.SetMaterial(node);
             _compiler.ErrorString = ""; _compiler.ErrorMaterial = null;   // the callers pass no error outputs
             var p = new UEMaterialPass[n];
             for (int i = 0; i < n; i++) p[i] = Freeze(_compiler.Passes[i]);
             return p;
+        }
+
+        // Port (CPU only), on unless HP3_BIND_MEMO=0: the pass list of a Texture or Shader root kept on the node and given again
+        // while every input of its compile is unchanged; likewise a canvas FinalBlend copy's (FCanvasUtil::Flush: the shadow
+        // bitmap's nine blur tiles, the HUD), kept on its material's node under the copy's fields. Inputs: the interface state (the six bools) and UseFallbacks always;
+        // the camera words and the time when the compile read them (UEMaterialConfig marks the reads); every node reachable
+        // from the root through R and the default material, by Version (UEMaterialFields: every write that changes a field,
+        // the graph's re-reads included); this binder's frozen pass table (a pass list is the table's objects). Not kept: a
+        // compile that read ShadowGet (it renders), wrote any node (UseFallback, a sequence's time, a modifier's matrix: the
+        // writes are behaviour and a kept list would skip them), or updated a texture that ticks (TextureTicks: procedural and
+        // movie textures; UpdateTexture of any other texture does nothing, so a kept list may skip it).
+        // HP3_BIND_MEMO_VERIFY=1: a kept list is compiled again anyway and must be the same objects, with no write and no tick
+        // (the cache-on / cache-off check of every hit, frame by frame); a difference stops the run.
+        public static readonly bool MemoOn = Environment.GetEnvironmentVariable("HP3_BIND_MEMO") != "0";
+        public static readonly bool MemoVerify = Environment.GetEnvironmentVariable("HP3_BIND_MEMO_VERIFY") == "1";
+        public static long MemoHits, MemoStores, MemoRefused, MemoVerified;
+        // Procedural and movie textures (UTexture::Update does something for them); null: no list is kept.
+        public Func<UEMaterialNode, bool> TextureTicks;
+        bool _ticked;
+        Action<UEMaterialNode> _noteUpdateCache;
+        Action<UEMaterialNode> _noteUpdate => _noteUpdateCache ??= n => { if (TextureTicks(n)) _ticked = true; UpdateTexture?.Invoke(n); };
+        int _frozenEpoch;
+
+        // A slot keeps up to MemoEntries lists, one per (binder, canvas key, interface state bools, UseFallbacks), newest first:
+        // a texture drawn both with and without a lightmap, or as a root and inside a canvas FinalBlend, keeps both.
+        const int MemoEntries = 4;
+        sealed class BindMemo
+        {
+            public BindMemo Next;
+            public UE2MaterialBinder Binder;
+            public bool DetailEnable, UseDynamicLighting, UseStaticLighting, Modulate2X, LightingOnly, Lightmap, UseFallbacks;
+            public uint CanvasKey;    // CanvasKey of the canvas FinalBlend, 0: the slot's node is the root
+            public uint[] Camera;     // null: not read
+            public bool TimeRead; public float Time;
+            public UEMaterialNode[] Nodes; public int[] Versions;
+            public int FrozenEpoch;
+            public UEMaterialPass[] Passes;
+        }
+
+        // FrameBufferBlending, the +0x44 flags and AlphaRef of a canvas FinalBlend (CoreNode's fields), never 0
+        static uint CanvasKey(UE2CanvasFinalBlend fb) => 1u << 31 | (uint)fb.FrameBufferBlending << 16 | (fb.Flags44 & 0xffu) << 8 | fb.AlphaRef;
+
+        // the entry of this binder, epoch, canvas key, state bools and UseFallbacks (at most one: Store replaces it)
+        bool SameKey(BindMemo m, uint canvasKey)
+            => ReferenceEquals(m.Binder, this) && m.FrozenEpoch == _frozenEpoch && m.CanvasKey == canvasKey
+               && m.DetailEnable == _cfg.DetailEnable && m.UseDynamicLighting == _cfg.UseDynamicLighting && m.UseStaticLighting == _cfg.UseStaticLighting
+               && m.Modulate2X == _cfg.Modulate2X && m.LightingOnly == _cfg.LightingOnly && m.Lightmap == _cfg.Lightmap && m.UseFallbacks == _cfg.UseFallbacks;
+
+        BindMemo Lookup(UEMaterialNode node, uint canvasKey)
+        {
+            BindMemo m = node.BindMemo as BindMemo;
+            while (m is not null && !SameKey(m, canvasKey)) m = m.Next;
+            if (m is null) return null;
+            if (m.TimeRead && BitConverter.SingleToUInt32Bits(m.Time) != BitConverter.SingleToUInt32Bits(_cfg.TimeRaw)) return null;
+            if (m.Camera is not null && !m.Camera.AsSpan().SequenceEqual(_cfg.CameraRaw)) return null;
+            for (int i = 0; i < m.Nodes.Length; i++) if (m.Nodes[i].Version != m.Versions[i]) return null;
+            return m;
+        }
+
+        // slot: the node the memo is kept on (the root, or a canvas FinalBlend's material, whose new root is not tracked: it is
+        // a function of the key and the slot)
+        void Store(UEMaterialNode slot, uint canvasKey, UEMaterialPass[] p)
+        {
+            var nodes = new List<UEMaterialNode>();
+            var seen = new HashSet<UEMaterialNode>(ReferenceEqualityComparer.Instance);
+            void Walk(UEMaterialNode x) { if (x is null || !seen.Add(x)) return; nodes.Add(x); foreach (UEMaterialNode c in x.R.Values) Walk(c); }
+            Walk(slot); Walk(_defaultMaterial);
+            var versions = new int[nodes.Count];
+            for (int i = 0; i < versions.Length; i++) versions[i] = nodes[i].Version;
+            // the slot's other entries of this binder and epoch, newest first, without the one of this key; at most MemoEntries
+            BindMemo head = null, tail = null; int kept = 1;
+            for (BindMemo e = slot.BindMemo as BindMemo, next; e is not null && kept < MemoEntries; e = next)
+            {
+                next = e.Next;
+                if (!ReferenceEquals(e.Binder, this) || e.FrozenEpoch != _frozenEpoch || SameKey(e, canvasKey)) continue;
+                e.Next = null;
+                if (tail is null) head = e; else tail.Next = e;
+                tail = e; kept++;
+            }
+            slot.BindMemo = new BindMemo
+            {
+                Next = head,
+                Binder = this,
+                DetailEnable = _cfg.DetailEnable,
+                UseDynamicLighting = _cfg.UseDynamicLighting,
+                UseStaticLighting = _cfg.UseStaticLighting,
+                Modulate2X = _cfg.Modulate2X,
+                LightingOnly = _cfg.LightingOnly,
+                Lightmap = _cfg.Lightmap,
+                UseFallbacks = _cfg.UseFallbacks,
+                Camera = _cfg.CameraRead ? (uint[])_cfg.CameraRaw.Clone() : null,
+                TimeRead = _cfg.TimeRead,
+                Time = _cfg.TimeRaw,
+                Nodes = nodes.ToArray(),
+                Versions = versions,
+                FrozenEpoch = _frozenEpoch,
+                Passes = p,
+                CanvasKey = canvasKey,
+            };
+        }
+
+        static void CheckHit(UEMaterialNode node, BindMemo hit, UEMaterialPass[] p, bool cacheable)
+        {
+            bool same = cacheable && p.Length == hit.Passes.Length;
+            for (int i = 0; same && i < p.Length; i++) same = ReferenceEquals(p[i], hit.Passes[i]);
+            if (!same)
+                throw new InvalidOperationException($"HP3_BIND_MEMO_VERIFY: the kept pass list of {node.Id} differs from its compile "
+                    + $"(passes {hit.Passes.Length} -> {p.Length}, cacheable {cacheable})");
         }
 
         // The compiler's passes are its scratch (UEMaterialCompiler.NewPass); a command keeps an immutable pass. Equal passes
@@ -274,7 +446,7 @@ namespace HP1.UEScript.Render
         UEMaterialPass Freeze(UEMaterialPass scratch)
         {
             if (_frozen.TryGetValue(scratch, out UEMaterialPass kept)) return kept;
-            if (_frozen.Count >= MaxFrozen) _frozen.Clear();
+            if (_frozen.Count >= MaxFrozen) { _frozen.Clear(); _frozenEpoch++; }
             var copy = new UEMaterialPass();
             Array.Copy(scratch.W, copy.W, UEMaterialPass.Words);
             Array.Copy(scratch.Tex, copy.Tex, copy.Tex.Length);
@@ -334,22 +506,34 @@ namespace HP1.UEScript.Render
         // What a node was last read from: the object's values flattened as the node's fields, and what the read depended on.
         sealed class Read
         {
+            public readonly UE2MaterialGraph Owner;
+            public Read(UE2MaterialGraph owner) { Owner = owner; }
             public readonly Dictionary<string, uint> V = new(StringComparer.Ordinal);
             public readonly Dictionary<string, UEMaterialNode> R = new(StringComparer.Ordinal);
             public readonly List<(UEProps Bag, int Version)> Bags = new();
-            public readonly List<(System.Collections.IList List, object[] Items)> Lists = new();
+            // ListVersion: a script array's List<object> mutation count at the snapshot (ListVersions), -1 for any other list
+            public readonly List<(System.Collections.IList List, object[] Items, int ListVersion)> Lists = new();
             public int Stamp;
+            // the node's R values in order as of the node's Version KidsVersion (allocation and lookup only: R changes only
+            // through UEMaterialFields, which bumps Version on every change; -1: not taken)
+            public UEMaterialNode[] Kids; public int KidsVersion = -1;
             public bool Changed()
             {
-                foreach (var (bag, ver) in Bags) if (bag.Version != ver) return true;
-                foreach (var (list, items) in Lists)
+                foreach (var (bag, ver) in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Bags)) if (bag.Version != ver) return true;
+                foreach (ref var w in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Lists))
                 {
+                    var (list, items) = (w.List, w.Items);
                     if (list.Count != items.Length) return true;
                     // a script array is a List<object>: its elements read without the IList interface call per element
                     if (list is List<object> typed)
                     {
+                        // unchanged mutation count: no element was stored since the snapshot (every List<T> store, Add,
+                        // Insert, Remove, Clear and indexer set, counts; nothing writes a script array through its span),
+                        // so every element is the snapshot's object and the compare below would find them all equal
+                        if (w.ListVersion >= 0 && ListVersions.Of(typed) == w.ListVersion) continue;
                         ReadOnlySpan<object> now = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(typed);
                         for (int i = 0; i < items.Length; i++) if (!Equals(now[i], items[i])) return true;
+                        if (w.ListVersion >= 0) w.ListVersion = ListVersions.Of(typed);   // stores of equal values: the same snapshot
                         continue;
                     }
                     for (int i = 0; i < items.Length; i++) if (!Equals(list[i], items[i])) return true;
@@ -357,7 +541,7 @@ namespace HP1.UEScript.Render
                 return false;
             }
         }
-        readonly Dictionary<UEMaterialNode, Read> _reads = new(ReferenceEqualityComparer.Instance);
+        // a node's last read is kept on the node (UEMaterialNode.GraphRead, this graph's Read): what a dictionary by node held
         int _stamp;
         public int Rereads;   // nodes read again because their object changed (a check's proof the branch ran)
 
@@ -380,7 +564,8 @@ namespace HP1.UEScript.Render
             for (UELib.Core.UClass c = o.Class; c != null; c = UEInterpreter.CanonicalSuper(c)) chain.Add(string.Intern(c.Name.ToString()));
             n = _nodes[o] = new UEMaterialNode { Id = Label(o), Classes = chain.ToArray() };
             Objects[n] = o;
-            Read rd = _reads[n] = ReadObject(o);
+            Read rd = ReadObject(o);
+            n.GraphRead = rd;
             foreach (var kv in rd.V) n.V[kv.Key] = kv.Value;
             foreach (var kv in rd.R) n.R[kv.Key] = kv.Value;
             return n;
@@ -390,12 +575,14 @@ namespace HP1.UEScript.Render
         // value changed are written into the node (a field the compiler wrote and the object did not change keeps the write)
         void Refresh(UEMaterialNode n)
         {
-            if (!_reads.TryGetValue(n, out Read old) || old.Stamp == _stamp) return;
+            if (n.GraphRead is not Read old || !ReferenceEquals(old.Owner, this) || old.Stamp == _stamp) return;
             old.Stamp = _stamp;
+            Read cur = old;
             if (old.Changed())
             {
                 Rereads++;
-                Read now = _reads[n] = ReadObject(Objects[n]);
+                Read now = ReadObject(Objects[n]);
+                n.GraphRead = cur = now;
                 now.Stamp = _stamp;
                 foreach (var kv in now.V) if (!old.V.TryGetValue(kv.Key, out uint was) || was != kv.Value) n.V[kv.Key] = kv.Value;
                 foreach (string k in old.V.Keys) if (!now.V.ContainsKey(k)) n.V.Remove(k);
@@ -404,12 +591,18 @@ namespace HP1.UEScript.Render
             }
             // n.R is not written while its children are walked: a node is written only at its first visit of this Node() call,
             // before its own children (the stamp), so the walk reads the values in place, in the same order
-            foreach (UEMaterialNode c in n.R.Values) Refresh(c);
+            if (cur.KidsVersion != n.Version || cur.Kids is null)
+            {
+                var kids = n.R.Count == 0 ? Array.Empty<UEMaterialNode>() : new UEMaterialNode[n.R.Count];
+                int k = 0; foreach (UEMaterialNode c in n.R.Values) kids[k++] = c;
+                cur.Kids = kids; cur.KidsVersion = n.Version;
+            }
+            foreach (UEMaterialNode c in cur.Kids) Refresh(c);
         }
 
         Read ReadObject(UEObject o)
         {
-            var rd = new Read();
+            var rd = new Read(this);
             rd.Bags.Add((o.Props, o.Props.Version));
             for (UELib.Core.UClass c = o.Class; c != null; c = UEInterpreter.CanonicalSuper(c))
                 foreach (var (p, name, outer) in FieldsOf(c))
@@ -438,7 +631,22 @@ namespace HP1.UEScript.Render
         {
             var items = new object[list.Count];
             list.CopyTo(items, 0);
-            rd.Lists.Add((list, items));
+            rd.Lists.Add((list, items, list is List<object> typed ? ListVersions.Of(typed) : -1));
+        }
+
+        // List<T>'s private mutation count (_version), read to skip comparing a script array's elements while it is unchanged
+        // (lookup only). Without the field (another runtime's List<T>) every read answers -1 and the elements are compared.
+        static class ListVersions
+        {
+            [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "_version")]
+            static extern ref int Field(List<object> list);
+            static readonly bool s_on = Probe();
+            static bool Probe()
+            {
+                try { var l = new List<object>(); int a = Field(l); l.Add(null); int b = Field(l); l[0] = null; return b != a && Field(l) != b; }
+                catch (MissingFieldException) { return false; }
+            }
+            public static int Of(List<object> l) => s_on ? Field(l) & int.MaxValue : -1;
         }
 
         void Put(Read n, string key, UELib.Core.UProperty p, object v)

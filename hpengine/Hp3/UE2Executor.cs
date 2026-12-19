@@ -67,6 +67,21 @@ namespace HPEngine.Hp3
             _lightsShared = true;
             return (UE2ExecState)MemberwiseClone();
         }
+        // Clone into a state the executor reuses (one popped before): every field as MemberwiseClone copies it. A field added
+        // to the class must be added here (FieldCount fails the first use otherwise).
+        public UE2ExecState CloneInto(UE2ExecState n)
+        {
+            if (FieldCount != 28) throw new InvalidOperationException($"UE2ExecState.CloneInto copies 28 fields, the class has {FieldCount}");
+            _lightsShared = true;
+            n.World = World; n.View = View; n.Projection = Projection; n.Cull = Cull; n.ZBias = ZBias;
+            n.Fog = Fog; n.FogStart = FogStart; n.FogEnd = FogEnd; n.FogColor = FogColor; n.Ambient = Ambient;
+            n.LightDynamic = LightDynamic; n.LightStatic = LightStatic; n.Modulate2X = Modulate2X; n.LightingOnly = LightingOnly;
+            n.Lightmap = Lightmap; n.LitSphere = LitSphere; n.Lights = Lights; n._lightsShared = _lightsShared; n.NPatch = NPatch;
+            n.VertexShader = VertexShader; n.Streams = Streams; n.StreamBase = StreamBase; n.IndexBuffer = IndexBuffer;
+            n.IndexBase = IndexBase; n.IndexStart = IndexStart; n.RenderTarget = RenderTarget; n.Material = Material; n.Passes = Passes;
+            return n;
+        }
+        static readonly int FieldCount = typeof(UE2ExecState).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).Length;
         public Dictionary<int, UE2D3DLight> LightsForWrite()
         {
             if (_lightsShared) { Lights = new Dictionary<int, UE2D3DLight>(Lights); _lightsShared = false; }
@@ -305,6 +320,7 @@ namespace HPEngine.Hp3
         public TextWriter Log;
         UE2ExecState _s = new();
         readonly Stack<UE2ExecState> _saved = new();
+        readonly Stack<UE2ExecState> _freeStates = new();   // PushState copies popped again (render scheduling only: allocation)
 
         // dynamic vertex ring [D3DDrv FUN_10022e30] and the two dynamic index rings (16 / 32-bit) [FUN_10023740]:
         // capacity (+0x28) and position (+0x2c) in bytes; created at 0x10000 / 0x4000 bytes [FUN_10025de0 / FUN_10026420].
@@ -362,7 +378,7 @@ namespace HPEngine.Hp3
                     // Original: D3DDrv.dll not exported: FUN_10019a30 [HP3 0x10019a30] (vtable 0x10078100 slot 0)
                     if (_saved.Count + 1 > 0x7f) throw new UE2ExecutorException("PushState: SavedStateIndex+1 < MAX_STATESTACKDEPTH");
                     Log?.WriteLine("PushState");
-                    _saved.Push(_s); _s = _s.Clone();
+                    _saved.Push(_s); _s = _freeStates.Count > 0 ? _s.CloneInto(_freeStates.Pop()) : _s.Clone();
                     _savedDynamic.Push((_lastDynamicStream, _lastDynamicIndex));
                     break;
                 case UE2RenderSlot.PopState:
@@ -371,6 +387,7 @@ namespace HPEngine.Hp3
                     Log?.WriteLine("PopState");
                     {
                         object target = _s.RenderTarget;
+                        _freeStates.Push(_s);   // the popped copy: no one else holds it (the device reads a state during its Draw only)
                         _s = _saved.Pop();
                         (_lastDynamicStream, _lastDynamicIndex) = _savedDynamic.Pop();
                         // the restored state's render target goes back to the device when it differs

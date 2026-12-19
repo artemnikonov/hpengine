@@ -7,8 +7,11 @@
 // name, which actors are written and in which order, which (property, element) values travel
 // (Hp2PersistentProperties; object and class values carry nothing), the header checks, and every decision of the load
 // (apply / spawn / skip / stop / destroy). Layout (BinaryWriter strings):
-//   "HPPA", int32 1, string base, int32 map file size, int64 map mtime, int32 n,
+//   "HPPA", int32 2, string base, int32 map file size, byte[32] SHA-256 of the map file's content, int32 n,
 //   n x (string actor name, string class name, fields), string "EOF"
+// Version 1 (every file written before 2026-12-18) has int64 map mtime in place of the hash. NOT ORIGINAL (author
+// 2026-12-18, DECISIONS "HP2 level-state files keyed by the map's content"): the original stores and compares the map's
+// timestamp, so a save moved to another machine or a reinstall started every level fresh; the port compares the content.
 //   fields: int32 count, count x (string key, byte kind: 0 the save's value encoding (WriteValue), 2 fields of a struct)
 // Keys are a property name or "Name[i]" for an element of a static array (the travel record's keys).
 
@@ -33,7 +36,8 @@ namespace HP1.UEScript
         {
             public string Base = "";
             public int MapSize;
-            public long MapTime;
+            public long MapTime;            // version 1 only (MapHash null)
+            public byte[] MapHash;          // version 2: SHA-256 of the map file (MapHashOf)
             public int Count = -1;          // the declared record count; -1: Records.Count
             public readonly List<PaRecord> Records = new();
             public string Eof = "EOF";
@@ -60,18 +64,35 @@ namespace HP1.UEScript
             return (b, Path.Combine(mapsDir ?? "", b), Path.Combine(slotDir ?? "", "cache", stem + "_pa." + save));
         }
 
-        // GFileManager->FileSize (INDEX_NONE when absent) and the +0x18 timestamp (_stat st_mtime, 0 on failure) of MapPath.
+        // GFileManager->FileSize (INDEX_NONE when absent) of MapPath.
         static int MapSize(string mapPath) => UEInstallPath.File(mapPath) is { } f ? (int)new FileInfo(f).Length : -1;
-        static long MapTime(string mapPath)
-            => UEInstallPath.File(mapPath) is { } f ? new DateTimeOffset(File.GetLastWriteTimeUtc(f)).ToUnixTimeSeconds() : 0;
+
+        // NOT ORIGINAL (the original: the +0x18 timestamp, _stat st_mtime): SHA-256 of MapPath's content, 32 zero bytes when
+        // absent (the original's timestamp is 0 then). SHA-256: in the BCL (no dependency), hardware-accelerated on x64 and
+        // ARM64, and no two maps of the same size can pass for each other. Each map is read once per session: cached by
+        // (path, size, mtime) — the mtime only invalidates the cache, it decides nothing.
+        static readonly Dictionary<(string, long, long), byte[]> _mapHashes = new();
+        internal static byte[] MapHashOf(string mapPath)
+        {
+            if (UEInstallPath.File(mapPath) is not { } f) return new byte[32];
+            var fi = new FileInfo(f);
+            var key = (fi.FullName, fi.Length, fi.LastWriteTimeUtc.Ticks);
+            lock (_mapHashes) if (_mapHashes.TryGetValue(key, out byte[] hit)) return hit;
+            byte[] h;
+            using (var s = File.OpenRead(f)) h = System.Security.Cryptography.SHA256.HashData(s);
+            lock (_mapHashes) _mapHashes[key] = h;
+            return h;
+        }
 
         internal void WritePaFile(string path, PaFile f)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             using var w = new BinaryWriter(File.Create(path), Encoding.UTF8);
             var noIndex = new Dictionary<UEObject, int>(UERefComparer<UEObject>.Instance);
-            w.Write("HPPA"); w.Write(1);
-            w.Write(f.Base); w.Write(f.MapSize); w.Write(f.MapTime);
+            w.Write("HPPA"); w.Write(f.MapHash is null ? 1 : 2);
+            w.Write(f.Base); w.Write(f.MapSize);
+            if (f.MapHash is null) w.Write(f.MapTime);
+            else { if (f.MapHash.Length != 32) throw new ArgumentException("persistent actors: the map hash is not 32 bytes"); w.Write(f.MapHash); }
             w.Write(f.Count < 0 ? f.Records.Count : f.Count);
             foreach (PaRecord r in f.Records)
             {
@@ -110,7 +131,8 @@ namespace HP1.UEScript
 
         // Original: Engine.dll ?SavePersistentActors@ULevel@@QAE_NABVFString@@@Z [HP2 0x103b9030] (HP1: none)
         // GIsEditor: nothing. The level's Actors in order, non-null with bPersistent (+0xc8 & 1, 0x103b9506); none: no file
-        // is written (an older one stays). Else the writer on PAFile, the header (base, FileSize and timestamp of MapPath),
+        // is written (an older one stays). Else the writer on PAFile, the header (base, FileSize and timestamp of MapPath;
+        // the port: the content hash in place of the timestamp, NOT ORIGINAL, see the layout above),
         // the count, per actor its Name, its Class's Name and AActor::SerializePersistence [HP2 0x103811d0] (the
         // persistent properties, Hp2PersistentFields), then "EOF". The result (true on a writer error) has no caller use.
         internal void SavePersistentActors(string mapArg)
@@ -138,9 +160,11 @@ namespace HP1.UEScript
                 }
             Log($"save_persistent_actors map={b} file={Path.GetFileName(pa)} actors={f.Records.Count}");
             if (f.Records.Count == 0) return null;
-            (f.MapSize, f.MapTime) = (MapSize(mapPath), MapTime(mapPath));
-            WritePaFile(pa, f);
-            return pa;
+            (f.MapSize, f.MapHash) = (MapSize(mapPath), MapHashOf(mapPath));
+            string target = UEFileManager.WriteTarget(pa);   // Win32: the map's existing entry under any case (UEFileManager)
+            WritePaFile(target, f);
+            UEFileManager.DropOtherCaseVariants(target);
+            return target;
         }
 
         // AActor::SerializePersistence's values in the port: every (property, element) Hp2PersistentProperties selects but
@@ -243,7 +267,9 @@ namespace HP1.UEScript
         // The reader on PAFile; none, an error or TotalSize 0: "could not load" and nothing (0x103baab3). The level's
         // bPersistent actors by name (TMap<FName,AActor*>, level order); none: nothing more. Header: the 8-byte ident is not
         // checked; the base name appStricmp (0x103ba4c3), the map's FileSize (0x103ba520) and timestamp (0x103ba556) must
-        // equal, else nothing. Per record (name, class, size): the actor of that FName (case-insensitive); none -> the
+        // equal, else nothing. The port (NOT ORIGINAL, the layout above): base and size as the original, then a version 2
+        // file's map hash must equal MapHashOf(MapPath) ("hash_mismatch"); a version 1 file's timestamp is read and ignored
+        // (base + size decide). Per record (name, class, size): the actor of that FName (case-insensitive); none -> the
         // class by StaticFindObject(NULL, ANY_PACKAGE, class) (0x103ba6e7): none -> the record is skipped (Seek past,
         // 0x103ba775); else SpawnActor(class, FName(name), bNoCollisionFail) (0x103ba753), NULL -> stop. A found actor
         // whose Name differs by appStrcmp (case) -> stop (0x103ba794). The name leaves the map (0x103ba7d9), then
@@ -256,7 +282,7 @@ namespace HP1.UEScript
             Action<UEObject> destroy, Action<string> log)
         {
             var (b, mapPath, paFile) = Hp2PaPaths(slotDir, mapsDir, mapArg);
-            string file = UEInstallPath.File(paFile);
+            string file = UEFileManager.FindFile(paFile);   // Win32: the map's file under any case, the newest variant
             if (file is null || new FileInfo(file).Length == 0) { log($"load_persistent_actors file={Path.GetFileName(paFile)} missing"); return; }
             var map = new List<UEObject>();
             foreach (UEObject a in actors)
@@ -265,11 +291,13 @@ namespace HP1.UEScript
             using var r = new BinaryReader(File.OpenRead(file), Encoding.UTF8);
             try
             {
-                r.ReadString(); r.ReadInt32();
+                r.ReadString(); int ver = r.ReadInt32();
                 string fb = r.ReadString();
                 string bad = !string.Equals(fb, b, StringComparison.OrdinalIgnoreCase) ? "base_mismatch"
-                    : r.ReadInt32() != MapSize(mapPath) ? "size_mismatch" : r.ReadInt64() != MapTime(mapPath) ? "time_mismatch" : null;
+                    : r.ReadInt32() != MapSize(mapPath) ? "size_mismatch"
+                    : MapContentMismatch(r, ver, mapPath);
                 if (bad is not null) { log($"load_persistent_actors file={Path.GetFileName(paFile)} {bad}"); return; }
+                log($"load_persistent_actors header={(ver >= 2 ? "hash" : "v1_time_ignored")}");
                 int n = r.ReadInt32();
                 for (int i = 0; i < n; i++)
                 {
@@ -294,6 +322,15 @@ namespace HP1.UEScript
             catch (EndOfStreamException) { log($"load_persistent_actors file={Path.GetFileName(paFile)} read_error"); return; }
             foreach (UEObject a in map) destroy(a);
             log($"load_persistent_actors file={Path.GetFileName(paFile)} loaded destroyed={map.Count}");
+        }
+
+        // The header's map item after the size: version 2 the content hash (null: equal), version 1 the timestamp, ignored.
+        static string MapContentMismatch(BinaryReader r, int ver, string mapPath)
+        {
+            if (ver < 2) { r.ReadInt64(); return null; }
+            byte[] h = r.ReadBytes(32);
+            if (h.Length != 32) throw new EndOfStreamException();
+            return h.AsSpan().SequenceEqual(MapHashOf(mapPath)) ? null : "hash_mismatch";
         }
 
         // ── The cache's snapshot in the slot directory (Core). <slot>\cache holds the live per-session PA files (SAVEPACTORS
@@ -324,10 +361,10 @@ namespace HP1.UEScript
                 if (SizeOf(p) > 0) { trace?.Invoke("delete", p, null); File.Delete(p); }
             }
             string cache = Path.Combine(slotDir, "cache");
-            foreach (string f in FindFiles(cache, PaName))
+            foreach (string f in UEFileManager.NewestPerName(cache, FindFiles(cache, PaName)))   // one file per name (UEFileManager)
             {
-                string src = Path.Combine(cache, f);
-                if (SizeOf(src) > 0) { trace?.Invoke("copy", Path.Combine(slotDir, f), src); UEFileManager.Copy(Path.Combine(slotDir, f), src); }
+                string src = Path.Combine(cache, f), dest = UEFileManager.WriteTarget(Path.Combine(slotDir, f));
+                if (SizeOf(src) > 0) { trace?.Invoke("copy", dest, src); UEFileManager.Copy(dest, src); UEFileManager.DropOtherCaseVariants(dest); }
             }
         }
 
@@ -339,10 +376,15 @@ namespace HP1.UEScript
             if (string.IsNullOrEmpty(slotDir)) return;
             ClearPersistentActorCache(slotDir, trace);
             string cache = Path.Combine(slotDir, "cache");
-            foreach (string f in FindFiles(slotDir, PaName))
+            foreach (string f in UEFileManager.NewestPerName(slotDir, FindFiles(slotDir, PaName)))   // one file per name (UEFileManager)
             {
                 string src = Path.Combine(slotDir, f);
-                if (SizeOf(src) > 0) { trace?.Invoke("copy", Path.Combine(cache, f), src); Directory.CreateDirectory(cache); UEFileManager.Copy(Path.Combine(cache, f), src); }
+                if (SizeOf(src) > 0)
+                {
+                    Directory.CreateDirectory(cache);
+                    string dest = UEFileManager.WriteTarget(Path.Combine(cache, f));
+                    trace?.Invoke("copy", dest, src); UEFileManager.Copy(dest, src); UEFileManager.DropOtherCaseVariants(dest);
+                }
             }
         }
 

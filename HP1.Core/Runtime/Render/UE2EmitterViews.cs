@@ -90,8 +90,17 @@ namespace HP1.UEScript.Render
     {
         static readonly Func<object, string, object> Member = (v, n) => (v as UEObject)?.Props.Get(n);
         static object Get(UEObject o, int k) => o.Props.Get(k);
-        public static FRange Range(UEObject o, int k) => UE2EmitterLoader.ConvertValue<FRange>(Get(o, k), Member);
-        public static FRangeVector RangeVector(UEObject o, int k) => UE2EmitterLoader.ConvertValue<FRangeVector>(Get(o, k), Member);
+        // FRange / FRangeVector as UE2EmitterLoader.ConvertValue reads them (Range: null -> default, else Min and Max as
+        // Member reads them, a missing member 0; RangeVector: the Range of each of X, Y, Z), with the member keys held as
+        // ids instead of a name lookup per read (the emitters read these per tick).
+        static object MemberId(object v, int k) => (v as UEObject)?.Props.Get(k);
+        static FRange RangeOf(object v) => v == null ? default : new FRange(UE2EmitterLoader.Fl(MemberId(v, PK.Min)), UE2EmitterLoader.Fl(MemberId(v, PK.Max)));
+        public static FRange Range(UEObject o, int k) => RangeOf(Get(o, k));
+        public static FRangeVector RangeVector(UEObject o, int k)
+        {
+            object v = Get(o, k);
+            return new FRangeVector { X = RangeOf(MemberId(v, PK.X)), Y = RangeOf(MemberId(v, PK.Y)), Z = RangeOf(MemberId(v, PK.Z)) };
+        }
         public static RibbonPoint Ribbon(UEObject o, int k) => UE2EmitterLoader.ConvertValue<RibbonPoint>(Get(o, k), Member);
         public static UEPlane Plane(UEObject o, int k) => UE2EmitterLoader.ConvertValue<UEPlane>(Get(o, k), Member);
         public static List<T> List<T>(UEObject o, int k) => Get(o, k) is null ? new List<T>() : UE2EmitterLoader.ConvertValue<List<T>>(Get(o, k), Member);

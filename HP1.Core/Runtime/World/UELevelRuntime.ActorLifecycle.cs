@@ -137,8 +137,8 @@ namespace HP1.UEScript
             foreach (UEObject a in Actors.ToArray())
             {
                 if (hp2 && a is not null)
-                    foreach (string parent in TickParentProps)
-                        if (ReferenceEquals(a.GetProp(parent), self)) a.Props[parent] = null;
+                    foreach (int parent in TickParentProps)
+                        if (ReferenceEquals(a.GetProp(parent), self)) a.Props.Set(parent, null);
                 if (a is null || a.Destroyed || ReferenceEquals(a, self)) continue;
                 if (ReferenceEquals(a.GetProp(PK.Owner) as UEObject, self))
                 {

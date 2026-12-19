@@ -20,7 +20,7 @@ HPEngine is an unofficial, open-source replacement for the engine behind the fir
 (Electronic Arts; Unreal Engine 1 and 2). It contains nothing of the games: it reads the maps, scripts, textures,
 sounds and music from **a copy you own** and runs them on new code.
 
-Version **1.3.2** · [Changelog](CHANGELOG.md)
+Version **1.4.0** · [Changelog](CHANGELOG.md)
 
 ## Quick start
 
@@ -62,7 +62,10 @@ Finnish, Polish, Czech, Russian, Japanese, Korean, Chinese); the Thai discs are 
   checked against them function by function and frame by frame. Logic, physics, timing and saves behave as in 2001.
 - **Modern displays**: any resolution, wide screen without stretching, sharp interface, smooth motion at high refresh
   rates while the game logic stays at 60 Hz.
-- **Launcher**: installs all three games, switches mods on and off, keeps itself up to date; mouse, keyboard or gamepad.
+- **Launcher**: one tab per game with its own look; installs all three games, picks the game's language when the disc has
+  several, switches mods on and off, keeps itself up to date; English or Russian interface; mouse, keyboard or gamepad.
+- **Smooth**: the game logic holds 60 ticks per second and smooth motion follows your display's refresh rate; made to run
+  well on a Steam Deck and on weak hardware.
 - **Gamepad** support, mods, and the original's developer console and cheats.
 
 Everything HPEngine does differently from the original is listed, marked "not original", in
@@ -139,7 +142,7 @@ Everything HPEngine does differently from the original is listed, marked "not or
 ## Controls, settings and mods
 
 Keyboard and mouse work as in the original; **Alt+Enter** toggles fullscreen. A gamepad works out of the box. Layout,
-interface size, the original-look mode and other settings: [docs/settings.md](docs/settings.md).
+interface size (menus, text and the HUD), the original-look mode and other settings: [docs/settings.md](docs/settings.md).
 
 Mods (the first two games) are switched on and off in the launcher (**Mods** on the game's tab) without changing your game copy. Small mods
 (scripts, textures, translations, maps) are the ones expected to work. Details and what is known not to work:
@@ -158,9 +161,9 @@ Please [open an issue](../../issues/new/choose) with:
 
 - **the game, edition and system** (the launcher and the first lines of the log name the edition);
 - **where and what**: the map or place in the story, what you did, what happened, what you expected;
-- **the log** of that session: launcher **Menu → Open logs folder**, the newest `run_<date>_<time>.log` (it may contain
+- **the log** of that session: launcher **Settings → Files → Open Logs Folder**, the newest `run_<date>_<time>.log` (it may contain
   your user name; remove it if you prefer);
-- **a save** close to the problem, if there is one (launcher **Menu** opens the saves folder).
+- **a save** close to the problem, if there is one (launcher **Settings → Files → Open Saved Games Folder**).
 
 Questions and help with setup: [Discussions](../../discussions).
 
@@ -178,7 +181,7 @@ link their files.
 functions are rewritten from the original PC binaries and checked against them.
 
 **My disc is in another language.** Every retail PC disc edition is recognised; the Launcher asks which language to
-install when the disc has several. List: [docs/editions.md](docs/editions.md).
+install when the disc has several, and the **Language** row on each game's tab switches between them afterwards. List: [docs/editions.md](docs/editions.md).
 
 **Where is the game installed?** In HPEngine's own folder (on Windows `%LOCALAPPDATA%\HPEngine`), so your original
 install stays untouched. **Install location…** on a game's tab picks another folder before installing; details in

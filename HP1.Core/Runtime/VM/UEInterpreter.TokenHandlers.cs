@@ -22,11 +22,7 @@ namespace HP1.UEScript
             // until opcode 0x04, then the Step of the return expression writes Result.
             // Here — evaluate the child expression (HP1 packages always have one) and
             // return Result=Return.
-            Register<Tok.ReturnToken>((interp, frame, tok) =>
-            {
-                var inner = interp.EvalNext(frame);
-                return new UEEvalResult { Value = inner.Value, Result = UEStmtResult.Return };
-            });
+            Register<Tok.ReturnToken>((interp, frame, tok) => ReturnEval(interp, frame, tok, null));
 
             // execEatString (Core.dll.c:42021): evaluate a string expression and
             // discard the value (a call whose string
@@ -71,22 +67,7 @@ namespace HP1.UEScript
             //
             // UELib FieldTokens.cs:48-51 — LocalVariableToken inherits
             // FieldToken (cs:10-26); its Object is the resolved UProperty.
-            Register<Tok.LocalVariableToken>((interp, frame, tok) =>
-            {
-                var ft = (Tok.LocalVariableToken)tok;
-                var pr = PropRefAt(frame, tok, ft.Object);
-                string name = pr.Name;
-                if (string.IsNullOrEmpty(name))
-                {
-                    UETrace.Error(
-                        $"[VM] LocalVariableToken with unresolved Object in " +
-                        $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}");
-                    return new UEEvalResult { Result = UEStmtResult.Next };
-                }
-                var vars = frame.Variables;
-                object val = pr.PropId >= 0 ? vars.GetSlot(vars.Layout.SlotForProp(pr.PropId)) : vars.Get(pr.NameKeyId);
-                return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
-            });
+            Register<Tok.LocalVariableToken>((interp, frame, tok) => LocalVariableEval(interp, frame, tok));
 
             // execInstanceVariable (Core.dll.c:61661): GPropAddr = this + Offset,
             // where this is the current context object (not Self: in a chain A.B the
@@ -95,58 +76,7 @@ namespace HP1.UEScript
             //
             // UELib FieldTokens.cs:43-46 — InstanceVariableToken : FieldToken;
             // Object is the resolved UProperty.
-            Register<Tok.InstanceVariableToken>((interp, frame, tok) =>
-            {
-                var ft = (Tok.InstanceVariableToken)tok;
-                var pr = PropRefAt(frame, tok, ft.Object);
-                string name = pr.Name;
-                if (string.IsNullOrEmpty(name))
-                {
-                    UETrace.Error(
-                        $"[VM] InstanceVariableToken with unresolved Object in " +
-                        $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}");
-                    return new UEEvalResult { Result = UEStmtResult.Next };
-                }
-                object val = null;
-                var ctx = frame.Context;
-                if (ctx != null)
-                {
-                    // Property slot in the object layout — like the UProperty offset.
-                    var props = ctx.Props;
-                    val = pr.PropId >= 0
-                        ? props.GetSlot(props.Layout.SlotForProp(pr.PropId))
-                        : props.Get(UEObject.PropKey(ctx.Class, PropDeclClass(ft.Object), name));
-                }
-                if (val == null && pr.Special != UEPropRef.None)
-                {
-                    // Global singleton fallback: HP1 reads `PlayerHarry` bare as an
-                    // instance var on many classes; UE1 assigns it at runtime. We never
-                    // run that assignment, so resolve it to the registered player bridge
-                    // object (set by HP1PlayerHarryBridge) when the prop isn't present.
-                    if (pr.Special == UEPropRef.PlayerHarry)
-                        val = interp.PlayerHarry;
-                    // UE1's engine assigns `Level` (the world LevelInfo) to every actor
-                    // at load — we never run that, so resolve a bare `Level` read to the
-                    // bootstrapped world (carries NetMode + Game→GameInfo→BaseMutator so
-                    // Actor.PreBeginPlay's relevance cull runs faithfully). Same pattern
-                    // as PlayerHarry above.
-                    else if (pr.Special == UEPropRef.Level)
-                        val = interp.GetLevelInfo();
-                    // Object.Class is a UObject property (+0x24), not stored in the
-                    // property bag: reads as the object's class. Without
-                    // this, `X.Class == Class'Pkg.Y'` read null and every spell-type
-                    // check (tut1Peeves.TakeSpellEffect etc.) silently failed.
-                    else if (pr.Special == UEPropRef.ClassProp)
-                        val = ctx?.Class;
-                    // Actor.XLevel (+0x80, const transient) — the actor's ULevel; set by the engine at spawn/load,
-                    // script only reads it. The only reader in campaign bytecode is WarpZoneInfo.ForceGenerate
-                    // (`OtherSideLevel = XLevel`), and OtherSideLevel is only compared with None (Generate,
-                    // OccludeBsp 0x10b23e69). So a non-null Level-class object per world (XLevel) suffices.
-                    else if (pr.Special == UEPropRef.XLevel)
-                        val = interp.XLevel;
-                }
-                return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
-            });
+            Register<Tok.InstanceVariableToken>((interp, frame, tok) => InstanceVariableEval(interp, frame, tok));
 
             // UELib FieldTokens.cs:64 DefaultVariableToken : FieldToken — `default.X`
             // reads the CLASS default value of property X (not the instance value).
@@ -298,81 +228,9 @@ namespace HP1.UEScript
                 return new UEEvalResult { Result = UEStmtResult.Next };
             });
 
-            Register<Tok.JumpIfNotToken>((interp, frame, tok) =>
-            {
-                var jt = (Tok.JumpIfNotToken)tok;
-                interp.CountRunawayJump(frame);
-                var cond = interp.EvalNext(frame);
-                if (!ToBool(cond.Value))
-                {
-                    if (UECoverage.On) UECoverage.Hit(frame.Func, jt.Position, -1);
-                    return new UEEvalResult
-                    {
-                        Result = UEStmtResult.Jump,
-                        JumpAddress = jt.CodeOffset,
-                    };
-                }
-                // Empty if body: the target equals the point after the condition, and
-                // the original's probe (comparing Code with the target) records J here — same here.
-                if (UECoverage.On) UECoverage.Hit(frame.Func, jt.Position,
-                    frame.Cursor < frame.Tokens.Count && frame.Tokens[frame.Cursor].Position == jt.CodeOffset ? -1 : -2);
-                return new UEEvalResult { Result = UEStmtResult.Next };
-            });
+            Register<Tok.JumpIfNotToken>((interp, frame, tok) => JumpIfNotEval(interp, frame, tok, null));
 
-            Register<Tok.FinalFunctionToken>((interp, frame, tok) =>
-            {
-                var ft = (Tok.FinalFunctionToken)tok;
-                string lbl = ft.Function?.Name?.ToString() ?? "?";
-                var (args, outRefs) = CollectArgsWithOuts(interp, frame, ft.Function, lbl);
-                if (ft.Function == null)
-                {
-                    UETrace.Error(
-                        $"[VM] FinalFunction with null target in " +
-                        $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
-                    return new UEEvalResult { Result = UEStmtResult.Next };
-                }
-                // execFinalFunction (Core.dll.c:52837) → CallFunction on the context
-                // object: a final call runs on the CONTEXT object, not Self. For a bare /
-                // Super call Context == Object (Self); for `A.FinalFunc()` Context
-                // == A. (Previously invoked on frame.Object → ran the body against
-                // the caller for member-targeted final calls.) None → Accessed-None.
-                var target = frame.Context;
-                if (target == null)
-                {
-                    UETrace.Info(
-                        $"[VM] Accessed None calling final '{lbl}' in " +
-                        $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
-                    interp.AiDiagAccessedNone(frame, tok.Position);
-                    return new UEEvalResult { Result = UEStmtResult.Next };
-                }
-                var argsArr = args;
-                // Bridge-method intercept (as in VirtualFunctionToken): the bridge
-                // wins over the class bytecode. Out-params still flow back below.
-                //
-                // Canvas.SetPos/SetOrigin/SetClip/DrawIcon all have bodies in Engine.u
-                // and run as bytecode; intercepting a name that has a body would
-                // suppress virtual dispatch — forbidden structurally
-                // (verify_architecture) and checked live.
-                if (target.BridgeMethods != null && target.BridgeMethods.TryGetValue(lbl, out var bridgeFn))
-                {
-                    var bret = bridgeFn(argsArr);
-                    for (int i = 0; i < outRefs.Count; i++)
-                        if (outRefs[i].HasValue && i < argsArr.Length)
-                            interp.WriteLValue(frame, outRefs[i].Value, argsArr[i]);
-                    return new UEEvalResult { Value = bret, Result = UEStmtResult.Next };
-                }
-                var ret = interp.Invoke(target, ft.Function, argsArr);
-                // UObject::CallFunction (Core.dll.c:7715): out-params are copied back
-                // starting from the LAST — observable under aliasing `F(x, x)`.
-                for (int i = outRefs.Count - 1; i >= 0; i--)
-                {
-                    if (outRefs[i].HasValue && i < argsArr.Length)
-                        interp.WriteLValue(frame, outRefs[i].Value, argsArr[i]);
-                }
-                interp.Pool.ReleaseOutRefs(outRefs, NoOutRefs);
-                interp.Pool.ReleaseArgs(argsArr);
-                return new UEEvalResult { Value = ret, Result = UEStmtResult.Next };
-            });
+            Register<Tok.FinalFunctionToken>((interp, frame, tok) => FinalFunctionEval(interp, frame, tok, null));
 
             // Constants: execIntConst / IntConstByte / ByteConst / FloatConst /
             // StringConst / NameConst / ObjectConst (Core.dll.c:33925, 1998, 22652,
@@ -585,71 +443,7 @@ namespace HP1.UEScript
             // SkipSize (ushort) and PropertyType byte for newer versions, but
             // emits exactly two child tokens (ObjectExpr, then ContextExpr).
             // The inline bytes are pure stream state — no token impact.
-            Register<Tok.ContextToken>((interp, frame, tok) =>
-            {
-                var objR = interp.EvalNext(frame);
-                objR.Value = MapObject(objR.Value);
-                var savedContext = frame.Context;
-                var asObj = objR.Value as UEObject;
-                if (asObj != null)
-                {
-                    frame.Context = asObj;
-                }
-                else if (objR.Value == null)
-                {
-                    // ONLY null. Shipped execContext (Core.dll.c:47194) checks the
-                    // object part's result with a single comparison against zero.
-                    // A corpse (bDeleteMe) is a valid pointer: member access on it
-                    // RUNS. (Auto-nulling of references to destroyed actors applies
-                    // to property SLOTS at cleanup, not to a live value on the call
-                    // stack; treating Destroyed as None broke
-                    // spellTrigger.IsRelevant(projectile corpse) at position 293 — the
-                    // Lev_Tut1b flip plate did not open the door.) Null, however, MUST
-                    // skip the whole expression (warn, Code += wSkip, null result) —
-                    // otherwise a native inside dispatches with fallback Self
-                    // (None-DrawFX `DrawFX.Destroy()` destroyed the CALLER).
-                    string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
-                    if (_loggedAccessedNone.Add(anKey))
-                        UETrace.Info($"[VM] Accessed None in {anKey} (repeats suppressed)");
-                    interp.AiDiagAccessedNone(frame, tok.Position);
-                    var ct = (Tok.ContextToken)tok;
-                    if (frame.Cursor < frame.Tokens.Count)
-                    {
-                        int targetByte = frame.Tokens[frame.Cursor].Position + ct.SkipSize;
-                        while (frame.Cursor < frame.Tokens.Count
-                            && frame.Tokens[frame.Cursor].Position < targetByte)
-                            frame.Cursor++;
-                    }
-                    return new UEEvalResult { Value = null, Result = UEStmtResult.Next };
-                }
-                else if (objR.Value is UClass ctxCls)
-                {
-                    // A CLASS as the member-access context — UE1 EX_Context on
-                    // the class UObject (Pawn.TakeDamage `Class.Name` chains);
-                    // members resolve against the class-defaults bag + Name.
-                    frame.Context = interp.ClassContextObject(ctxCls);
-                }
-                else if (TextureProxyFor(objR.Value) is UEObject texProxy)
-                {
-                    // A render-resource ref (Texture / UEResourceRef) used as a
-                    // member-access context — e.g. HealthBar.USize in the HUD.
-                    // Substitute a proxy UEObject exposing USize/VSize from the
-                    // resolved Texture2D so the HUD's tile-size math reads real dims.
-                    frame.Context = texProxy;
-                }
-                else
-                {
-                    UETrace.Warn(
-                        $"[VM] ContextToken got non-UEObject value " +
-                        $"({objR.Value.GetType().Name}) in " +
-                        $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
-                    frame.Context = null;
-                }
-                UEEvalResult rhsR;
-                try { rhsR = interp.EvalNext(frame); }
-                finally { frame.Context = savedContext; }
-                return new UEEvalResult { Value = rhsR.Value, Result = UEStmtResult.Next };
-            });
+            Register<Tok.ContextToken>((interp, frame, tok) => ContextEval(interp, frame, tok, null, null));
 
             // execSwitch (Core.dll.c:44827): size byte (0 — string), the expression
             // value into a buffer; the case walk is ProcessSwitch (Run catches
@@ -846,57 +640,7 @@ namespace HP1.UEScript
             // (Props dict) or intrinsic Vector/Rotator/Plane. Look up by field
             // name. If parent is null/wrong type, return null (loud at next
             // unmodelled token if it matters).
-            Register<Tok.StructMemberToken>((interp, frame, tok) =>
-            {
-                var sm = (Tok.StructMemberToken)tok;
-                var pr = PropRefAt(frame, tok, sm.Property);
-                string fieldName = pr.Name;
-                var parent = interp.EvalNext(frame);
-                if (string.IsNullOrEmpty(fieldName))
-                {
-                    UETrace.Error(
-                        $"[VM] StructMember with no field name in " +
-                        $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}");
-                    return new UEEvalResult { Result = UEStmtResult.Next };
-                }
-                object val = null;
-                switch (parent.Value)
-                {
-                    case UEObject ueo:
-                        val = ueo.Props.Get(pr.NameKeyId);
-                        break;
-                    case Vector3 vec:
-                        // UE1 Vector intrinsic component access (X/Y/Z); the component is chosen once per token (UEPropRef).
-                        switch (pr.Component)
-                        {
-                            case UEPropRef.CompX: val = vec.x; break;
-                            case UEPropRef.CompY: val = vec.y; break;
-                            case UEPropRef.CompZ: val = vec.z; break;
-                        }
-                        break;
-                    case UERotator rot:
-                        // UE1 Rotator intrinsic component access.
-                        switch (pr.Component)
-                        {
-                            case UEPropRef.CompPitch: val = rot.Pitch; break;
-                            case UEPropRef.CompYaw: val = rot.Yaw; break;
-                            case UEPropRef.CompRoll: val = rot.Roll; break;
-                        }
-                        break;
-                    case UEPlane pl:
-                        // Core.Object.Plane — X/Y/Z/W (otherwise a plane member reads
-                        // as null → 0 and all plane operators of Object.u return a zero plane).
-                        switch (pr.Component)
-                        {
-                            case UEPropRef.CompX: val = pl.X; break;
-                            case UEPropRef.CompY: val = pl.Y; break;
-                            case UEPropRef.CompZ: val = pl.Z; break;
-                            case UEPropRef.CompW: val = pl.W; break;
-                        }
-                        break;
-                }
-                return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
-            });
+            Register<Tok.StructMemberToken>((interp, frame, tok) => StructMemberEval(interp, frame, tok, null));
 
             // execLet (Core.dll.c:59462): the LHS sets GPropAddr, then the RHS is
             // written straight to that address; no address → Logf and write to
@@ -915,21 +659,7 @@ namespace HP1.UEScript
             // stepped into a zeroed static scratch: nothing is written. The text is the game's own Core.dll string:
             // HP1/HP2 "Attempt to assigned variable through None" [HP1 0x101b28bc], HP3 "Attempt to assign variable
             // through None".
-            UETokenHandler letHandler = (interp, frame, tok) =>
-            {
-                if (Hp3 && interp.NextIsArrayLength(frame)) return interp.LetArrayLengthHp3(frame);
-                var lref = interp.EvalLValue(frame);
-                if (lref.Kind == UELValueKind.Invalid)
-                    ScriptWarn(frame, Hp3 ? "Attempt to assign variable through None" : "Attempt to assigned variable through None");
-                var rhs = interp.EvalNext(frame);
-                // UE1 value-struct semantics: assigning a struct copies it, so a saved
-                // struct local isn't aliased to the source (e.g. the HUD's
-                // OldColor = DrawColor; DrawColor.R = 0; DrawColor = OldColor restore).
-                // A whole array<> is a value too (UArrayProperty::CopySingleValue).
-                var val = UEValue.CopyValue(rhs.Value);
-                if (lref.Kind != UELValueKind.Invalid) interp.WriteLValue(frame, lref, val);   // no address: into scratch
-                return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
-            };
+            UETokenHandler letHandler = (interp, frame, tok) => LetEval(interp, frame, tok, null, null);
             Register<Tok.LetToken>(letHandler);
             Register<Tok.LetBoolToken>(letHandler);
 
@@ -958,7 +688,7 @@ namespace HP1.UEScript
             // FunctionName (UName) then DeserializeCall consumes args.
             // A virtual call (and HP3's delegate call, below): CallVirtual.
             Register<Tok.VirtualFunctionToken>((interp, frame, tok) =>
-                CallVirtual(interp, frame, frame.Context, ((Tok.VirtualFunctionToken)tok).FunctionName.ToString()));
+                CallVirtual(interp, frame, frame.Context, ((Tok.VirtualFunctionToken)tok).FunctionName.ToString(), tok));
 
             // HP3 delegates (UE2 package 129; UELib: 0x43 DelegateFunction {UProperty, FName, params..0x16}, 0x44
             // DelegateProperty {FName}, 0x45 LetDelegate {LHS, RHS}). A delegate value is UEDelegate (null = {None, None}).
@@ -1042,44 +772,7 @@ namespace HP1.UEScript
             // hierarchy SKIPPING state overrides, then calls it. Used by state
             // Tick overrides that chain to the base tick, e.g.
             // baseChar.CutMovingTo.Tick begins with `global.Tick(fDeltaTime)`.
-            Register<Tok.GlobalFunctionToken>((interp, frame, tok) =>
-            {
-                var gt = (Tok.GlobalFunctionToken)tok;
-                string name = gt.FunctionName.ToString();
-                var target = frame.Context;
-                var fn = interp.FindGlobalFunction(target, name);
-                var (args, outRefs) = CollectArgsWithOuts(interp, frame, fn, name);
-                if (target == null)
-                {
-                    UETrace.Info(
-                        $"[VM] Accessed None calling global.'{name}' in " +
-                        $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
-                    interp.AiDiagAccessedNone(frame, tok.Position);
-                    return new UEEvalResult { Result = UEStmtResult.Next };
-                }
-                if (fn == null)
-                {
-                    string missing =
-                        $"[VM] Global function '{name}' not found on " +
-                        $"{target.Class?.Name} in " +
-                        $"{frame.Object?.Class?.Name}.{frame.Func?.Name}";
-                    if (interp.ThrowOnMissingScript) throw new NotSupportedException(missing);
-                    UETrace.Error(missing);
-                    return new UEEvalResult { Result = UEStmtResult.Next };
-                }
-                var argsArr = args;
-                var ret = interp.Invoke(target, fn, argsArr);
-                // UObject::CallFunction (Core.dll.c:7715): out-params are copied back
-                // starting from the LAST — observable under aliasing `F(x, x)`.
-                for (int i = outRefs.Count - 1; i >= 0; i--)
-                {
-                    if (outRefs[i].HasValue && i < argsArr.Length)
-                        interp.WriteLValue(frame, outRefs[i].Value, argsArr[i]);
-                }
-                interp.Pool.ReleaseOutRefs(outRefs, NoOutRefs);
-                interp.Pool.ReleaseArgs(argsArr);
-                return new UEEvalResult { Value = ret, Result = UEStmtResult.Next };
-            });
+            Register<Tok.GlobalFunctionToken>((interp, frame, tok) => GlobalFunctionEval(interp, frame, tok, null));
 
             // FFrame::Step (Core.dll.c:39376): GNatives[*Code++] — a native call's
             // opcode is its index (extended ones — FirstNative + ExtendedNative).
@@ -1093,72 +786,412 @@ namespace HP1.UEScript
             // guards like `X==None || X.foo()` / `X!=None && X.foo()` never deref None.
             // EvalShortCircuit honours that (evaluating both args eagerly would fire the RHS
             // even when the LHS decided it → spurious Accessed-None).
-            Register<Tok.NativeFunctionToken>((interp, frame, tok) =>
+            Register<Tok.NativeFunctionToken>((interp, frame, tok) => NativeFunctionEval(interp, frame, tok, null, null, null));
+        }
+
+        // Handler bodies shared with the compiled token trees (UEInterpreter.Plan.cs): a handler passes null children
+        // (every child through EvalNext / EvalLValue), a tree node its compiled children (ChildR / ChildL take one only
+        // where EvalNext would read it).
+        static UEEvalResult ReturnEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a)
+        {
+            var inner = ChildR(a, interp, frame);
+            return new UEEvalResult { Value = inner.Value, Result = UEStmtResult.Return };
+        }
+
+        static UEEvalResult LocalVariableEval(UEInterpreter interp, UEFrame frame, Tok.Token tok)
+        {
+            var ft = (Tok.LocalVariableToken)tok;
+            var pr = PropRefAt(frame, tok, ft.Object);
+            string name = pr.Name;
+            if (string.IsNullOrEmpty(name))
             {
-                var nt = (Tok.NativeFunctionToken)tok;
-                int nativeIdx = nt.NativeItem?.ByteToken ?? 0;
-                if (nativeIdx == 130 || nativeIdx == 132)
-                    return interp.EvalShortCircuit(frame, nativeIdx);
-                string nativeName = nt.NativeItem?.Name;
-                // Look up the matching UFunction declaration so we can read
-                // PropertyFlags.OutParm for out-param dispatch. Natives
-                // declared in HP1's .u scripts are recorded by
-                // UEScriptRuntime.RegisterPackage. If the native isn't in
-                // any loaded script (very rare; would be an engine-only
-                // intrinsic), we fall through to a no-out signature.
-                var site = interp.NativeSiteAt(frame, tok, nativeIdx);
-                var (args, outRefs) = site is null
-                    ? CollectArgsWithOuts(interp, frame, UEClassRegistry.Shared.FindByNativeIndex(nativeIdx), nativeName ?? "?")
-                    : CollectArgsWithOuts(interp, frame, site.Pd, site.IsNative, nativeName ?? "?");
-                var cb = site is not null && interp.SiteHandler(site) is { } kept ? kept
-                      : (nativeIdx > 0 ? interp.Natives.GetByIndex(nativeIdx) : null) ?? interp.Natives.GetByName(nativeName);
-                if (site is not null && cb is not null && interp.Natives is UENativesCore nc)
-                { site.Cb = cb; site.Nat = nc; site.NatVersion = nc.RegistrationVersion; }
-                if (cb == null)
+                UETrace.Error(
+                    $"[VM] LocalVariableToken with unresolved Object in " +
+                    $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}");
+                return new UEEvalResult { Result = UEStmtResult.Next };
+            }
+            var vars = frame.Variables;
+            object val = pr.PropId >= 0 ? vars.GetSlot(vars.Layout.SlotForProp(pr.PropId)) : vars.Get(pr.NameKeyId);
+            return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
+        }
+
+        static UEEvalResult InstanceVariableEval(UEInterpreter interp, UEFrame frame, Tok.Token tok)
+        {
+            var ft = (Tok.InstanceVariableToken)tok;
+            var pr = PropRefAt(frame, tok, ft.Object);
+            string name = pr.Name;
+            if (string.IsNullOrEmpty(name))
+            {
+                UETrace.Error(
+                    $"[VM] InstanceVariableToken with unresolved Object in " +
+                    $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}");
+                return new UEEvalResult { Result = UEStmtResult.Next };
+            }
+            object val = null;
+            var ctx = frame.Context;
+            if (ctx != null)
+            {
+                // Property slot in the object layout — like the UProperty offset.
+                var props = ctx.Props;
+                val = pr.PropId >= 0
+                    ? props.GetSlot(props.Layout.SlotForProp(pr.PropId))
+                    : props.Get(UEObject.PropKey(ctx.Class, PropDeclClass(ft.Object), name));
+            }
+            if (val == null && pr.Special != UEPropRef.None)
+            {
+                // Global singleton fallback: HP1 reads `PlayerHarry` bare as an
+                // instance var on many classes; UE1 assigns it at runtime. We never
+                // run that assignment, so resolve it to the registered player bridge
+                // object (set by HP1PlayerHarryBridge) when the prop isn't present.
+                if (pr.Special == UEPropRef.PlayerHarry)
+                    val = interp.PlayerHarry;
+                // UE1's engine assigns `Level` (the world LevelInfo) to every actor
+                // at load — we never run that, so resolve a bare `Level` read to the
+                // bootstrapped world (carries NetMode + Game→GameInfo→BaseMutator so
+                // Actor.PreBeginPlay's relevance cull runs faithfully). Same pattern
+                // as PlayerHarry above.
+                else if (pr.Special == UEPropRef.Level)
+                    val = interp.GetLevelInfo();
+                // Object.Class is a UObject property (+0x24), not stored in the
+                // property bag: reads as the object's class. Without
+                // this, `X.Class == Class'Pkg.Y'` read null and every spell-type
+                // check (tut1Peeves.TakeSpellEffect etc.) silently failed.
+                else if (pr.Special == UEPropRef.ClassProp)
+                    val = ctx?.Class;
+                // Actor.XLevel (+0x80, const transient) — the actor's ULevel; set by the engine at spawn/load,
+                // script only reads it. The only reader in campaign bytecode is WarpZoneInfo.ForceGenerate
+                // (`OtherSideLevel = XLevel`), and OtherSideLevel is only compared with None (Generate,
+                // OccludeBsp 0x10b23e69). So a non-null Level-class object per world (XLevel) suffices.
+                else if (pr.Special == UEPropRef.XLevel)
+                    val = interp.XLevel;
+            }
+            return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
+        }
+
+        static UEEvalResult JumpIfNotEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a)
+        {
+            var jt = (Tok.JumpIfNotToken)tok;
+            interp.CountRunawayJump(frame);
+            var cond = ChildR(a, interp, frame);
+            if (!ToBool(cond.Value))
+            {
+                if (UECoverage.On) UECoverage.Hit(frame.Func, jt.Position, -1);
+                return new UEEvalResult
                 {
-                    interp.Natives.OnUnknownNative(nativeIdx, nativeName,
-                        $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
-                    return new UEEvalResult { Result = UEStmtResult.Next };
-                }
-                var argsArr = args;
-                if (NativeCoverageHook != null)
-                {
-                    // Intrinsics not declared in loaded .uc surface as "__NFUN_<idx>__"
-                    // stubs — prefer the registry's human name for the coverage log.
-                    string covName = interp.Natives.NameOfIndex(nativeIdx) ?? nativeName ?? ("idx" + nativeIdx);
-                    NativeCoverageHook(covName);
-                }
-                UEHp3Perf.AddD(UEHp3Perf.Count.NativeCall);
-                object ret;
-                using (UEHp3Perf.EnterD2(UEHp3Perf.Phase.ScNative)) using (UEHp3Perf.NoteCall(UEHp3Perf.Table.Native, nativeName ?? (object)nativeIdx)) ret = cb(interp, frame, argsArr);
-                // Iterator natives (AllActors/...) park an iterator in
-                // PendingIterator and need the loop-var LValue — that's the
-                // single `out` param. Hand it over; the enclosing IteratorToken
-                // pushes the iterator and MoveNext writes each item. We skip the
-                // normal writeback for that param (the iterator owns it).
-                if (interp.PendingIterator != null)
-                {
-                    for (int i = 0; i < outRefs.Count; i++)
-                        if (outRefs[i].HasValue) { interp.PendingIteratorLoopVar = outRefs[i].Value; break; }
-                    interp.PendingIteratorOutRefs = outRefs;   // all out-params (TraceActors needs 3)
-                    return new UEEvalResult { Value = ret, Result = UEStmtResult.Next };
-                }
-                // Native callbacks mutate argsArr[i] for out params. In shipped the native
-                // writes out through the GPropAddr obtained in P_GET (iNative branch of
-                // CallFunction, Core.dll.c:7741); the port writes after the native in
-                // forward order — same result absent aliasing (no carriers).
-                // We then write the updated values through to the caller-side
-                // LValues we captured in CollectArgsWithOuts.
+                    Result = UEStmtResult.Jump,
+                    JumpAddress = jt.CodeOffset,
+                };
+            }
+            // Empty if body: the target equals the point after the condition, and
+            // the original's probe (comparing Code with the target) records J here — same here.
+            if (UECoverage.On) UECoverage.Hit(frame.Func, jt.Position,
+                frame.Cursor < frame.Tokens.Count && frame.Tokens[frame.Cursor].Position == jt.CodeOffset ? -1 : -2);
+            return new UEEvalResult { Result = UEStmtResult.Next };
+        }
+
+        static UEEvalResult FinalFunctionEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, ArgPlan plan)
+        {
+            var ft = (Tok.FinalFunctionToken)tok;
+            string lbl = ft.Function?.Name?.ToString() ?? "?";
+            var (args, outRefs) = CollectArgsWithOuts(interp, frame, ft.Function, lbl, plan);
+            if (ft.Function == null)
+            {
+                UETrace.Error(
+                    $"[VM] FinalFunction with null target in " +
+                    $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
+                return new UEEvalResult { Result = UEStmtResult.Next };
+            }
+            // execFinalFunction (Core.dll.c:52837) → CallFunction on the context
+            // object: a final call runs on the CONTEXT object, not Self. For a bare /
+            // Super call Context == Object (Self); for `A.FinalFunc()` Context
+            // == A. (Previously invoked on frame.Object → ran the body against
+            // the caller for member-targeted final calls.) None → Accessed-None.
+            var target = frame.Context;
+            if (target == null)
+            {
+                UETrace.Info(
+                    $"[VM] Accessed None calling final '{lbl}' in " +
+                    $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
+                interp.AiDiagAccessedNone(frame, tok.Position);
+                return new UEEvalResult { Result = UEStmtResult.Next };
+            }
+            var argsArr = args;
+            // Bridge-method intercept (as in VirtualFunctionToken): the bridge
+            // wins over the class bytecode. Out-params still flow back below.
+            //
+            // Canvas.SetPos/SetOrigin/SetClip/DrawIcon all have bodies in Engine.u
+            // and run as bytecode; intercepting a name that has a body would
+            // suppress virtual dispatch — forbidden structurally
+            // (verify_architecture) and checked live.
+            if (target.BridgeMethods != null && target.BridgeMethods.TryGetValue(lbl, out var bridgeFn))
+            {
+                var bret = bridgeFn(argsArr);
                 for (int i = 0; i < outRefs.Count; i++)
-                {
                     if (outRefs[i].HasValue && i < argsArr.Length)
                         interp.WriteLValue(frame, outRefs[i].Value, argsArr[i]);
+                return new UEEvalResult { Value = bret, Result = UEStmtResult.Next };
+            }
+            var ret = interp.Invoke(target, ft.Function, argsArr);
+            // UObject::CallFunction (Core.dll.c:7715): out-params are copied back
+            // starting from the LAST — observable under aliasing `F(x, x)`.
+            for (int i = outRefs.Count - 1; i >= 0; i--)
+            {
+                if (outRefs[i].HasValue && i < argsArr.Length)
+                    interp.WriteLValue(frame, outRefs[i].Value, argsArr[i]);
+            }
+            interp.Pool.ReleaseOutRefs(outRefs, NoOutRefs);
+            interp.Pool.ReleaseArgs(argsArr);
+            return new UEEvalResult { Value = ret, Result = UEStmtResult.Next };
+        }
+
+        static UEEvalResult ContextEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a, Node b)
+        {
+            var objR = ChildR(a, interp, frame);
+            objR.Value = MapObject(objR.Value);
+            var savedContext = frame.Context;
+            var asObj = objR.Value as UEObject;
+            if (asObj != null)
+            {
+                frame.Context = asObj;
+            }
+            else if (objR.Value == null)
+            {
+                // ONLY null. Shipped execContext (Core.dll.c:47194) checks the
+                // object part's result with a single comparison against zero.
+                // A corpse (bDeleteMe) is a valid pointer: member access on it
+                // RUNS. (Auto-nulling of references to destroyed actors applies
+                // to property SLOTS at cleanup, not to a live value on the call
+                // stack; treating Destroyed as None broke
+                // spellTrigger.IsRelevant(projectile corpse) at position 293 — the
+                // Lev_Tut1b flip plate did not open the door.) Null, however, MUST
+                // skip the whole expression (warn, Code += wSkip, null result) —
+                // otherwise a native inside dispatches with fallback Self
+                // (None-DrawFX `DrawFX.Destroy()` destroyed the CALLER).
+                string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
+                if (_loggedAccessedNone.Add(anKey))
+                    UETrace.Info($"[VM] Accessed None in {anKey} (repeats suppressed)");
+                interp.AiDiagAccessedNone(frame, tok.Position);
+                var ct = (Tok.ContextToken)tok;
+                if (frame.Cursor < frame.Tokens.Count)
+                {
+                    int targetByte = frame.Tokens[frame.Cursor].Position + ct.SkipSize;
+                    while (frame.Cursor < frame.Tokens.Count
+                        && frame.Tokens[frame.Cursor].Position < targetByte)
+                        frame.Cursor++;
                 }
-                // Not on the iterator branch above: the iterator keeps the out-ref list (UEIterator.OutRefs).
-                interp.Pool.ReleaseOutRefs(outRefs, NoOutRefs);
-                interp.Pool.ReleaseArgs(argsArr);
+                return new UEEvalResult { Value = null, Result = UEStmtResult.Next };
+            }
+            else if (objR.Value is UClass ctxCls)
+            {
+                // A CLASS as the member-access context — UE1 EX_Context on
+                // the class UObject (Pawn.TakeDamage `Class.Name` chains);
+                // members resolve against the class-defaults bag + Name.
+                frame.Context = interp.ClassContextObject(ctxCls);
+            }
+            else if (TextureProxyFor(objR.Value) is UEObject texProxy)
+            {
+                // A render-resource ref (Texture / UEResourceRef) used as a
+                // member-access context — e.g. HealthBar.USize in the HUD.
+                // Substitute a proxy UEObject exposing USize/VSize from the
+                // resolved Texture2D so the HUD's tile-size math reads real dims.
+                frame.Context = texProxy;
+            }
+            else
+            {
+                UETrace.Warn(
+                    $"[VM] ContextToken got non-UEObject value " +
+                    $"({objR.Value.GetType().Name}) in " +
+                    $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
+                frame.Context = null;
+            }
+            UEEvalResult rhsR;
+            try { rhsR = ChildR(b, interp, frame); }
+            finally { frame.Context = savedContext; }
+            return new UEEvalResult { Value = rhsR.Value, Result = UEStmtResult.Next };
+        }
+
+        static UEEvalResult StructMemberEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a)
+        {
+            var sm = (Tok.StructMemberToken)tok;
+            var pr = PropRefAt(frame, tok, sm.Property);
+            string fieldName = pr.Name;
+            var parent = ChildR(a, interp, frame);
+            if (string.IsNullOrEmpty(fieldName))
+            {
+                UETrace.Error(
+                    $"[VM] StructMember with no field name in " +
+                    $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}");
+                return new UEEvalResult { Result = UEStmtResult.Next };
+            }
+            object val = null;
+            switch (parent.Value)
+            {
+                case UEObject ueo:
+                    val = ueo.Props.Get(pr.NameKeyId);
+                    break;
+                case Vector3 vec:
+                    // UE1 Vector intrinsic component access (X/Y/Z); the component is chosen once per token (UEPropRef).
+                    switch (pr.Component)
+                    {
+                        case UEPropRef.CompX: val = vec.x; break;
+                        case UEPropRef.CompY: val = vec.y; break;
+                        case UEPropRef.CompZ: val = vec.z; break;
+                    }
+                    break;
+                case UERotator rot:
+                    // UE1 Rotator intrinsic component access.
+                    switch (pr.Component)
+                    {
+                        case UEPropRef.CompPitch: val = rot.Pitch; break;
+                        case UEPropRef.CompYaw: val = rot.Yaw; break;
+                        case UEPropRef.CompRoll: val = rot.Roll; break;
+                    }
+                    break;
+                case UEPlane pl:
+                    // Core.Object.Plane — X/Y/Z/W (otherwise a plane member reads
+                    // as null → 0 and all plane operators of Object.u return a zero plane).
+                    switch (pr.Component)
+                    {
+                        case UEPropRef.CompX: val = pl.X; break;
+                        case UEPropRef.CompY: val = pl.Y; break;
+                        case UEPropRef.CompZ: val = pl.Z; break;
+                        case UEPropRef.CompW: val = pl.W; break;
+                    }
+                    break;
+            }
+            return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
+        }
+
+        static UEEvalResult GlobalFunctionEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, ArgPlan plan)
+        {
+            var gt = (Tok.GlobalFunctionToken)tok;
+            string name = gt.FunctionName.ToString();
+            var target = frame.Context;
+            var fn = interp.FindGlobalFunction(target, name);
+            var (args, outRefs) = CollectArgsWithOuts(interp, frame, fn, name, plan);
+            if (target == null)
+            {
+                UETrace.Info(
+                    $"[VM] Accessed None calling global.'{name}' in " +
+                    $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
+                interp.AiDiagAccessedNone(frame, tok.Position);
+                return new UEEvalResult { Result = UEStmtResult.Next };
+            }
+            if (fn == null)
+            {
+                string missing =
+                    $"[VM] Global function '{name}' not found on " +
+                    $"{target.Class?.Name} in " +
+                    $"{frame.Object?.Class?.Name}.{frame.Func?.Name}";
+                if (interp.ThrowOnMissingScript) throw new NotSupportedException(missing);
+                UETrace.Error(missing);
+                return new UEEvalResult { Result = UEStmtResult.Next };
+            }
+            var argsArr = args;
+            var ret = interp.Invoke(target, fn, argsArr);
+            // UObject::CallFunction (Core.dll.c:7715): out-params are copied back
+            // starting from the LAST — observable under aliasing `F(x, x)`.
+            for (int i = outRefs.Count - 1; i >= 0; i--)
+            {
+                if (outRefs[i].HasValue && i < argsArr.Length)
+                    interp.WriteLValue(frame, outRefs[i].Value, argsArr[i]);
+            }
+            interp.Pool.ReleaseOutRefs(outRefs, NoOutRefs);
+            interp.Pool.ReleaseArgs(argsArr);
+            return new UEEvalResult { Value = ret, Result = UEStmtResult.Next };
+        }
+
+        static UEEvalResult NativeFunctionEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, ArgPlan plan, Node lhs, Node rhs)
+        {
+            var nt = (Tok.NativeFunctionToken)tok;
+            int nativeIdx = nt.NativeItem?.ByteToken ?? 0;
+            if (nativeIdx == 130 || nativeIdx == 132)
+                return interp.EvalShortCircuit(frame, nativeIdx, lhs, rhs);
+            string nativeName = nt.NativeItem?.Name;
+            // Look up the matching UFunction declaration so we can read
+            // PropertyFlags.OutParm for out-param dispatch. Natives
+            // declared in HP1's .u scripts are recorded by
+            // UEScriptRuntime.RegisterPackage. If the native isn't in
+            // any loaded script (very rare; would be an engine-only
+            // intrinsic), we fall through to a no-out signature.
+            var site = interp.NativeSiteAt(frame, tok, nativeIdx);
+            var (args, outRefs) = site is null
+                ? CollectArgsWithOuts(interp, frame, UEClassRegistry.Shared.FindByNativeIndex(nativeIdx), nativeName ?? "?", plan)
+                : CollectArgsWithOuts(interp, frame, site.Pd, site.IsNative, nativeName ?? "?", plan);
+            return NativeCall(interp, frame, nativeIdx, nativeName, site, args, outRefs);
+        }
+
+        static UEEvalResult LetEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a, Node b)
+        {
+            if (Hp3 && interp.NextIsArrayLength(frame)) return interp.LetArrayLengthHp3(frame);
+            var lref = ChildL(a, interp, frame);
+            if (lref.Kind == UELValueKind.Invalid)
+                ScriptWarn(frame, Hp3 ? "Attempt to assign variable through None" : "Attempt to assigned variable through None");
+            var rhs = ChildR(b, interp, frame);
+            // UE1 value-struct semantics: assigning a struct copies it, so a saved
+            // struct local isn't aliased to the source (e.g. the HUD's
+            // OldColor = DrawColor; DrawColor.R = 0; DrawColor = OldColor restore).
+            // A whole array<> is a value too (UArrayProperty::CopySingleValue).
+            var val = UEValue.CopyValue(rhs.Value);
+            if (lref.Kind != UELValueKind.Invalid) interp.WriteLValue(frame, lref, val);   // no address: into scratch
+            return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
+        }
+
+        // The native call after its arguments: the handler (the site's kept one, else by index, else by name), the call,
+        // the iterator hand-over or the out-param writeback, the pool releases. Shared by the NativeFunctionToken handler
+        // and the call plans (UEInterpreter.Plan.cs).
+        static UEEvalResult NativeCall(UEInterpreter interp, UEFrame frame, int nativeIdx, string nativeName, NativeSite site,
+            object[] args, List<UELValueRef?> outRefs)
+        {
+            UENativeHandler kept = site is not null ? interp.SiteHandler(site) : null;
+            var cb = kept ?? (nativeIdx > 0 ? interp.Natives.GetByIndex(nativeIdx) : null) ?? interp.Natives.GetByName(nativeName);
+            // A kept handler is already the site's (same Cb, tables and version): not stored again.
+            if (kept is null && site is not null && cb is not null && interp.Natives is UENativesCore nc)
+            { site.Cb = cb; site.Nat = nc; site.NatVersion = nc.RegistrationVersion; }
+            if (cb == null)
+            {
+                interp.Natives.OnUnknownNative(nativeIdx, nativeName,
+                    $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
+                return new UEEvalResult { Result = UEStmtResult.Next };
+            }
+            var argsArr = args;
+            if (NativeCoverageHook != null)
+            {
+                // Intrinsics not declared in loaded .uc surface as "__NFUN_<idx>__"
+                // stubs — prefer the registry's human name for the coverage log.
+                string covName = interp.Natives.NameOfIndex(nativeIdx) ?? nativeName ?? ("idx" + nativeIdx);
+                NativeCoverageHook(covName);
+            }
+            UEHp3Perf.AddD(UEHp3Perf.Count.NativeCall);
+            object ret;
+            using (UEHp3Perf.EnterD2(UEHp3Perf.Phase.ScNative)) using (UEHp3Perf.NoteCall(UEHp3Perf.Table.Native, nativeName ?? (object)nativeIdx)) ret = cb(interp, frame, argsArr);
+            // Iterator natives (AllActors/...) park an iterator in
+            // PendingIterator and need the loop-var LValue — that's the
+            // single `out` param. Hand it over; the enclosing IteratorToken
+            // pushes the iterator and MoveNext writes each item. We skip the
+            // normal writeback for that param (the iterator owns it).
+            if (interp.PendingIterator != null)
+            {
+                for (int i = 0; i < outRefs.Count; i++)
+                    if (outRefs[i].HasValue) { interp.PendingIteratorLoopVar = outRefs[i].Value; break; }
+                interp.PendingIteratorOutRefs = outRefs;   // all out-params (TraceActors needs 3)
                 return new UEEvalResult { Value = ret, Result = UEStmtResult.Next };
-            });
+            }
+            // Native callbacks mutate argsArr[i] for out params. In shipped the native
+            // writes out through the GPropAddr obtained in P_GET (iNative branch of
+            // CallFunction, Core.dll.c:7741); the port writes after the native in
+            // forward order — same result absent aliasing (no carriers).
+            // We then write the updated values through to the caller-side
+            // LValues we captured in CollectArgsWithOuts.
+            for (int i = 0; i < outRefs.Count; i++)
+            {
+                if (outRefs[i].HasValue && i < argsArr.Length)
+                    interp.WriteLValue(frame, outRefs[i].Value, argsArr[i]);
+            }
+            // Not on the iterator branch above: the iterator keeps the out-ref list (UEIterator.OutRefs).
+            interp.Pool.ReleaseOutRefs(outRefs, NoOutRefs);
+            interp.Pool.ReleaseArgs(argsArr);
+            return new UEEvalResult { Value = ret, Result = UEStmtResult.Next };
         }
 
         // Virtual calls resolve on the current Context's class
@@ -1210,7 +1243,7 @@ namespace HP1.UEScript
         internal UENativeHandler SiteHandler(NativeSite s)
             => s.Cb is not null && ReferenceEquals(s.Nat, Natives) && s.NatVersion == s.Nat.RegistrationVersion ? s.Cb : null;
 
-        static UEEvalResult CallVirtual(UEInterpreter interp, UEFrame frame, UEObject target, string name)
+        static UEEvalResult CallVirtual(UEInterpreter interp, UEFrame frame, UEObject target, string name, Tok.Token siteTok = null, ArgPlan plan = null)
         {
             // Bridge-method intercept (checked BEFORE bytecode): only for
             // functions intentionally owned by the frontend bridge (for
@@ -1220,13 +1253,13 @@ namespace HP1.UEScript
             if (target?.BridgeMethods != null
              && target.BridgeMethods.TryGetValue(name, out var bridge))
             {
-                var (bargs, _) = CollectArgsWithOuts(interp, frame, null, name);
+                var (bargs, _) = CollectArgsWithOuts(interp, frame, null, name, plan);
                 return new UEEvalResult { Value = bridge(bargs), Result = UEStmtResult.Next };
             }
             // UEPlane is a value struct with members, so PlaneV/PlaneC/PlaneF
             // run their own bytecode, as in shipped (no MakePlane hook).
-            var fn = interp.FindEventFunction(target, name);
-            var (args, outRefs) = CollectArgsWithOuts(interp, frame, fn, name);
+            var fn = siteTok is null ? interp.FindEventFunction(target, name) : interp.FindEventFunctionAt(frame, siteTok, target, name);
+            var (args, outRefs) = CollectArgsWithOuts(interp, frame, fn, name, plan);
             // Diagnostic only, the call runs as usual: ClientMessage text in the log with the level time and the
             // receiver's location. CutScene.DebugPrint lands here ("CutScene start:", "CutTrigger:Event name="), so
             // a playthrough log shows when each cutscene started and where Harry was; the shipped console shows none.

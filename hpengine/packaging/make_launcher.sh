@@ -28,7 +28,7 @@
 # HP3 (Logic.cs / Launcher.swift Hp3Release, D-93): the HP3 port's line builds the working HP3 tab (the default, HPENGINE_HP3=1:
 # -p:HPEngineHp3=true, Info.plist HPEngineHp3; author 2026-12-13: on from 1.3.0); HPENGINE_HP3=0 builds the teaser (gold,
 # title, "Coming soon": the 1.2.2 release line, which has no HP3 switch here at all).
-# Needs .NET SDK 9 and network access for the pinned downloads (or a filled HPENGINE_TOOLS_CACHE); osx-* also needs
+# Needs .NET SDK 11 and network access for the pinned downloads (or a filled HPENGINE_TOOLS_CACHE); osx-* also needs
 # an Apple Silicon Mac with Rosetta, Xcode Command Line Tools (swiftc, lipo, codesign, ditto) and cmake.
 # Nothing of the game is packed: publish.sh --check refuses game files, and HP1Setup carries only SHA-1 hashes.
 set -eu
@@ -150,6 +150,8 @@ case " $* " in *" osx-"*)
     # The title font (Cormorant Garamond Bold, SIL OFL 1.1: the licence goes with it; Launcher.swift registerTitleFont).
     cp "$REPO/launcher/fonts/CormorantGaramond-Bold.ttf" "$APP/Contents/Resources/" || fail "title font"
     cp "$REPO/launcher/fonts/OFL.txt" "$APP/Contents/Resources/CormorantGaramond-OFL.txt" || fail "title font licence"
+    # The framed game shots of each tab (launcher/shots, make_shots.py from public/images; Launcher.swift Shots).
+    mkdir -p "$APP/Contents/Resources/shots" && cp "$REPO"/launcher/shots/*.jpg "$APP/Contents/Resources/shots/" || fail "launcher shots"
     # Each slice runs the runtime of its own architecture, and that runtime is entirely of that architecture.
     for a in arm64 x86_64; do
         rt=$(arch -$a "$APP/Contents/MacOS/Launcher" --runtime-path) || fail "Launcher --runtime-path under arch -$a"

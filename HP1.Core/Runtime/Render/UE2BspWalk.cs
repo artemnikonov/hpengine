@@ -279,9 +279,29 @@ namespace HP1.UEScript.Render
         string Ids(UE2WalkLight[] l) => l == null ? "-" : string.Join(",", l.Select(x => x.Id));
         string Ids(UE2WalkProjector[] p) => p == null ? "-" : string.Join(",", p.Select(x => x.Id));
 
+        // the partitions' lists of one node (read into arrays before the walk goes on) and the free stack elements (render
+        // scheduling only: allocation; the same arrays and order are produced)
+        readonly List<UE2WalkLight> _lf = new(), _lb = new();
+        readonly List<UE2WalkProjector> _pf = new(), _pb = new();
+        Elem _free;
+        Elem NewElem(Elem next, int node, bool outside, UE2WalkLight[] lights, UE2WalkProjector[] projectors)
+        {
+            var e = _free;
+            if (e is null) e = new Elem(); else _free = e.Next;
+            e.Next = next; e.Node = node; e.Outside = outside; e.FarChild = 0; e.FarOutside = false; e.FarLeaf = 0; e.State = 0;
+            e.Lights = lights; e.Projectors = projectors;
+            return e;
+        }
+        Elem Pop(Elem top)
+        {
+            var next = top.Next;
+            top.Lights = null; top.Projectors = null; top.Next = _free; _free = top;
+            return next;
+        }
+
         void WalkTree(UE2WalkLight[] rootLights, UE2WalkProjector[] rootProj, bool rootOutside)
         {
-            var top = new Elem { Node = 0, Outside = rootOutside, Lights = rootLights, Projectors = rootProj };
+            var top = NewElem(null, 0, rootOutside, rootLights, rootProj);
             while (top != null)
             {
                 ref FBspNode n = ref M.Nodes[top.Node];
@@ -290,18 +310,18 @@ namespace HP1.UEScript.Render
                     ProcessNode(top.Node, top.Lights, top.Projectors);
                     if (top.FarChild != -1) { top.Node = top.FarChild; top.Outside = top.FarOutside; top.State = 0; continue; }
                     if (top.FarLeaf != -1) Leaf(top.FarLeaf, top.Lights, top.Projectors);
-                    top = top.Next; continue;
+                    top = Pop(top); continue;
                 }
-                if (ViewZone != 0 && (n.ZoneMask & Mask) == 0) { top = top.Next; continue; }
+                if (ViewZone != 0 && (n.ZoneMask & Mask) == 0) { top = Pop(top); continue; }
                 if (n.iRenderBound != -1)
                 {
                     FBox b = M.Bounds[n.iRenderBound]; bool vis = false;
                     if (ViewZone == 0) vis = BoxVisible(0, b);
                     else foreach (int z in Visible) if ((n.ZoneMask & (1UL << z)) != 0 && BoxVisible(z, b)) { vis = true; break; }
-                    if (!vis) { top = top.Next; continue; }
+                    if (!vis) { top = Pop(top); continue; }
                 }
                 // the light partition [0x104bf243]: front = dist > -r, back = dist < r; directional lights in both
-                var lf = new List<UE2WalkLight>(); var lb = new List<UE2WalkLight>();
+                var lf = _lf; var lb = _lb; lf.Clear(); lb.Clear();
                 foreach (var l in top.Lights)
                 {
                     if (l.Directional) { lf.Add(l); lb.Add(l); continue; }
@@ -310,7 +330,7 @@ namespace HP1.UEScript.Render
                     if (Lt(d, X(l.Radius))) lb.Add(l);
                 }
                 // the projector partition [0x104bf2c3]: push = (|ez nz| + |ey ny|) + |ex nx| (each product stored)
-                var pf = new List<UE2WalkProjector>(); var pb = new List<UE2WalkProjector>();
+                var pf = _pf; var pb = _pb; pf.Clear(); pb.Clear();
                 foreach (var p in top.Projectors)
                 {
                     float ax = Math.Abs(R(X(p.Extent.x) * X(n.Plane.X)).ToFloat()), ay = Math.Abs(R(X(p.Extent.y) * X(n.Plane.Y)).ToFloat()),
@@ -331,7 +351,7 @@ namespace HP1.UEScript.Render
                 top.Lights = (side == 1 ? lb : lf).ToArray(); top.Projectors = (side == 1 ? pb : pf).ToArray();
                 int near = side == 1 ? n.iFront : n.iBack;
                 if (near != -1)
-                    top = new Elem { Next = top, Node = near, Outside = side == 1 ? frontOutside : backOutside, Lights = nearL.ToArray(), Projectors = nearP.ToArray() };
+                    top = NewElem(top, near, side == 1 ? frontOutside : backOutside, nearL.ToArray(), nearP.ToArray());
                 else
                 {
                     int leaf = side == 1 ? n.iLeaf1 : n.iLeaf0;
@@ -561,16 +581,18 @@ namespace HP1.UEScript.Render
         // Original: Engine.dll ?Split@FPoly@@QAEHABVFVector@@0H@Z [HP3 0x1040cfb0] with bNoOverflow 1: plane (N, B.N) as
         // (By Ny + Bz Nz) + Bx Nx; 14 or more vertices: SplitWithPlaneFast without output polys (the poly stays unless all
         // back); otherwise SplitWithPlaneFast and, when split, the front part kept. False when the poly is all behind.
-        internal static bool Split(UE2Poly p, Vector3 n, Vector3 b)
+        // spare (null: a new list): the list a split writes the front part into, cleared first; p.V becomes it (the caller
+        // takes p's previous list back as its next spare when p.V changed).
+        internal static bool Split(UE2Poly p, Vector3 n, Vector3 b, List<Vector3> spare = null)
         {
             float w = R(R(R(X(b.y) * X(n.y)) + R(X(b.z) * X(n.z))) + R(X(b.x) * X(n.x))).ToFloat();
-            int r = SplitWithPlaneFast(p, n, w, p.V.Count < 14);
+            int r = SplitWithPlaneFast(p, n, w, p.V.Count < 14, spare);
             return r != 2;
         }
 
         // Original: Engine.dll ?SplitWithPlaneFast@FPoly@@QBEHVFPlane@@PAV1@1@Z [HP3 0x1040c9a0]: 0 coplanar, 1 front,
         // 2 back, 3 split (the front part written into p when keepFront). The edge point [FUN_1040beb0] as ported below.
-        static int SplitWithPlaneFast(UE2Poly p, Vector3 n, float w, bool keepFront)
+        static int SplitWithPlaneFast(UE2Poly p, Vector3 n, float w, bool keepFront, List<Vector3> spare = null)
         {
             int cnt = p.V.Count; Span<int> side = cnt <= 64 ? stackalloc int[64] : new int[cnt]; bool f = false, bk = false;
             for (int i = 0; i < cnt; i++)
@@ -583,7 +605,8 @@ namespace HP1.UEScript.Render
             if (!f) return bk ? 2 : 0;
             if (!bk) return 1;
             if (!keepFront) return 3;
-            var front = new List<Vector3>();
+            var front = spare ?? new List<Vector3>();
+            front.Clear();
             int prevSide = side[cnt - 1]; Vector3 prev = p.V[cnt - 1];
             for (int i = 0; i < cnt; i++)
             {

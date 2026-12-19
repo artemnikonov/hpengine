@@ -471,6 +471,23 @@ namespace HP1.UEScript
             return result;
         }
 
+        // FindEventFunction for the virtual call token being handled (frame.Cursor - 1): the site's last answer while the
+        // target's class and state node are the ones it was found for (the token's name is fixed), else the lookup.
+        internal UFunction FindEventFunctionAt(UEFrame frame, Tok.Token tok, UEObject obj, string name)
+        {
+            VirtualSite[] sites = frame.VirtualSites;
+            int i = frame.Cursor - 1;
+            if (obj?.Class == null || sites is null || !ReferenceEquals(frame.HandlerOwner, this) || (uint)i >= (uint)sites.Length
+                || !ReferenceEquals(frame.Tokens[i], tok)) return FindEventFunction(obj, name);
+            UState stateNode = StateNodeOf(obj);
+            VirtualSite s = sites[i];
+            if (s is not null && ReferenceEquals(s.Cls, obj.Class) && ReferenceEquals(s.State, stateNode) && s.Epoch == _fnMemoEpoch)
+                return s.Fn;
+            UFunction fn = FindEventFunction(obj, name);
+            sites[i] = new VirtualSite(obj.Class, stateNode, fn, _fnMemoEpoch);
+            return fn;
+        }
+
         // Port (CPU only): direct-mapped memo in front of _eventFnCache by reference identity of the class, the state node
         // (_eventFnCache's key) and the event name literal: equal references are equal keys, so a hit is the dictionary's
         // answer without hashing the name. Cleared with _eventFnCache (ForgetReleasedClasses).

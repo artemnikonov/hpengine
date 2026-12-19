@@ -26,3 +26,8 @@ expect to work. Checked on 0.3.0: every map of 11 popular mods, including Restor
 named `Entry` (they have no player start; the original stops on them too) and Sofas and Armchairs, which needs a class
 from Harry Potter 2. Mods made for the fan 1.55 may misbehave on 1.53. If a mod fails, the launcher shows the reason:
 please report it with the mod's name. Check any other bug without mods before reporting it.
+
+HPEngine runs mods made for the original games' engines. Mods that require a different fan-made engine, such as
+Metallicafan212's Harry Potter 2 engine (HP2 PC Extended and other mods built for it), are not supported: their packages
+use a newer format, and the launcher shows "was made for a newer HP2 engine and does not run in HPEngine" under such a mod.
+Play those in the engine they were made for.

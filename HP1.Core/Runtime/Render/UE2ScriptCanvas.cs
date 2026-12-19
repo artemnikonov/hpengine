@@ -182,7 +182,7 @@ namespace HP1.UEScript.Render
             pair(465, "DrawText", (interp, frame, args) =>
             {
                 bool cr = args.Length <= 1 || args[1] == null || UEValue.ToBool(args[1]);
-                Run(Self(frame), c => c.ExecDrawText(S(args, 0), cr));
+                Run(Self(frame), c => UE2HudAnchor.Text(c, () => c.ExecDrawText(S(args, 0), cr)));
                 return null;
             });
             pair(466, "DrawTile", (interp, frame, args) =>
@@ -193,7 +193,7 @@ namespace HP1.UEScript.Render
             pair(469, "DrawTextClipped", (interp, frame, args) =>
             {
                 bool hot = args.Length > 1 && args[1] != null && UEValue.ToBool(args[1]);
-                Run(Self(frame), c => c.ExecDrawTextClipped(S(args, 0), hot));
+                Run(Self(frame), c => UE2HudAnchor.Text(c, () => c.ExecDrawTextClipped(S(args, 0), hot)));
                 return null;
             });
             pair(470, "TextSize", (interp, frame, args) =>
@@ -220,7 +220,7 @@ namespace HP1.UEScript.Render
             pair(0, "DrawTileScaled", (interp, frame, args) =>
             { Run(Self(frame), c => c.ExecDrawTileScaled(M(args), Fl(args, 1), Fl(args, 2), Kind, Size)); return null; });
             pair(0, "DrawTextJustified", (interp, frame, args) =>
-            { Run(Self(frame), c => c.ExecDrawTextJustified(S(args, 0), args.Length > 1 ? UEValue.AsByte(args[1]) : (byte)0, Fl(args, 2), Fl(args, 3), Fl(args, 4), Fl(args, 5))); return null; });
+            { Run(Self(frame), c => UE2HudAnchor.Text(c, () => c.ExecDrawTextJustified(S(args, 0), args.Length > 1 ? UEValue.AsByte(args[1]) : (byte)0, Fl(args, 2), Fl(args, 3), Fl(args, 4), Fl(args, 5)))); return null; });
             // execCreateNativeFont [HP3 0x103f5680]: Viewport (+0x9c) ? Viewport->CreateNativeFont(FontName, Height) (vtable +200) : None
             pair(0, "CreateNativeFont", (interp, frame, args) =>
                 Self(frame).GetProp("Viewport") is UEObject vp ? UE2Gui.CreateNativeFont(vp, S(args, 0), args.Length > 1 ? UEValue.ToInt(args[1]) : 0) : null);

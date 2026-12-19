@@ -130,6 +130,26 @@ namespace HP1.UEScript
             return new UEOggVorbis(File.ReadAllBytes(path), file);
         }
 
+        // What HP3's RegisterSound OGG branch reads of a music file (ov_info's channels and rate, ov_pcm_total), kept per file:
+        // the same numbers as a new stream gives (a function of the file's bytes; keyed by the resolved path, its size and write
+        // time), without reading and setting up the whole stream again at every PlayMusic of that song (the menu's music: up
+        // to 74 ms of a Steam Deck tick each time the menu opens). Load scheduling only.
+        readonly Dictionary<(string, long, DateTime), (int, int, long)> _oggInfo = new();
+        public (int Channels, int SampleRate, long PcmTotal) OggInfo(string file)
+        {
+            if (string.IsNullOrEmpty(file)) throw new ArgumentException("empty music file");
+            string root = _root ?? throw new InvalidOperationException("music catalog without an install root — the frontend did not set the source");
+            string path = UEInstallPath.File(Path.GetFullPath(Path.Combine(root, "System", file.Replace('\\', '/'))))
+                ?? throw new FileNotFoundException($"HP2 music file {file} is not in the install (fopen fails: no stream)");
+            var fi = new FileInfo(path);
+            var key = (path, fi.Length, fi.LastWriteTimeUtc);
+            lock (_lock) if (_oggInfo.TryGetValue(key, out var hit)) return hit;
+            UEOggVorbis ogg = OpenOggStream(file);
+            var info = (ogg.Channels, ogg.SampleRate, ogg.PcmTotal);
+            lock (_lock) _oggInfo[key] = info;
+            return info;
+        }
+
         // The music's FileType name (UMusic +0x58, the FName Galaxy compares with 'MP2'); the export is loaded as Payload does.
         public string FileType(string objectPath)
         {

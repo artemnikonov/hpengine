@@ -1310,6 +1310,10 @@ namespace HP1.UEScript
             return g;
         }
 
+        // NOT ORIGINAL, render scheduling only (UE2FrameRecycle): the frontend's message, run on the Core thread before a tick: it
+        // holds no finished frame with a sequence number below `before`, so Core may reuse the buffers those frames carried.
+        public void FramesReleased(long before) => HP1.UEScript.Render.UE2FrameRecycle.Released(before);
+
         // One UGameEngine::Tick; its viewport frame finished (at the viewport's size), or null when the tick returned before drawing.
         public UE2FinishedFrame Tick(float dt)
         {

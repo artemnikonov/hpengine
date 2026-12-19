@@ -101,13 +101,50 @@ namespace HPEngine.Hp3
             p.World = p.View = p.Proj = null; p.DebugCamera = false; p.ClearFlags = 0; p.ClearColor = 0; p.ClearZ = 0; p.Target = null; p.Canvas = false; p.SW = 0;
             return p;
         }
-        // The frame's expanded vertices, the draws' in order (one buffer reused across frames, not an array per draw)
-        float[] _verts = new float[1 << 16];
-        int _vertsUsed;
+        // The frame's expanded vertices, the draws' in order: written straight into the mapped upload buffer _vtb (render
+        // scheduling only: the bytes a CPU array and its copy at EndFrame held; one copy of the frame's vertices less). Mapped
+        // at the frame's first draw (with cycling: a frame still in flight keeps the buffer its upload read), unmapped at
+        // EndFrame; a frame that needs more makes a bigger one and moves what is written (VertexRoom).
+        float* _verts;
+        int _vertsUsed, _vertsCap;   // floats written / the mapped buffer's floats
         // The frame's GPU vertex buffer and its upload buffer, kept across frames and grown when a frame needs more (render
         // scheduling only): mapped and uploaded with cycling, so a frame still in flight keeps the buffer it read and the new
         // frame writes another (SDL_GPU's own rotation), as a buffer made per frame would.
-        SDL_GPUBuffer* _vb; SDL_GPUTransferBuffer* _vtb; uint _vbCap;
+        SDL_GPUBuffer* _vb; SDL_GPUTransferBuffer* _vtb; uint _vbCap, _vtbCap;
+        // room for `need` floats of the frame's vertices in the mapped upload buffer (maps it at the frame's first draw)
+        void VertexRoom(int need)
+        {
+            if (_verts != null && need <= _vertsCap) return;
+            if ((uint)need * 4u > _vtbCap || need < 0)
+            {
+                uint cap = Math.Max((uint)need * 4u, Math.Max(2 * _vtbCap, 1u << 18));
+                var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = cap };
+                var ntb = SDL_CreateGPUTransferBuffer(_dev, &tci);
+                if (ntb == null) throw new InvalidOperationException("frame vertex upload buffer: " + SDL_GetError());
+                float* nv = (float*)SDL_MapGPUTransferBuffer(_dev, ntb, false);
+                if (nv == null) throw new InvalidOperationException("frame vertex upload buffer map: " + SDL_GetError());
+                if (_verts != null)
+                {
+                    Buffer.MemoryCopy(_verts, nv, (long)cap, (long)_vertsUsed * 4);
+                    SDL_UnmapGPUTransferBuffer(_dev, _vtb);
+                }
+                if (_vtb != null) SDL_ReleaseGPUTransferBuffer(_dev, _vtb);
+                _vtb = ntb; _vtbCap = cap; _verts = nv;
+            }
+            else
+            {
+                _verts = (float*)SDL_MapGPUTransferBuffer(_dev, _vtb, true);
+                if (_verts == null) throw new InvalidOperationException("frame vertex upload buffer map: " + SDL_GetError());
+            }
+            _vertsCap = (int)(_vtbCap / 4);
+        }
+        // the end of the frame's vertex writes (EndFrame; also Dispose)
+        void VertexUnmap()
+        {
+            if (_verts == null) return;
+            SDL_UnmapGPUTransferBuffer(_dev, _vtb);
+            _verts = null; _vertsCap = 0;
+        }
 
         public static string Error;
         // standIns: the judges' lists (their objects have no pixels: a labelled checker, and a debug camera for a list with no
@@ -442,8 +479,8 @@ namespace HPEngine.Hp3
             var fub = p.FU is { Length: var fl } && fl == fu.Length * 4 ? p.FU : new byte[fu.Length * 4];
             Buffer.BlockCopy(fu, 0, fub, 0, 96 * 4);
             Buffer.BlockCopy(fuf, 0, fub, 96 * 4, 12 * 4);
-            uint[] misc = { (uint)ps.PixelShader, R(UE2PassState.ALPHATESTENABLE), R(UE2PassState.ALPHAREF), (uint)(cubeStage + 1) };
-            Buffer.BlockCopy(misc, 0, fub, 108 * 4, 16);
+            var misc = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(fub.AsSpan(108 * 4, 16));
+            misc[0] = (uint)ps.PixelShader; misc[1] = R(UE2PassState.ALPHATESTENABLE); misc[2] = R(UE2PassState.ALPHAREF); misc[3] = (uint)(cubeStage + 1);
             p.FU = fub;
 
             // vertex uniforms: world / view / projection, texture matrices, texcoord index and transform flags, lighting
@@ -542,8 +579,8 @@ namespace HPEngine.Hp3
             uint R(int k) => ps.RS.TryGetValue(k, out uint v) ? v : 0;
             bool on = R(UE2PassState.LIGHTING) != 0;
             void U(int at, uint v) => vu[at] = BitConverter.UInt32BitsToSingle(v);
-            float[] wv = Mul(s.World, s.View);
-            Array.Copy(InverseTranspose3(wv), 0, vu, 208, 16);
+            float[] wv = _wv; Mul(s.World, s.View, wv);
+            InverseTranspose3(wv, vu.AsSpan(208, 16));
             U(224, on ? 1u : 0u); U(225, R(UE2PassState.COLORVERTEX)); U(226, R(UE2PassState.DIFFUSEMATERIALSOURCE)); U(227, R(UE2PassState.AMBIENTMATERIALSOURCE));
             bool hasDif = false, hasSpe = false;
             foreach (var st in s.Streams) if (st.Components != null) foreach (var c in st.Components) { hasDif |= c.Function == 2; hasSpe |= c.Function == 3; }
@@ -555,35 +592,35 @@ namespace HPEngine.Hp3
                     mask |= 1u << i;
                     U(236 + 4 * i, (uint)l.Type);
                     vu[268 + 4 * i] = l.R; vu[268 + 4 * i + 1] = l.G; vu[268 + 4 * i + 2] = l.B; vu[268 + 4 * i + 3] = l.A;
-                    float[] p = Xf(s.View, l.PosX, l.PosY, l.PosZ, 1), d = Xf(s.View, l.DirX, l.DirY, l.DirZ, 0);
-                    vu[300 + 4 * i] = p[0]; vu[300 + 4 * i + 1] = p[1]; vu[300 + 4 * i + 2] = p[2]; vu[300 + 4 * i + 3] = l.Range;
-                    vu[332 + 4 * i] = d[0]; vu[332 + 4 * i + 1] = d[1]; vu[332 + 4 * i + 2] = d[2]; vu[332 + 4 * i + 3] = l.Falloff;
+                    Xf(s.View, l.PosX, l.PosY, l.PosZ, 1, vu.AsSpan(300 + 4 * i, 3)); vu[300 + 4 * i + 3] = l.Range;
+                    Xf(s.View, l.DirX, l.DirY, l.DirZ, 0, vu.AsSpan(332 + 4 * i, 3)); vu[332 + 4 * i + 3] = l.Falloff;
                     vu[364 + 4 * i] = l.Att0; vu[364 + 4 * i + 1] = l.Att1; vu[364 + 4 * i + 2] = l.Att2; vu[364 + 4 * i + 3] = l.Theta;
                     vu[396 + 4 * i] = l.Phi;
                 }
             U(228, R(UE2PassState.EMISSIVEMATERIALSOURCE)); U(229, hasDif ? 1u : 0u); U(230, hasSpe ? 1u : 0u); U(231, mask);
-            var amb = new float[4]; Color(R(UE2PassState.AMBIENT), amb, 0);
-            Array.Copy(amb, 0, vu, 232, 4);
+            Color(R(UE2PassState.AMBIENT), vu, 232);
             return true;
         }
-        static float[] Mul(float[] a, float[] b)
+        readonly float[] _wv = new float[16];   // Lighting's World * View (reused)
+        static void Mul(float[] a, float[] b, float[] r)
         {
-            var r = new float[16];
             for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { float v = 0; for (int k = 0; k < 4; k++) v += a[4 * i + k] * b[4 * k + j]; r[4 * i + j] = v; }
-            return r;
         }
-        static float[] Xf(float[] m, float x, float y, float z, float w)
-            => new[] { x * m[0] + y * m[4] + z * m[8] + w * m[12], x * m[1] + y * m[5] + z * m[9] + w * m[13], x * m[2] + y * m[6] + z * m[10] + w * m[14] };
-        // the upper 3x3 of m inverted and transposed, as a 4x4 for row vectors (a singular matrix gives zeros)
-        static float[] InverseTranspose3(float[] m)
+        static void Xf(float[] m, float x, float y, float z, float w, Span<float> o)
+        {
+            o[0] = x * m[0] + y * m[4] + z * m[8] + w * m[12]; o[1] = x * m[1] + y * m[5] + z * m[9] + w * m[13]; o[2] = x * m[2] + y * m[6] + z * m[10] + w * m[14];
+        }
+        // the upper 3x3 of m inverted and transposed, as a 4x4 for row vectors (a singular matrix gives zeros), into o (16 floats)
+        static void InverseTranspose3(float[] m, Span<float> o)
         {
             double a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], k = m[10];
             double det = a * (e * k - f * h) - b * (d * k - f * g) + c * (d * h - e * g);
             double q = det == 0 ? 0 : 1 / det;
             // cofactor matrix / det = (inverse)^T
-            return new[] { (float)((e * k - f * h) * q), (float)(-(d * k - f * g) * q), (float)((d * h - e * g) * q), 0,
-                           (float)(-(b * k - c * h) * q), (float)((a * k - c * g) * q), (float)(-(a * h - b * g) * q), 0,
-                           (float)((b * f - c * e) * q), (float)(-(a * f - c * d) * q), (float)((a * e - b * d) * q), 0, 0, 0, 0, 1 };
+            o[0] = (float)((e * k - f * h) * q); o[1] = (float)(-(d * k - f * g) * q); o[2] = (float)((d * h - e * g) * q); o[3] = 0;
+            o[4] = (float)(-(b * k - c * h) * q); o[5] = (float)((a * k - c * g) * q); o[6] = (float)(-(a * h - b * g) * q); o[7] = 0;
+            o[8] = (float)((b * f - c * e) * q); o[9] = (float)(-(a * f - c * d) * q); o[10] = (float)((a * e - b * d) * q); o[11] = 0;
+            o[12] = 0; o[13] = 0; o[14] = 0; o[15] = 1;
         }
 
         static readonly float[] Identity = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
@@ -680,9 +717,8 @@ namespace HPEngine.Hp3
             else for (int i = 0; i < len; i++) vtx[i] = call.Start - s.StreamBase + SeqAt(call.Type, i);
 
             // the draw's vertices at the end of the frame's buffer (kept only when the draw is not refused)
-            int need = _vertsUsed + len * VFloats;
-            if (need > _verts.Length) Array.Resize(ref _verts, Math.Max(need, 2 * _verts.Length));
-            var verts = new Span<float>(_verts, _vertsUsed, len * VFloats);
+            VertexRoom(_vertsUsed + len * VFloats);
+            var verts = new Span<float>(_verts + _vertsUsed, len * VFloats);
             for (int i = 0; i < len; i++) VertexStart.CopyTo(verts.Slice(i * VFloats, VFloats));
             foreach (var st in s.Streams)
             {
@@ -1033,6 +1069,8 @@ namespace HPEngine.Hp3
             debugCamera = _frame.Exists(p => p.DebugCamera);
             var (dv, dp) = debugCamera ? DebugCamera() : (null, null);
             int total = 0; foreach (var p in _frame) total += p.Count * VFloats * 4;
+            float* written = _verts;   // the mapped upload buffer (null: no draw this frame mapped it)
+            VertexUnmap();
             _frame.RemoveAll(p => p.ClearFlags == 0 && p.VOff < 0);
             _target = null;   // each frame starts on the viewport (UD3DRenderDevice::Lock)
             SDL_GPUBuffer* vb = null;
@@ -1041,20 +1079,17 @@ namespace HPEngine.Hp3
             {
                 if ((uint)total > _vbCap)
                 {
-                    if (_vb != null) { SDL_ReleaseGPUBuffer(_dev, _vb); SDL_ReleaseGPUTransferBuffer(_dev, _vtb); }
+                    if (_vb != null) SDL_ReleaseGPUBuffer(_dev, _vb);
                     _vbCap = Math.Max((uint)total, 2 * _vbCap);
                     var bci = new SDL_GPUBufferCreateInfo { usage = SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_VERTEX, size = _vbCap };
                     _vb = SDL_CreateGPUBuffer(_dev, &bci);
-                    var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = _vbCap };
-                    _vtb = SDL_CreateGPUTransferBuffer(_dev, &tci);
-                    if (_vb == null || _vtb == null) throw new InvalidOperationException("frame vertex buffer: " + SDL_GetError());
+                    if (_vb == null) throw new InvalidOperationException("frame vertex buffer: " + SDL_GetError());
                 }
                 vb = _vb;
-                float* map = (float*)SDL_MapGPUTransferBuffer(_dev, _vtb, true);
                 int off = 0;
                 foreach (var p in _frame) if (p.VOff >= 0) { if (p.VOff != off) throw new InvalidOperationException("frame vertices not contiguous"); off += p.Count * VFloats; }
-                Marshal.Copy(_verts, 0, (nint)map, off);   // the draws' vertices, in draw order from 0 (Vertices appends them)
-                SDL_UnmapGPUTransferBuffer(_dev, _vtb);
+                if (written == null) throw new InvalidOperationException("frame vertices without a mapped upload buffer");
+                // the draws' vertices, in draw order from 0 (Vertices wrote them into the mapped upload buffer)
                 var cp = SDL_BeginGPUCopyPass(cmd);
                 var sl = new SDL_GPUTransferBufferLocation { transfer_buffer = _vtb };
                 var dr = new SDL_GPUBufferRegion { buffer = vb, size = (uint)total };
@@ -1269,7 +1304,9 @@ namespace HPEngine.Hp3
             if (_loadTex != null) SDL_ReleaseGPUTexture(_dev, _loadTex);
             SDL_ReleaseGPUTexture(_dev, _color); SDL_ReleaseGPUTexture(_dev, _depth); SDL_ReleaseGPUTexture(_dev, _black); SDL_ReleaseGPUTexture(_dev, _blackCube); SDL_ReleaseGPUTexture(_dev, _standIn);
             SDL_ReleaseGPUTransferBuffer(_dev, _download);
-            if (_vb != null) { SDL_ReleaseGPUBuffer(_dev, _vb); SDL_ReleaseGPUTransferBuffer(_dev, _vtb); }
+            VertexUnmap();
+            if (_vb != null) SDL_ReleaseGPUBuffer(_dev, _vb);
+            if (_vtb != null) SDL_ReleaseGPUTransferBuffer(_dev, _vtb);
             SDL_ReleaseGPUShader(_dev, _vs); foreach (var f in _fsVariant) SDL_ReleaseGPUShader(_dev, f);
             foreach (nint p in _gammaPipes.Values) if (p != 0) SDL_ReleaseGPUGraphicsPipeline(_dev, (SDL_GPUGraphicsPipeline*)p);
             if (_gammaVs != null) SDL_ReleaseGPUShader(_dev, _gammaVs);

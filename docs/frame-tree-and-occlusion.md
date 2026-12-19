@@ -18,7 +18,7 @@ The original renderer does not draw "the level" once. `URender::DrawWorld` build
 
 ## Span buffer
 
-- `FSpanBuffer` (0x20 bytes): StartY, EndY, ValidLines (number of spans, not rows), row-head index; `FSpan` is Start, End, Next, a sorted list of still-free spans of a row. Bodies: `AllocIndex` 0x10b2e3a0, `CopyFromRasterUpdate` 0x10b2e830..0x10b2eb44, `BoxIsVisible` 0x10b2e7c0..0x10b2e829, `MergeWith`, `CopyIndexFrom`.
+- `FSpanBuffer` (0x20 bytes): StartY, EndY, ValidLines (number of spans, not rows), row-head index; `FSpan` is Start, End, Next, a sorted list of still-free spans of a row. Bodies: `AllocIndex` 0x10b2e4d0, `CopyFromRasterUpdate` 0x10b2e830..0x10b2eb44, `BoxIsVisible` 0x10b2e7c0..0x10b2e829, `MergeWith`, `CopyIndexFrom`.
 - Span nodes are shared between buffers, as in shared memory in the original: copying a buffer copies only row heads, so a change through one buffer is seen by every buffer sharing the nodes. The port keeps this on purpose.
 - Port: [`HP1.Core/Runtime/Render/UESpanBuffer.cs`](../HP1.Core/Runtime/Render/UESpanBuffer.cs). Memory management (the original's `FMemStack`, mark/release) is replaced by pooled arenas; this is allocation only and has no visible effect.
 - The surface raster itself (ClipBspSurf and polygon rows) is in [`HP1.Core/Runtime/Render/UEBspRaster.cs`](../HP1.Core/Runtime/Render/UEBspRaster.cs).

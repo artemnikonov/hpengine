@@ -3,7 +3,7 @@
        interpolation and cuts. No SDL and no game files. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType><AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>

@@ -131,6 +131,24 @@ namespace HP1.UEScript
         // The frame's sprite array in DrawActorSprite order for a device without SpanBased: sorted, then pass 1, pass 2.
         public static List<T> NonSpanBasedOrder<T>(IReadOnlyList<T> sprites, Func<T, UEObject> actor)
         {
+            if (LiveKeyFile is null && sprites.Count >= 2)
+            {
+                // Each sprite's class key computed once, up front, and sorted with it (the same comparisons, so the same
+                // permutation; ClassKey reads only the class). With two or more sprites the sort reads every key, so a
+                // sprite without an actor stops here as it would there. The live-key capture keeps the lazy order below.
+                var pairs = new (T S, int K)[sprites.Count];
+                for (int i = 0; i < pairs.Length; i++)
+                {
+                    T sp = sprites[i];
+                    UEObject a = actor(sp) ?? throw new NotSupportedException("DrawFrame sprite sort: a sprite without a known actor (shipped dereferences Actor->Class)");
+                    pairs[i] = (sp, ClassKey(a));
+                }
+                Sort(pairs, x => x.K);
+                var ordered = new List<T>(pairs.Length);
+                for (int pass = 1; pass <= 2; pass++)
+                    foreach (var x in pairs) if (Pass(actor(x.S)) == pass) ordered.Add(x.S);
+                return ordered;
+            }
             var arr = new List<T>(sprites);
             var keys = new Dictionary<UEObject, int>();
             int Key(T s)
