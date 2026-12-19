@@ -4,4 +4,8 @@
 //   PRODUCT_BUNDLE_IDENTIFIER = com.example.hpengine
 DEVELOPMENT_TEAM =
 PRODUCT_BUNDLE_IDENTIFIER = org.hpengine.ios
+// The higher memory limit and the larger address space (HPEngine.entitlements): without them loading a save ran out of
+// memory on an iPhone. Automatic signing adds both capabilities to the App ID. A team that cannot have them can sign
+// without by setting CODE_SIGN_ENTITLEMENTS = (nothing) in Signing.local.xcconfig; loading a save may then fail.
+CODE_SIGN_ENTITLEMENTS = hpengine/ios/HPEngine.entitlements
 #include? "Signing.local.xcconfig"
