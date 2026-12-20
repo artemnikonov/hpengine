@@ -31,7 +31,8 @@ not have.
 - Chamber of Secrets, widescreen: a pickup flying into the HUD (e.g. a bean that hit a wall) is drawn with the game's
   own field of view, placed like the HUD, not with the wider Hor+ view, so it lands on its HUD icon at any aspect.
 - Enhanced mode: 16× anisotropic and trilinear texture filtering, full mesh detail at any distance and frame rate (no
-  LOD collapse, e.g. Dumbledore in the final level), fire without the start-up flash.
+  LOD collapse, e.g. Dumbledore in the final level), fire without the start-up flash. Options → Graphics (Improved /
+  Original) switches it in Harry Potter 1 and 2.
 - Masked textures cut palette colour 0 everywhere, so glasses and similar skins no longer show a dark band.
 - Light flares (coronas) fade on the game's own frame clock instead of the wall clock.
 - Light flares are hidden behind characters standing between the camera and the lamp (the original lets them shine
@@ -50,7 +51,9 @@ not have.
   readable key names (HP2: F1-F10, the mouse wheel and the other keys HP2's text files do not name). The resolution list is also filled for scripts without the original's resolution filter (UK 1.1,
   and mods such as the Widescreen Mod, whose list is empty in the original).
 - Menu (HP1): Options → Video has Display Mode (Fullscreen or Windowed) in place of Color Depth and Interface Size (Smaller,
-  Standard, Larger; only the sizes that differ on the screen) in place of Object Detail.
+  Standard, Larger; only the sizes that differ on the screen) in place of Object Detail, and Graphics (Improved,
+  Original) in place of Texture Detail. HP2: Graphics in place of the Object Detail slider, which had no effect on the
+  full meshes of the improved mode.
 - Russian releases (both games): menu text is drawn with the book-style font Philosopher in place of Windows' MS Sans Serif, so its shapes and line
   breaks differ from the original. It is drawn smooth (antialiased) and at the screen's resolution, where the original
   draws small pixel text.

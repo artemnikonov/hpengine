@@ -879,7 +879,7 @@ namespace HP1.UEScript
                 "UEWorldFrameProducer.DirectRenderStep (DrawFrame)", "each frame of the tree draws its own Frame->Sprite list (Render.dll.c:1011-1014): frames that drew each actor", "hpengine SdlRenderer/SdlActors",
                 ContractFieldStatus.Consumed, "hpengine SdlRenderer.DrawActors (actor batch only in passes of its view set)") },
             { "WorldFrame.EnhancedVisuals", new ContractField(ContractFieldKind.Presentation,
-                "UEWorldFrameProducer.Build (UEConfig.VisualModeIsOriginal)", "NOT ORIGINAL (author decisions 2026-10-15, 2026-11-08): [HPEngine] VisualMode != Original (no menu item; the player always gets Enhanced, Original only from the ini or HPEngine --visual); Enhanced = runtime-switchable visual improvements (D-53 anisotropy, D-48 trilinear mips; D-54 in Core)", "hpengine Renderer",
+                "UEWorldFrameProducer.Build (UEConfig.VisualModeIsOriginal)", "NOT ORIGINAL (author decisions 2026-10-15, 2026-12-20): [HPEngine] VisualMode != Original (default Enhanced; the Options item \"Graphics\" Improved / Original writes it in HP1 and HP2, or the ini, or HPEngine --visual); Enhanced = runtime-switchable visual improvements (D-53 anisotropy, D-48 trilinear mips; D-54 in Core)", "hpengine Renderer",
                 ContractFieldStatus.Consumed, "hpengine Renderer.WorldSampler (anisotropic trilinear vs shipped bilinear with point mips)") },
             { "WorldFrame.Coronas", new ContractField(ContractFieldKind.Presentation,
                 "UECoronas.Step (UEWorldFrameProducer.DirectRenderStep, DrawFrame)", "master frame corona tiles in slot order (Render.dll 0x10b26a8c..0x10b26e07)", "hpengine CoronaBuilder",

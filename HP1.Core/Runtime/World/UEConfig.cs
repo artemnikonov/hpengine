@@ -585,10 +585,12 @@ namespace HP1.UEScript
             => !string.Equals(Get(ScopeSystem, HPEngineSection, MoveWhileCastingKey), "False", StringComparison.OrdinalIgnoreCase);
 
         // NOT ORIGINAL: the one source of the Original / Enhanced presentation
-        // (UEWorldFrameProducer.EnhancedVisuals). No menu item: the player always gets Enhanced; only "Original" in
-        // [HPEngine] VisualMode (ini, or HPEngine --visual for snapshots, judges and the campaign sweep) selects Original.
+        // (UEWorldFrameProducer.EnhancedVisuals). Only "Original" in [HPEngine] VisualMode selects Original; anything else
+        // or no key = Enhanced, the default. Written by the Options item "Graphics" Improved / Original (author decision
+        // 2026-12-20; UEPortScriptOverrides.SaveEnhanced, HP1 and HP2) or the ini; HPEngine --visual seeds it for
+        // snapshots, judges and the campaign sweep.
         public const string VisualModeKey = "VisualMode";
-        public const string VisualModeOriginal = "Original";
+        public const string VisualModeOriginal = "Original", VisualModeEnhanced = "Enhanced";
         public bool VisualModeIsOriginal
             => string.Equals(Get(ScopeSystem, HPEngineSection, VisualModeKey), VisualModeOriginal, StringComparison.OrdinalIgnoreCase);
 

@@ -97,6 +97,9 @@ namespace HP1.UEScript
         // continues, and faithful unguarded reads (e.g. BaseCam.CheckPosition's debug-string
         // PossibleVictim.Name with a clear view) repeat every frame. Log each site once.
         static readonly HashSet<string> _loggedAccessedNone = new();
+        // Counts execContext / execClassContext steps on None (GProperty = GPropAddr = NULL, the member skipped). A static
+        // array element reads it around its array operand: a None context there leaves execArrayElement no property.
+        internal int ContextNoneSteps;
 
         // Player singleton as a VM object. HP1 reads `PlayerHarry` bare (a baseHarry
         // instance var) from many classes; UE1 assigns it at runtime, which we never

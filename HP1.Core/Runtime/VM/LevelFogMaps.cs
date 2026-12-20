@@ -130,6 +130,21 @@ namespace HP1.UEScript
             }
         }
 
+        // Load-derived content of this object (the constructor's output: fog zones, surfaces, draw records), for the lifecycle
+        // check (audit/lifecycle_check.sh): a world entered again must build what a fresh load of it builds. Read-only.
+        public string LifecycleDigest()
+        {
+            var h = new LifecycleHash();
+            var zones = new List<int>(_fogZones); zones.Sort();
+            foreach (int z in zones) h.Add(z);
+            foreach (Record r in Records) { h.Add(r.Key); h.Add(r.Of.LightMap); h.Add(r.Of.UClamp); h.Add(r.Of.VClamp); }
+            var nodes = new List<int>(_byNode.Keys); nodes.Sort();
+            foreach (int n in nodes) { h.Add(n); h.Add(_byNode[n].LightMap); }
+            var nm = new List<int>(_noMerge); nm.Sort(); foreach (int n in nm) h.Add(n);
+            var tm = new List<int>(_translucentMirror); tm.Sort(); foreach (int n in tm) h.Add(n);
+            return $"zones [{string.Join(",", zones)}] surfaces {ByLightMap.Count} records {Records.Count} nodes {_byNode.Count} #{h}";
+        }
+
         Record RecordOf(int node, int zone)
         {
             int surf = _g.Nodes[node].Surf;

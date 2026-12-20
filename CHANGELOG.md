@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.4.1 — 2026-12-20
+
+New:
+
+- **Graphics: Improved / Original** in the game's Options (Harry Potter 1: Video, in place of Texture Detail; Harry
+  Potter 2: Sound/Video, in place of the Object Detail slider, which did nothing with the improved mode's full meshes).
+  Original draws the 3D world as the 2001 renderer did; the switch takes effect at once. Improved stays the default.
+  The new menu items (Graphics, Display Mode, Interface Size) are translated into the language of your game edition.
+
+Fixed:
+
+- Prisoner of Azkaban on Windows: character shadows were never drawn (the game picked its package files in directory
+  listing order; issue #23).
+- Prisoner of Azkaban: Harry is thrown off the Glacius ice slide when he crosses its edge, as in the original.
+- Prisoner of Azkaban: a challenge star you have already found is shown as a see-through blue ghost when you come back
+  to the level, as in the original.
+- Philosopher's Stone and Chamber of Secrets: opening the in-game Options no longer drops the game to 30 ticks per
+  second on a 60 Hz display (issue #21).
+- Chamber of Secrets tab of the launcher: the New Game and Load Game buttons are in the launcher's language.
+- iOS builds are signed with the larger memory limit (contributed in #22).
+
 ## 1.4.0 — 2026-12-19
 
 New:

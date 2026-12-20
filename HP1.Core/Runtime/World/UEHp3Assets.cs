@@ -38,7 +38,7 @@ namespace HP1.UEScript
         // an import found in the file named by the path's first part, by its full path and class.
         public sealed class StaticMeshes
         {
-            readonly Dictionary<string, string> _files = new(StringComparer.OrdinalIgnoreCase);
+            readonly string _root;
             readonly Dictionary<string, UEPackageReader> _readers = new(StringComparer.OrdinalIgnoreCase);
             readonly Dictionary<(string, int), UEHp3StaticMeshPrimitive> _meshes = new();
             readonly Dictionary<(string, int), UEHp3ModelPrimitive> _models = new();
@@ -46,9 +46,7 @@ namespace HP1.UEScript
 
             public StaticMeshes(string root, UEClassRegistry reg)
             {
-                foreach (string d in new[] { "Maps", "StaticMeshes", "System" })
-                    foreach (string f in Directory.GetFiles(UEInstallPath.Dir(Path.Combine(root, d))))
-                        _files.TryAdd(Path.GetFileNameWithoutExtension(f), f);
+                _root = root;
                 _objCls = reg.Find("Core", "Object") ?? throw new InvalidDataException("Core.Object class not found");
                 _smCls = UE2NativeDeclarations.StaticMesh(_objCls);
             }
@@ -61,7 +59,9 @@ namespace HP1.UEScript
                 if (idx > 0) return (from, idx);
                 string path = idx == 0 ? reference[2..] : from.ObjectFullPath(idx) ?? throw new InvalidDataException($"import {idx} of {from.PackageName}");
                 if (path.IndexOf('.') < 0) throw new InvalidDataException($"{reference} of {from.PackageName}: path '{path}'");
-                UEPackageReader rd = Reader(_files[path[..path.IndexOf('.')]]);
+                // the package's file as the linker found it (appFindPackageFile, UEInstallPath.PackageFile)
+                string pkg = path[..path.IndexOf('.')];
+                UEPackageReader rd = Reader(UEInstallPath.PackageFile(_root, pkg) ?? throw new InvalidDataException($"{path}: package {pkg} not found on the Paths"));
                 foreach (int i in rd.ExportsAt(path))
                     if (cls.Equals(rd.ClassName(rd.Exports[i - 1]), StringComparison.OrdinalIgnoreCase)) return (rd, i);
                 throw new InvalidDataException($"{cls} {path} not found");
@@ -92,10 +92,17 @@ namespace HP1.UEScript
                     string n = w.Path[0].Prop.Name.ToString();
                     if (w.Path.Length == 1 && w.Value is bool b) { if (n == "UseSimpleLineCollision") line = b; else if (n == "UseSimpleBoxCollision") box = b; }
                 }
-                var mats = new object[o.Props.TryGetValue(UEObject.PropKey(_smCls, "StaticMesh", "Materials"), out object v) && v is IList l ? l.Count : 0];
-                foreach (var w in d.Writes)
-                    if (w.Path.Length == 2 && w.Path[0].Prop.Name.ToString() == "Materials" && w.Path[1].Prop.Name.ToString() == "Material" && Set(w.Value))
-                        mats[w.Path[0].Index] = new UEResourceRef("Material", null, w.Value is UEMapRef r ? rd.ObjectFullPath(r.Index) : ((UEResourceRef)w.Value).ObjectPath);
+                // The tag reader gives the dynamic array Materials as ONE write (a list of StaticMeshMaterial structs), so each
+                // element's Material is read from the applied list. (Read per element path before: no write had that shape,
+                // every slot stayed None and a static mesh hit's Material was always Material.DefaultMaterial, MaterialType 0:
+                // HP3 KWPawn.TraceMaterial on a static mesh never saw the shipped material types, e.g. the Glacius slide's.)
+                IList l = o.Props.TryGetValue(UEObject.PropKey(_smCls, "StaticMesh", "Materials"), out object v) ? v as IList : null;
+                // An import VerifyImport does not find loads as None (ObjectFullPath null, UEClassRegistry.ResolveImportPath).
+                var mats = new object[l?.Count ?? 0];
+                for (int k = 0; k < mats.Length; k++)
+                    if (l[k] is UEObject sm && sm.GetProp("Material") is { } mv && Set(mv)
+                        && (mv is UEMapRef r ? rd.ObjectFullPath(r.Index) : ((UEResourceRef)mv).ObjectPath) is { } path)
+                        mats[k] = new UEResourceRef("Material", null, path);
                 UE2StaticMesh mesh = UE2StaticMeshReader.ReadStaticMesh(new RawReader(rd.Data) { Position = e.Offset + d.End }, rd.Version);
                 return _meshes[(rd.PackageName, exp)] = new UEHp3StaticMeshPrimitive
                 {
@@ -229,11 +236,10 @@ namespace HP1.UEScript
 
         public static (Func<object, object> Mesh, Func<UEResourceRef, UE2MeshAnimation> Anim) MeshResolver(string root, UEPackageReader map)
         {
+            // package name -> its file as the linker found it (appFindPackageFile, UEInstallPath.PackageFile; null: none), kept
+            // per resolver so a hit allocates no substring
             var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string d in new[] { "Maps", "Animations", "System" })
-                if (UEInstallPath.Dir(Path.Combine(root, d)) is { } dir && Directory.Exists(dir))
-                    foreach (string f in Directory.GetFiles(dir)) files.TryAdd(Path.GetFileNameWithoutExtension(f), f);
-            var filesBySpan = files.GetAlternateLookup<ReadOnlySpan<char>>();   // the package name without a substring
+            var filesBySpan = files.GetAlternateLookup<ReadOnlySpan<char>>();
             var readers = new Dictionary<string, UEPackageReader>(StringComparer.OrdinalIgnoreCase) { [map.PackageName] = map };
             var made = new Dictionary<(string, int), object>();
             var anims = new Dictionary<(string, int), UE2MeshAnimation>();
@@ -243,7 +249,9 @@ namespace HP1.UEScript
                 if (idx > 0) return (from, idx);
                 path ??= from.ObjectFullPath(idx) ?? throw new InvalidDataException($"import {idx} of {from.PackageName}");
                 int dot = path.IndexOf('.');
-                if (dot < 0 || !filesBySpan.TryGetValue(path.AsSpan(0, dot), out string file)) throw new InvalidDataException($"{path}: no package file");
+                if (dot < 0) throw new InvalidDataException($"{path}: no package file");
+                if (!filesBySpan.TryGetValue(path.AsSpan(0, dot), out string file)) files[path[..dot]] = file = UEInstallPath.PackageFile(root, path[..dot]);
+                if (file is null) throw new InvalidDataException($"{path}: no package file");
                 if (!readers.TryGetValue(file, out UEPackageReader rd)) readers[file] = rd = new UEPackageReader(file);
                 int other = 0;
                 foreach (int i in rd.ExportsAt(path))

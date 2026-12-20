@@ -80,8 +80,8 @@ namespace HP1.UEScript
         public bool HighDetailActors = true;
 
         // NOT ORIGINAL (Original / Enhanced visual mode, D-27/D-48/D-53/D-54): read HERE, once per frame at the
-        // start of Build — the one owner — from [HPEngine] VisualMode only (UEConfig.VisualModeIsOriginal; no menu item,
-        // the player always gets Enhanced). NOT from PlayerPawn.ObjectDetail: the shipped Options item "Object Detail"
+        // start of Build — the one owner — from [HPEngine] VisualMode only (UEConfig.VisualModeIsOriginal; default Enhanced,
+        // the Options item "Graphics" writes it, author decision 2026-12-20). NOT from PlayerPawn.ObjectDetail: the shipped Options item "Object Detail"
         // writes it (FEOptionsPage.uc:589-622) and nothing reads it in 1.53. Enhanced turns on the
         // runtime-switchable visual improvements: newborn fire ramps in substeps (D-54, AdvanceNewborn) and, in the
         // frontend via WorldFrame.EnhancedVisuals, anisotropy (D-53) and trilinear mips (D-48). Original = shipped.

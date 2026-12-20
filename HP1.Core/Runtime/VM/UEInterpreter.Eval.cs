@@ -171,6 +171,17 @@ namespace HP1.UEScript
                     }
 
                     bool isOut = idx < paramOutFlags.Length && paramOutFlags[idx];
+                    // A skipped optional OUT argument (HP3 KWHeroController.CheckForLeaveTrack's
+                    // `KWPawn.TraceMaterial(.., .., , vn)`): CallFunction clears GPropAddr, steps the argument into the zeroed
+                    // parameter and records an out address only if GPropAddr is set; execNothing is `ret 8`, so the parameter
+                    // keeps its zero and nothing is copied back. Taken as a value argument with no out reference.
+                    // Original: Core.dll ?CallFunction@UObject@@UAEXAAUFFrame@@QAXPAVUFunction@@@Z [HP1 0x10142FE0] [HP2 0x101445B0] [HP3 0x1012B1E0]
+                    //   (GPropAddr = 0, GNatives[op], `test ah,1` OutParm && GPropAddr != 0 -> Outs: HP1 0x101430CD..0x101430FA,
+                    //   HP2 0x1014469D..0x101446CA, HP3 0x1012B3D3..0x1012B414)
+                    // Original: Core.dll ?execNothing@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10132AA0] [HP2 0x10133870] [HP3 0x10120130]
+                    //   (GNatives[0x0B], HP3 registration 0x1015F424..0x1015F42A)
+                    if (isOut && (pa is not null ? pa.Skipped : TokenKindAt(frame, frame.Cursor) is TokenKind.Nothing or TokenKind.EmptyParm))
+                        isOut = false;
                     if (isOut)
                     {
                         UELValueRef lref;
@@ -441,6 +452,9 @@ namespace HP1.UEScript
         // execArrayElement (Core 0x101322f2..0x1013232b): an index outside
         // [0, ArrayDim) is logged "out of bounds" and CLAMPED to the bound
         // (<0 -> 0, >=dim -> dim-1); reads and writes go to that element.
+        // Before that, GProperty == NULL or GPropAddr == NULL after the array operand (execContext on None clears both)
+        // returns with no log and no address: the callers check ContextNoneSteps around the operand.
+        // Original: Core.dll ?execArrayElement@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10132270]
         static int StaticArrayIndex(UEFrame frame, int idx, int dim, System.Collections.IList list)
         {
             if (dim <= 0) dim = list?.Count ?? 0;
@@ -606,8 +620,11 @@ namespace HP1.UEScript
                     {
                         var keyR = EvalNext(frame);
                         int dim = StaticArrayDimAt(frame);
+                        int noneSteps = ContextNoneSteps;
                         var arrR = EvalNext(frame);
                         var list = arrR.Value as System.Collections.IList;
+                        if (list == null && ContextNoneSteps != noneSteps)
+                            return default;   // no GProperty: no address (execLet logs its own warning), no bounds log
                         return new UELValueRef
                         {
                             Kind = UELValueKind.ArrayIndex,

@@ -367,7 +367,7 @@ namespace HP1.UEScript.Render
         {
             if (a.Initialized == 0)
             {
-                if (a.World is null) return "AEmitter::Render of an emitter the level tick has not bound (Initialize's game stream)";
+                if (a.World is null) return "AEmitter::Render of an emitter bound to no level (SpawnActor or the level tick binds it; Initialize's game stream)";
                 a.Initialize();
                 return null;
             }

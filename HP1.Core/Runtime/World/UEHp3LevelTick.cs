@@ -35,6 +35,8 @@ namespace HP1.UEScript
             level.LatentActionOf = LatentId;
             level.RestoreHp3Latent = (o, id) => hp3Latent[o] = id;
             level.PushNewlySpawned = o => UEHp3Tick.Defer(Rec(o), Tick);
+            // an emitter's World at its spawn (the tick record, and with it MakeTick's emitter-class test, stays the tick's)
+            level.BindSpawned = o => { if (IsA(o, "Emitter")) Render.UE2EmitterViews.Emitter(o).World = EmitterWorld; };
             level.Views.MakeTick = o =>
             {
                 // Kind by native class. KWGame.dll's own Tick overrides are not examined (stage 5): those classes tick as

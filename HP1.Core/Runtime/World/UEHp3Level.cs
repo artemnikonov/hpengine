@@ -48,6 +48,10 @@ namespace HP1.UEScript
         public bool Ticked;                                  // +0x100
         // +0xf8 NewlySpawned: the tick's list (UEHp3TickLevel.NewlySpawned); SpawnActor pushes through this (UEHp3LevelTick sets it)
         public Action<UEObject> PushNewlySpawned;
+        // SpawnActor binds the new actor to this level (UEHp3LevelTick sets it): an emitter gets its World (the game stream
+        // AEmitter::Initialize draws from) at its spawn, so AEmitter::Render [HP3 0x10469960] initializes one spawned after the
+        // level tick (a spell's wand emitter spawned by PlayerCalcView's cursor Touch) in that frame, as the original does.
+        public Action<UEObject> BindSpawned;
         public int FirstNetRelevantActor, FirstDynamicActor; // +0x10c, +0x108
         public bool HasHash;                                 // +0xf0 != NULL (the octree; made by SetActorCollision)
         public UEHp3Audio Audio;                             // XLevel->Engine->Audio (+0x44, +0x54): null before InitAudio / none
@@ -812,6 +816,7 @@ namespace HP1.UEScript
             a.Props["Tag"] = new UEName(cls.Name);
             a.Props["Region"] = UEObject.MakeRegion(Info ?? a, -1, 0);
             a.Props["Level"] = Info ?? a;
+            BindSpawned?.Invoke(a);
             a.Props["bTicked"] = !Ticked;
             if (I(a, "Role") != 4) throw new InvalidOperationException("Actor->Role==ROLE_Authority");
             a.Props["Brush"] = null;

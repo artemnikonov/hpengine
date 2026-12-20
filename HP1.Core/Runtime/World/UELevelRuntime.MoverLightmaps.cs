@@ -76,6 +76,30 @@ namespace HP1.UEScript
             }
         }
 
+        // Load-derived content (the constructor's output: mover geometry with its slot zones, the level-branch lightmaps, the
+        // fog-capable polygons), for the lifecycle check (audit/lifecycle_check.sh). Movers by their order in Geo.Movers (map
+        // export order), not by ObjectId (a process-wide counter). Read-only.
+        public string LifecycleDigest()
+        {
+            var h = new LifecycleHash();
+            StaticGeometry g = Geo.Geometry;
+            var index = new Dictionary<int, int>();
+            for (int i = 0; i < Geo.Movers.Count; i++)
+            {
+                UEMoverGeometry.Mover m = Geo.Movers[i];
+                index[m.Actor.ObjectId] = i;
+                h.Add(m.FirstNode); h.Add(m.NodeCount); h.Add(m.FirstLightMap); h.Add(m.LightMapCount);
+            }
+            if (g?.Nodes is not null)
+                foreach (StaticNode n in g.Nodes) { h.Add(n.Surf); h.Add(n.Zone0); h.Add(n.Zone1); }
+            foreach (Lm l in _lms) { h.Add(l.LightMap); h.Add(l.SlotZone); foreach (int r in l.Refs) h.Add(r); }
+            var fog = new List<(int, int, int)>();
+            foreach (var kv in _fogLm) fog.Add((index.TryGetValue(kv.Key.MoverId, out int mi) ? mi : -1, kv.Key.Poly, kv.Value));
+            fog.Sort();
+            foreach (var (a, b, c) in fog) { h.Add(a); h.Add(b); h.Add(c); }
+            return $"movers {Geo.Movers.Count} nodes {g?.Nodes?.Length ?? 0} level-lightmaps {_lms.Count} fog-polys {_fogLm.Count} problems {Geo.Problems.Count} #{h}";
+        }
+
         // FOG MAPS OF MOVER SURFACES (LevelFogMaps.IMoverFragments): both SetupForSurf branches reach the common fog test
         // (LevelFogMaps), so every mover — bDynamicLightMover or not — is a source. A polygon takes a fog map under the level
         // surfaces' rule (LevelFogMaps constructor): a lightmap, no PF_Invisible surface, no PF_Unlit / PF_Translucent in the
@@ -322,6 +346,7 @@ namespace HP1.UEScript
     {
         UEMoverLightmaps _moverLightmaps;
         WorldStatic _moverLightmapsWorld;
+        string _moverLightmapsFrom;
 
         // Mover lightmaps of the CURRENT world (built on the first frame of a world, like SurfaceLightmaps).
         public UEMoverLightmaps MoverLightmaps
@@ -334,6 +359,9 @@ namespace HP1.UEScript
                 if (_moverLightmaps is not null && ReferenceEquals(_moverLightmapsWorld, w)) return _moverLightmaps;
                 _moverLightmaps = new UEMoverLightmaps(this, LatestFrame);
                 _moverLightmapsWorld = w;
+                // Which world's frame gave the movers' zones (LifecycleDigest): a frame of no world (the held loading screen)
+                // or of the previous world would put every mover in zone 0.
+                _moverLightmapsFrom = ReferenceEquals(_latestFrameWorld, w) ? "own" : _latestFrameWorld is null ? "no-world" : "other-world";
                 return _moverLightmaps;
             }
         }

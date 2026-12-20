@@ -121,6 +121,7 @@ namespace HPEngine
                     case "--world-digest": WorldDigest.Path = args[++i]; break;   // window: per-20-tick whole-world digest (judge, CoreThread.cs)
                     case "--world-ref": WorldDigest.RefPath = args[++i]; break;   // window: dump the world bytes at the first tick differing from this digest
                     case "--world-dump": WorldDigest.DumpAt = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture); break;   // window: dump the world bytes at this tick
+                    case "--scene-digest": SceneDigest = true; break;   // window/snapshot: Core's per-world lifecycle digest at each scene load and 60 ticks later (audit/lifecycle_check.sh)
                     case "--offscreen-window": OffscreenWindow = true; break;   // window: hidden, drawn offscreen, no audio device (judge/bench)
                     case "--mods-in-judge-window": ModsInJudgeWindow = true; break;
                     // check only (audit/hp2_window_boot.sh): the player's windowed game (run log, mods, splash, saved settings),
@@ -730,10 +731,12 @@ namespace HPEngine
             var con = Host.Runtime.ViewportConsole as UEObject;
             bool menu = con is not null && UEInterpreter.ToBool(con.GetProp("bUWindowActive")) && !UEInterpreter.ToBool(con.GetProp("bVendorBar"));
             int region = HPEngine.Input.InputStage.MenuRegion(menu, pxw, pxh);
+            lastMenuShown = menu;
             if (region != lastMenuRegion) Console.WriteLine($"[region] menu region {lastMenuRegion} -> {region} (frame {Host.Runtime.LatestFrame?.Tick})");
             return lastMenuRegion = region;
         }
         static int lastMenuRegion;
+        static bool lastMenuShown;   // the menu predicate above at the last tick post (any aspect; the automatic logic rate)
 
         static void PrepareStep(int screenW, int screenH, int consoleRegion = 0)
         {
@@ -778,13 +781,24 @@ namespace HPEngine
             // The scene follows the world of Core's latest frame (UELevelRuntime.LatestFrameWorld): the held loading screen
             // of a browsing tick carries none, so the old scene stays (unused) until the new world's first frame.
             if (rt.LatestFrameWorld is null) return;
-            if (!ReferenceEquals(rt.LatestFrameWorld, Cur?.World) && rt.LatestFrameWorld.Geometry is not null) { LoadScene(r); return; }
+            if (!ReferenceEquals(rt.LatestFrameWorld, Cur?.World) && rt.LatestFrameWorld.Geometry is not null)
+            {
+                LoadScene(r);
+                if (SceneDigest) { SceneDigestTicks = 0; Console.WriteLine($"scene-digest #{SceneLoads} +0 {rt.LifecycleDigest()}"); }
+                return;
+            }
             if (Cur is null) return;   // no scene until Core publishes a world frame with geometry
+            if (SceneDigest && ++SceneDigestTicks == SceneDigestLate) Console.WriteLine($"scene-digest #{SceneLoads} +{SceneDigestLate} {rt.LifecycleDigest()}");
             WorldFrame f = rt.LatestFrame;
             r.UpdateTiles(Cur.Atlas, rt.SurfaceLightmaps);
             if (rt.MoverLightmaps is { } ml) r.UpdateTiles(Movers.Atlas, ml.Tiles, moverAtlas: true);
         }
 
+        // --scene-digest (audit/lifecycle_check.sh): Core's load-derived presentation data of the world (UELevelRuntime.LifecycleDigest,
+        // read-only) at the scene load and SceneDigestLate ticks later; printed, never written back.
+        static bool SceneDigest;
+        const int SceneDigestLate = 60;
+        static int SceneDigestTicks;
         static MoverScene Movers;
         static readonly List<HPEngine.Hud.HudQuad> _hud2 = new();
         static bool _loggedControl;
@@ -968,12 +982,18 @@ namespace HPEngine
         // full = false — a frame between logic ticks: visibility and light stay the tick's; sprite tiles follow the frame camera.
         // takeTick (default: full) — the frame takes the tick's Core reads itself (TakeTick); false — they were taken while Core
         // was idle and this first frame of the tick re-emits the prepared actors at its alpha.
+        static bool? _visualModeLogged;   // the WorldFrame.EnhancedVisuals last written to the log (FrameDraws)
         static void FrameDraws(Renderer r, WorldFrame f, float alpha = 1f, float? levelTime = null, bool full = true, bool? takeTick = null)
         {
             float lt = levelTime ?? Host.Runtime.PresentedLevelTime;
             bool take = takeTick ?? full;
             if (take) TakeTick(r, f, alpha);
             r.EnhancedVisuals = f.EnhancedVisuals;   // Original / Enhanced world sampler — Core's decision for this frame
+            if (_visualModeLogged != f.EnhancedVisuals)   // the run log says which mode the player saw: at start and on each switch
+            {
+                _visualModeLogged = f.EnhancedVisuals;
+                Console.WriteLine(f.EnhancedVisuals ? $"Visual mode: Enhanced ({(r.Samples > 1 ? $"MSAA {r.Samples}x" : "no MSAA")})" : "Visual mode: Original");
+            }
             ActorBuilder actors = Cur.Actors;
             actors.Alpha = alpha;
             r.UploadFog(Fog);
@@ -1511,6 +1531,14 @@ namespace HPEngine
             string spotRequest = null; int spotScan = 0;                     // F12 / window script `report <png>`: SpotReport at the next drawn frame
             long allFrames = 0, allTicks = 0; double allCore = 0, allRend = 0;
             int autoHz = 60, autoWinTicks = 0; double autoWinMs = 0;   // automatic logic rate (the pacing block)
+            // A tick posted with a menu shown is not gameplay: it is left out and restarts the window (issue #21: HP1's options
+            // page cost 35-55 ms a tick on a fast Mac and dropped the game to 30 Hz). Ticks over 100 ms (loading, a GC) are left out.
+            void BookAutoTick(double ms, bool menu)
+            {
+                if (menu) { autoWinTicks = 0; autoWinMs = 0; }
+                else if (ms <= 100) { autoWinMs += ms; autoWinTicks++; }
+            }
+            bool jobMenu = false;
             FramePacer pacer = null; double pacerDrawHz = -1; double gamescopeHz = 0, gamescopeReadAt = double.NegativeInfinity;
             // The tick's frame the window draws from: the frame before the tick (prev) and after it (cur), level times, the
             // tick's dt; taken when the tick is taken (TakeTickResult), Core idle. On the Core thread cur is a detached copy.
@@ -1637,7 +1665,8 @@ namespace HPEngine
                 // [HPEngine] LogicHz 30/60 fixes the rate; unset: automatic (author 2026-12-12, NOT ORIGINAL — the original ticked with
                 // the machine's frame time): a machine whose Core tick does not fit 1/60 s (the Steam Deck: ~21 ms on a real save,
                 // so 60 Hz logic ran at ~40-47 ticks/s and juddered) ticks at 30 Hz; it goes back to 60 with twice the headroom.
-                // Judged every 120 ticks on the mean tick; ticks over 100 ms (loading, a GC) are left out. Window scripts stay fixed.
+                // Judged every 120 ticks on the mean tick; ticks over 100 ms (loading, a GC) are left out, and a tick posted with a
+                // menu shown restarts the window (BookAutoTick). Window scripts stay fixed.
                 if (autoWinTicks >= 120)
                 {
                     double mean = autoWinMs / autoWinTicks;
@@ -1755,7 +1784,7 @@ namespace HPEngine
                 {
                     double ms = (jobEnd - jobStart) * 1000.0 / Stopwatch.Frequency;
                     core += ms; allCore += ms; jobStart = 0;
-                    if (ms <= 100) { autoWinMs += ms; autoWinTicks++; }
+                    BookAutoTick(ms, jobMenu);
                 }
                 if (!threaded)
                 {
@@ -1777,7 +1806,7 @@ namespace HPEngine
                         ticked = true; ticks++; allTicks++;
                         double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
                         core += ms; allCore += ms;
-                        if (ms <= 100) { autoWinMs += ms; autoWinTicks++; }
+                        BookAutoTick(ms, lastMenuShown);
                     }
                 }
                 else if (running && coreIdle && pacer.LogicDue(now))
@@ -1802,10 +1831,11 @@ namespace HPEngine
                         int k = tickIndex++;
                         long t0 = Stopwatch.GetTimestamp();
                         if (FrameTrace is not null) lock (FrameTrace) FrameTrace.WriteLine(FormattableString.Invariant($"post {k} t={t0 / (double)Stopwatch.Frequency:F5} dt={dt * 1000.0:F3}"));
+                        (device as MarshalledViewportDevice)?.Take();   // the device's size and mode this tick reads
                         coreThread.Start(() => TickJob(dt, pxw, pxh, menuRegion, k));
                         Script?.Push(tickIndex);
                         jobPending = true; ticked = true; ticks++; allTicks++;
-                        jobStart = t0;
+                        jobStart = t0; jobMenu = lastMenuShown;
                     }
                 }
                 tickedSinceDraw |= ticked;
@@ -1891,6 +1921,11 @@ namespace HPEngine
             if (PerfTitle || QuitAfter > 0 || Script is not null)
                 Console.WriteLine(FormattableString.Invariant($"[Perf] {(threaded ? "core thread" : "single thread")}: {allFrames} frames, {allTicks} ticks in {secs:F1} s — {allFrames / secs:F1} fps, {allTicks / secs:F1} ticks/s, Core tick {allCore / Math.Max(1, allTicks):F2} ms, frame {allRend / Math.Max(1, allFrames):F2} ms; Core presented {fadeFrames} fade frames, {loadScreens} loading screens; {MainThread.Served} Core-thread requests served"));
             if (hitchCount > 0) Console.WriteLine($"[Hitch] {hitchCount} hitch records this session{(hitchCount > 200 ? " (the first 200 logged)" : "")}");
+            // audit/lifecycle_check.sh: the port caches' verify switches (each recomputes a cached answer and compares) — how many
+            // answers were checked, so a run whose caches were never consulted gives no verdict. Read-only counters.
+            if (SceneDigest)
+                Console.WriteLine($"[lifecycle] cache verify: mlc reused {UELevelRuntime.MlcReused} verified {UELevelRuntime.MlcReuseVerified}; "
+                    + $"collision dense verified {UELevelRuntime.CollDenseVerified}; {FrameCacheVerify.Report().Replace('\n', '|')}");
             if (audio is not null && (PerfTitle || QuitAfter > 0 || Script is not null))
                 lock (audio.System.Gate)
                     Console.WriteLine($"[Audio] device {(audio.Open ? "open" : "none")}; mixed {audio.System.MixedFrames} frames, sounding {audio.System.SoundingFrames}; "

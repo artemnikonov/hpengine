@@ -124,6 +124,7 @@ namespace HP1.UEScript
                     string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
                     if (_loggedAccessedNone.Add(anKey))
                         UETrace.Info($"[VM] Accessed None in {anKey} (repeats suppressed)");
+                    interp.ContextNoneSteps++;
                     interp.AiDiagAccessedNone(frame, tok.Position);
                     var cct = (Tok.ContextToken)tok;
                     if (frame.Cursor < frame.Tokens.Count)
@@ -177,9 +178,10 @@ namespace HP1.UEScript
                         return new UEEvalResult { Result = UEStmtResult.Next };
                     }
                 }
-                UETrace.Error(
-                    $"[VM] GotoLabel '{label}' not found in " +
-                    $"{frame.Object?.Class?.Name}.{frame.Func?.Name} — state code stops");
+                // The original's own script warning (Stack.Logf, HP1 string 0x101b287c); its %s receives the FName index,
+                // so the live log shows "GotoLabel (): Label not found" (gargoyle.lookaround's `goto 'lcloop'`, Lev3_Lumos).
+                // Original: Core.dll ?execGotoLabel@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x101331c0]
+                ScriptWarn(frame, $"GotoLabel ({label}): Label not found");
                 frame.LatentState = LatentRunState.Stop;
                 frame.Cursor = frame.Tokens.Count;
                 return new UEEvalResult { Result = UEStmtResult.Next };
@@ -587,8 +589,11 @@ namespace HP1.UEScript
             {
                 var keyR = interp.EvalNext(frame);
                 int dim = StaticArrayDimAt(frame);
+                int noneSteps = interp.ContextNoneSteps;
                 var arrR = interp.EvalNext(frame);
                 var list = arrR.Value as System.Collections.IList;
+                if (list == null && interp.ContextNoneSteps != noneSteps)
+                    return new UEEvalResult { Value = null, Result = UEStmtResult.Next };   // no GProperty: zero, no log
                 int idx = StaticArrayIndex(frame, ToInt(keyR.Value), dim, list);
                 object val = null;
                 if (list != null && idx >= 0 && idx < list.Count)
@@ -647,7 +652,7 @@ namespace HP1.UEScript
             // scratch (the RHS is still evaluated).
             //
             // execLetBool (Core.dll.c:4101): LHS → GPropAddr/GProperty, RHS, then
-            // bit mask (Or / AndNot). The port stores bool as bool — same outcome,
+            // bit mask (Or / AndNot); no address: nothing, and no log. The port stores bool as bool — same outcome,
             // hence one handler (LetBool is a typed alias UELib promotes to
             // a subclass — LetTokens.cs:28). We register both with the same
             // handler.
@@ -655,7 +660,7 @@ namespace HP1.UEScript
             // UELib LetTokens.cs:10-25 — LetToken consumes two children
             // (LHS, RHS) in order.
             // Original: Core.dll ?execLet@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10133280] [HP2 0x101031fc] [HP3 0x10121850]
-            // No address (GPropAddr NULL after the LHS) -> Logf(NAME_ScriptWarning, ...) before the RHS, then the RHS is
+            // execLet only: no address (GPropAddr NULL after the LHS) -> Logf(NAME_ScriptWarning, ...) before the RHS, then the RHS is
             // stepped into a zeroed static scratch: nothing is written. The text is the game's own Core.dll string:
             // HP1/HP2 "Attempt to assigned variable through None" [HP1 0x101b28bc], HP3 "Attempt to assign variable
             // through None".
@@ -970,6 +975,7 @@ namespace HP1.UEScript
                 string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
                 if (_loggedAccessedNone.Add(anKey))
                     UETrace.Info($"[VM] Accessed None in {anKey} (repeats suppressed)");
+                interp.ContextNoneSteps++;
                 interp.AiDiagAccessedNone(frame, tok.Position);
                 var ct = (Tok.ContextToken)tok;
                 if (frame.Cursor < frame.Tokens.Count)
@@ -1125,7 +1131,10 @@ namespace HP1.UEScript
         {
             if (Hp3 && interp.NextIsArrayLength(frame)) return interp.LetArrayLengthHp3(frame);
             var lref = ChildL(a, interp, frame);
-            if (lref.Kind == UELValueKind.Invalid)
+            // execLetBool has no such Logf: no address after the LHS skips the store silently (its only calls are the two
+            // GNatives steps and appFailAssert).
+            // Original: Core.dll ?execLetBool@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10133370] [HP2 0x10134140] [HP3 0x101219d0]
+            if (lref.Kind == UELValueKind.Invalid && tok is not Tok.LetBoolToken)
                 ScriptWarn(frame, Hp3 ? "Attempt to assign variable through None" : "Attempt to assigned variable through None");
             var rhs = ChildR(b, interp, frame);
             // UE1 value-struct semantics: assigning a struct copies it, so a saved

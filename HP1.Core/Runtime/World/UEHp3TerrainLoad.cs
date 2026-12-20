@@ -26,15 +26,12 @@ public static class UEHp3TerrainLoad
     public static UEPackageReader Open(Ctx c, string pkg)
     {
         if (c.Readers.TryGetValue(pkg, out var r)) return r;
-        foreach (string d in new[] { "Maps", "Textures", "StaticMeshes", "System", "Animations" })
-        {
-            string dir = UEInstallPath.Dir(Path.Combine(c.Root, d));
-            if (dir == null) continue;
-            foreach (string f in Directory.GetFiles(dir))
-                if (string.Equals(Path.GetFileNameWithoutExtension(f), pkg, StringComparison.OrdinalIgnoreCase))
-                    return c.Readers[pkg] = new UEPackageReader(f);
-        }
-        throw new FileNotFoundException($"package {pkg} not in the release");
+        // The file the linker loaded the package from: appFindPackageFile [HP3 Core 0x1013a2f0] through Default.ini's
+        // [Core.System] Paths (UEInstallPath.PackageFile). Not "the first file of that name in a directory listing": the
+        // listing's order is the file system's, and System holds Engine.dll / Engine.int next to Engine.u (NTFS lists
+        // Engine.dll first: every Engine.* texture was read from the DLL on Windows, issue #23).
+        string f = UEInstallPath.PackageFile(c.Root, pkg) ?? throw new FileNotFoundException($"package {pkg} not in the release");
+        return c.Readers[pkg] = new UEPackageReader(f);
     }
 
     // An object reference of reader -> (its package's reader, export index 1-based)

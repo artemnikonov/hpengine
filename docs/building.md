@@ -61,6 +61,11 @@ Potter". For gameplay tests, enable the shared scheme's `--map Lev_Tut1`
 argument (Edit Scheme > Run > Arguments) to start in a level instead of the start-up sequence. The iOS Simulator builds and installs, but its GPU
 (Metal family Apple2) is below what SDL_GPU needs, so the game draws nothing there.
 
+The target is signed with `hpengine/ios/HPEngine.entitlements` (`CODE_SIGN_ENTITLEMENTS` in `Signing.xcconfig`): the
+increased memory limit and extended virtual addressing. Without them, loading a save on an iPhone 15 Pro Max stopped with
+an `OutOfMemoryException` and a black screen. Automatic signing adds the two capabilities to the App ID; a team that
+cannot have them can set `CODE_SIGN_ENTITLEMENTS =` (empty) in `Signing.local.xcconfig`, and then loading a save may fail.
+
 ### Game files
 
 Copy an installed PC Harry Potter 1 folder (the folder containing `System` and `Maps`) into the app's folder

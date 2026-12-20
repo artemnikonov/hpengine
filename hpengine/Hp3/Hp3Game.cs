@@ -148,6 +148,8 @@ namespace HPEngine.Hp3
             UE2FinishedFrame frame = null;
             using var dev = UE2GpuDevice.Create(w, h, o => frame?.Images.GetValueOrDefault(o), false);
             if (dev is null) { Console.Error.WriteLine("[HP3] " + UE2GpuDevice.Error); return 2; }
+            dev.Label = o => frame?.Labels.GetValueOrDefault(o);
+            Console.WriteLine($"[HP3] GPU: {dev.Driver}");
             // NOT ORIGINAL (D-53 for HP3): the world textures' anisotropy, the player's [HPEngine] Anisotropy (read once on Core's thread)
             int anisotropy = 16;
             try { OnCore(core, () => anisotropy = UEConfig.Global?.Anisotropy ?? 16); }

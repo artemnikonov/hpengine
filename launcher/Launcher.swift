@@ -2079,7 +2079,7 @@ enum Tr {
     "Harry Potter and the Philosopher's Stone": "Гарри Поттер и философский камень",
     "Harry Potter and the Chamber of Secrets": "Гарри Поттер и Тайная комната",
     "Harry Potter and the Prisoner of Azkaban": "Гарри Поттер и узник Азкабана",
-    "Ready to play": "Готово к игре", "Playing": "Идёт игра", "Playing…": "Идёт игра…", "Play": "Играть", "Not installed": "Не установлена",
+    "Ready to play": "Готово к игре", "Playing": "Идёт игра", "Playing…": "Идёт игра…", "Play": "Играть", "New Game": "Новая игра", "Load Game": "Загрузить игру", "Not installed": "Не установлена",
     "Not in this build": "Нет в этой сборке",
     "Language": "Язык игры", "Game default": "Как в игре", "Mods": "Моды", "None": "Нет", "%@ of %@ on": "включено %@ из %@", "Notes": "Замечания",
     "Start map": "Стартовая карта", "Game (normal start)": "Игра (обычный старт)", "Unavailable (%@)": "Недоступен (%@)",
@@ -2150,7 +2150,7 @@ enum Tr {
     "Harry Potter and the Philosopher's Stone": "Harry Potter à l'école des sorciers",
     "Harry Potter and the Chamber of Secrets": "Harry Potter et la Chambre des Secrets",
     "Harry Potter and the Prisoner of Azkaban": "Harry Potter et le Prisonnier d'Azkaban",
-    "Ready to play": "Prêt à jouer", "Playing": "Partie en cours", "Playing…": "Partie en cours…", "Play": "Jouer", "Not installed": "Non installé",
+    "Ready to play": "Prêt à jouer", "Playing": "Partie en cours", "Playing…": "Partie en cours…", "Play": "Jouer", "New Game": "Nouvelle partie", "Load Game": "Charger une partie", "Not installed": "Non installé",
     "Not in this build": "Absent de cette version",
     "Language": "Langue du jeu", "Game default": "Par défaut", "Mods": "Mods", "None": "Aucun", "%@ of %@ on": "%@ sur %@ activés", "Notes": "Remarques",
     "Start map": "Carte de départ", "Game (normal start)": "Jeu (démarrage normal)", "Unavailable (%@)": "Indisponible (%@)",
@@ -2221,7 +2221,7 @@ enum Tr {
     "Harry Potter and the Philosopher's Stone": "Harry Potter und der Stein der Weisen",
     "Harry Potter and the Chamber of Secrets": "Harry Potter und die Kammer des Schreckens",
     "Harry Potter and the Prisoner of Azkaban": "Harry Potter und der Gefangene von Askaban",
-    "Ready to play": "Spielbereit", "Playing": "Spiel läuft", "Playing…": "Spiel läuft…", "Play": "Spielen", "Not installed": "Nicht installiert",
+    "Ready to play": "Spielbereit", "Playing": "Spiel läuft", "Playing…": "Spiel läuft…", "Play": "Spielen", "New Game": "Neues Spiel", "Load Game": "Spiel laden", "Not installed": "Nicht installiert",
     "Not in this build": "Nicht in dieser Version",
     "Language": "Spielsprache", "Game default": "Standard des Spiels", "Mods": "Mods", "None": "Keine", "%@ of %@ on": "%@ von %@ aktiv", "Notes": "Hinweise",
     "Start map": "Startkarte", "Game (normal start)": "Spiel (normaler Start)", "Unavailable (%@)": "Nicht verfügbar (%@)",
@@ -2292,7 +2292,7 @@ enum Tr {
     "Harry Potter and the Philosopher's Stone": "Harry Potter e la Pietra Filosofale",
     "Harry Potter and the Chamber of Secrets": "Harry Potter e la Camera dei Segreti",
     "Harry Potter and the Prisoner of Azkaban": "Harry Potter e il Prigioniero di Azkaban",
-    "Ready to play": "Pronto per giocare", "Playing": "In gioco", "Playing…": "In gioco…", "Play": "Gioca", "Not installed": "Non installato",
+    "Ready to play": "Pronto per giocare", "Playing": "In gioco", "Playing…": "In gioco…", "Play": "Gioca", "New Game": "Nuova partita", "Load Game": "Carica partita", "Not installed": "Non installato",
     "Not in this build": "Non incluso in questa versione",
     "Language": "Lingua del gioco", "Game default": "Predefinita del gioco", "Mods": "Mod", "None": "Nessuna", "%@ of %@ on": "%@ di %@ attive", "Notes": "Note",
     "Start map": "Mappa iniziale", "Game (normal start)": "Gioco (avvio normale)", "Unavailable (%@)": "Non disponibile (%@)",
@@ -2363,7 +2363,7 @@ enum Tr {
     "Harry Potter and the Philosopher's Stone": "Harry Potter y la Piedra Filosofal",
     "Harry Potter and the Chamber of Secrets": "Harry Potter y la Cámara Secreta",
     "Harry Potter and the Prisoner of Azkaban": "Harry Potter y el Prisionero de Azkaban",
-    "Ready to play": "Listo para jugar", "Playing": "Jugando", "Playing…": "Jugando…", "Play": "Jugar", "Not installed": "No instalado",
+    "Ready to play": "Listo para jugar", "Playing": "Jugando", "Playing…": "Jugando…", "Play": "Jugar", "New Game": "Nueva partida", "Load Game": "Cargar partida", "Not installed": "No instalado",
     "Not in this build": "No incluido en esta versión",
     "Language": "Idioma del juego", "Game default": "Predeterminado del juego", "Mods": "Mods", "None": "Ninguno", "%@ of %@ on": "%@ de %@ activados", "Notes": "Notas",
     "Start map": "Mapa inicial", "Game (normal start)": "Juego (inicio normal)", "Unavailable (%@)": "No disponible (%@)",
@@ -2434,7 +2434,7 @@ enum Tr {
     "Harry Potter and the Philosopher's Stone": "Harry Potter e a Pedra Filosofal",
     "Harry Potter and the Chamber of Secrets": "Harry Potter e a Câmara Secreta",
     "Harry Potter and the Prisoner of Azkaban": "Harry Potter e o Prisioneiro de Azkaban",
-    "Ready to play": "Pronto para jogar", "Playing": "Jogando", "Playing…": "Jogando…", "Play": "Jogar", "Not installed": "Não instalado",
+    "Ready to play": "Pronto para jogar", "Playing": "Jogando", "Playing…": "Jogando…", "Play": "Jogar", "New Game": "Novo jogo", "Load Game": "Carregar jogo", "Not installed": "Não instalado",
     "Not in this build": "Não incluído nesta versão",
     "Language": "Idioma do jogo", "Game default": "Padrão do jogo", "Mods": "Mods", "None": "Nenhum", "%@ of %@ on": "%@ de %@ ativados", "Notes": "Observações",
     "Start map": "Mapa inicial", "Game (normal start)": "Jogo (início normal)", "Unavailable (%@)": "Indisponível (%@)",
@@ -2505,7 +2505,7 @@ enum Tr {
     "Harry Potter and the Philosopher's Stone": "Harry Potter i Kamień Filozoficzny",
     "Harry Potter and the Chamber of Secrets": "Harry Potter i Komnata Tajemnic",
     "Harry Potter and the Prisoner of Azkaban": "Harry Potter i więzień Azkabanu",
-    "Ready to play": "Gotowe do gry", "Playing": "Trwa gra", "Playing…": "Trwa gra…", "Play": "Graj", "Not installed": "Nie zainstalowano",
+    "Ready to play": "Gotowe do gry", "Playing": "Trwa gra", "Playing…": "Trwa gra…", "Play": "Graj", "New Game": "Nowa gra", "Load Game": "Wczytaj grę", "Not installed": "Nie zainstalowano",
     "Not in this build": "Brak w tej wersji",
     "Language": "Język gry", "Game default": "Domyślny w grze", "Mods": "Mody", "None": "Brak", "%@ of %@ on": "włączono %@ z %@", "Notes": "Uwagi",
     "Start map": "Mapa startowa", "Game (normal start)": "Gra (zwykły start)", "Unavailable (%@)": "Niedostępne (%@)",
@@ -3594,6 +3594,7 @@ struct MainView: View {
     }
   }
 
+  // The two buttons are in the launcher's language (author 2026-12-19, like Play); the pages keep the game's words.
   // The original's two game choices in its order; the accent (the primary) is Load Game when a slot is used, else New Game.
   func hp2Main(_ L: @escaping (String) -> String) -> some View {
     let used = b.hp2Slots.filter(\.used).count
@@ -3605,8 +3606,8 @@ struct MainView: View {
       }
       // The original's IDC_Instructions is not shown here (both launchers): it sends the player to an Options button the launcher has not.
       HStack(spacing: 12) {
-        hp2Choice("newgame", L("IDC_NewGame"), primary: !loadFirst) { b.hp2Page = "NewGame" }
-        hp2Choice("loadgame", L("IDC_LoadGame"), primary: loadFirst) { b.hp2Page = "LoadGame" }
+        hp2Choice("newgame", tr("New Game"), primary: !loadFirst) { b.hp2Page = "NewGame" }
+        hp2Choice("loadgame", tr("Load Game"), primary: loadFirst) { b.hp2Page = "LoadGame" }
       }
       .padding(.top, 22)
       gameCard.padding(.top, 26)   // as HP1's (installedView)

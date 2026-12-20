@@ -751,15 +751,27 @@ namespace HP1.Core
         // — the package load fails.
         // Here: the found export's path; null (None) when every outer resolved and only the leaf, of a SafeReplace
         // class, did not; otherwise the literal chain path, which the consumer refuses loudly.
+        // HP3 (Core FUN_10130be0, named by its appUnwindf "ULinkerLoad::VerifyImport" [HP3 0x10130be0]): no SafeReplace
+        // test. A miss with a SourceLinker (0x10130fc2..0x1013106e) looks the import's class up by name in memory
+        // (StaticFindObject UPackage, then UClass) and the object in the root package; no object -> GLog "Missing %s %s",
+        // XObject null, return: None, whatever the class. A missed outer (a group) is such a None too, and its inner
+        // import is still matched, with SourceIndex -1 (top-level exports only, 0x10130e5a..0x10130e73) - VerifyImport
+        // continues past it. The in-memory lookup finds what no file holds: a native class (a Class import, kept as its
+        // literal path: the registry's class) - any other object of a file package is made only by its linker, so a miss is
+        // None. Not distinguished: a class not in memory (0x10131119: "Failed import", appThrowf FailedImport unless the
+        // linker's LoadFlags 0x1000) also answers None here. Proven for static mesh materials by tools/hp3/smmaterials_judge.py.
         public string ResolveImportPath(IReadOnlyList<(string Name, string ClassName, string ClassPackage)> chain)
         {
             string path = VerifyImport(chain, out int failedLevel);
             if (path is not null) return path;
             string literal = string.Join(".", System.Linq.Enumerable.Select(chain, c => c.Name));
-            if (failedLevel != chain.Count - 1 || !IsSafeReplace(chain[failedLevel].ClassPackage, chain[failedLevel].ClassName))
+            bool hp3 = HP1.UEScript.UEGameProfile.Current.Game == HP1.UEScript.UEEdition.Game.HP3
+                && !string.Equals(chain[^1].ClassName, "Class", StringComparison.OrdinalIgnoreCase);
+            if (failedLevel != chain.Count - 1 || !(hp3 || IsSafeReplace(chain[failedLevel].ClassPackage, chain[failedLevel].ClassName)))
                 return literal;
             if (_missingSafeReplace.Add(literal))
-                HP1.Core.UETrace.Info($"Missing {chain[failedLevel].ClassName} {literal} — CLASS_SafeReplace import, loads as None "
+                HP1.Core.UETrace.Info(hp3 ? $"Missing {chain[failedLevel].ClassName} {literal} — import loads as None (HP3 VerifyImport 0x1013106e)"
+                    : $"Missing {chain[failedLevel].ClassName} {literal} — CLASS_SafeReplace import, loads as None "
                     + "(VerifyImport 0x10149bc8; the original writes this line only under -CONFLICTS)");
             return null;
         }
@@ -797,6 +809,7 @@ namespace HP1.Core
         static readonly HashSet<string> NativeSafeReplace = new(StringComparer.OrdinalIgnoreCase)
             { "Engine.Sound", "Engine.Music", "Engine.Texture", "Engine.Palette" };
 
+        // Original: Core.dll not exported: FUN_10130be0 [HP3 0x10130be0] (ULinkerLoad::VerifyImport: its appUnwindf string, Catch_101312bb)
         string VerifyImport(IReadOnlyList<(string Name, string ClassName, string ClassPackage)> chain, out int failedLevel)
         {
             failedLevel = 0;
@@ -811,6 +824,8 @@ namespace HP1.Core
                 UExportTableItem hit = FindImportExport(source, want.Name, want.ClassName, want.ClassPackage, sourceIndex, root);
                 if (hit is null && string.Equals(want.ClassName, "Mesh", StringComparison.OrdinalIgnoreCase))
                     hit = FindImportExport(source, want.Name, "LodMesh", want.ClassPackage, sourceIndex, root);
+                // HP3: a missed group is None and the next level is matched at the top level (ResolveImportPath)
+                if (hit is null && level < chain.Count - 1 && HP1.UEScript.UEGameProfile.Current.Game == HP1.UEScript.UEEdition.Game.HP3) { sourceIndex = -1; continue; }
                 if (hit is null) { failedLevel = level; return null; }
                 // not public: FailedImportPrivate is thrown (Core.dll.c:31600) — never None
                 if ((hit.ObjectFlags & 0x4) == 0) { failedLevel = -1; return null; }

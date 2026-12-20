@@ -475,6 +475,10 @@ namespace HP1.UEScript
                     int i => MapRef(i),
                     UEMapRef x when x.Index != 0 => MapRef(x.Index),
                     UEResourceRef { ObjectPath: { } p } => load(p),
+                    // a script object constant (EX_ObjectConst, e.g. HGame ChallengeStar.MakeGhost's
+                    // Skins[0] = Texture'HP3_Gameplay.GoldShield.GoldShieldBlue_SM' before SetOpacity, whose GetSkin hands the
+                    // object to its ColorModifier [HP3 0x103e4a60]), as UE2Gui.MaterialObject resolves it
+                    UELib.Core.UObject u => load(ShippedLayout.FullPath(u)),
                     _ => throw new NotSupportedException($"a collision result's Material {r} ({r?.GetType().Name}) has no object to load"),
                 };
                 lvl.Views.TerrainOf = UEHp3Assets.TerrainResolver(root, Reg, reader, level, actors);

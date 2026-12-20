@@ -149,6 +149,13 @@ static partial class T
                     && ButtonText("SettingsBack") == "Назад", ButtonText("OpenLogs"));
                 Click("SettingsBack");
             }
+            // HP2's two tab buttons are in the launcher's language over an English HP2 (author 2026-12-19); the pages keep the game's words
+            Click("TabHp2");
+            Check("ru TabHp2: New Game / Load Game buttons in the launcher's language", ButtonText("Hp2NewGame") == "Новая игра" && ButtonText("Hp2LoadGame") == "Загрузить игру",
+                ButtonText("Hp2NewGame") + "|" + ButtonText("Hp2LoadGame"));
+            Click("Hp2NewGame");
+            Check("ru TabHp2: the New Game page still in the game's words", w.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == "New Game") && Find<Button>(w, "Hp2Back") != null);
+            Click("Hp2Back");
             fired.Add("redesign:ru");
             w.Close();
 

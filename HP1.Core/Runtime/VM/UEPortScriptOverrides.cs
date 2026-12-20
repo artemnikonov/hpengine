@@ -20,9 +20,10 @@
 //
 // FEOptionsPage, "Video" column (author decision): Display Mode instead of Color Depth, resolution = monitor modes
 // (details at OptionsLoadSettings). Texture Detail and Object Detail are the shipped items, driven by the original
-// bytecode (author decision 2026-10-15: the port's Frame Rate / Smooth Motion items are removed); the Original /
-// Enhanced menu item is removed (author decision 2026-11-08); the Object Detail frame is "Interface Size" (author
-// decision 2026-11-08, not original, D-44): Smaller / Standard / Larger, saved as [HPEngine] UIScaleStep.
+// bytecode (author decision 2026-10-15: the port's Frame Rate / Smooth Motion items are removed); the Object Detail frame
+// is "Interface Size" (author decision 2026-11-08, not original, D-44): Smaller / Standard / Larger, saved as [HPEngine]
+// UIScaleStep; the Texture Detail frame is "Graphics" (author decision 2026-12-20, NOT ORIGINAL): Improved / Original,
+// saved as [HPEngine] VisualMode.
 //
 // FEOptionsPage.LoadAvailableSettings on UK11 (author decision 2026-11-08, NOT ORIGINAL): the same every-mode list,
 // rebuilt after the shipped body because the UK11 bytecode inlines the filter (details at UkResolutions). The same for
@@ -82,6 +83,7 @@ namespace HP1.UEScript
             ("FEOptionsPage", "LoadAvailableSettings", OptionsLoadSettings),
             ("FEOptionsPage", "SettingsChanged", OptionsSettingsChanged),
             ("FEOptionsPage", "ObjectDetailChanged", OptionsInterfaceSizeChanged),
+            ("FEOptionsPage", "TextureDetailChanged", OptionsEnhancedChanged),
             ("FEOptionsPage", "SensitivityChanged", SensitivitySaved),
             ("FEOptionsPage", "LocalizeStrings", OptionsLocalizeKeyNames),
             ("FEOptionsPage", "BeforePaint", OptionsBeforePaint),
@@ -134,7 +136,7 @@ namespace HP1.UEScript
             ("FEInputPage", "Created", Hp2InputCreatesMoveWhileCasting),
             ("FEInputPage", "MoveWhileCastingChanged", Hp2MoveWhileCastingChanged),
             ("harry", "PlayerInput", Hp2MoveWhileCastingInput),
-            ("FESoundVideoPage", "Notify", Hp2InterfaceSizeNotify),
+            ("FESoundVideoPage", "Notify", Hp2VideoNotify),
             // DECISIONS 2026-12-18 "HP2 HUD scale" (NOT ORIGINAL; UEPortScriptOverrides.Hp2Hud.cs)
             ("HudItemManager", "GetScaleFactor", Hp2HudItemScale),
             ("StatusGroup", "GetScaleFactor", Hp2StatusGroupScale),
@@ -278,10 +280,10 @@ namespace HP1.UEScript
 
         static (string Class, string Function, Handler Body)[] Table => UEGameProfile.Current.Overrides;
 
-        // The label and items in the edition's language (the Russian edition's as its other Options texts, Hp3Options.cs Text):
+        // The label and items in the edition's language (Tr, Labels.cs; the Russian edition's as its other Options texts, Hp3Options.cs Text):
         // UIScaleStep -1 / 0 / +1.
-        static string Hp3InterfaceSizeText => Text(InterfaceSizeText, "\u0420\u0430\u0437\u043C\u0435\u0440 \u0438\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0430");
-        static string[] Hp3InterfaceSizes => new[] { Text(InterfaceSizes[0], "\u041C\u0435\u043B\u043A\u0438\u0439"), Text(InterfaceSizes[1], "\u041E\u0431\u044B\u0447\u043D\u044B\u0439"), Text(InterfaceSizes[2], "\u041A\u0440\u0443\u043F\u043D\u044B\u0439") };
+        static string Hp3InterfaceSizeText => Tr(InterfaceSizeText);
+        static string[] Hp3InterfaceSizes => new[] { Tr(InterfaceSizes[0]), Tr(InterfaceSizes[1]), Tr(InterfaceSizes[2]) };
 
         static int Hp3ScreenHeight(UEObject page) => UEInterpreter.ToInt(UE2Gui.Viewport0(page)?.GetProp(UE2GuiViewport.SizeY)
             ?? throw new InvalidOperationException("Tab_OptionsSoundVid: no Viewports(0)"));
@@ -295,7 +297,7 @@ namespace HP1.UEScript
             if (self.GetProp("OptionLabel") is List<object> labels && labels.Count > 5 && labels[5] is UEObject label) label.SetProp("Caption", Hp3InterfaceSizeText);
             // the shipped hint (optionsmenu_29, "Select the maximum number of colours...") is the colour depth's: the combo's and
             // its parts' (the components whose MenuOwner it is: the pointer over the edit box shows that one's)
-            string hint = Text("The size of the menu and HUD text.", "\u0420\u0430\u0437\u043C\u0435\u0440 \u0442\u0435\u043A\u0441\u0442\u0430 \u043C\u0435\u043D\u044E \u0438 \u0438\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0430.");
+            string hint = Tr("The size of the menu and HUD text.");
             sender.SetProp("Hint", hint);
             foreach (object part in System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(sender.Props, kv => kv.Value)))
                 if (part is UEObject c && ReferenceEquals(c.GetProp("MenuOwner"), sender)) c.SetProp("Hint", hint);
@@ -409,8 +411,11 @@ namespace HP1.UEScript
         //                    Larger = [HPEngine] UIScaleStep -1 / 0 / +1 (UEConfig.UIScaleFor). The shipped
         //                    ObjectDetailChanged (writes PlayerPawn.ObjectDetail, no reader in 1.53, D-27/D-33) is
         //                    replaced, not run: the item no longer means Object Detail.
-        // Texture Detail is NOT replaced: the shipped bytecode fills and handles it (FEOptionsPage.uc:182-200, 414,
-        // 578-583) -> `set ini:…ViewportManager TextureDetail`, read by the HPEngine frame (UETextureLod).
+        //   Texture Detail -> "Graphics" (author decision 2026-12-20, NOT ORIGINAL): Improved / Original = [HPEngine]
+        //                    VisualMode Enhanced / Original (UEConfig.VisualModeIsOriginal, read by Core each frame). The
+        //                    shipped TextureDetailChanged (`set ini:…ViewportManager TextureDetail`, FEOptionsPage.uc:578-583)
+        //                    is replaced, not run; the TextureDetail key the install has stays read by the frame
+        //                    (UETextureLod), without a menu item.
         // The original LoadAvailableSettings body runs in full (Created calls it, FEOptionsPage.uc:294), the edit
         // follows it (the lists are refilled every time there; it is also called after a resolution change).
         const string DisplayModeText = "Display Mode", InterfaceSizeText = "Interface Size";
@@ -568,6 +573,7 @@ namespace HP1.UEScript
             ("US153", "FEOptionsPage.LoadExistingKeys", "abf07bb1b46e42b5"),
             ("US153", "FEOptionsPage.SettingsChanged", "7004e9f5fc323487"),
             ("US153", "FEOptionsPage.ObjectDetailChanged", "80b85efbe1882f29"),
+            ("US153", "FEOptionsPage.TextureDetailChanged", "054250c24260da04"),
             ("US153", "FEOptionsPage.SensitivityChanged", "559d0e814283eb7b"),
             ("US153", "FEOptionsPage.ProcessKey", "c3c6be9e2d597dfe"),
             ("US153", "killbean.Tick", "7705e1c7b0f236c0"),
@@ -584,6 +590,7 @@ namespace HP1.UEScript
             ("UK11", "FEOptionsPage.LoadExistingKeys", "abf07bb1b46e42b5"),
             ("UK11", "FEOptionsPage.SettingsChanged", "7004e9f5fc323487"),
             ("UK11", "FEOptionsPage.ObjectDetailChanged", "80b85efbe1882f29"),
+            ("UK11", "FEOptionsPage.TextureDetailChanged", "054250c24260da04"),
             ("UK11", "FEOptionsPage.SensitivityChanged", "559d0e814283eb7b"),
             ("UK11", "FEOptionsPage.ProcessKey", "c3c6be9e2d597dfe"),
             ("UK11", "HPMenuOptionCheckBox.BeforePaint", "640ad1d86e3e9c29"),
@@ -603,6 +610,7 @@ namespace HP1.UEScript
             ("RU_EA", "FEOptionsPage.LoadExistingKeys", "abf07bb1b46e42b5"),
             ("RU_EA", "FEOptionsPage.SettingsChanged", "7004e9f5fc323487"),
             ("RU_EA", "FEOptionsPage.ObjectDetailChanged", "80b85efbe1882f29"),
+            ("RU_EA", "FEOptionsPage.TextureDetailChanged", "054250c24260da04"),
             ("RU_EA", "FEOptionsPage.SensitivityChanged", "559d0e814283eb7b"),
             ("RU_EA", "FEOptionsPage.ProcessKey", "c3c6be9e2d597dfe"),
             ("RU_EA", "killbean.Tick", "7705e1c7b0f236c0"),
@@ -641,6 +649,7 @@ namespace HP1.UEScript
             ("MODDED_EN", "FEOptionsPage.LoadExistingKeys", "abf07bb1b46e42b5"),
             ("MODDED_EN", "FEOptionsPage.SettingsChanged", "7004e9f5fc323487"),
             ("MODDED_EN", "FEOptionsPage.ObjectDetailChanged", "80b85efbe1882f29"),
+            ("MODDED_EN", "FEOptionsPage.TextureDetailChanged", "054250c24260da04"),
             ("MODDED_EN", "FEOptionsPage.SensitivityChanged", "559d0e814283eb7b"),
             ("MODDED_EN", "FEOptionsPage.ProcessKey", "c3c6be9e2d597dfe"),
             ("MODDED_EN", "killbean.Tick", "7705e1c7b0f236c0"),
@@ -660,6 +669,7 @@ namespace HP1.UEScript
             ("CITY_PL", "FEOptionsPage.LoadExistingKeys", "abf07bb1b46e42b5"),
             ("CITY_PL", "FEOptionsPage.SettingsChanged", "7004e9f5fc323487"),
             ("CITY_PL", "FEOptionsPage.ObjectDetailChanged", "80b85efbe1882f29"),
+            ("CITY_PL", "FEOptionsPage.TextureDetailChanged", "054250c24260da04"),
             ("CITY_PL", "FEOptionsPage.ProcessKey", "c3c6be9e2d597dfe"),
             ("CITY_PL", "killbean.Tick", "7705e1c7b0f236c0"),
             ("CITY_PL", "stateJump.HitWall", "2658214266400307"),
@@ -1189,8 +1199,31 @@ namespace HP1.UEScript
         // Display Mode is filled here: the original LoadAvailableSettings puts "16/32 bit" into this frame every time.
         static void SelectVideo(UEInterpreter interp, UEObject self)
         {
-            SelectDisplayMode(interp, self, DisplayModeText);
-            FillInterfaceSize(interp, Combo(self, "ObjectDetailCombo"), InterfaceSizeText);
+            SelectDisplayMode(interp, self, Tr(DisplayModeText));
+            FillInterfaceSize(interp, Combo(self, "ObjectDetailCombo"), Tr(InterfaceSizeText));
+            FillEnhanced(interp, Combo(self, "TextureDetailCombo"), EnhancedText);
+        }
+
+        // "Graphics" (author decision 2026-12-20, NOT ORIGINAL) of both games (HP1: the Texture Detail frame; HP2:
+        // the port's combo in the Object Detail slider's place, Hp2Enhanced): Improved / Original = [HPEngine] VisualMode Enhanced /
+        // Original. The label and items in the edition's language (Tr, Labels.cs).
+        static string EnhancedText => Tr("Graphics");
+        static (string Show, string Value)[] EnhancedItems => new[] {
+            (Tr("Improved"), UEConfig.VisualModeEnhanced), (Tr("Original"), UEConfig.VisualModeOriginal) };
+
+        // The saved mode selected (index 0 Enhanced, 1 Original). text null: the page labels it with its own control.
+        static void FillEnhanced(UEInterpreter interp, UEObject combo, string text)
+        {
+            Fill(interp, combo, text, EnhancedItems);
+            Call(interp, combo, "SetSelectedIndex", UEConfig.Global?.VisualModeIsOriginal == true ? 1 : 0);
+        }
+
+        // A player's pick saves the mode at once; Core reads it at the start of its next frame (UEWorldFrameProducer.Build).
+        static void SaveEnhanced(UEInterpreter interp, UEObject combo)
+        {
+            UEConfig cfg = UEConfig.Global ?? throw new InvalidOperationException("Options page: config not initialized");
+            cfg.Set(UEConfig.ScopeSystem, UEConfig.HPEngineSection, UEConfig.VisualModeKey,
+                UEInterpreter.ToInt(Call(interp, combo, "GetSelectedIndex")) == 1 ? UEConfig.VisualModeOriginal : UEConfig.VisualModeEnhanced);
         }
 
         // The Interface Size combo of both games (HP1: the Object Detail frame; HP2: the port's combo, Hp2InterfaceSize):
@@ -1198,7 +1231,7 @@ namespace HP1.UEScript
         static void FillInterfaceSize(UEInterpreter interp, UEObject size, string text)
         {
             int[] steps = InterfaceSizeSteps(ViewportOf(interp).SizeY);
-            Fill(interp, size, text, Array.ConvertAll(steps, st => (InterfaceSizes[st + 1], InterfaceSizes[st + 1])));
+            Fill(interp, size, text, Array.ConvertAll(steps, st => (Tr(InterfaceSizes[st + 1]), InterfaceSizes[st + 1])));
             int at = Array.IndexOf(steps, UEConfig.Global?.UIScaleStep ?? 0);   // a saved step not offered here = Standard
             Call(interp, size, "SetSelectedIndex", at >= 0 ? at : Array.IndexOf(steps, 0));
         }
@@ -1216,7 +1249,7 @@ namespace HP1.UEScript
         static void SelectDisplayMode(UEInterpreter interp, UEObject self, string comboText)
         {
             UEObject depth = Combo(self, "ColorDepthCombo");
-            Fill(interp, depth, comboText, (Fullscreen, Fullscreen), (Windowed, Windowed));
+            Fill(interp, depth, comboText, (Tr(Fullscreen), Fullscreen), (Tr(Windowed), Windowed));
             Call(interp, depth, "SetSelectedIndex", ViewportOf(interp).Fullscreen ? 0 : 1);
         }
 
@@ -1239,10 +1272,42 @@ namespace HP1.UEScript
                 Call(interp, res, "SetValue", Call(interp, owner, "ConsoleCommand", "GetCurrentRes") as string, "");
                 SelectDisplayMode(interp, self, null);
                 FillInterfaceSize(interp, Hp2InterfaceSize(interp, self), null);
+                FillEnhanced(interp, Hp2Enhanced(interp, self), null);
             });
             Call(interp, self.GetProp("ColorDepthLabel") as UEObject ?? throw new InvalidOperationException("FESoundVideoPage: no ColorDepthLabel"),
-                "SetText", DisplayModeText);
+                "SetText", Tr(DisplayModeText));
             return r;
+        }
+
+        // HP2 "Graphics" (author decision 2026-12-20, NOT ORIGINAL): the Object Detail slider (shipped: MLOD, which
+        // Enhanced's full meshes (D-62) do not read) gives its place to the item. The slider and its Low/High labels are
+        // controls that paint their own track (HPMenuOptionHSlider.Paint: FESliderTexture; the page background has none),
+        // so they are hidden and a combo styled as the page's Texture Detail combo takes the slider's row; the page's
+        // ObjectDetailLabel names it. Made the first time LoadAvailableSettings runs (after the shipped body, which still sets
+        // the hidden slider from PlayerPawn.ObjectDetail and so re-sends the saved MLOD); a pick is saved by Notify.
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UEObject, UEObject> _hp2Enhanced = new();
+        public static UEObject Hp2EnhancedComboOf(UEObject page) => _hp2Enhanced.TryGetValue(page, out UEObject c) ? c : null;
+
+        static UEObject Hp2Enhanced(UEInterpreter interp, UEObject page)
+        {
+            if (_hp2Enhanced.TryGetValue(page, out UEObject combo)) return combo;
+            UEObject slider = page.GetProp("ObjectDetailSlider") as UEObject ?? throw new InvalidOperationException("FESoundVideoPage: no ObjectDetailSlider");
+            UEObject texture = Combo(page, "TextureDetailCombo");
+            foreach (string name in new[] { "ObjectDetailSlider", "ObjectDetailLoText", "ObjectDetailHiText" })
+                Call(interp, page.GetProp(name) as UEObject ?? throw new InvalidOperationException("FESoundVideoPage: no " + name), "HideWindow");
+            float w = UEInterpreter.AsFloat(texture.GetProp("WinWidth")), h = UEInterpreter.AsFloat(texture.GetProp("WinHeight"));
+            combo = Call(interp, page, "CreateControl", texture.Class, UEInterpreter.AsFloat(slider.GetProp("WinLeft")),
+                UEInterpreter.AsFloat(slider.GetProp("WinTop")), w, h) as UEObject
+                ?? throw new InvalidOperationException("FESoundVideoPage: CreateControl gave no combo");
+            Call(interp, combo, "SetFont", 1);
+            Call(interp, combo, "SetEditable", false);
+            combo.Props["EditBoxWidth"] = UEInterpreter.AsFloat(texture.GetProp("EditBoxWidth"));
+            combo.Props["TextColor"] = UEValue.CopyValue(page.GetProp("LabelTextColor"));
+            Call(interp, combo, "SetEditTextColor", UEValue.CopyValue(page.GetProp("ButtonTextColor")));
+            Call(interp, page.GetProp("ObjectDetailLabel") as UEObject ?? throw new InvalidOperationException("FESoundVideoPage: no ObjectDetailLabel"),
+                "SetText", EnhancedText);
+            _hp2Enhanced.Add(page, combo);
+            return combo;
         }
 
         // HP2 "Interface Size" (author 2026-12-11: «настройки шрифта ... как в HP1, прям так же перенесешь»; NOT ORIGINAL,
@@ -1261,7 +1326,7 @@ namespace HP1.UEScript
             float x = UEInterpreter.AsFloat(page.GetProp("fRightMargin"));
             UEObject label = Call(interp, page, "CreateControl", resLabel.Class, x, 312f, 150f, 24f) as UEObject
                 ?? throw new InvalidOperationException("FESoundVideoPage: CreateControl gave no label");
-            Call(interp, label, "SetText", InterfaceSizeText);
+            Call(interp, label, "SetText", Tr(InterfaceSizeText));
             Call(interp, label, "SetFont", 1);   // F_Bold, as the page's labels
             label.Props["TextColor"] = UEValue.CopyValue(page.GetProp("LabelTextColor"));
             combo = Call(interp, page, "CreateControl", res.Class, x, 342f, 180f, 24f) as UEObject
@@ -1275,14 +1340,14 @@ namespace HP1.UEScript
             return combo;
         }
 
-        // FESoundVideoPage.Notify: the shipped body (its switch has no case for the added combo), then a player's pick of
-        // Interface Size (bInitialized; the page's refills run Quiet) is saved as HP1's.
-        static object Hp2InterfaceSizeNotify(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        // FESoundVideoPage.Notify: the shipped body (its switch has no case for the added combos), then a player's pick of
+        // Interface Size or Graphics (bInitialized; the page's refills run Quiet) is saved as HP1's.
+        static object Hp2VideoNotify(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
             object r = original();
-            if (args is { Length: > 1 } && UEInterpreter.ToInt(args[1]) == 1 /* DE_Change */ && _hp2InterfaceSize.TryGetValue(self, out UEObject combo)
-                && ReferenceEquals(args[0], combo) && UEInterpreter.ToBool(self.GetProp("bInitialized")))
-                SaveInterfaceSize(interp, combo);
+            if (args is not { Length: > 1 } || UEInterpreter.ToInt(args[1]) != 1 /* DE_Change */ || !UEInterpreter.ToBool(self.GetProp("bInitialized"))) return r;
+            if (_hp2InterfaceSize.TryGetValue(self, out UEObject size) && ReferenceEquals(args[0], size)) SaveInterfaceSize(interp, size);
+            if (_hp2Enhanced.TryGetValue(self, out UEObject enhanced) && ReferenceEquals(args[0], enhanced)) SaveEnhanced(interp, enhanced);
             return r;
         }
 
@@ -1337,6 +1402,15 @@ namespace HP1.UEScript
         {
             if (!UEInterpreter.ToBool(self.GetProp("bInitialized"))) return null;
             SaveInterfaceSize(interp, Combo(self, "ObjectDetailCombo"));
+            return null;
+        }
+
+        // "Graphics" (author decision 2026-12-20, NOT ORIGINAL): a player change of the Texture Detail frame saves
+        // [HPEngine] VisualMode. The shipped body (TextureDetail ini write) is not run.
+        static object OptionsEnhancedChanged(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            if (!UEInterpreter.ToBool(self.GetProp("bInitialized"))) return null;
+            SaveEnhanced(interp, Combo(self, "TextureDetailCombo"));
             return null;
         }
 

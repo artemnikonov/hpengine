@@ -137,13 +137,14 @@ public sealed partial class MainWindow
         }
         if (_hp2Page == "Main")
         {
+            // The two buttons are in the launcher's language (author 2026-12-19, like Play); the pages keep the game's words.
             // New Game and Load Game in the original's order (its Options: the game's own menu, author 2026-11-16); the primary:
             // Load Game when a slot is used, else New Game.
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
             string primary = used > 0 ? "Hp2LoadGame" : "Hp2NewGame";
-            foreach (var (name, key, to) in new[] { ("Hp2NewGame", "IDC_NewGame", "NewGame"), ("Hp2LoadGame", "IDC_LoadGame", "LoadGame") })
+            foreach (var (name, key, to) in new[] { ("Hp2NewGame", "New Game", "NewGame"), ("Hp2LoadGame", "Load Game", "LoadGame") })
             {
-                var b = Hp2Button(name, Loc(section, key), name == primary ? "gold" : "quiet", !_playing);
+                var b = Hp2Button(name, Tr.T(key), name == primary ? "gold" : "quiet", !_playing);
                 if (name != primary) b.Classes.Add("tall");
                 b.Click += (_, _) => { _hp2Page = to; Refresh(); };
                 row.Children.Add(b);

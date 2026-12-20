@@ -35,13 +35,17 @@
   **Larger**. Menus, HUD and text are scaled by whole pixels so they stay sharp; only sizes that differ on your screen
   are offered (below 960 pixels of height, e.g. Steam Deck or 720p, Smaller would equal Standard and is not shown).
   The HUD of Chamber of Secrets and the icons of Prisoner of Azkaban follow it too (scaled from the screen height, never
-  above Standard). Texture Detail works as in the original.
+  above Standard).
+- **Graphics** (not original; Harry Potter 1: Options → Video, in place of Texture Detail; Harry Potter 2: Options →
+  Sound/Video, in place of the Object Detail slider): **Improved** (the default) or **Original**, the same choice as
+  `VisualMode` below. It takes effect at once, without a restart. Prisoner of Azkaban has no such item: it has no
+  improved mode.
 
 Optional keys in the `[HPEngine]` section of `<game folder>/HPEngineData/Default.ini`:
 
 | key | default | meaning |
 |---|---|---|
-| `VisualMode` | `Enhanced` | `Original` turns the visual improvements below off and draws the 3D world as the 2001 renderer did |
+| `VisualMode` | `Enhanced` | `Original` turns the visual improvements below off and draws the 3D world as the 2001 renderer did (the Graphics item above writes it) |
 | `UIScaleStep` | `0` | the Interface Size choice above (`-1`, `0`, `1`; saved by the menu) |
 | `SmoothMotion` | `True` | `False`: no interpolated frames between game ticks, one frame per tick |
 | `Anisotropy` | `16` | anisotropic texture filtering, `0` or `1` turns it off |

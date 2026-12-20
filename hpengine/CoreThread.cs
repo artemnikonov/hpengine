@@ -9,7 +9,8 @@
 // What Core calls back during a tick that belongs to the window thread (window device, synchronous presentations of
 // LoadMap, the mouse capture, the first gamepad read) is marshalled: the Core thread posts the request and waits for its
 // result (MainThread.Invoke), so the semantics the scripts rely on (GetRes / SetRes answers in the same tick) hold.
-// While it waits, the window thread owns Core (UECoreOwner) and may read it.
+// While it waits, the window thread owns Core (UECoreOwner) and may read it. The window device's size and mode are the
+// exception: read every painted frame of an options page, they are taken when the tick is posted (MarshalledViewportDevice).
 //
 // The single-thread loop (--single-thread) stays the judge baseline; --shot, --video and the probes never use this.
 using System.Runtime.ExceptionServices;
@@ -132,16 +133,26 @@ namespace HPEngine
         public void Dispose() { _stop = true; _go.Release(); }
     }
 
-    // The window device seen from the Core thread: every member runs on the window thread, the Core thread waits.
-    sealed class MarshalledViewportDevice(IViewportDevice inner) : IViewportDevice
+    // The window device seen from the Core thread. Size and mode (SizeX, SizeY, Fullscreen) are the window thread's reading
+    // taken when it posts the tick (Take, Core idle) and again inside every Resize, so a tick sees the state its screen size
+    // was decided with, as the single-thread loop, which handles window events only between ticks. They are read every
+    // painted frame of HP1's options page (OptionsBeforePaint) and HP2's sound/video page (Hp2VideoPaintClients): marshalled,
+    // each read waited for the window thread's next loop pass, which a vsync present blocks — 3 reads a tick took a 3024x1898
+    // Mac's tick to 35-55 ms (issue #21). The rest still runs on the window thread while the Core thread waits.
+    sealed class MarshalledViewportDevice : IViewportDevice
     {
-        public int SizeX => MainThread.Invoke(() => inner.SizeX);
-        public int SizeY => MainThread.Invoke(() => inner.SizeY);
+        readonly IViewportDevice inner;
+        (int X, int Y, bool Full) _state;
+        public MarshalledViewportDevice(IViewportDevice inner) { this.inner = inner; Take(); }
+        // Window thread, Core idle or waiting in Resize.
+        public void Take() => _state = (inner.SizeX, inner.SizeY, inner.Fullscreen);
+        public int SizeX => _state.X;
+        public int SizeY => _state.Y;
+        public bool Fullscreen => _state.Full;
         public int ColorBytes => MainThread.Invoke(() => inner.ColorBytes);
-        public bool Fullscreen => MainThread.Invoke(() => inner.Fullscreen);
         public string DisplayModes => MainThread.Invoke(() => inner.DisplayModes);
         public ViewportResizeOutcome Resize(int sizeX, int sizeY, int colorBytes, bool fullscreen)
-            => MainThread.Invoke(() => inner.Resize(sizeX, sizeY, colorBytes, fullscreen));
+            => MainThread.Invoke(() => { ViewportResizeOutcome o = inner.Resize(sizeX, sizeY, colorBytes, fullscreen); Take(); return o; });
     }
 
     // JUDGE SESSION (--window-script <file>): the window loop on a fixed step with a scripted input sequence, so the single-

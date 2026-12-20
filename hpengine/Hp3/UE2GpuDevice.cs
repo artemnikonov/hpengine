@@ -54,6 +54,10 @@ namespace HPEngine.Hp3
         // textures ([HPEngine] Anisotropy, UEConfig.Anisotropy: 16 by default, 0 off). The shipped device samples LINEAR
         // (LevelOfAnisotropy=1); like HP1's, not on canvas draws (HUD, GUI, movies), lightmaps, render targets or cube maps.
         public int Anisotropy;
+        // The SDL GPU backend SDL picked (vulkan / direct3d12 / metal), for the log; Label: Core's name of a frame object for a
+        // refusal (the frame's Labels; null: the object's own ToString), so a refused stage names its texture.
+        public string Driver { get; private set; }
+        public Func<object, string> Label;
 
         // One recorded draw: expanded vertices (triangle / line / point list), its states and its uniforms.
         sealed class Pending
@@ -160,6 +164,7 @@ namespace HPEngine.Hp3
         UE2GpuDevice(SDL_GPUDevice* dev, int w, int h, Func<object, UE2TextureImage> textures, bool standIns)
         {
             _dev = dev; Width = w; Height = h; _textures = textures; _standIns = standIns;
+            Driver = SDL_GetGPUDeviceDriver(dev);
             var fmt = Shaders.Pick(SDL_GetGPUShaderFormats(dev));
             _vs = Shader(fmt, "vs_main", SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
             string[] fe = { "fs_noat", "fs_main", "fs_twonoat", "fs_two", "fs_fastnoat", "fs_fast" }, fb = { "fragnoat", "frag", "fragtwonoat", "fragtwo", "fragfastnoat", "fragfast" };
@@ -445,7 +450,7 @@ namespace HPEngine.Hp3
                     UE2TextureImage img = _textures(tex);
                     if (img is { RenderTarget: true }) { gt = Target(tex).color; target = true; goto bound; }
                     _texImage[tex] = img;
-                    if (img is null && !_standIns) { Refuse("stage texture without pixels from Core: " + tex); return; }
+                    if (img is null && !_standIns) { Refuse("stage texture without pixels from Core: " + (Label?.Invoke(tex) ?? tex.ToString())); return; }
                     gt = img is null ? (nint)_standIn : (nint)Upload(img);
                     if (img?.Faces == 6) _cubes.Add(gt);
                     _texCache[tex] = gt;
