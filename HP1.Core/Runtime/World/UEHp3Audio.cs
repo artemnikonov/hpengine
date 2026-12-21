@@ -37,6 +37,7 @@ namespace HP1.UEScript
             if (!string.Equals(cls, "ALAudio.ALAudioSubsystem", StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException($"HP3 InitAudio: AudioDevice={cls ?? "(absent)"} (only ALAudio.ALAudioSubsystem is ported)");
             UEMusicCatalog.Shared.SetSource(root);
+            UEHp3Sound.WarmHeaders(root);
             var d = UEALAudio.FromConfigHp3(k => systemIni("ALAudio.ALAudioSubsystem", k));
             return d is null ? null : new UEHp3Audio(d, lvl, viewport);
         }

@@ -149,12 +149,15 @@ static partial class T
                     && ButtonText("SettingsBack") == "Назад", ButtonText("OpenLogs"));
                 Click("SettingsBack");
             }
-            // HP2's two tab buttons are in the launcher's language over an English HP2 (author 2026-12-19); the pages keep the game's words
+            // HP2's tab is in the launcher's language over an English HP2 (buttons author 2026-12-19, pages 2026-12-20)
             Click("TabHp2");
             Check("ru TabHp2: New Game / Load Game buttons in the launcher's language", ButtonText("Hp2NewGame") == "Новая игра" && ButtonText("Hp2LoadGame") == "Загрузить игру",
                 ButtonText("Hp2NewGame") + "|" + ButtonText("Hp2LoadGame"));
             Click("Hp2NewGame");
-            Check("ru TabHp2: the New Game page still in the game's words", w.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == "New Game") && Find<Button>(w, "Hp2Back") != null);
+            Check("ru TabHp2: the New Game page in the launcher's language (author 2026-12-20)", w.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == "Новая игра")
+                && w.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == "Чтобы начать НОВУЮ игру, выберите ячейку для сохранения.")
+                && !w.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text is "New Game" or "Empty" || (t.Text ?? "").EndsWith("- Empty")) && Find<Button>(w, "Hp2Back") != null,
+                string.Join("|", w.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).Where(t => !string.IsNullOrEmpty(t)).Take(40)));
             Click("Hp2Back");
             fired.Add("redesign:ru");
             w.Close();

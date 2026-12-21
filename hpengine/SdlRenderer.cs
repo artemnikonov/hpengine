@@ -159,8 +159,13 @@ namespace HPEngine
                 num_levels = (uint)levels,
                 sample_count = SampleCount(samples),
             };
-            return SDL_CreateGPUTexture(_dev, &ci);
+            var t = SDL_CreateGPUTexture(_dev, &ci);
+            // the backend refused it (issue #23, 2026-12-21: nothing said so): once per kind in the journal
+            if (t == null && TexRefusals.Add($"{f} {w}x{h} levels {levels} samples {samples} {usage}"))
+                Console.Error.WriteLine($"[GPU] texture not created: {f} {w}x{h} levels {levels} samples {samples} {usage}: {SDL_GetError()}");
+            return t;
         }
+        static readonly HashSet<string> TexRefusals = new();
 
         void EnsureDepth(int w, int h)
         {
@@ -409,6 +414,7 @@ namespace HPEngine
             {
                 var pt = LoadProc(path);
                 t = pt != null ? (nint)pt : (nint)LoadTexture(_src, path, variant, mip); _textures[key] = t;
+                if (t == 0 && TexRefusals.Add(key)) Console.Error.WriteLine($"[GPU] texture not created: {key} (drawn without it)");
             }
             return t;
         }

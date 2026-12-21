@@ -980,6 +980,9 @@ public static class Hp2FrontEnd
     // the settings overlay <saveDir>/../HPEngineData/Default.ini (the launcher's choice), else the install's System/Default.ini;
     // a chosen Languages/<code> folder (GameLanguage) puts its System/ first, as the engine's working copy does.
     public static string DataOverlay(string saveDir) => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(saveDir)) ?? saveDir, HPEngine.Packaging.InstallRoot.DataDirName);
+    // What the HP2 tab shows: its pages in the LAUNCHER's language (author 2026-12-20, like the two buttons and Play): the US
+    // edition's words above through Tr.T; a key without a word stays the key. Localize (the game's own text) stays for --hp2-menu.
+    public static string Ui(string package, string section, string key) => Tr.T(Words.TryGetValue(package + "/" + section + "/" + key, out var w) ? w : key);
     public static string Localize(string gameDir, string package, string section, string key, string saveDir = null)
     {
         string Text(string f) { try { return f == null ? null : HPEngine.Packaging.GameLanguage.Load(f); } catch (IOException) { return null; } catch (UnauthorizedAccessException) { return null; } }

@@ -24,6 +24,7 @@ namespace HPEngine
         static int Run(string[] args)
         {
             HarnessEnv.WarnUnread();   // harness probes do not affect the engine: loud
+            SdlLog.Install();   // SDL's own errors and warnings (the GPU backends' refusals) into the run journal
             // HP3 stage 4: Core's finished frames drawn offscreen by the frame executor's GPU device (Hp3/UE2GpuReplay.cs)
             int hp3Gpu = Array.IndexOf(args, "--hp3-gpu");
             if (hp3Gpu >= 0)
@@ -791,8 +792,11 @@ namespace HPEngine
             if (SceneDigest && ++SceneDigestTicks == SceneDigestLate) Console.WriteLine($"scene-digest #{SceneLoads} +{SceneDigestLate} {rt.LifecycleDigest()}");
             WorldFrame f = rt.LatestFrame;
             r.UpdateTiles(Cur.Atlas, rt.SurfaceLightmaps);
-            if (rt.MoverLightmaps is { } ml) r.UpdateTiles(Movers.Atlas, ml.Tiles, moverAtlas: true);
+            HitchTiles += r.TilesLastFrame;
+            if (rt.MoverLightmaps is { } ml) { r.UpdateTiles(Movers.Atlas, ml.Tiles, moverAtlas: true); HitchTiles += r.TilesLastFrame; }
         }
+        static double HitchAfterTickMs, HitchHoldMs;   // the hitch record's AfterTick and hold.Update time since the last present (a measurement aid)
+        static int HitchTiles;   // the hitch record's lightmap tiles handed to the renderer since the last present (a measurement aid)
 
         // --scene-digest (audit/lifecycle_check.sh): Core's load-derived presentation data of the world (UELevelRuntime.LifecycleDigest,
         // read-only) at the scene load and SceneDigestLate ticks later; printed, never written back.
@@ -855,11 +859,12 @@ namespace HPEngine
             RunLogDir = dir;
             foreach (var old in new DirectoryInfo(dir).GetFiles("run_*.log").OrderByDescending(f => f.Name).Skip(19)) old.Delete();
             var file = new StreamWriter(Path.Combine(dir, $"run_{DateTime.Now:yyyyMMdd_HHmmss}.log")) { AutoFlush = true };
-            Console.SetOut(TextWriter.Synchronized(new Tee(Console.Out, file)));
-            Console.SetError(TextWriter.Synchronized(new Tee(Console.Error, file)));
+            Console.SetOut(TextWriter.Synchronized(new QueuedWriter(new Tee(Console.Out, file))));
+            Console.SetError(TextWriter.Synchronized(new QueuedWriter(new Tee(Console.Error, file))));
             // The runtime prints an unhandled exception to fd 2 directly, past Console.Error: without this the journal of a
             // crashed run just stops (seen in the Lev_Tut3 mirror room).
-            AppDomain.CurrentDomain.UnhandledException += (_, e) => Console.Error.WriteLine($"[Crash] unhandled exception: {e.ExceptionObject}");
+            AppDomain.CurrentDomain.UnhandledException += (_, e) => { Console.Error.WriteLine($"[Crash] unhandled exception: {e.ExceptionObject}"); QueuedWriter.Drain(); };
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => QueuedWriter.Drain();
             Console.WriteLine($"[Log] journal: {((FileStream)file.BaseStream).Name}");
         }
 
@@ -892,6 +897,38 @@ namespace HPEngine
             "Package Flags:", "Names Count:", "GUID:", "Generations Count:", "UELib.DeserializationException", " ---> System.IO.EndOfStreamException",
         };
         static bool IsLibraryNoise(string s) => s is not null && Array.Exists(LibraryNoise, p => s.StartsWith(p, StringComparison.Ordinal));
+
+        // NOT ORIGINAL (scheduling only): the console and the run journal are written by one background thread, in order. A
+        // line written on the window thread no longer waits for the file: on the Steam Deck a write could block ~33 ms when the
+        // kernel wrote the journal back (every ~5 s), and the window missed refreshes (HP2 Entryhall_hub, Deck 2026-12-21).
+        // Drain (process exit, an unhandled exception) waits until everything queued is written.
+        sealed class QueuedWriter(TextWriter inner) : TextWriter
+        {
+            static readonly System.Collections.Concurrent.BlockingCollection<(TextWriter W, string S, bool Line)> Queue = new();
+            static int _pending;
+            static QueuedWriter()
+            {
+                var t = new Thread(() =>
+                {
+                    foreach (var (w, s, line) in Queue.GetConsumingEnumerable())
+                    {
+                        try { if (line) w.WriteLine(s); else w.Write(s); } catch (Exception e) when (e is IOException or ObjectDisposedException) { }
+                        Interlocked.Decrement(ref _pending);
+                    }
+                })
+                { IsBackground = true, Name = "log writer" };
+                t.Start();
+            }
+            static void Put(TextWriter w, string s, bool line) { Interlocked.Increment(ref _pending); Queue.Add((w, s, line)); }
+            public static void Drain() { var sw = Stopwatch.StartNew(); while (Volatile.Read(ref _pending) > 0 && sw.ElapsedMilliseconds < 2000) Thread.Sleep(1); }
+            public override System.Text.Encoding Encoding => inner.Encoding;
+            public override void Write(char c) => Put(inner, c.ToString(), false);
+            public override void Write(string s) => Put(inner, s, false);
+            public override void Write(char[] buffer, int index, int count) => Put(inner, new string(buffer, index, count), false);
+            public override void WriteLine(string s) => Put(inner, s, true);
+            public override void WriteLine() => Put(inner, "", true);
+            public override void Flush() { }
+        }
 
         sealed class Tee(TextWriter a, TextWriter b) : TextWriter
         {
@@ -1319,15 +1356,16 @@ namespace HPEngine
             int n = Interlocked.Increment(ref hitchCount);
             if (n <= 200) Console.WriteLine(FormattableString.Invariant($"[Hitch] {kind} t={Wall.Elapsed.TotalSeconds:F2}s {text}"));
         }
-        // One Core tick's cost (TickJob, Core thread): wall ms, the outermost spawns (count of all, ms), the frame build ms,
+        // One Core tick's cost (TickJob, Core thread): wall ms, the outermost spawns (count of all, ms), the frame build ms (its
+        // occlusion, projection and surface lightmap parts) and the actor pass ms (UELevelRuntime.Phase*: always booked),
         // package catalogue changes (a lazy package load), GCs and their pause, MB the Core thread allocated.
         static TickCost lastTick;
         readonly struct TickCost
         {
-            public readonly long Spawn, Build; public readonly int Spawns, Pkg, Gc0, Gc1, Gc2; public readonly double Pause;
+            public readonly long Spawn, Build, Act, Occ, Proj, Lm; public readonly int Spawns, Pkg, Gc0, Gc1, Gc2; public readonly double Pause;
             public readonly double Ms; readonly string _text;
             TickCost(long spawn, long build, int spawns, int pkg, double pause, double ms = 0, string text = null)
-            { Spawn = spawn; Build = build; Spawns = spawns; Pkg = pkg; Gc0 = GC.CollectionCount(0); Gc1 = GC.CollectionCount(1); Gc2 = GC.CollectionCount(2); Pause = pause; Ms = ms; _text = text; }
+            { Spawn = spawn; Build = build; Spawns = spawns; Pkg = pkg; Act = UELevelRuntime.PhaseActorsTicks; Occ = UELevelRuntime.PhaseOccludeTicks; Proj = UELevelRuntime.PhaseProjectTicks; Lm = UELevelRuntime.PhaseLightmapTicks; Gc0 = GC.CollectionCount(0); Gc1 = GC.CollectionCount(1); Gc2 = GC.CollectionCount(2); Pause = pause; Ms = ms; _text = text; }
             public string Text => _text ?? "";
             public static TickCost Now(UELevelRuntime rt)
                 => new(rt.SpawnTicks, rt.FrameBuildTicks, rt.SpawnCalls, HP1.Core.UEClassRegistry.Shared?.Generation ?? 0, GC.GetTotalPauseDuration().TotalMilliseconds);
@@ -1337,7 +1375,7 @@ namespace HPEngine
                 TickCost b = Now(rt);
                 double f = 1000.0 / Stopwatch.Frequency, ms = (t1 - t0) * f;
                 return new(b.Spawn, b.Build, b.Spawns, b.Pkg, b.Pause, ms, ms <= hitchMs && !trace ? null : FormattableString.Invariant(
-                    $"tick={k} ms={ms:F1} spawns={b.Spawns - a.Spawns}/{(b.Spawn - a.Spawn) * f:F1}ms build={(b.Build - a.Build) * f:F1}ms pkgloads={b.Pkg - a.Pkg} gc={b.Gc0 - a.Gc0}/{b.Gc1 - a.Gc1}/{b.Gc2 - a.Gc2} gcpause={b.Pause - a.Pause:F1}ms coremb={(GC.GetAllocatedBytesForCurrentThread() - alloc0) / 1048576.0:F1}"));
+                    $"tick={k} ms={ms:F1} spawns={b.Spawns - a.Spawns}/{(b.Spawn - a.Spawn) * f:F1}ms build={(b.Build - a.Build) * f:F1}ms (occlusion={(b.Occ - a.Occ) * f:F1} project={(b.Proj - a.Proj) * f:F1} lightmaps={(b.Lm - a.Lm) * f:F1}) actors={(b.Act - a.Act) * f:F1}ms pkgloads={b.Pkg - a.Pkg} gc={b.Gc0 - a.Gc0}/{b.Gc1 - a.Gc1}/{b.Gc2 - a.Gc2} gcpause={b.Pause - a.Pause:F1}ms coremb={(GC.GetAllocatedBytesForCurrentThread() - alloc0) / 1048576.0:F1}"));
             }
         }
         static long traceLast;
@@ -1586,13 +1624,19 @@ namespace HPEngine
             // tick's frame for drawing. true: the loading screen was held (now/last moved past the hold).
             bool TakeTickResult(ref double now)
             {
+                long tq0 = Stopwatch.GetTimestamp();
                 coreThread?.ThrowIfFailed();
                 var scene = Cur;
+                long tt0 = Stopwatch.GetTimestamp();
                 AfterTick(r);
+                long tt1 = Stopwatch.GetTimestamp();
                 bool sceneChanged = !ReferenceEquals(scene, Cur);
                 if (sceneChanged) hold.SceneChanged(jobBefore);   // activeSceneChanged
                 hold.Update(host.Runtime.LatestFrame, payloadPending: false);
+                long tt2 = Stopwatch.GetTimestamp();
                 audio.Update(sceneChanged);
+                long tt3 = Stopwatch.GetTimestamp();
+                HitchAfterTickMs += (tt1 - tt0) * 1000.0 / Stopwatch.Frequency; HitchHoldMs += (tt2 - tt1) * 1000.0 / Stopwatch.Frequency;
                 // Device-queue gaps the player hears as crackle (AudioSystem.Fill zero-fills an underrun, the queue drops
                 // audio past MaxLeadSeconds of lead): logged when they change, with the Core tick, so a playthrough log shows them.
                 int ur = audio.System.QueueUnderruns, qd = audio.System.QueueDropped;
@@ -1624,13 +1668,17 @@ namespace HPEngine
                 if (!follow) fly.Move(keys, jobDt);
                 prevFrame = sceneChanged ? null : jobBefore; prevLevelTime = jobBeforeLevelTime; logicDt = jobDt;
                 curFrame = host.Runtime.LatestFrame; curLevelTime = host.Runtime.PresentedLevelTime;
+                long tt4 = Stopwatch.GetTimestamp();
                 smooth = host.Runtime.Config?.SmoothMotion ?? true; iniLogicHz = host.Runtime.Config?.LogicHz; uwindow = sink.UWindowActive;
+                long tt5 = Stopwatch.GetTimestamp();
+                double F(long a, long b) => (b - a) * 1000.0 / Stopwatch.Frequency;
+                if (F(tq0, tt5) > 10) Console.WriteLine(FormattableString.Invariant($"[TakeSlow] t={Wall.Elapsed.TotalSeconds:F2}s total={F(tq0, tt5):F1} throw={F(tq0, tt0):F1} aftertick={F(tt0, tt1):F1} hold={F(tt1, tt2):F1} audio={F(tt2, tt3):F1} rest={F(tt3, tt4):F1} config={F(tt4, tt5):F1}"));
                 return held;
             }
             // Core thread: the pair the window interpolates switches when the next tick is posted (the frames drawn while it
             // runs show the taken tick), and the tick's Core reads are taken now, Core idle (TakeTick at the tick pose).
             bool firstFrame = false, jobPending = false;
-            long hitchLastPresent = 0; int hitchTex = r.TextureCount;
+            long hitchLastPresent = 0; int hitchTex = r.TextureCount; TimeSpan hitchLastPause = GC.GetTotalPauseDuration(); double hitchTakeMs = 0, hitchServiceMs = 0;
             // The previous frame is Core's too (jobBefore = LatestFrame before the tick): its actor list is one of the three
             // Core rotates, which a tick that builds two frames (save progress, LoadMap fade) overwrites while it is drawn.
             var detached = new[] { new List<ActorSnapshot>(), new List<ActorSnapshot>() }; int detachedNext = 0;
@@ -1717,7 +1765,9 @@ namespace HPEngine
                         else if (wait >= 0.002) MainThread.Wake.WaitOne(TimeSpan.FromSeconds(Math.Min(wait - 0.001, 0.1)));
                         else SDL_DelayPrecise((ulong)(wait * 1e9));
                     }
+                    long sv0 = Stopwatch.GetTimestamp();
                     MainThread.Service();
+                    hitchServiceMs += (Stopwatch.GetTimestamp() - sv0) * 1000.0 / Stopwatch.Frequency;
                 }
                 // OS events are taken only while Core is idle: during a tick they wait in the SDL queue, as in the single-thread
                 // loop, and go to the next tick. Core's idle state is read ONCE per iteration, for the poll and for the dispatch
@@ -1815,7 +1865,10 @@ namespace HPEngine
                     if (jobPending)
                     {
                         jobPending = false;
-                        if (TakeTickResult(ref now)) { pacer.LogicDone(now); post = false; }   // the next tick one step after the hold
+                        long tk0 = Stopwatch.GetTimestamp();
+                        bool held = TakeTickResult(ref now);
+                        hitchTakeMs += (Stopwatch.GetTimestamp() - tk0) * 1000.0 / Stopwatch.Frequency;
+                        if (held) { pacer.LogicDone(now); post = false; }   // the next tick one step after the hold
                         SwitchPair();
                     }
                     if (Script is not null && tickIndex >= Script.QuitTick) { running = false; post = false; }
@@ -1863,9 +1916,10 @@ namespace HPEngine
                     // frame's draw, acquire wait, new textures; Core side: the last finished tick, which may still be running).
                     long hp = Stopwatch.GetTimestamp();
                     double gapMs = hitchLastPresent == 0 ? 0 : (hp - hitchLastPresent) * 1000.0 / Stopwatch.Frequency;
+                    TimeSpan hitchPause = GC.GetTotalPauseDuration();
                     if (gapMs > 2000.0 * pacer.RenderStep)
-                        Hitch("frame", FormattableString.Invariant($"gap={gapMs:F1} draw={(hp - t1) * 1000.0 / Stopwatch.Frequency:F1} acq={(r.Offscreen ? 0 : r.Presents.LastWait * 1000.0):F1} newtex={r.TextureCount - hitchTex} coreBusy={(threaded && coreThread.Busy ? 1 : 0)} lasttick: {(lastTick.Text.Length > 0 ? lastTick.Text : FormattableString.Invariant($"ms={lastTick.Ms:F1}"))}"));
-                    hitchLastPresent = hp; hitchTex = r.TextureCount;
+                        Hitch("frame", FormattableString.Invariant($"gap={gapMs:F1} gcpause={(hitchPause - hitchLastPause).TotalMilliseconds:F1} take={hitchTakeMs:F1} aftertick={HitchAfterTickMs:F1} hold={HitchHoldMs:F1} tiles={HitchTiles} service={hitchServiceMs:F1} draw={(hp - t1) * 1000.0 / Stopwatch.Frequency:F1} acq={(r.Offscreen ? 0 : r.Presents.LastWait * 1000.0):F1} newtex={r.TextureCount - hitchTex} coreBusy={(threaded && coreThread.Busy ? 1 : 0)} lasttick: {(lastTick.Text.Length > 0 ? lastTick.Text : FormattableString.Invariant($"ms={lastTick.Ms:F1}"))}"));
+                    hitchLastPresent = hp; hitchTex = r.TextureCount; hitchLastPause = hitchPause; hitchTakeMs = hitchServiceMs = HitchAfterTickMs = HitchHoldMs = 0; HitchTiles = 0;
                 }
                 if (Script is not null && pendingShot is null) for (int st = shotScan; st < tickIndex; st++) { shotScan = st + 1; if (Script.ShotAt(st) is string sp) { pendingShot = sp; break; } }
                 if (Script is not null && spotRequest is null) for (int st = spotScan; st < tickIndex; st++) { spotScan = st + 1; if (Script.ReportAt(st) is string rp) { spotRequest = rp; break; } }

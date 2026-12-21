@@ -456,6 +456,7 @@ namespace HP1.UEScript
                 VerifySurfaceLightmapsSerial();
                 long lmDt = System.Diagnostics.Stopwatch.GetTimestamp() - lm0;
                 LastLightmapMs = lmDt * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                PhaseLightmapTicks += lmDt;
                 if (ProfileTicks) ProfileLightmapTicks += lmDt;
             }
             UEWorldFrameProducer.AllocNote("lightmaps");
@@ -866,6 +867,9 @@ namespace HP1.UEScript
         // the host (HP1_TICK_PROF=1 in headless). Zero by default — zero cost (one if per actor).
         public static bool ProfileTicks;
         public static readonly Dictionary<string, (long ticks, int calls)> ProfileByClass = new(StringComparer.Ordinal);
+        // Always booked (a few timestamps a tick; 2026-12-21, issue #21): the window's hitch record splits a slow tick into the
+        // actor pass, and in the frame build occlusion (OccludeWorld), projection (ProjectWorld) and the surface lightmaps.
+        public static long PhaseActorsTicks, PhaseOccludeTicks, PhaseProjectTicks, PhaseLightmapTicks;
         public static long ProfileActorsTicks, ProfileFrameTicks, ProfileProjectTicks, ProfileLightmapTicks;   // Project — the ProjectWorld share inside Frame
 
         readonly HashSet<UEObject> _passVisiting = new();

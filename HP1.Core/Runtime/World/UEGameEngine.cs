@@ -276,7 +276,7 @@ namespace HP1.UEScript
         }
         // Script-call probe (the live original probe's `pcall=<label> <frame> <actor> <function> [args]`, hp1drawlog.c RunPCall):
         // the function as UObject::FindFunction finds it on the actor of that Name (state first), called with the literal
-        // arguments b:<n> / i:<n> / f:<x> / v:<x,y,z> / player in parameter order; parameters not given stay zero (RunPCall
+        // arguments b:<n> / i:<n> / f:<x> / v:<x,y,z> / player / a:<actor Name> in parameter order; parameters not given stay zero (RunPCall
         // zero-fills the parms). Not a route: one call.
         public string PCallProbe(string name, string function, IReadOnlyList<string> args)
         {
@@ -290,12 +290,14 @@ namespace HP1.UEScript
                 {
                     string t = args[k];
                     parms[k] = t == "player" ? Runtime.PlayerPawn
+                        : t.StartsWith("a:") ? Runtime.Actors.Find(o => o is not null && !o.Destroyed && string.Equals(o.GetProp(PK.Name)?.ToString(), t[2..], StringComparison.OrdinalIgnoreCase))
+                            ?? throw new InvalidDataException($"PCallProbe: no actor {t[2..]}")
                         : t.StartsWith("b:") ? (object)(byte)int.Parse(t[2..], inv)
                         : t.StartsWith("i:") ? int.Parse(t[2..], inv)
                         : t.StartsWith("f:") ? float.Parse(t[2..], inv)
                         : t.StartsWith("v:") && t[2..].Split(',') is { Length: 3 } v
                             ? new HP1.UEScript.UEVector(float.Parse(v[0], inv), float.Parse(v[1], inv), float.Parse(v[2], inv))
-                        : throw new InvalidDataException($"PCallProbe: argument {t} (b:/i:/f:/v:/player)");
+                        : throw new InvalidDataException($"PCallProbe: argument {t} (b:/i:/f:/v:/player/a:)");
                 }
                 Interp.Invoke(a, fn, parms);
                 return $"{name}.{function} state={a.CurrentStateName}";

@@ -122,8 +122,8 @@ public sealed partial class MainWindow
         UpdateBanners();
         _hp2Panel.Children.Clear();
         _hp2Panel.Margin = new Thickness(0, _hero.IsVisible ? 22 : 0, 0, 0);
-        // the game's own words: System/Startup.<Language>, then .int (Hp2FrontEnd.Localize)
-        string Loc(string page, string key) => Hp2FrontEnd.Localize(root, "Startup", page, key, Hp2FrontEnd.SaveDir(_home));
+        // the pages in the launcher's language (author 2026-12-20; Hp2FrontEnd.Ui)
+        string Loc(string page, string key) => Hp2FrontEnd.Ui("Startup", page, key);
         string section = "IDDIALOG_FrontEndPage" + (_hp2Page == "Main" ? "MainMenu" : _hp2Page);
         // A sub-page: Back + the page's title in the serif, its instructions under it.
         Button SubPage(string parent)
@@ -137,7 +137,7 @@ public sealed partial class MainWindow
         }
         if (_hp2Page == "Main")
         {
-            // The two buttons are in the launcher's language (author 2026-12-19, like Play); the pages keep the game's words.
+            // The tab is in the launcher's language (buttons author 2026-12-19, like Play; the pages 2026-12-20).
             // New Game and Load Game in the original's order (its Options: the game's own menu, author 2026-11-16); the primary:
             // Load Game when a slot is used, else New Game.
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
@@ -181,8 +181,8 @@ public sealed partial class MainWindow
                     if (_hp2Page == "NewGame")
                     {
                         // MessageBoxW(MB_YESNO, HPMenu [All] Select_Game_0001, caption Select_Game_0002) for a used slot
-                        bool yes = !Hp2FrontEnd.AsksToReplace(slot) || await Confirm(Hp2FrontEnd.Localize(root, "HPMenu", "All", "Select_Game_0002", Hp2FrontEnd.SaveDir(_home)),
-                            Hp2FrontEnd.Localize(root, "HPMenu", "All", "Select_Game_0001", Hp2FrontEnd.SaveDir(_home)), "Yes");
+                        bool yes = !Hp2FrontEnd.AsksToReplace(slot) || await Confirm(Hp2FrontEnd.Ui("HPMenu", "All", "Select_Game_0002"),
+                            Hp2FrontEnd.Ui("HPMenu", "All", "Select_Game_0001"), "Yes");
                         if (Hp2FrontEnd.NewGame(slot, () => yes, new Hp2FrontEnd.Files(Hp2FrontEnd.SaveDir(_home))))
                             Hp2Play(root, Hp2FrontEnd.CommandLine(Hp2FrontEnd.Launch.NewGame, slot.N, ""));
                     }

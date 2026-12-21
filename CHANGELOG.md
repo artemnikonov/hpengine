@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.2 — 2026-12-21
+
+Fixed:
+
+- Prisoner of Azkaban: work against the short stalls reported on the Steam Deck and on macOS (issue #21). A sound heard
+  for the first time is decoded while frames keep being shown, sound package headers are read once, and the launchers
+  start the game with a smaller garbage collector budget, so its pauses are shorter. The game's log is written on a
+  background thread.
+- Chamber of Secrets tab of the launcher: the New Game and Load Game pages are in the launcher's language too.
+
+Logs (for bug reports):
+
+- A slow frame's line in the log says what the time went to (script, physics, frame building, lighting, garbage
+  collection and so on), in all three games.
+- Textures the graphics driver refuses to create are written to the log, with the driver's own error, and so are the
+  graphics library's warnings. This is to track down the missing hair in Prisoner of Azkaban on Windows (issue #23).
+
 ## 1.4.1 — 2026-12-20
 
 New:

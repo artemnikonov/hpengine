@@ -276,12 +276,20 @@ namespace HPEngine.Hp3
             // advanced is mixed with the sources as they were, then the calls apply (HP2's order). The sounds the calls attach are
             // decoded before the queue's lock is taken, so the device plays on meanwhile, and at once on the CPU's cores (the
             // first ticks of a level attach a few hundred: 0.36 s on one core after a GroundsHub load).
+            Action showDue = null;   // the display frames due now (ShowSlots at the wall clock), set once the display loop exists
             void ApplyAudio((UEALAudio.Command[] Calls, double Dt) a, int tick)
             {
-                sounds.Prepare(a.Calls.Where(c => c.Op == "Buffer" && c.A != 0f && c.Sound is not null).Select(c => c.Sound));
+                long ap0 = Stopwatch.GetTimestamp();
+                // a tick's drain (not a loading frame's): the display frames due while the new sounds decode are shown meanwhile
+                // (render scheduling only: the window thread waits for the decode as before, Core stays idle)
+                sounds.Prepare(a.Calls.Where(c => c.Op == "Buffer" && c.A != 0f && c.Sound is not null).Select(c => c.Sound),
+                    tick >= 0 ? showDue : null);
+                long ap1 = Stopwatch.GetTimestamp();
+                s_hitchPrepMs += (ap1 - ap0) * 1000.0 / Stopwatch.Frequency; s_gapPrepMs += (ap1 - ap0) * 1000.0 / Stopwatch.Frequency;
                 audio.ApplyFrame(tick, Array.Empty<int>(), (float)a.Dt, Array.Empty<UEGalaxyAudio.Playback>(), 0, default, NoGalaxy.World);
                 lock (audio.Gate) audio.AL.Execute(a.Calls);
                 audioOut?.ThrowIfFaulted();
+                s_hitchAudioMs += (Stopwatch.GetTimestamp() - ap1) * 1000.0 / Stopwatch.Frequency;
                 if (audioLog) Console.WriteLine(FormattableString.Invariant($"[HP3audio] tick={tick} t={Stopwatch.GetElapsedTime(audioT0).TotalMilliseconds:F1} span={a.Dt * 1000:F1} calls={a.Calls.Length} underruns={audio.QueueUnderruns} dropped={audio.QueueDropped} topups={audio.TopUpFrames}"));
             }
             if (audio is not null) game.PresentAudio = a => MainThread.Invoke(() => ApplyAudio(a, -1));
@@ -305,6 +313,7 @@ namespace HPEngine.Hp3
             var wall = Stopwatch.StartNew();
             double lastTime = 0;   // LastTime (the loop's +0x10): the wall clock of the previous tick
             Console.WriteLine(fixedStep ? "[HP3] main loop: fixed step 1/30 s (-BENCHMARK; a check)" : "[HP3] main loop: one tick per frame, DeltaTime = the frame time");
+            UEHp3Perf.Phases = UEHp3Perf.On || Environment.GetEnvironmentVariable("HP3_PHASES") != "0";
             var perf = UEHp3Perf.On ? new Hp3Perf() : null;   // HP3_PERF=1: the per-phase lines (tools/hp3/perf_harness.sh)
             // the journal's rate line every FpsEvery s of wall time: frames and ticks per second, Core / executor / present ms per frame
             const double FpsEvery = 10;
@@ -384,7 +393,7 @@ namespace HPEngine.Hp3
                 long dr = (audio is null ? 0 : (long)audio.QueueDropped) - hDropped;
                 string gcs = FormattableString.Invariant($"{GC.CollectionCount(0) - hG0}/{GC.CollectionCount(1) - hG1}/{GC.CollectionCount(2) - hG2}");
                 Console.WriteLine(FormattableString.Invariant($"[HP3] hitch tick={hTick} map={hMap} wall={hWall:HH:mm:ss.fff} total={totalMs:F1} core={hCore:F1} exec={hExec:F1} present={hPresent:F1} wait={waitMs:F1} div={hDiv} gc={gcs}")
-                    + (audio is null ? "" : $" audio-dropped={dr}") + FormattableString.Invariant($" pump-gap={hPumpGap:F1}") + (tags.Count == 0 ? "" : " " + string.Join(" ", tags)));
+                    + (audio is null ? "" : $" audio-dropped={dr}") + FormattableString.Invariant($" pump-gap={hPumpGap:F1} sound-prep={s_hitchPrepMs:F1} audio-apply={s_hitchAudioMs:F1}") + (tags.Count == 0 ? "" : " " + string.Join(" ", tags)));
             }
             var held = new List<(int Until, string Key)>();
             var heldButtons = new List<(int Until, int Ofs)>();
@@ -430,6 +439,16 @@ namespace HPEngine.Hp3
                 hExec += (f1 - f0) * 1000.0 / Stopwatch.Frequency;
                 hPresent += (fEnd - f1) * 1000.0 / Stopwatch.Frequency;
                 if (perf is not null) { long f2 = Stopwatch.GetTimestamp(); if (Hp3Perf.GpuWait) dev.WaitIdle(); perf.Frame(f0, f1, f2, Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread() - a0); }
+                // HP3_PERF (a measurement aid): a present more than 22 ms after the previous one, with what the window thread did
+                // meanwhile - the GC's pause, the new sounds decoded, this frame's executor and present
+                if (perf is not null)
+                {
+                    long gEnd = Stopwatch.GetTimestamp(); TimeSpan gp = GC.GetTotalPauseDuration(); int gc0 = GC.CollectionCount(0), gc1 = GC.CollectionCount(1);
+                    double gapMs = s_gapPrevEnd == 0 ? 0 : (gEnd - s_gapPrevEnd) * 1000.0 / Stopwatch.Frequency;
+                    if (gapMs > 22 && ticks > 2)
+                        Console.WriteLine(FormattableString.Invariant($"[HP3gap] tick={tick} gap={gapMs:F1} gcpause={(gp - s_gapPrevPause).TotalMilliseconds:F1} gc={gc0 - s_gapPrevGc0}/{gc1 - s_gapPrevGc1} sound-prep={s_gapPrepMs:F1} exec={(f1 - f0) * 1000.0 / Stopwatch.Frequency:F1} present={(fEnd - f1) * 1000.0 / Stopwatch.Frequency:F1} between={between}"));
+                    s_gapPrevEnd = gEnd; s_gapPrevPause = gp; s_gapPrevGc0 = gc0; s_gapPrevGc1 = gc1; s_gapPrepMs = 0;
+                }
                 if (shotNow is not null && last is not null) { Png.WriteOpaque(shotNow, dev.Width, dev.Height, last); Console.WriteLine($"[HP3] shot {shotNow} after tick {tick} (wide HUD groups={UE2HudAnchor.LastGroups} pictures={UE2HudAnchor.LastPictures} scaled={UE2HudAnchor.LastScaled} k={UE2HudAnchor.LastK})"); }
                 if (!between && checks.PresentShots.FirstOrDefault(s => s.Tick == tick).Png is { } presentShot)
                 {
@@ -581,6 +600,7 @@ namespace HPEngine.Hp3
             }
             // The exe's main loop runs while GIsRequestingExit is clear (hppoa 0x1090f2b0): EXIT / QUIT, or the closed window's next
             // tick ("All Windows Closed"). --quit-after and --hp3-ticks end a check run without the engine's exit.
+            showDue = () => ShowSlots(wall.Elapsed.TotalSeconds);
             while (!game.Map.Level.RequestingExit && (quitAfter <= 0 || wall.Elapsed.TotalSeconds < quitAfter) && (checks.Ticks <= 0 || ticks < checks.Ticks))
             {
                 input.Pump();
@@ -620,7 +640,7 @@ namespace HPEngine.Hp3
                 next = Math.Max(next + step, now - 0.25);   // a late fixed tick catches up at most 1/4 s
                 float dt = fixedStep ? step : (float)(now - lastTime);
                 HitchEnd(now, pace);
-                hStart = now; hTick = ticks; hMap = game.Map.Name; hDiv = pace.Div; hWall = DateTime.Now; hCore = hExec = hPresent = hPumpGap = 0; hWaitFrom = double.NaN;
+                hStart = now; hTick = ticks; hMap = game.Map.Name; hDiv = pace.Div; hWall = DateTime.Now; hCore = hExec = hPresent = hPumpGap = 0; hWaitFrom = double.NaN; s_hitchPrepMs = s_hitchAudioMs = 0;
                 hTravel = null; hSave = false; hLoadsAtStart = hLoads; hG0 = GC.CollectionCount(0); hG1 = GC.CollectionCount(1); hG2 = GC.CollectionCount(2);
                 hDropped = audio is null ? 0 : (long)audio.QueueDropped;
                 if (!fixedStep)
@@ -669,6 +689,7 @@ namespace HPEngine.Hp3
                     core.Start(() =>
                     {
                         jobStart = Stopwatch.GetTimestamp();
+                        var sched0 = perf is null ? default : Hp3Perf.Sched();
                         game.FramesReleased(heldFrom);
                         if (logPawn || logPad) Console.WriteLine($"[HP3] tick {ticks} before input: {PawnLine(game)}{PadLine(game)}");
                         if (logPad && padGraph) Console.WriteLine($"[HP3] tick {ticks} padgraph {game.Map.PadGraph()}");
@@ -679,6 +700,7 @@ namespace HPEngine.Hp3
                         if (audio is not null) tickAudio = game.Map.Audio.Drain();
                         if (coreScale > 1) { long spinTo = Stopwatch.GetTimestamp() + (long)((Stopwatch.GetTimestamp() - jobStart) * (coreScale - 1)); while (Stopwatch.GetTimestamp() < spinTo) Thread.SpinWait(50); }
                         jobEnd = Stopwatch.GetTimestamp();
+                        if (perf is not null && sched0.Run >= 0) { var sched1 = Hp3Perf.Sched(); perf.SchedRun = (sched1.Run - sched0.Run) / 1e6; perf.SchedWait = (sched1.Wait - sched0.Wait) / 1e6; }
                     });
                     // the previous tick's frame is executed and presented while Core ticks this one (render scheduling only,
                     // DECISIONS "HP3 frame overlap": the executor reads the finished frame, which Core no longer writes)
@@ -718,6 +740,7 @@ namespace HPEngine.Hp3
                 hCore = tickMs;
                 perf?.Core(tickMs);
                 perf?.Spike(tickMs, ticks, game.Map.Name);
+                SlowTick(tickMs, ticks, game.Map.Name, wall.Elapsed.TotalSeconds);
                 fpsCore += tickMs;
                 ticks++;
                 if (game.Map.Name != mapBefore) hTravel = $"{mapBefore}->{game.Map.Name}";
@@ -1312,7 +1335,7 @@ namespace HPEngine.Hp3
             public string PathForUniqueLeaf(string leaf) => null;
             // The sounds not decoded yet, decoded together: their data is read here (Core idle: the drain's place), the decodes run
             // in parallel; a refusal as LoadPcm's.
-            public void Prepare(IEnumerable<string> paths)
+            public void Prepare(IEnumerable<string> paths, Action whileDecoding = null)
             {
                 var todo = new List<(string Path, Func<UEPcm> Decode)>();
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1325,8 +1348,11 @@ namespace HPEngine.Hp3
                 if (todo.Count == 0) return;
                 var pcm = new UEPcm[todo.Count];
                 var refused = new NotSupportedException[todo.Count];
-                try { Parallel.For(0, todo.Count, i => { try { pcm[i] = todo[i].Decode(); } catch (NotSupportedException e) { refused[i] = e; } }); }
-                catch (AggregateException e) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerExceptions[0]).Throw(); }
+                // the decodes on pool threads; the calling (window) thread runs whileDecoding about every millisecond until they end
+                var decode = Task.Run(() => Parallel.For(0, todo.Count, i => { try { pcm[i] = todo[i].Decode(); } catch (NotSupportedException e) { refused[i] = e; } }));
+                if (whileDecoding is not null) while (!decode.Wait(1)) whileDecoding();
+                try { decode.Wait(); }
+                catch (AggregateException e) { var inner = e.Flatten().InnerExceptions[0]; System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(inner).Throw(); }
                 for (int i = 0; i < todo.Count; i++)
                     if (pcm[i] is not null) _pcm[todo[i].Path] = pcm[i];
                     else if (refused[i] is not null && _refused.Add(todo[i].Path)) Console.Error.WriteLine("[HP3] audio: " + refused[i].Message);
@@ -1431,6 +1457,45 @@ namespace HPEngine.Hp3
                 : FormattableString.Invariant($"{Hz:F2} Hz display interpolated, ticks back to back (at most {1 / _minTick:F0} ticks/s)");
         }
 
+        // the hitch line's main-thread audio time in the loop turn: new sounds decoded (Hp3Sounds.Prepare), the rest of ApplyAudio
+        static double s_hitchPrepMs, s_hitchAudioMs, s_gapPrepMs;
+
+        // A Core tick over two 60 Hz steps (the presenter then runs out of ticks to show): one "[HP3] slow tick" line with the
+        // tick's base phases (UEHp3Perf, exclusive ms, those of 1 ms or more), the rest as other, and the GCs and their pause in
+        // it. Every run (2026-12-21, issue #21: players' logs carry the breakdown); at most one a second and 200 a session, the
+        // ones held back counted.
+        const double SlowTickMs = 2000.0 / 60;
+        static readonly long[] s_phPrev = new long[UEHp3Perf.Names.Length], s_phNow = new long[UEHp3Perf.Names.Length];
+        static double s_slowPause = -1, s_slowLogAt = double.NegativeInfinity;
+        static int s_slowG0, s_slowG1, s_slowG2, s_slowLines, s_slowHeld;
+        static void SlowTick(double ms, int tick, string map, double now)
+        {
+            if (!UEHp3Perf.Phases) return;
+            UEHp3Perf.CopyTicks(s_phNow);
+            double pause = GC.GetTotalPauseDuration().TotalMilliseconds;
+            int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
+            if (ms > SlowTickMs && s_slowPause >= 0 && s_slowLines < 200)
+            {
+                if (now - s_slowLogAt < 1) s_slowHeld++;
+                else
+                {
+                    var inv = System.Globalization.CultureInfo.InvariantCulture;
+                    var sb = new System.Text.StringBuilder();
+                    double named = 0, f = 1000.0 / Stopwatch.Frequency;
+                    for (int i = 1; i < s_phNow.Length; i++)
+                    {
+                        double d = (s_phNow[i] - s_phPrev[i]) * f; named += d;
+                        if (d >= 1) sb.Append(' ').Append(UEHp3Perf.Names[i]).Append('=').Append(d.ToString("F1", inv));
+                    }
+                    Console.WriteLine(FormattableString.Invariant($"[HP3] slow tick={tick} map={map} core={ms:F1}{sb} other={ms - named:F1} gc={g0 - s_slowG0}/{g1 - s_slowG1}/{g2 - s_slowG2} gcpause={pause - s_slowPause:F1}")
+                        + (s_slowHeld > 0 ? $" (held back since the last: {s_slowHeld})" : ""));
+                    s_slowLogAt = now; s_slowHeld = 0; s_slowLines++;
+                }
+            }
+            Array.Copy(s_phNow, s_phPrev, s_phNow.Length);
+            s_slowPause = pause; s_slowG0 = g0; s_slowG1 = g1; s_slowG2 = g2;
+        }
+        static long s_gapPrevEnd; static TimeSpan s_gapPrevPause; static int s_gapPrevGc0, s_gapPrevGc1;
         sealed class Hp3Perf
         {
             public const int Window = 300;
@@ -1452,6 +1517,19 @@ namespace HPEngine.Hp3
             double[] spikePh = UEHp3Perf.Totals();
             long[] spikeCn = UEHp3Perf.CountTotals();
             int sg0 = GC.CollectionCount(0), sg1 = GC.CollectionCount(1), sg2 = GC.CollectionCount(2);
+            // Linux (a measurement aid): the Core thread's own CPU time and run-queue wait in the tick (/proc/thread-self/schedstat:
+            // ns on the CPU, ns waiting for one), to tell a long tick's work from the thread not being scheduled; -1 elsewhere
+            public double SchedRun = -1, SchedWait = -1;
+            public static (long Run, long Wait) Sched()
+            {
+                if (!OperatingSystem.IsLinux()) return (-1_000_000, -1_000_000);
+                try
+                {
+                    string[] f = File.ReadAllText("/proc/thread-self/schedstat").Split(' ');
+                    return (long.Parse(f[0], System.Globalization.CultureInfo.InvariantCulture), long.Parse(f[1], System.Globalization.CultureInfo.InvariantCulture));
+                }
+                catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException) { return (-1_000_000, -1_000_000); }
+            }
             public void Spike(double ms, int tick, string map)
             {
                 if (SpikeMs <= 0) return;
@@ -1466,7 +1544,8 @@ namespace HPEngine.Hp3
                     for (int i = 1; i < now.Length; i++) { double d = now[i] - spikePh[i]; named += d; if (d >= 1) parts.Add($"{UEHp3Perf.Names[i]}={d.ToString("F1", inv)}"); }
                     parts.Add($"other={(ms - named).ToString("F1", inv)}");
                     for (int i = 0; i < cn.Length; i++) if (cn[i] != spikeCn[i]) parts.Add($"n:{UEHp3Perf.CountNames[i]}={cn[i] - spikeCn[i]}");
-                    Console.WriteLine($"[HP3spike] {map} tick {tick}: core={ms.ToString("F1", inv)} gc={g0 - sg0}/{g1 - sg1}/{g2 - sg2} {string.Join(" ", parts)}");
+                    string sched = SchedRun >= 0 ? $" cpu={SchedRun.ToString("F1", inv)} runq={SchedWait.ToString("F1", inv)}" : "";
+                    Console.WriteLine($"[HP3spike] {map} tick {tick}: core={ms.ToString("F1", inv)}{sched} gc={g0 - sg0}/{g1 - sg1}/{g2 - sg2} {string.Join(" ", parts)}");
                     if (tables is not null)
                         foreach (var (table, key, st) in tables.GroupBy(t => t.Table).SelectMany(g => g.OrderByDescending(t => t.S.Ticks).Take(8)))
                             Console.WriteLine($"[HP3spikeD] tick {tick}: {table} {key} n={st.N} ms={(st.Ticks * 1000.0 / Stopwatch.Frequency).ToString("F2", inv)} kb={(st.Alloc / 1024.0).ToString("F0", inv)}");

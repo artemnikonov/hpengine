@@ -695,6 +695,7 @@ namespace HP1.UEScript
             if (UpdateMovingBrush is null) throw new InvalidOperationException("SetupDynamics: brush tracker (UELevelRuntime.UpdateBrushTracker) not bound to the producer");
             if (OcclusionWorldFor is null) throw new InvalidOperationException("OccludeBsp: traversal world (UELevelRuntime.OcclusionWorld) not bound to the producer");
             if (sprites && ParticleDensityNow is null) throw new InvalidOperationException("DirectRenderStep: Client.ParticleDensity not bound to the producer");
+            long occT0 = System.Diagnostics.Stopwatch.GetTimestamp();
             IList<UEObject> list = actors as IList<UEObject> ?? new List<UEObject>(actors);
             int rendMap = UEValue.ToInt(player.GetProp(PK.RendMap));
             // URender::DrawWorld (0x10b27ba0): DAT_10b719b4++ before OccludeFrame.
@@ -792,6 +793,7 @@ namespace HP1.UEScript
             Occlusion.LeafVolumetricLighting = RenderDeviceVolumetricLighting && viewerZone is not null
                 && UEValue.ToBool(viewerZone.GetProp(PK.bFogZone));
             OccludeFrame(master);
+            UELevelRuntime.PhaseOccludeTicks += System.Diagnostics.Stopwatch.GetTimestamp() - occT0;
             return master;
         }
     }

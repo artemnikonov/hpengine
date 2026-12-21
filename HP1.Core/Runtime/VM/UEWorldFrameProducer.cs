@@ -1089,6 +1089,7 @@ namespace HP1.UEScript
             long projDt = System.Diagnostics.Stopwatch.GetTimestamp() - projT0;
             AllocNote("frame.project");
             LastProjectMs = projDt * MsPerTick;
+            UELevelRuntime.PhaseProjectTicks += projDt;
             if (UELevelRuntime.ProfileTicks) UELevelRuntime.ProfileProjectTicks += projDt;
             return _frameCache;
         }

@@ -6,8 +6,10 @@
 // Judge: tools/hp3/sound_period_judge.py (BinkGetSummary / BinkOpenTrack of the real binkw32.dll under unicorn, the
 // GetPeriod arithmetic recomputed from the disassembly).
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace HP1.UEScript
 {
@@ -89,7 +91,11 @@ namespace HP1.UEScript
         // lip-sync object follows: USound +0x6c; 2: FLipGenLipSync, read here; 1: FAmplitudeLipSync, refused).
         public static (string FileType, bool Loops, (int F1c, int Fps, int First, int Last, float[] Weights)? LipGen) RegisterInfo(string objectPath, string package = null, int export = 0)
         {
-            var (fileType, data, _, lip) = ReadAll(objectPath, package, export);
+            var (fileType, data, size, lip) = ReadAll(objectPath, package, export);
+            // GetDuration's value from the same read (the port's one object per path; +0x5c is computed once either way): the
+            // caller (UEHp3Audio.SoundOf) asks for it right after a BIK / WAV registers, so the export is not read twice.
+            if (fileType is "BIK" or "WAV")   // UEHp3Audio.SoundOf's test: only these register, and only those it asks the duration of
+                lock (_duration) if (!_duration.TryGetValue(objectPath, out float d0) || d0 < 0f) _duration[objectPath] = GetPeriod(fileType, data, size, objectPath);
             bool loops = false;
             if (string.Equals(fileType, "WAV", StringComparison.OrdinalIgnoreCase) && data.Length >= 12)
             {
@@ -150,7 +156,7 @@ namespace HP1.UEScript
                     throw new InvalidDataException($"HP3 USound {objectPath}: no single Sound export at this path");
                 (package, export) = (at.PackagePath, at.ExportIndex);
             }
-            var pkg = UEPackageOpen.Load(package, FileAccess.Read);
+            var pkg = Header(package);
             var e = pkg.Exports[export - 1];
             byte[] b = new byte[e.SerialSize];
             using (var f = File.OpenRead(package)) { f.Position = e.SerialOffset; f.ReadExactly(b); }
@@ -188,6 +194,31 @@ namespace HP1.UEScript
             }
             if (q + 4 != b.Length) throw new InvalidDataException($"HP3 USound {objectPath}: Serialize ends at {q + 4} of {b.Length} bytes");
             return (fileType, data, BitConverter.ToInt32(b, b.Length - 4), lip);
+        }
+
+        // NOT ORIGINAL (port-internal cache, perf 2026-12-21): the package's header tables (names, imports, exports) parsed once
+        // per file and kept for the process. Every first play of a sound read its package three times (RegisterInfo,
+        // GetDuration, the frontend's PcmDecoder), each a full UELib LoadPackage of a sound package: ~38 ms and ~1.2 MB on the
+        // Steam Deck per new sound, inside the tick (Deck log 2026-12-21, HarryController.ClientHearSound). ReadAll reads only
+        // Names, Exports and Version of the header and the export's bytes through its own stream, so threads share it. The
+        // key carries the file's size and write time (a rewritten file is parsed again). A failed open is not kept.
+        static readonly ConcurrentDictionary<string, Lazy<UELib.UnrealPackage>> _headers = new(StringComparer.Ordinal);
+        static UELib.UnrealPackage Header(string package)
+        {
+            var info = new FileInfo(HP1.Core.UEClassRegistry.PhysicalPath(package));
+            string key = $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+            var lazy = _headers.GetOrAdd(key, _ => new Lazy<UELib.UnrealPackage>(() => UEPackageOpen.Load(package, FileAccess.Read)));
+            try { return lazy.Value; }
+            catch { _headers.TryRemove(new KeyValuePair<string, Lazy<UELib.UnrealPackage>>(key, lazy)); throw; }
+        }
+
+        // The install's Sounds/*.uax headers parsed on a pool thread at the audio's start (UEHp3Audio.Init), so the first sound
+        // of a package does not parse it inside a tick. Nothing reads the result but Header; a file that fails is left for the
+        // reader that needs it (its own, loud failure).
+        public static void WarmHeaders(string root)
+        {
+            var files = UEInstallPath.PackageFiles(root, "Sounds").Where(f => f.EndsWith(".uax", StringComparison.OrdinalIgnoreCase)).ToList();
+            System.Threading.Tasks.Task.Run(() => { foreach (string f in files) try { Header(f); } catch (Exception e) when (e is IOException or InvalidDataException or NotSupportedException or UnauthorizedAccessException) { } });
         }
 
         static int Compact(byte[] b, ref int p)

@@ -15,7 +15,7 @@ namespace HP1.UEScript
         public void TickActorsPass(UEInterpreter interp, float levelDelta,
             Action<Exception> exceptionSink = null)
         {
-            long passStart = ProfileTicks ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            long passStart = System.Diagnostics.Stopwatch.GetTimestamp();
             UEWorldFrameProducer.AllocNote("between");
             // Pause comes from LevelInfo.Pauser, as in shipped (262651), and only from here:
             // there is no parameter, because a parameter would be a second owner of the decision.
@@ -127,7 +127,9 @@ namespace HP1.UEScript
                 CleanupDestroyed();
                 FreeFirstDeleted();
             }
-            if (ProfileTicks) ProfileActorsTicks += System.Diagnostics.Stopwatch.GetTimestamp() - passStart;
+            long passDt = System.Diagnostics.Stopwatch.GetTimestamp() - passStart;
+            PhaseActorsTicks += passDt;
+            if (ProfileTicks) ProfileActorsTicks += passDt;
             UEWorldFrameProducer.AllocNote("actors");
             // ── PlayerPawn.ViewFlash — HERE, BECAUSE SHIPPED CALLS IT HERE ──
             //

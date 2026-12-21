@@ -267,6 +267,7 @@ namespace HPEngine.Hp3
             return gt;
         }
 
+        string UploadError;   // why the last Upload returned null
         SDL_GPUTexture* Upload(UE2TextureImage img)
         {
             var f = Fmt(img.D3DFormat);
@@ -275,6 +276,8 @@ namespace HPEngine.Hp3
                 throw new NotSupportedException($"the GPU has no {f}{(cube ? " cube" : "")}");
             int levels = img.Mips.Length / img.Faces;
             var tex = Tex(f, img.Width, img.Height, levels, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER, cube);
+            // the backend refused it (issue #23: nothing said so): null to the caller, which refuses the stage with the reason
+            if (tex == null) { UploadError = $"{f} {img.Width}x{img.Height} levels {levels}{(cube ? " cube" : "")}: {SDL_GetError()}"; return null; }
             int total = 0; foreach (var m in img.Mips) total += m.Length;
             var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = (uint)total };
             var tb = SDL_CreateGPUTransferBuffer(_dev, &tci);
@@ -299,7 +302,14 @@ namespace HPEngine.Hp3
             return tex;
         }
 
-        void Refuse(string why) => Refused[why] = Refused.GetValueOrDefault(why) + 1;
+        // counted for the run's end summary; the first of each reason also in the journal when it happens (issue #23: a
+        // texture the backend refused showed nowhere during play)
+        void Refuse(string why)
+        {
+            int n = Refused.GetValueOrDefault(why);
+            Refused[why] = n + 1;
+            if (n == 0 && Refused.Count <= 100) Console.WriteLine("[HP3] GPU device refused: " + why);
+        }
 
         // D3DTADDRESS 1 WRAP, 2 MIRROR, 3 CLAMP (4 BORDER, 5 MIRRORONCE refused by the caller)
         static SDL_GPUSamplerAddressMode Addr(uint a) => a switch
@@ -452,6 +462,7 @@ namespace HPEngine.Hp3
                     _texImage[tex] = img;
                     if (img is null && !_standIns) { Refuse("stage texture without pixels from Core: " + (Label?.Invoke(tex) ?? tex.ToString())); return; }
                     gt = img is null ? (nint)_standIn : (nint)Upload(img);
+                    if (gt == 0) { _texImage.Remove(tex); Refuse("GPU texture not created: " + (Label?.Invoke(tex) ?? tex.ToString()) + " " + UploadError); return; }
                     if (img?.Faces == 6) _cubes.Add(gt);
                     _texCache[tex] = gt;
                 }

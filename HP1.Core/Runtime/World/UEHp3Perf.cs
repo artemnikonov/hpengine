@@ -14,6 +14,10 @@ namespace HP1.UEScript
     public static class UEHp3Perf
     {
         public static readonly bool On = Environment.GetEnvironmentVariable("HP3_PERF") == "1";
+        // The base phases: booked in every HP3 run (2026-12-21, issue #21: a player's log must say what a slow tick spent its
+        // time on, without a profiler; Hp3Game sets it, HP3_PHASES=0 leaves it off); HP3_PERF=1 adds the per-window lines,
+        // counters and detail. Off for HP1/HP2 (UELifecycle enters the dispatch phase for every game).
+        public static bool Phases = On;
         public static readonly int DetailLevel = On && int.TryParse(Environment.GetEnvironmentVariable("HP3_PERF_DETAIL"), out int dl) ? dl : 0;
         public static readonly bool Detail = DetailLevel >= 1, Detail2 = DetailLevel >= 2;
         public static readonly bool Ops = On && Environment.GetEnvironmentVariable("HP3_PERF_OPS") == "1";
@@ -98,7 +102,7 @@ namespace HP1.UEScript
 
         public static Scope Enter(Phase p)
         {
-            if (!On || depth + 1 >= stack.Length) return new Scope(-1);
+            if (!Phases || depth + 1 >= stack.Length) return new Scope(-1);
             Book(Stopwatch.GetTimestamp());
             if (Detail) counts[(int)Count.Scope]++;
             stack[++depth] = p;
@@ -110,6 +114,8 @@ namespace HP1.UEScript
         // The running totals in ms (read between ticks: the phase open now has not booked its time yet; Other counts idle time
         // too, the reader takes the tick's own time for it).
         public static double[] Totals() => Array.ConvertAll(ticks, t => t * 1000.0 / Stopwatch.Frequency);
+        // The running totals in Stopwatch ticks into the caller's array (no allocation: read once per Core tick).
+        public static void CopyTicks(long[] into) => Array.Copy(ticks, into, ticks.Length);
         // detail: bytes allocated on the Core thread per phase (running totals)
         public static long[] AllocTotals() => (long[])allocs.Clone();
 
