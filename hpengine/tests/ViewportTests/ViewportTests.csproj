@@ -16,7 +16,7 @@
     <Compile Include="../../SdlViewport.cs" Link="SdlViewport.cs" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="ppy.SDL3-CS" Version="2026.1002.1" />
+    <PackageReference Include="ppy.SDL3-CS" Version="2026.1217.0" />
     <ProjectReference Include="../../../HP1.Core/HP1.Core.csproj" />
     <Reference Include="Eliot.UELib">
       <HintPath>../../../HP1.Core/ThirdParty/Eliot.UELib.dll</HintPath>

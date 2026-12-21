@@ -57,6 +57,8 @@ namespace HPEngine.Hp3
         // The SDL GPU backend SDL picked (vulkan / direct3d12 / metal), for the log; Label: Core's name of a frame object for a
         // refusal (the frame's Labels; null: the object's own ToString), so a refused stage names its texture.
         public string Driver { get; private set; }
+        // the adapter and driver SDL reports (Renderer.AdapterInfo), for the "[HP3] GPU:" startup line
+        public string Adapter { get; private set; }
         public Func<object, string> Label;
 
         // One recorded draw: expanded vertices (triangle / line / point list), its states and its uniforms.
@@ -115,6 +117,7 @@ namespace HPEngine.Hp3
         // scheduling only): mapped and uploaded with cycling, so a frame still in flight keeps the buffer it read and the new
         // frame writes another (SDL_GPU's own rotation), as a buffer made per frame would.
         SDL_GPUBuffer* _vb; SDL_GPUTransferBuffer* _vtb; uint _vbCap, _vtbCap;
+        const uint ShrinkFloor = 16u << 20;   // buffers up to this size are kept whatever the frame needs (EndFrame)
         // room for `need` floats of the frame's vertices in the mapped upload buffer (maps it at the frame's first draw)
         void VertexRoom(int need)
         {
@@ -165,6 +168,7 @@ namespace HPEngine.Hp3
         {
             _dev = dev; Width = w; Height = h; _textures = textures; _standIns = standIns;
             Driver = SDL_GetGPUDeviceDriver(dev);
+            Adapter = Renderer.AdapterInfo(dev);
             var fmt = Shaders.Pick(SDL_GetGPUShaderFormats(dev));
             _vs = Shader(fmt, "vs_main", SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
             string[] fe = { "fs_noat", "fs_main", "fs_twonoat", "fs_two", "fs_fastnoat", "fs_fast" }, fb = { "fragnoat", "frag", "fragtwonoat", "fragtwo", "fragfastnoat", "fragfast" };
@@ -281,24 +285,43 @@ namespace HPEngine.Hp3
             int total = 0; foreach (var m in img.Mips) total += m.Length;
             var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = (uint)total };
             var tb = SDL_CreateGPUTransferBuffer(_dev, &tci);
-            byte* map = (byte*)SDL_MapGPUTransferBuffer(_dev, tb, false);
+            byte* map = tb == null ? null : (byte*)SDL_MapGPUTransferBuffer(_dev, tb, false);
+            // out of memory for its upload buffer: refused with SDL's reason (it was written through a null map)
+            if (map == null)
+            {
+                UploadError = $"{f} {img.Width}x{img.Height} levels {levels}{(cube ? " cube" : "")} upload buffer: {SDL_GetError()}";
+                if (tb != null) SDL_ReleaseGPUTransferBuffer(_dev, tb);
+                SDL_ReleaseGPUTexture(_dev, tex);
+                return null;
+            }
             int off = 0;
             foreach (var m in img.Mips) { m.CopyTo(new Span<byte>(map + off, m.Length)); off += m.Length; }
             SDL_UnmapGPUTransferBuffer(_dev, tb);
             var cmd = SDL_AcquireGPUCommandBuffer(_dev);
             var cp = SDL_BeginGPUCopyPass(cmd);
             off = 0;
+            // Issue #23: D3D12 wants a block-compressed copy footprint in whole blocks (4x4), and this SDL's D3D12 backend
+            // passes the region as the footprint; a DXT mip below 4 texels on a side (each DXT chain ends at 2x2 / 1x1) made
+            // the command list's Close fail (E_INVALIDARG), so none of the texture's copies ran: the texture stayed zero
+            // (hair alpha 0, alpha-tested away; cloaks black). On D3D12 the region is rounded up to whole blocks, as SDL does
+            // itself since libsdl-org/SDL 487c3ce6c (issue 15348); Metal and Vulkan take the mip's own size. Each such mip's
+            // data is one block row by one block column already (UE2TextureData.CacheMips).
+            bool blocks = Driver == "direct3d12" && f is SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM
+                or SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM or SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM;
             for (int i = 0; i < img.Mips.Length; i++)
             {
                 int w = Math.Max(1, img.Width >> i % levels), h = Math.Max(1, img.Height >> i % levels);
+                if (blocks) { w = (w + 3) & ~3; h = (h + 3) & ~3; }
                 var info = new SDL_GPUTextureTransferInfo { transfer_buffer = tb, offset = (uint)off };
                 var reg = new SDL_GPUTextureRegion { texture = tex, mip_level = (uint)(i % levels), layer = (uint)(i / levels), w = (uint)w, h = (uint)h, d = 1 };
                 SDL_UploadToGPUTexture(cp, &info, &reg, false);
                 off += img.Mips[i].Length;
             }
             SDL_EndGPUCopyPass(cp);
-            SDL_SubmitGPUCommandBuffer(cmd);
+            bool sent = SDL_SubmitGPUCommandBuffer(cmd);
             SDL_ReleaseGPUTransferBuffer(_dev, tb);
+            // the copies did not run (the texture would draw as zero texels): refused with SDL's reason, as a texture not created
+            if (!sent) { UploadError = $"{f} {img.Width}x{img.Height} levels {levels}{(cube ? " cube" : "")} upload: {SDL_GetError()}"; SDL_ReleaseGPUTexture(_dev, tex); return null; }
             return tex;
         }
 
@@ -1080,6 +1103,8 @@ namespace HPEngine.Hp3
         static readonly bool ScissorOff = Environment.GetEnvironmentVariable("HP3_SCISSOR") == "0";
         static readonly bool PassLog = Environment.GetEnvironmentVariable("HP3_PASS_LOG") == "1";
         int _endFrames;
+        const int MaxFramesInFlight = 2;
+        readonly Queue<nint> _inFlight = new();   // the fences of the frames submitted by EndFrame, oldest first
         public byte[] EndFrame(uint clearRgba, out bool debugCamera, bool download = true)
         {
             debugCamera = _frame.Exists(p => p.DebugCamera);
@@ -1087,16 +1112,22 @@ namespace HPEngine.Hp3
             int total = 0; foreach (var p in _frame) total += p.Count * VFloats * 4;
             float* written = _verts;   // the mapped upload buffer (null: no draw this frame mapped it)
             VertexUnmap();
+            // A frame far smaller than the buffers (the frames after a level's precache frame: Adv1Express 265 MB, then a few
+            // MB) gives them back: SDL cycles each per frame in flight, so their size is held once per frame in flight for
+            // as long as they live (issue #23's WARP run ran out of memory). The upload buffer is made again at the next
+            // frame's first draw (VertexRoom) once this frame's upload is recorded, the vertex buffer below. Render
+            // scheduling only.
+            bool shrink = _vbCap > ShrinkFloor && (uint)total < _vbCap / 4, shrinkUpload = _vtbCap > ShrinkFloor && (uint)total < _vtbCap / 4;
             _frame.RemoveAll(p => p.ClearFlags == 0 && p.VOff < 0);
             _target = null;   // each frame starts on the viewport (UD3DRenderDevice::Lock)
             SDL_GPUBuffer* vb = null;
             var cmd = SDL_AcquireGPUCommandBuffer(_dev);
             if (total > 0)
             {
-                if ((uint)total > _vbCap)
+                if ((uint)total > _vbCap || shrink)
                 {
                     if (_vb != null) SDL_ReleaseGPUBuffer(_dev, _vb);
-                    _vbCap = Math.Max((uint)total, 2 * _vbCap);
+                    _vbCap = shrink ? 2 * (uint)total : Math.Max((uint)total, 2 * _vbCap);
                     var bci = new SDL_GPUBufferCreateInfo { usage = SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_VERTEX, size = _vbCap };
                     _vb = SDL_CreateGPUBuffer(_dev, &bci);
                     if (_vb == null) throw new InvalidOperationException("frame vertex buffer: " + SDL_GetError());
@@ -1112,6 +1143,7 @@ namespace HPEngine.Hp3
                 SDL_UploadToGPUBuffer(cp, &sl, &dr, true);
                 SDL_EndGPUCopyPass(cp);
             }
+            if (shrinkUpload) { SDL_ReleaseGPUTransferBuffer(_dev, _vtb); _vtb = null; _vtbCap = 0; }
             // the pass's attachments (on the stack: Begin / End below reach them through their pointers)
             var color = stackalloc SDL_GPUColorTargetInfo[1];
             *color = new SDL_GPUColorTargetInfo
@@ -1281,7 +1313,18 @@ namespace HPEngine.Hp3
             Blit(cmd);
             if (!download)
             {
-                SDL_SubmitGPUCommandBuffer(cmd);
+                // At most MaxFramesInFlight frames the GPU has not finished: the bound a window's swapchain gives (SDL's
+                // default two frames), also for a run that presents nothing (a hidden run: issue #23's WARP run queued
+                // frames faster than the GPU drew them, each holding its cycled copy of the frame buffers, until an
+                // allocation failed and SDL wrote through it). Render scheduling only.
+                _inFlight.Enqueue((nint)SDL_SubmitGPUCommandBufferAndAcquireFence(cmd));
+                while (_inFlight.Count > MaxFramesInFlight)
+                {
+                    var old = (SDL_GPUFence*)_inFlight.Dequeue();
+                    if (old == null) continue;
+                    SDL_WaitForGPUFences(_dev, true, &old, 1);
+                    SDL_ReleaseGPUFence(_dev, old);
+                }
                 if (mtb != null) SDL_ReleaseGPUTransferBuffer(_dev, mtb);
                 if (mtex != null) SDL_ReleaseGPUTexture(_dev, mtex);
                 ReturnPending();
@@ -1311,6 +1354,8 @@ namespace HPEngine.Hp3
             // and the `using` at the end of Run comes back here.
             if (_dev == null) return;
             SDL_WaitForGPUIdle(_dev);
+            foreach (nint f in _inFlight) if (f != 0) SDL_ReleaseGPUFence(_dev, (SDL_GPUFence*)f);
+            _inFlight.Clear();
             if (_window != null) { SDL_ReleaseWindowFromGPUDevice(_dev, _window); _window = null; }
             foreach (nint t in _texCache.Values) if (t != (nint)_standIn) SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)t);
             foreach (var (_, t) in _bled.Values) if (t != 0) SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)t);

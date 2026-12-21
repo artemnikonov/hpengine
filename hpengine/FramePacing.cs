@@ -61,13 +61,13 @@ namespace HPEngine
         public void LogicDone(double now) { _prev = _last; _last = now - _last < 2 * LogicStep ? _last + LogicStep : now; }
 
         public bool RenderDue(double now) => now - _lastRender >= RenderStep;
-        // Interpolating, frames keep a fixed grid: the next one is due a RenderStep after the previous one was DUE, not after
-        // it was drawn. Restarting the step at `now` added each wake's lateness to every frame: 117.8 frames/s asked 120
-        // (tools/pacing_metrics.py, issue #21, 2026-12-18), so a 120 Hz display repeated a refresh ~2 times a second (a
-        // visible stutter). A frame more than a step late (a load, a GC) restarts the grid at `now` instead of drawing a
-        // burst. Not interpolating, a frame belongs to its tick (DrawNow, on the tick grid of LogicDone) and the step restarts at `now`.
-        public void RenderDone(double now)
-            => _lastRender = Interpolates && now - _lastRender < 2 * RenderStep ? _lastRender + RenderStep : now;
+        // The next frame is due a RenderStep after this one was drawn (`now`, taken before the build and the swapchain acquire).
+        // Not interpolating, a frame belongs to its tick (DrawNow, on the tick grid of LogicDone). Interpolating, frames are not
+        // on a fixed grid (DECISIONS 2026-12-21, issue #21): the grid of 1.4.0 (36cc105e) never fell behind the display and drew
+        // at once after a held acquire, keeping the VSYNC swapchain full; with it the player's 120 Hz ProMotion display sank to
+        // 80-100 frames/s (1.3.2: 116-119). Restarting at `now` runs slightly under the display rate (each wake's lateness:
+        // 117.8-119 frames/s asked 120 in a hidden run), so the queue drains.
+        public void RenderDone(double now) => _lastRender = now;
 
         // Draw a frame now? Interpolating: only on the monitor step — a tick alone does not force a frame, otherwise at
         // 90 Hz the ticks between monitor steps add frames (120 a second, 11.1/5.6 ms apart: uneven, seen on a Steam Deck).

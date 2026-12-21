@@ -337,6 +337,42 @@ namespace HP1.Core
                 return Decide(v, err, exp, vNeg, out res);
             }
 
+            // f2xm1 of a Round64'd nonzero x, |x| <= 1/2: 2^x − 1 = y·S(y), y = x·ln 2, S(y) = Σ_{n>=0} y^n/(n+1)!. With mn
+            // the mantissa normalised to bit 63 and top <= 0, |x| = (mn/2^64)·2^top and |y| = A·2^top, A = (mn/2^64)·ln 2
+            // < 0.7 — the result is relative to x however small. |y| <= ln2/2 < 0.35: the dropped tail y^27/28! < 2^−138.
+            const int NE = 26;
+            static readonly UInt128 Ln2Q = Const(Ln2(300), Q);
+            static readonly UInt128[] ExpC = Coeffs(NE, n => Fact(n + 1));
+
+            public static bool F2xm1(X87Ext x, out X87Ext res)
+            {
+                res = default;
+                if (!x.TryMantissa64(out ulong m, out int e, out bool neg) || m == 0) return false;
+                int lz = BitOperations.LeadingZeroCount(m), top = 64 - lz + e;
+                if (top > 0) return false;
+                ulong mn = m << lz;
+                // A in Q127: floor(mn·Ln2Q/2^64), Ln2Q's 2 units times mn/2^64 < 1 plus the floor: <= 3 units.
+                UInt128 a = MulHi64(mn, Ln2Q), eA = 3;
+                // u = |y| in Q127, floored after the shift: <= eA + 1 units (a value below one unit when shifted out).
+                int sh = -top;
+                UInt128 u = sh >= 128 ? 0 : a >> sh, eU = eA + 1;
+                // S(y) by Horner, h = c_k ± floor(u·h/2^127) (y < 0: alternating). Each step <= 2 new units (coefficient
+                // and product floors) plus the carried error times u < 0.35; the tail < 1 unit; |S'| < 1 turns u's error
+                // into <= eU units. Bound taken as Horner's 2N + 3 + eU.
+                UInt128 h = ExpC[NE];
+                for (int k = NE - 1; k >= 0; k--)
+                {
+                    UInt128 p = MulHi(u, h);
+                    if (neg) { if (p > ExpC[k]) return false; h = ExpC[k] - p; }
+                    else h = ExpC[k] + p;                       // S <= 1.2: below 2^128
+                }
+                UInt128 eS = 2 * (uint)NE + 3 + eU;
+                // |2^x − 1| = A·S·2^top: v = floor(a·h/2^127) (a < 2^127, h < 2^128); A's error times S < 1.2, S's error
+                // times A < 0.7, plus the floor.
+                UInt128 v = MulHi(a, h), err = 2 * eA + eS + 1;
+                return Decide(v, err, top - Q, neg, out res);
+            }
+
             static UInt128 ShlDiv(UInt128 a, int k, UInt128 b) => X87Ext.ShlDivRem(a, k, b).Q;
 
             // atan(p/q) of the Round64'd operands without BigInteger: p = the smaller, q = the larger magnitude, i =
@@ -519,14 +555,22 @@ namespace HP1.Core
         // fscale's masked overflow is +inf, its masked underflow the 80-bit denormal (Fscale).
         static readonly X87Ext L2E = X87Ext.FromScaled(new BigInteger(0xB8AA3B295C17F0BCUL), -63);
         // Memo: the Ziv evaluation costs ~30 us; particle substeps repeat (step, Damping) pairs. Cleared past 4096 entries.
+        // The entries are counted here: ConcurrentDictionary.Count takes every lock of the table (up to 1024 as it grows), which
+        // cost more than the evaluation itself on each miss — a newborn particle's substeps miss on every call.
         static readonly ConcurrentDictionary<(double, bool), X87Ext> ExpMemo = new();
+        static int _expMemoCount;
         // Original: Core.dll ?appExp@@YANN@Z [HP1 0x10126060] (thunk 0x10102d51)
         public static X87Ext AppExp(double x, bool pc24)
         {
             if (double.IsNaN(x)) return AppExpBody(x, pc24);   // NaN keys of different payloads compare equal: no memo
             if (ExpMemo.TryGetValue((x, pc24), out X87Ext hit)) return hit;
-            if (ExpMemo.Count > 4096) ExpMemo.Clear();
-            return ExpMemo[(x, pc24)] = AppExpBody(x, pc24);
+            X87Ext v = AppExpBody(x, pc24);
+            if (ExpMemo.TryAdd((x, pc24), v) && System.Threading.Interlocked.Increment(ref _expMemoCount) > 4096)
+            {
+                ExpMemo.Clear();
+                System.Threading.Interlocked.Exchange(ref _expMemoCount, 0);
+            }
+            return v;
         }
 
         static X87Ext AppExpBody(double x, bool pc24)
@@ -627,6 +671,15 @@ namespace HP1.Core
             int top = (int)BigInteger.Abs(m).GetBitLength() + e;   // 2^(top−1) <= |x| < 2^top
             if (top > 0 || (top == 0 && BigInteger.Abs(m) != BigInteger.One << -e - 1))
                 throw new NotSupportedException("f2xm1: |x| > 1/2 is not modelled");
+            if (!NoFastPath && Fast.F2xm1(x, out X87Ext fast)) return fast;
+            if (!NoFastPath) SlowCount++;
+            return F2xm1Slow(m, e, top);
+        }
+
+        // The Ziv evaluation in its own method: a lambda capturing F2xm1's locals would allocate its closure on every call,
+        // fast path included (as AtanSlow / SinCosSlow).
+        static X87Ext F2xm1Slow(BigInteger m, int e, int top)
+        {
             return Ziv(prec =>
             {
                 int g = prec + 16 - top;                        // |2^x − 1| >= 2^(top−2): prec + 14 bits relative

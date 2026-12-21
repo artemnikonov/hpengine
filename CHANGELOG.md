@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.3 — 2026-12-21
+
+Fixed:
+
+- Philosopher's Stone and Chamber of Secrets on 120 Hz displays (ProMotion): frames are even again, as in 1.3.2. Since
+  1.4.0 every 7th–15th refresh showed the previous frame again, which felt sluggish (issue #21).
+- Philosopher's Stone: an aimed spell cast (Flipendo and the others) no longer makes the game stall for a moment; the
+  first cast costs half as much as before, later ones a quarter (issue #21).
+- Prisoner of Azkaban on Windows: a likely fix for Harry, Ron and Hermione drawn without hair (issue #23). Some Direct3D 12
+  drivers refuse the smallest levels of compressed textures; they are now uploaded in whole blocks, and the graphics
+  library (SDL) is updated to a version with its own fix for this. Not yet confirmed on an affected machine.
+- Prisoner of Azkaban: the renderer no longer queues frames without limit, which could use gigabytes of memory and crash
+  on machines with less memory.
+
+Logs (for bug reports):
+
+- The log names the graphics card and driver, and a slow frame's line in Philosopher's Stone and Chamber of Secrets
+  names the level.
+
 ## 1.4.2 — 2026-12-21
 
 Fixed:

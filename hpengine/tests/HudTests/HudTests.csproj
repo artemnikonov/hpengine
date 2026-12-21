@@ -12,7 +12,7 @@
   <ItemGroup>
     <Compile Include="../../Hud/*.cs" Link="Hud/%(Filename)%(Extension)" />
     <!-- Only for the gpu mode (GpuTest.cs): the same version as the engine's. -->
-    <PackageReference Include="ppy.SDL3-CS" Version="2026.1002.1" />
+    <PackageReference Include="ppy.SDL3-CS" Version="2026.1217.0" />
     <ProjectReference Include="../../../HP1.Core/HP1.Core.csproj" />
   </ItemGroup>
 </Project>

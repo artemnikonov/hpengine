@@ -61,6 +61,19 @@ namespace HPEngine
         // offscreenWindow (--offscreen-window, judges and benches): a HIDDEN window for events and the viewport device, frames
         // drawn into the offscreen target (no swapchain, nothing shown).
         public bool Offscreen;
+        // The adapter and driver SDL reports for the device (SDL_GetGPUDeviceProperties; each string optional per backend), for
+        // the startup log: a player's report then names the GPU and driver it comes from. HP1/HP2 here, HP3 in UE2GpuDevice.
+        public static string AdapterInfo(SDL_GPUDevice* dev)
+        {
+            var props = SDL_GetGPUDeviceProperties(dev);
+            string s = "";
+            void Add(string label, string v) { if (!string.IsNullOrEmpty(v)) s += $", {label} \"{v}\""; }
+            Add("adapter", SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_NAME_STRING, null));
+            Add("driver", SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING, null));
+            Add("driver version", SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING, null));
+            Add("driver info", SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING, null));
+            return s;
+        }
         public bool Create(bool window, int w, int h, bool offscreenWindow = false)
         {
             Width = w; Height = h;
@@ -70,7 +83,7 @@ namespace HPEngine
             Driver = SDL_GetGPUDeviceDriver(_dev);
             _shaderFmt = Shaders.Pick(SDL_GetGPUShaderFormats(_dev));
             if (_shaderFmt == 0) { Console.Error.WriteLine($"GPU {Driver}: no blob for any of the device's shader formats ({SDL_GetGPUShaderFormats(_dev)})"); return false; }
-            Console.WriteLine($"GPU: {Driver}, shaders {Shaders.Name(_shaderFmt)}");
+            Console.WriteLine($"GPU: {Driver}, shaders {Shaders.Name(_shaderFmt)}{AdapterInfo(_dev)}");
             if (window && offscreenWindow)
             {
                 Window = SDL_CreateWindow(UELocalization.ViewportCaption(), w, h, SDL_WindowFlags.SDL_WINDOW_HIDDEN);

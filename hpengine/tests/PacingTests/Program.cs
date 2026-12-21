@@ -74,20 +74,12 @@ static class Program
             Check($"frames per second at {hz} Hz = draw rate {draw}", Math.Abs(frames / 10.0 - draw) <= draw * 0.02 && maxIv - minIv < 3e-4,
                 $"{frames / 10.0} fps, {ticks / 10.0} ticks/s, frame interval {minIv * 1000:F2}..{maxIv * 1000:F2} ms");
         }
-        // ── frame grid: every wake is late (0.3 ms, as WaitOne/SDL_DelayPrecise on macOS) and the draw rate still holds
-        // (issue #21: restarting the step at the late `now` drew 117.8 frames/s asked 120) ──
-        foreach (double hz in new[] { 120.0, 144.0 })
-        {
-            var s = new FramePacer(60, hz);
-            int frames = 0; double t = 0;
-            while (t < 10.0)
-            {
-                if (s.LogicDue(t)) s.LogicDone(t);
-                if (s.DrawNow(t, false)) { s.RenderDone(t); frames++; }
-                t += Math.Max(1e-5, s.SleepUntil(t)) + 0.0003;
-            }
-            Check($"frame grid: late wakes keep {hz} frames/s", Math.Abs(frames / 10.0 - hz) <= hz * 0.002, $"{frames / 10.0} fps");
-        }
+        // ── no frame grid while interpolating (DECISIONS 2026-12-21, issue #21): a late frame does not pull the next one
+        // earlier, so the window never runs ahead of a VSYNC swapchain that holds it ──
+        double lateAt = 1.0 + 1 / 120.0 + 0.003;
+        var behind = new FramePacer(60, 120); behind.RenderDone(1.0); behind.RenderDone(lateAt);
+        Check("interpolating: the next frame a step after the late one was drawn", !behind.RenderDue(lateAt + 1 / 120.0 - 1e-6)
+            && behind.RenderDue(lateAt + 1 / 120.0 + 1e-9));
         // ── tick grid (author 2026-12-18, option A): late wakes keep 60 ticks/s, on a 60 Hz display (one frame per tick) too ──
         foreach (double hz in new[] { 60.0, 120.0 })
         {
@@ -104,8 +96,6 @@ static class Program
         }
         var lateTick = new FramePacer(60, 120); lateTick.LogicDone(1.0); lateTick.LogicDone(1.5);
         Check("tick grid: a tick more than a step late restarts the grid (no catch-up)", !lateTick.LogicDue(1.5 + 1 / 120.0));
-        var late = new FramePacer(60, 120); late.RenderDone(1.0); late.RenderDone(1.1);
-        Check("frame grid: a frame more than a step late restarts the grid (no burst)", !late.RenderDue(1.1 + 1 / 240.0));
         var n = new FramePacer(60, 60); n.LogicDone(0); n.RenderDone(0);
         Check("not interpolating: a tick draws its frame", n.DrawNow(1 / 60.0, true));
 

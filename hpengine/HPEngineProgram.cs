@@ -25,6 +25,10 @@ namespace HPEngine
         {
             HarnessEnv.WarnUnread();   // harness probes do not affect the engine: loud
             SdlLog.Install();   // SDL's own errors and warnings (the GPU backends' refusals) into the run journal
+            // macOS 14+: the app does not activate itself at launch, as with the SDL we shipped before 2026-12 (its default there);
+            // SDL f22bbcfda made "activate at launch" the default again. The launch focus hand-off is ours (DECISIONS 2026-11-27:
+            // the launcher yields, the window loop asks once), and hidden check runs must not take focus. Before the first SDL_Init.
+            if (OperatingSystem.IsMacOSVersionAtLeast(14)) SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
             // HP3 stage 4: Core's finished frames drawn offscreen by the frame executor's GPU device (Hp3/UE2GpuReplay.cs)
             int hp3Gpu = Array.IndexOf(args, "--hp3-gpu");
             if (hp3Gpu >= 0)
@@ -1369,13 +1373,13 @@ namespace HPEngine
             public string Text => _text ?? "";
             public static TickCost Now(UELevelRuntime rt)
                 => new(rt.SpawnTicks, rt.FrameBuildTicks, rt.SpawnCalls, HP1.Core.UEClassRegistry.Shared?.Generation ?? 0, GC.GetTotalPauseDuration().TotalMilliseconds);
-            // The text only when it is read: a hitch (ms over the threshold) or --frame-trace.
+            // The text only when it is read: a hitch (ms over the threshold) or --frame-trace; it ends with the loaded map (players' logs).
             public static TickCost Since(TickCost a, UELevelRuntime rt, int k, long t0, long t1, long alloc0, double hitchMs, bool trace)
             {
                 TickCost b = Now(rt);
                 double f = 1000.0 / Stopwatch.Frequency, ms = (t1 - t0) * f;
                 return new(b.Spawn, b.Build, b.Spawns, b.Pkg, b.Pause, ms, ms <= hitchMs && !trace ? null : FormattableString.Invariant(
-                    $"tick={k} ms={ms:F1} spawns={b.Spawns - a.Spawns}/{(b.Spawn - a.Spawn) * f:F1}ms build={(b.Build - a.Build) * f:F1}ms (occlusion={(b.Occ - a.Occ) * f:F1} project={(b.Proj - a.Proj) * f:F1} lightmaps={(b.Lm - a.Lm) * f:F1}) actors={(b.Act - a.Act) * f:F1}ms pkgloads={b.Pkg - a.Pkg} gc={b.Gc0 - a.Gc0}/{b.Gc1 - a.Gc1}/{b.Gc2 - a.Gc2} gcpause={b.Pause - a.Pause:F1}ms coremb={(GC.GetAllocatedBytesForCurrentThread() - alloc0) / 1048576.0:F1}"));
+                    $"tick={k} ms={ms:F1} spawns={b.Spawns - a.Spawns}/{(b.Spawn - a.Spawn) * f:F1}ms build={(b.Build - a.Build) * f:F1}ms (occlusion={(b.Occ - a.Occ) * f:F1} project={(b.Proj - a.Proj) * f:F1} lightmaps={(b.Lm - a.Lm) * f:F1}) actors={(b.Act - a.Act) * f:F1}ms pkgloads={b.Pkg - a.Pkg} gc={b.Gc0 - a.Gc0}/{b.Gc1 - a.Gc1}/{b.Gc2 - a.Gc2} gcpause={b.Pause - a.Pause:F1}ms coremb={(GC.GetAllocatedBytesForCurrentThread() - alloc0) / 1048576.0:F1} map={System.IO.Path.GetFileNameWithoutExtension(rt.LoadedMapPath ?? "?")}"));
             }
         }
         static long traceLast;
