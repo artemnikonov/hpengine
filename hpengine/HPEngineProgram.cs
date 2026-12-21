@@ -25,10 +25,12 @@ namespace HPEngine
         {
             HarnessEnv.WarnUnread();   // harness probes do not affect the engine: loud
             SdlLog.Install();   // SDL's own errors and warnings (the GPU backends' refusals) into the run journal
-            // macOS 14+: the app does not activate itself at launch, as with the SDL we shipped before 2026-12 (its default there);
-            // SDL f22bbcfda made "activate at launch" the default again. The launch focus hand-off is ours (DECISIONS 2026-11-27:
-            // the launcher yields, the window loop asks once), and hidden check runs must not take focus. Before the first SDL_Init.
-            if (OperatingSystem.IsMacOSVersionAtLeast(14)) SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+            // macOS: a run with no window the player sees (hidden check runs, offscreen frames, shots, video, GPU selftest)
+            // must not activate the app and take focus; SDL activates it at launch by default (f22bbcfda). A player's window
+            // keeps that default: with the hint set for every run, 1.4.3's game windows started behind the launcher (author
+            // 2026-12-21, HP2). Before the first SDL_Init.
+            if (OperatingSystem.IsMacOS() && args.Any(a => a is "--hidden-game" or "--offscreen-window" or "--hp3-gpu" or "--shot" or "--video" or "--selftest-gpu"))
+                SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
             // HP3 stage 4: Core's finished frames drawn offscreen by the frame executor's GPU device (Hp3/UE2GpuReplay.cs)
             int hp3Gpu = Array.IndexOf(args, "--hp3-gpu");
             if (hp3Gpu >= 0)

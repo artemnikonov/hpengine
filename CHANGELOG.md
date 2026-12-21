@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.4 — 2026-12-21
+
+Fixed:
+
+- macOS: the game window opened behind the launcher and did not get the keyboard until clicked (since 1.4.3, all three
+  games). It comes to the front again, as in 1.4.2.
+
 ## 1.4.3 — 2026-12-21
 
 Fixed:
