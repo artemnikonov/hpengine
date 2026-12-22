@@ -74,12 +74,56 @@ static class Program
             Check($"frames per second at {hz} Hz = draw rate {draw}", Math.Abs(frames / 10.0 - draw) <= draw * 0.02 && maxIv - minIv < 3e-4,
                 $"{frames / 10.0} fps, {ticks / 10.0} ticks/s, frame interval {minIv * 1000:F2}..{maxIv * 1000:F2} ms");
         }
-        // ── no frame grid while interpolating (DECISIONS 2026-12-21, issue #21): a late frame does not pull the next one
-        // earlier, so the window never runs ahead of a VSYNC swapchain that holds it ──
-        double lateAt = 1.0 + 1 / 120.0 + 0.003;
+        // ── frame grid while interpolating: a wake's lateness is not added to the step; a frame half a step late restarts it ──
+        var grid = new FramePacer(60, 120); grid.RenderDone(1.0); grid.RenderDone(1.0 + 1 / 120.0 + 0.001);
+        Check("frame grid: after a wake 1 ms late the next frame is due a step after the due time",
+            grid.RenderDue(1.0 + 2 / 120.0 + 2e-5) && !grid.RenderDue(1.0 + 2 / 120.0 - 1e-5));
+        double lateAt = 1.0 + 1 / 120.0 + 0.005;
         var behind = new FramePacer(60, 120); behind.RenderDone(1.0); behind.RenderDone(lateAt);
-        Check("interpolating: the next frame a step after the late one was drawn", !behind.RenderDue(lateAt + 1 / 120.0 - 1e-6)
+        Check("frame grid: half a step late restarts at the frame", !behind.RenderDue(lateAt + 1 / 120.0 - 1e-6)
             && behind.RenderDue(lateAt + 1 / 120.0 + 1e-9));
+        // ── the window loop against a VSYNC display (FIFO, `images` frames queued at most; an acquire waits for the refresh that
+        // frees one), wakes 0.1 ms late, one slow frame of 40 ms every 5 s that leaves the queue full: refreshes that showed a new
+        // frame, and acquires that waited over half a step ──
+        static (double Shown, double Held, double Hz) Window(double display, double asked, bool release, bool known = false, int images = 2, double seconds = 60)
+        {
+            var clock = new PresentClock { RateKnown = known }; var s = new FramePacer(60, asked);
+            double t = 0; long refresh = 0; int queued = 0, held = 0, shown = 0, frames = 0; double slow = 5;
+            void Advance(double to) { while ((refresh + 1) / display <= to) { refresh++; if (queued > 0) { queued--; shown++; } } }
+            while (t < seconds)
+            {
+                bool tk = false;
+                if (s.LogicDue(t)) { s.LogicDone(t); tk = true; }
+                if (s.DrawNow(t, tk))
+                {
+                    double at = t;
+                    clock.Asked = 1 / s.RenderStep;
+                    Advance(t);
+                    if (queued >= images) { t = (refresh + 1) / display + 1e-6; Advance(t); }
+                    clock.Acquired(at, t);
+                    if (clock.LastWait > 0.5 * s.RenderStep) held++;
+                    queued++; frames++;
+                    s.RenderDone(at, release && clock.TakeFull());
+                    if (clock.Hz > 0 && Math.Abs(clock.Hz * s.RenderStep - 1) > 0.02) s = new FramePacer(60, clock.Hz, s);
+                    if (at > slow) { slow += 5; while (queued < images) queued++; }
+                }
+                t += Math.Max(1e-5, s.SleepUntil(t)) + 0.0001;
+            }
+            return (shown / seconds, held / (double)frames, 1 / s.RenderStep);
+        }
+        foreach (var (display, asked) in new[] { (89.89, 90.0), (90.0, 90.0), (120.0, 120.0), (119.88, 120.0), (143.9, 144.0) })
+        {
+            var stuck = Window(display, asked, release: false); var kept = Window(display, asked, release: true);
+            Check($"display {display}: the full queue is emptied", kept.Held < 0.12 && (display == asked || stuck.Held > 2 * kept.Held), $"held {stuck.Held:P1} without, {kept.Held:P1} with");
+            Check($"display {display}: every refresh gets a frame (99.8 %)", kept.Shown > display * 0.998, $"{kept.Shown:F2} of {display}");
+        }
+        var always = new PresentClock { Asked = 90 }; int left = 0;
+        for (int i = 0; i < 5400; i++) { always.Acquired(i / 90.0, i / 90.0 + 0.01); if (always.TakeFull()) left++; }
+        Check("waits that a left-out step does not end: 7 steps in a minute at most", left is > 0 and <= 7, $"{left}");
+        var gs = Window(89.89, 90, release: true, known: true);
+        Check("gamescope's rate: the full queue is emptied sooner", gs.Held < 0.01 && gs.Shown > 89.89 * 0.998, $"held {gs.Held:P2}, {gs.Shown:F2} shown");
+        var limited = Window(60, 90, release: true);
+        Check("display 60 under an asked 90 is still measured", Math.Abs(limited.Hz - 60) < 1, $"{limited.Hz:F1}");
         // ── tick grid (author 2026-12-18, option A): late wakes keep 60 ticks/s, on a 60 Hz display (one frame per tick) too ──
         foreach (double hz in new[] { 60.0, 120.0 })
         {
@@ -94,6 +138,13 @@ static class Program
             }
             Check($"tick grid: late wakes keep 60 ticks/s at draw {hz}", Math.Abs(ticks / 10.0 - 60) <= 60 * 0.002, $"{ticks / 10.0} ticks/s");
         }
+        var even = new FramePacer(60, 90); even.LogicDone(1.0); double from = even.LastTick, worst = 0, wall = 1.0;
+        for (int i = 1; i <= 600; i++)   // posts up to 11 ms behind their due time (a held acquire)
+        {
+            wall = 1.0 + i / 60.0 + (i % 4) * 0.0036;
+            even.LogicDone(wall); worst = Math.Max(worst, Math.Abs(even.LastTick - from - 1 / 60.0)); from = even.LastTick;
+        }
+        Check("tick grid: late posts, even steps", worst < 1e-9 && Math.Abs(even.LastTick - (1.0 + 600 / 60.0)) < 1e-6, $"{worst * 1000:F3} ms off");
         var lateTick = new FramePacer(60, 120); lateTick.LogicDone(1.0); lateTick.LogicDone(1.5);
         Check("tick grid: a tick more than a step late restarts the grid (no catch-up)", !lateTick.LogicDue(1.5 + 1 / 120.0));
         var n = new FramePacer(60, 60); n.LogicDone(0); n.RenderDone(0);
@@ -270,6 +321,36 @@ static class Program
         Check("perf title flag", FramePacer.PerfTitleFromArgs(new[] { "--root", "x", "--perf-title" }));
         Check("no fps in the title without the flag", FramePacer.PerfTitle(false, 60, 60, 5, 5, "") is null);
         Check("fps in the title with the flag", FramePacer.PerfTitle(true, 60, 60, 5, 5, "")?.Contains(" fps") == true);
+
+        // ── the Core thread's awake wait: StayAwake ──
+        static bool Awake(StayAwake s, double ms) { for (int i = 0; i < StayAwake.Window; i++) s.Book(ms); return s.On; }
+        var sa = new StayAwake();
+        Check("awake: light ticks sleep", !Awake(sa, 6) && !Awake(sa, 8));
+        Check("awake: heavy ticks stay awake, also when that made them shorter", Awake(sa, 9) && Awake(sa, 6));
+        Check("awake: light ticks sleep again", !Awake(sa, 5));
+        for (int i = 0; i < StayAwake.Window; i++) sa.Book(500);
+        Check("awake: loads are not counted", !sa.On);
+
+        // ── automatic logic rate: AutoLogicRate ──
+        static double? Win(AutoLogicRate r, double ms) { for (int i = 0; i < AutoLogicRate.Window; i++) r.Book(ms, false); return r.Judge(); }
+        var ar = new AutoLogicRate();
+        Check("auto rate: a level's first window is not judged", Win(ar, 16) is null && ar.Hz == 60);
+        Check("auto rate: one heavy window keeps 60", Win(ar, 15) is null && ar.Hz == 60);
+        Check("auto rate: a window at 14 ms or less breaks the row", Win(ar, 14) is null && Win(ar, 15) is null && ar.Hz == 60);
+        Check("auto rate: the second heavy window in a row gives 30", Win(ar, 15) is 15.0 && ar.Hz == 30);
+        Check("auto rate: 12 ms stays at 30", Win(ar, 12) is null && ar.Hz == 30);
+        Check("auto rate: under 12 ms returns to 60 at once", Win(ar, 11.5) is 11.5 && ar.Hz == 60);
+        Win(ar, 15); ar.LevelStarted();
+        Check("auto rate: a new level forgets the heavy window and is cold again", Win(ar, 20) is null && Win(ar, 20) is null && ar.Hz == 60);
+        Check("auto rate: a slow machine still gets 30", Win(ar, 20) is 20.0 && ar.Hz == 30);
+        ar.LevelStarted();
+        Check("auto rate: a new level keeps the rate", Win(ar, 5) is null && ar.Hz == 30 && Win(ar, 5) is 5.0 && ar.Hz == 60);
+        for (int i = 0; i < 119; i++) ar.Book(50, false);
+        ar.Book(50, true); ar.Book(50, false);
+        Check("auto rate: a menu tick restarts the window", ar.Judge() is null);
+        for (int i = 0; i < 118; i++) ar.Book(5, false);
+        ar.Book(500, false);
+        Check("auto rate: ticks over 100 ms are not counted", ar.Judge() is null);
 
         Console.WriteLine($"PacingTests: {_pass} passed, {_fail} failed");
         return _fail == 0 ? 0 : 1;

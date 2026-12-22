@@ -9,7 +9,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>HPEngine</RootNamespace>
     <AssemblyName>HPEngine</AssemblyName>
-    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <!-- Server GC (dynamic heap count, the .NET default for it): the ephemeral GC's near-fixed cost (marking through the
+         ~1 GB old generation's cards) is paid 8-30 times a minute instead of 200-420. Deck: GC pause 0.9-3.3 s/min ->
+         0.06-0.14 (HP1/HP2), 1.9 -> 0.4 (HP3) (DECISIONS 2026-12-21 "Server GC"). -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
     <TieredPGO>true</TieredPGO>
     <!-- JIT ramp of a fresh process (audit/perf_core_ceiling_2026-11-03.md, "perf/jit"): precompiled code from the
          first tick (composite R2R with the framework, publish only) and call counting from process start instead of
@@ -56,6 +59,6 @@
     <!-- Blobs of shaders/build.sh from shaders/classic.hlsl; resource name — HPEngine.shaders.<file>. -->
     <EmbeddedResource Include="shaders/classic.*.spv;shaders/classic.*.dxil;shaders/classic.*.msl" LogicalName="HPEngine.shaders.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Hud/shaders/hud.*.spv;Hud/shaders/hud.*.dxil;Hud/shaders/hud.*.msl" LogicalName="HPEngine.shaders.%(Filename)%(Extension)" />
-    <EmbeddedResource Include="Hp3/shaders/ue2ff.*.spv;Hp3/shaders/ue2ff.*.dxil;Hp3/shaders/ue2ff.*.msl;Hp3/shaders/ue2gamma.*.spv;Hp3/shaders/ue2gamma.*.dxil;Hp3/shaders/ue2gamma.*.msl" LogicalName="HPEngine.shaders.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Hp3/shaders/ue2ff.*.spv;Hp3/shaders/ue2ff.*.dxil;Hp3/shaders/ue2ff.*.msl;Hp3/shaders/ue2gamma.*.spv;Hp3/shaders/ue2gamma.*.dxil;Hp3/shaders/ue2gamma.*.msl;Hp3/shaders/ue2gather.*.spv;Hp3/shaders/ue2gather.*.dxil;Hp3/shaders/ue2gather.*.msl" LogicalName="HPEngine.shaders.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

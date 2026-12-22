@@ -271,14 +271,18 @@ namespace HP1.UEScript
                 byte[] data = Runtime.SaveGame(interp, ActiveMods);
                 double serMs = sw.Elapsed.TotalMilliseconds;
                 string path = SaveFilePath($"save{slot}");
+                long file = System.Diagnostics.Stopwatch.GetTimestamp();
                 File.WriteAllBytes(path, data);
+                UESlow.Note("save", "file", file);
                 _journal.Add($"savegame slot={slot} file={Path.GetFileName(path)} bytes={data.Length} "
                     + $"ser_ms={serMs:F1} write_ms={sw.Elapsed.TotalMilliseconds - serMs:F1}");
-                _journal.Add($"savegame_channels {Runtime.AnimChannelDigest()}");
+                if (!_journalOff) _journal.Add($"savegame_channels {Runtime.AnimChannelDigest()}");
+                long tail = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (hp2)
                 {
                     Hp2HubStackAfterSave(interp, slot);
                     Runtime.Hp2SaveGameTail(interp, GameSaveDir, Path.Combine(_gameRoot, "System"));
+                    UESlow.Note("save", "tail", tail);
                 }
                 return "";
             };

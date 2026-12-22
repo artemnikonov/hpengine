@@ -55,19 +55,26 @@ namespace HPEngine
         public bool LogicDue(double now) => now - _last >= LogicStep;
         // Ticks keep a fixed 60 Hz grid (author 2026-12-18, option A of issue #21): the next tick is due a LogicStep after the
         // previous one was DUE, not after it was posted. Restarting at the late `now` added each wake's lateness (and a frame
-        // draw the tick waited behind) to every step: 58.4-59.0 ticks/s asked 60. Render scheduling only: the tick's dt is
-        // still the wall clock since the previous post (HPEngineProgram: now - last), as in the original's MainLoop. More
+        // draw the tick waited behind) to every step: 58.4-59.0 ticks/s asked 60. The tick's dt is the difference of the ticks' grid
+        // times (HPEngineProgram, LastTick; DECISIONS 2026-12-22): frames show the ticks at those times. More
         // than a step late (a load, a hold, a GC) restarts the grid at `now`: no catch-up ticks.
+        public double LastTick => _last;   // the grid time of the last tick
         public void LogicDone(double now) { _prev = _last; _last = now - _last < 2 * LogicStep ? _last + LogicStep : now; }
 
         public bool RenderDue(double now) => now - _lastRender >= RenderStep;
-        // The next frame is due a RenderStep after this one was drawn (`now`, taken before the build and the swapchain acquire).
-        // Not interpolating, a frame belongs to its tick (DrawNow, on the tick grid of LogicDone). Interpolating, frames are not
-        // on a fixed grid (DECISIONS 2026-12-21, issue #21): the grid of 1.4.0 (36cc105e) never fell behind the display and drew
-        // at once after a held acquire, keeping the VSYNC swapchain full; with it the player's 120 Hz ProMotion display sank to
-        // 80-100 frames/s (1.3.2: 116-119). Restarting at `now` runs slightly under the display rate (each wake's lateness:
-        // 117.8-119 frames/s asked 120 in a hidden run), so the queue drains.
-        public void RenderDone(double now) => _lastRender = now;
+        // The next frame is due a RenderStep after this one was due, plus Slack of it (`now`: taken before the build and the
+        // swapchain acquire); a frame half a step late or more restarts at `now`. Not interpolating, a frame belongs to its tick
+        // (DrawNow, on the tick grid of LogicDone). Restarting at `now` every time (DECISIONS 2026-12-21) added each wake's
+        // lateness to the step: ~89.4 frames/s on a 90 Hz Steam Deck, one refresh in ~2 s shown twice. A plain grid (1.4.0,
+        // issue #21) never fell behind the display and kept the VSYNC swapchain full; here a full queue is emptied by
+        // `held` (PresentClock.TakeFull): the next frame waits one step more, once, so one queued frame leaves unreplaced.
+        public const double Slack = 0.0005;
+        public void RenderDone(double now, bool held = false)
+        {
+            double due = _lastRender + RenderStep * (1 + Slack);
+            _lastRender = Interpolates && now >= due - RenderStep * Slack * 2 && now - due < RenderStep / 2 ? Math.Min(now, due) : now;
+            if (held && Interpolates) _lastRender += RenderStep;
+        }
 
         // Draw a frame now? Interpolating: only on the monitor step — a tick alone does not force a frame, otherwise at
         // 90 Hz the ticks between monitor steps add frames (120 a second, 11.1/5.6 ms apart: uneven, seen on a Steam Deck).
@@ -93,6 +100,61 @@ namespace HPEngine
                         frame && (Interpolates || !logic) ? _lastRender + RenderStep : double.PositiveInfinity) - now;
     }
 
+    // Whether the Core thread waits for its next tick awake (scheduling only, NOT ORIGINAL). A thread that sleeps between paced
+    // ticks lets the processor choose a low clock: the Steam Deck (amd-pstate, balance_performance) ran it at 2.3 of 3.5 GHz.
+    // Awake the same ticks take 20-25 % less for ~1.7 W, so only while they are heavy: on over a mean of 8 ms, off under 5.5
+    // (a tick just over 8 asleep is ~6 awake). Loads (over 100 ms) are not counted.
+    public sealed class StayAwake
+    {
+        public const int Window = 30;
+        public const double LimitMs = 40;   // the longest awake wait: a window that posts nothing (hidden, blocked) lets it sleep
+        public bool On { get; private set; }
+        int _n; double _ms;
+        public void Book(double ms)
+        {
+            if (ms > 100) return;
+            _ms += ms;
+            if (++_n < Window) return;
+            double mean = _ms / _n; _n = 0; _ms = 0;
+            On = mean > 8.0 || On && mean >= 5.5;
+        }
+    }
+
+    // The automatic logic rate of HP1 / HP2 (NOT ORIGINAL; [HPEngine] LogicHz unset): 60 Hz, or 30 on a machine whose Core tick
+    // does not fit 1/60 s. Judged on the mean tick of a window. Two windows in a row over 14 ms are needed to leave 60, one under
+    // 12 to return. Not counted: a level's first window (Steam Deck, HP2 hubs 2026-12-22: 15-16 ms in the first 120 ticks, cold
+    // caches, 11-14 after; that window alone put every hub at 30 Hz, and 12 was then never reached), ticks over 100 ms (loading, a
+    // GC), and ticks posted with a menu shown (issue #21: HP1's options page cost 35-55 ms a tick on a fast Mac).
+    public sealed class AutoLogicRate
+    {
+        public const int Window = 120;
+        public int Hz { get; private set; } = 60;
+        int _ticks, _heavy; double _ms; bool _cold = true;
+
+        public void LevelStarted() { Restart(); _heavy = 0; _cold = true; }
+        void Restart() { _ticks = 0; _ms = 0; }
+
+        public void Book(double ms, bool menu)
+        {
+            if (menu) Restart();
+            else if (ms <= 100) { _ms += ms; _ticks++; }
+        }
+
+        // The mean tick when the rate has just changed, else null.
+        public double? Judge()
+        {
+            if (_ticks < Window) return null;
+            double mean = _ms / _ticks;
+            Restart();
+            if (_cold) { _cold = false; return null; }
+            _heavy = mean > 14.0 ? _heavy + 1 : 0;
+            int next = Hz == 60 ? (_heavy >= 2 ? 30 : 60) : mean < 12.0 ? 60 : 30;
+            if (next == Hz) return null;
+            Hz = next;
+            return mean;
+        }
+    }
+
     // PRESENT RATE (NOT ORIGINAL; render scheduling only, CLAUDE.md §1). The display mode's refresh is not always the rate
     // frames reach the screen: in Steam Deck Game Mode with the 60 Hz limit SDL reports the panel's 90 Hz while gamescope
     // presents 60, and 90 interpolated frames on 60 refreshes judder 3:2 (author 2026-12-12); a macOS 144 Hz mode was seen
@@ -115,6 +177,7 @@ namespace HPEngine
         double _lastHeld = double.NaN;
         public double Hz { get; private set; }   // 0: not measured
         public double LastWait { get; private set; }   // seconds the last acquire waited (--frame-trace acq=)
+        public double LastFence;   // seconds of it spent waiting for the GPU (SdlRenderer.RenderToWindow); the rest: for the display
         public double Asked;   // the pacer's draw rate (1 / FramePacer.RenderStep), set by the window loop
 
         public void Acquired(double start, double end)
@@ -142,7 +205,33 @@ namespace HPEngine
             _lastHeld = end;
         }
 
-        public void Reset() { _n = 0; _lastHeld = double.NaN; Hz = 0; }
+        // THE FULL QUEUE. After one slow frame the VSYNC swapchain can stay full at the asked rate: each acquire then waits for
+        // the next refresh (~10 ms at 90 Hz), and the window thread, held there, posts the Core ticks late and unevenly
+        // (Steam Deck, 2026-12-22: 562 of 600 ticks off by over 2 ms, for tens of seconds). True once per run of FullRun acquires
+        // in a row that each waited over half the asked step: the caller leaves one step out (FramePacer.RenderDone). Longer
+        // than Samples, so a display slower than asked is measured first (Hz); then the pacer slows down instead.
+        // Where leaving a step out does not end the waits (another cause), it is asked half as often each time, until FreeRun
+        // acquires in a row did not wait.
+        // RateKnown (gamescope publishes the rate): nothing to measure, a run of KnownRun is enough.
+        public const int FullRun = Samples + 4, KnownRun = 4, FreeRun = 300;
+        public bool RateKnown;
+        int Run => RateKnown ? KnownRun : FullRun;
+        int _full, _free, _times;
+        public bool TakeFull()
+        {
+            if (!(LastWait >= 0.5 / Asked))
+            {
+                _full = 0;
+                if (++_free >= FreeRun) _times = 0;
+                return false;
+            }
+            _free = 0;
+            if (++_full < Run << _times) return false;
+            _full = 0; _times = Math.Min(_times + 1, 10);
+            return true;
+        }
+
+        public void Reset() { _n = 0; _full = _free = _times = 0; _lastHeld = double.NaN; Hz = 0; }
     }
 
     public static class Interp

@@ -129,7 +129,7 @@ namespace HPEngine
             fixed (byte* c = code) fixed (byte* e = ep)
             {
                 var ci = new SDL_GPUShaderCreateInfo { code_size = (nuint)code.Length, code = c, entrypoint = e,
-                    format = _shaderFmt, stage = stage, num_samplers = samplers, num_uniform_buffers = uniforms };
+                    format = _shaderFmt, stage = stage, num_samplers = SetSamplers(samplers), num_uniform_buffers = uniforms };
                 var sh = SDL_CreateGPUShader(_dev, &ci);
                 if (sh == null) Console.Error.WriteLine($"hud shader {entry}: {SDL_GetError()}");
                 return sh;
@@ -346,7 +346,7 @@ namespace HPEngine
             var fu = stackalloc float[4]; fu[0] = 3; fu[1] = 0; fu[2] = GammaExponent; fu[3] = 0;
             SDL_PushGPUFragmentUniformData(cmd, 0, (nint)fu, 16);
             var sb = new SDL_GPUTextureSamplerBinding { texture = _gammaSrc, sampler = _hudSampler };
-            SDL_BindGPUFragmentSamplers(pass, 0, &sb, 1);
+            BindSamplers(pass, &sb, 1);
             SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
             SDL_EndGPURenderPass(pass);
         }
@@ -379,7 +379,7 @@ namespace HPEngine
                 fu[0] = HudBlendStates.ShaderMode(run.blend); fu[1] = run.clip ? 1 : 0; fu[2] = fu[3] = 0;
                 SDL_PushGPUFragmentUniformData(cmd, 0, (nint)fu, 16);
                 sb[0] = new SDL_GPUTextureSamplerBinding { texture = (SDL_GPUTexture*)run.tex, sampler = (SDL_GPUSampler*)run.sampler };
-                SDL_BindGPUFragmentSamplers(pass, 0, sb, 1);
+                BindSamplers(pass, sb, 1);
                 SDL_DrawGPUPrimitives(pass, (uint)run.count, 1, (uint)run.first, 0);
             }
             if (pass != null) SDL_EndGPURenderPass(pass);

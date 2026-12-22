@@ -1247,6 +1247,7 @@ public sealed partial class MainWindow : Window
             var log = new StreamWriter(new FileStream(logFile, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };   // the run's own console output (crashes included)
             var psi = new ProcessStartInfo(Exe("HPEngine")) { WorkingDirectory = _game, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true };
             foreach (var a in StartMap.PlayArgs(_game, SelectedMap)) psi.ArgumentList.Add(a);
+            psi.Environment.TryAdd("DOTNET_gcServer", "0");   // HP1 only: workstation GC (DECISIONS 2026-12-22 "HP1 keeps workstation GC"); a value the user set wins
             var said = new List<string>();   // the engine's console output, for the error banner
             _runLogsBefore = GameScope.RunLogs(GameScope.LogsDir(_game, false));
             var p = Process.Start(psi); _play = p; p.StandardInput.Close();

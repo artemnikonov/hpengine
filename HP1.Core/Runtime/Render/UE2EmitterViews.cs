@@ -79,6 +79,15 @@ namespace HP1.UEScript.Render
         }
         // `o` is a loaded class-default object (LoadSubobject's), not one made from it
         public static bool IsLoadedSubobject(UEObject o) { lock (_subobjects) return _subobjects.ContainsValue(o); }
+        // A new level: the process's class-default emitter objects outlive the levels, so the ones that were given a level's
+        // environment (PostLoad, a tick) are given the new one's. The game's one rand() moved there with the load, and a kept
+        // environment held the whole old level in memory (~200 MB for every HP3 level left; DECISIONS 2026-12-22).
+        public static void Rehome(IUE2EmitterWorld world)
+        {
+            lock (_subobjects)
+                foreach (UEObject o in _subobjects.Values)
+                    if (_emitters.TryGetValue(o, out UE2ParticleEmitter e) && e.Env is not null) e.Env = world;
+        }
         // A new process (the census boots each map from the state after Entry).
         public static void ResetSubobjects() { lock (_subobjects) _subobjects.Clear(); }
         // The linker replay purged the object at `path` and creates it again (UELinkerSim.Recreated): the next load makes a new one.

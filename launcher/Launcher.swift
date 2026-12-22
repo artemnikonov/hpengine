@@ -296,6 +296,8 @@ final class LineReader: @unchecked Sendable {
     let p = Process()
     p.executableURL = Launcher.runtimeURL.appendingPathComponent("HPEngine")
     p.arguments = Launcher.playArguments(game: Launcher.gameURL, map: startMap)
+    // HP1 only: workstation GC (DECISIONS 2026-12-22 "HP1 keeps workstation GC"); a value the user set wins.
+    p.environment = ProcessInfo.processInfo.environment.merging(["DOTNET_gcServer": "0"]) { cur, _ in cur }
     p.currentDirectoryURL = Launcher.gameURL
     if let log = FileHandle(forWritingAtPath: Launcher.launchLogURL.path) { p.standardOutput = log; p.standardError = log }
     p.standardInput = FileHandle.nullDevice
@@ -1503,8 +1505,6 @@ extension Launcher {
     let p = Process()
     p.executableURL = Launcher.runtimeURL.appendingPathComponent("HPEngine")
     p.arguments = Hp3Scope.playArgs(root, Launcher.defaultGameURL.path)
-    // HP3 only: a 16 MB gen0 budget (DECISIONS 2026-12-12 "HP3 GC gen0 budget", 2026-12-21 16 MB); a value the user set wins.
-    p.environment = ProcessInfo.processInfo.environment.merging(["DOTNET_GCgen0size": "0x1000000"]) { cur, _ in cur }
     p.currentDirectoryURL = URL(fileURLWithPath: root)
     if let log = FileHandle(forWritingAtPath: logURL.path) { p.standardOutput = log; p.standardError = log }
     p.standardInput = FileHandle.nullDevice

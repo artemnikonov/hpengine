@@ -76,7 +76,9 @@ namespace HP1.UEScript
             if (!_resourcePackagesByPath.TryGetValue(key, out UELib.UnrealPackage pkg))
             {
                 pkg = HP1.UEScript.UEPackageOpen.Load(at.Value.PackagePath, System.IO.FileAccess.Read);
-                pkg.InitializePackage(UELib.UnrealPackage.InitFlags.All);
+                // Objects constructed, not deserialized: the callers load the one export they ask for (as
+                // UETextureFactsReader.PolyFlagsOfResource); every mip of HP2_Menu.utx was read on the first menu frame.
+                pkg.InitializePackage(UELib.UnrealPackage.InitFlags.RegisterClasses | UELib.UnrealPackage.InitFlags.Construct);
                 _resourcePackagesByPath[key] = pkg;
             }
             return pkg.Exports[at.Value.ExportIndex - 1].Object;
@@ -261,7 +263,7 @@ namespace HP1.UEScript
         internal void ForgetReleasedClasses(HashSet<UClass> released)
         {
             foreach (UClass cls in released) { _classDefaults.Remove(cls); ClassUnique.Remove(cls); }
-            _eventFnCache.Clear(); Array.Clear(_eventFnMemo); _globalFnCache.Clear(); _stubDecl.Clear(); _fnMemo.Clear(); Array.Clear(_fnMemoHit); _fnMemoEpoch++;
+            _eventFnCache.Clear(); Array.Clear(_eventFnMemo); _globalFnCache.Clear(); _declaredFns.Clear(); _superState.Clear(); _stubDecl.Clear(); _fnMemo.Clear(); Array.Clear(_fnMemoHit); _fnMemoEpoch++;
         }
 
         // Tail of UObject::SaveConfig (Core.dll.c:63720-63760): for each loaded

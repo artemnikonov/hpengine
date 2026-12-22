@@ -705,8 +705,10 @@ namespace HP1.UEScript
             if (viewer is null) return;
             if ((UEValue.ToInt(viewer.GetProp(PK.ShowFlags)) & 8) == 0) return;
             var vr = new ViewerReads(viewer);
+            var asList = levelActors as List<UEObject>;
             for (int i = 0; i < levelActors.Count; i++)
             {
+                if (asList is not null) UEPrefetch.Actors(asList, i);
                 UEObject a = levelActors[i];
                 vr.Refresh();   // the callbacks below run script, which may write the viewer
                 if (!DynamicsHeadPasses(a, vr, highDetailActors, recursion)) continue;

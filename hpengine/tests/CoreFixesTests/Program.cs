@@ -34,10 +34,56 @@ static class Program
             Run("6 Destroy(role)", DestroyRole);
             Run("7 install path case", () => InstallPathCase(tmp));
             Run("8 Interface Size steps", InterfaceSizeSteps);
+            Run("9 brush tracker PC64 answers from double", CertainPc64Answers);
         }
         finally { Directory.Delete(tmp, true); }
         Console.WriteLine($"CoreFixesTests: passed {_pass}, failed {_fail}");
         return _fail == 0 ? 0 : 1;
+    }
+
+    // ── 9. The tracker's PC64 bodies answer from double where CertainPc64 is certain: every answer must be the x87 model's
+    //    (X87Ext, checked against the CPU elsewhere). Random planes and points, and ones built to lie on or next to the
+    //    compared values (0, +-0.25, a float rounding boundary), where only the x87 steps may answer.
+    static void CertainPc64Answers()
+    {
+        var rnd = new Random(1222);
+        float R(double m) => (float)((rnd.NextDouble() * 2 - 1) * m);
+        FpuPc64 L(float v) => FpuPc64.L(v);
+        int certain = 0, refused = 0, storeCertain = 0, storeRefused = 0;
+        string bad = null;
+        for (int i = 0; i < 400000 && bad is null; i++)
+        {
+            float nx = R(1), ny = R(1), nz = R(1), x = R(4000), y = R(4000), z = R(4000);
+            if (i % 5 == 0) { nx = 0; ny = 0; nz = i % 10 == 0 ? 1 : -1; }
+            double at = (i % 4) switch { 0 => 0, 1 => 0.25, 2 => -0.25, _ => R(500) };
+            float w = (float)((double)nx * x + (double)ny * y + (double)nz * z - at);
+            if (i % 3 == 0) w = MathF.BitIncrement(w);
+            double a = (double)nx * x, b = (double)ny * y, c = (double)nz * z, q = a + b + c - w;
+            double s = Math.Abs(a) + Math.Abs(b) + Math.Abs(c) + Math.Abs((double)w);
+            var d1 = ((L(nz) * L(z) + L(nx) * L(x)) + L(ny) * L(y)) - L(w);
+            var d2 = ((L(ny) * L(y) + L(nz) * L(z)) + L(nx) * L(x)) - L(w);
+            foreach (double t in new[] { 0.0, 0.25, -0.25, (double)R(300) })
+                if (!CertainPc64.Side(q, s, t, out int side)) refused++;
+                else { certain++; if (d1.Cmp(t) != side || d2.Cmp(t) != side) bad = $"side of {q:R} against {t:R}: {side}, x87 {d1.Cmp(t)}/{d2.Cmp(t)}"; }
+
+            float e = i % 7 == 0 ? -(float)(a + b) : R(1);          // near-cancelling sums and ordinary ones
+            float o = i % 7 == 0 ? 1f : z;
+            double c2 = (double)e * o;
+            float want = ((L(nx) * L(x) + L(ny) * L(y)) + L(e) * L(o)).F;
+            if (!CertainPc64.Store(a + b + c2, Math.Abs(a) + Math.Abs(b) + Math.Abs(c2), out float f)) storeRefused++;
+            else { storeCertain++; if (BitConverter.SingleToInt32Bits(f) != BitConverter.SingleToInt32Bits(want)) bad = $"store {f:R}, x87 {want:R}"; }
+            // a sum exactly halfway between two floats, and one bit off it
+            float big = MathF.Abs(x) + 1, half = (MathF.BitIncrement(big) - big) / 2;
+            if (i % 2 == 0) half = MathF.BitIncrement(half);
+            if (HeadlessBspModel.MovingBrushTracker.Add<FpuPc64>(big, half) != (L(big) + L(half)).F) bad = $"add {big:R} + {half:R}";
+            if (HeadlessBspModel.MovingBrushTracker.Sub<FpuPc64>(big, x) != (L(big) - L(x)).F) bad = $"sub {big:R} - {x:R}";
+        }
+        Check("every certain answer is the x87 model's", bad is null, bad);
+        Check("both branches ran", certain > 100000 && refused > 1000 && storeCertain > 100000 && storeRefused > 100,
+            $"sides {certain} certain, {refused} refused; stores {storeCertain} certain, {storeRefused} refused");
+        foreach (float v in new[] { float.NaN, float.PositiveInfinity })
+            Check($"{v} is refused", !CertainPc64.Side(v, Math.Abs(v), 0, out _) && !CertainPc64.Store(double.NaN, v, out _), "certain");
+        Console.WriteLine($"     sides {certain} certain, {refused} refused; stores {storeCertain} certain, {storeRefused} refused");
     }
 
     static void Run(string name, Action body)

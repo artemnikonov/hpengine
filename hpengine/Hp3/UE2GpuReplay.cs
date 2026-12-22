@@ -45,7 +45,7 @@ namespace HPEngine.Hp3
                 images++;
             }
             foreach (var kv in dev.Refused) refused["device: " + kv.Key] = kv.Value;
-            string head = $"hp3-gpu: frames={count} device-draws={dev.Draws} images={images} failed-frames={failed} stand-in texture stages={dev.StandInStages} fixed-cascade draws={dev.FixedCascadeDraws}";
+            string head = $"hp3-gpu: frames={count} device-draws={dev.Draws} images={images} failed-frames={failed} stand-in texture stages={dev.StandInStages} fixed-cascade draws={dev.FixedCascadeDraws} list-hit+gather frames={dev.MixedFrames}";
             sum.WriteLine(head); Console.WriteLine(head);
             foreach (var kv in refused) { sum.WriteLine($"  refused {kv.Value}x {kv.Key}"); Console.WriteLine($"  refused {kv.Value}x {kv.Key}"); }
             return failed > 0 ? 1 : dev.Draws == 0 ? 3 : refused.Count > 0 ? 3 : 0;

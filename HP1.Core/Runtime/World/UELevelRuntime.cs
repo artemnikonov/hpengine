@@ -158,7 +158,10 @@ namespace HP1.UEScript
         {
             int num = Actors.Count, first = -1;
             for (int i = 0; i < num && first < 0; i++)
+            {
+                UEPrefetch.Objects(Actors, i);
                 if (Actors[i] is null || Actors[i].Destroyed) first = i;
+            }
             if (first < 0) return;
             // CompactActors leaves Data[NewNum..OldNum) as they were (DestroyActor nulled a destroyed actor's slot).
             var tail = new UEObject[num];

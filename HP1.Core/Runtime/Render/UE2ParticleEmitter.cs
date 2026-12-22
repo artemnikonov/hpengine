@@ -440,6 +440,56 @@ namespace HP1.UEScript.Render
         }
 
         // ================================================================================================================
+        // The object's fields UpdateParticles' loop reads, read once instead of once per particle (a bound view's read is a
+        // property lookup; a warm-up runs the loop hundreds of times in one tick). The loop itself writes none of them; what
+        // can (SpawnParticle: the LineExpression delegate is script; AdvanceIndex) is followed by a new read. The tables: converted at first use.
+        struct LoopReads
+        {
+            public int Live;   // Math.Min(ActiveParticles, MaxActiveParticles)
+            public byte CoordinateSystem, UseSkeletalLocationAs, DrawStyle;
+            public bool RespawnDeadParticles, UseRevolution, UseCollision, UseCollisionPlanes, UseSizeScale, UseRegularSizeScale, UseVelocityScale, UseRevolutionScale, UseColorScale, FadeOut, FadeIn;
+            public UE2Actor AttractingActor;
+            public UEVector Acceleration, MaxAbsVelocity;
+            public float SizeScaleRepeats, VelocityScaleRepeats, RevolutionScaleRepeats, ColorScaleRepeats, FadeOutStartTime, FadeInEndTime, Opacity, MinSquaredVelocity;
+            public FRangeVector VelocityLossRange;
+            public UEPlane? FadeOutFactor, FadeInFactor;
+            public List<ParticleSizeScale> SizeScale;
+            public List<ParticleColorScale> ColorScale;
+            public List<ParticleVectorScale> VelocityScale;
+            public List<ParticleVectorScale> RevolutionScale;
+            public List<UEPlane> CollisionPlanes;
+        }
+        LoopReads ReadLoop() => new()
+        {
+            Live = Math.Min(ActiveParticles, MaxActiveParticles),
+            CoordinateSystem = CoordinateSystem,
+            RespawnDeadParticles = RespawnDeadParticles,
+            AttractingActor = AttractingActor,
+            Acceleration = Acceleration,
+            UseSkeletalLocationAs = UseSkeletalLocationAs,
+            UseRevolution = UseRevolution,
+            UseCollision = UseCollision,
+            UseCollisionPlanes = UseCollisionPlanes,
+            UseSizeScale = UseSizeScale,
+            UseRegularSizeScale = UseRegularSizeScale,
+            SizeScaleRepeats = SizeScaleRepeats,
+            UseVelocityScale = UseVelocityScale,
+            VelocityScaleRepeats = VelocityScaleRepeats,
+            UseRevolutionScale = UseRevolutionScale,
+            RevolutionScaleRepeats = RevolutionScaleRepeats,
+            UseColorScale = UseColorScale,
+            ColorScaleRepeats = ColorScaleRepeats,
+            DrawStyle = DrawStyle,
+            FadeOut = FadeOut,
+            FadeOutStartTime = FadeOutStartTime,
+            FadeIn = FadeIn,
+            FadeInEndTime = FadeInEndTime,
+            Opacity = Opacity,
+            MaxAbsVelocity = MaxAbsVelocity,
+            VelocityLossRange = VelocityLossRange,
+            MinSquaredVelocity = MinSquaredVelocity,
+        };
+
         // Original: Engine.dll ?UpdateParticles@UParticleEmitter@@UAEHM@Z [HP3 0x104663a0]
         public virtual int UpdateParticles(float dt)
         {
@@ -475,28 +525,29 @@ namespace HP1.UEScript.Render
                 DeferredParticles = 0;
             }
 
-            for (int i = 0; i < Math.Min(ActiveParticles, MaxActiveParticles); i++)
+            LoopReads lr = ReadLoop();
+            for (int i = 0; i < lr.Live; i++)
             {
                 ref FParticle p = ref Particles[i];
                 if ((p.Flags & 1) == 0) { dead++; continue; }
-                bool moved = (p.Flags & 2) == 0 || CoordinateSystem == 1;
+                bool moved = (p.Flags & 2) == 0 || lr.CoordinateSystem == 1;
                 if ((p.Flags & 4) != 0) { moved = false; p.Flags &= ~4; }
                 else p.Time = F((double)dt + p.Time);
 
                 if (p.Time > p.MaxLifetime)
                 {
-                    if (!RespawnDeadParticles) { B("update lifetime kill"); p.Flags &= ~1; dead++; continue; }
+                    if (!lr.RespawnDeadParticles) { B("update lifetime kill"); p.Flags &= ~1; dead++; continue; }
                     B("update lifetime respawn");
                     float st = F(UE2Math.GetRand(Rnd, InitialTimeRange) + ((double)p.Time - p.MaxLifetime));
                     st = p.MaxLifetime != 0 ? F(UE2Math.Fmod(st, p.MaxLifetime)) : 0f;
-                    SpawnParticle(i, st, 0, 0, default);
+                    SpawnParticle(i, st, 0, 0, default); lr = ReadLoop();
                 }
                 else if (moved)
                 {
-                    if (AttractingActor != null && AttractingActor.HasObjectFlags)   // UObject::GetFlags() != 0 [HP3 0x10466824]
+                    if (lr.AttractingActor != null && lr.AttractingActor.HasObjectFlags)   // UObject::GetFlags() != 0 [HP3 0x10466824]
                     {
                         B("update attract"); double a = p.MaxLifetime > 0 || float.IsNaN(p.MaxLifetime) ? (double)p.Time / p.MaxLifetime : 0.0;
-                        UEVector al = AttractingActor.Location;
+                        UEVector al = lr.AttractingActor.Location;
                         double dx = (double)al.x - p.StartLocation.x, dy = (double)al.y - p.StartLocation.y;
                         float dz = F((double)al.z - p.StartLocation.z);
                         float ox = F(dx * a), oz = F(a * dz);
@@ -504,9 +555,9 @@ namespace HP1.UEScript.Render
                     }
                     else
                     {
-                        B("update move"); float az = F((double)dt * Acceleration.z);
-                        p.Velocity.x = F((double)dt * Acceleration.x + p.Velocity.x);
-                        p.Velocity.y = F((double)dt * Acceleration.y + p.Velocity.y);
+                        B("update move"); float az = F((double)dt * lr.Acceleration.z);
+                        p.Velocity.x = F((double)dt * lr.Acceleration.x + p.Velocity.x);
+                        p.Velocity.y = F((double)dt * lr.Acceleration.y + p.Velocity.y);
                         p.Velocity.z = F((double)az + p.Velocity.z);
                         p.OldLocation = p.Location;
                         float mz = F((double)p.Velocity.z * p.VelocityMultiplier.z);
@@ -515,7 +566,7 @@ namespace HP1.UEScript.Render
                         p.Location.y = F((double)p.Velocity.y * p.VelocityMultiplier.y * dt + p.Location.y);
                         p.Location.z = F((double)mz * dt + p.Location.z);
                     }
-                    if (joints != 0 && UseSkeletalLocationAs == 2)   // [HP3 0x10466984]: the particle follows its joint
+                    if (joints != 0 && lr.UseSkeletalLocationAs == 2)   // [HP3 0x10466984]: the particle follows its joint
                     {
                         B("update skeletal location");
                         if ((uint)p.BoneIndex >= (uint)(MeshVertsAndNormals.Count / 2))   // spawned while the array was empty: BoneIndex -1
@@ -527,7 +578,7 @@ namespace HP1.UEScript.Render
                         p.OldMeshLocation = now;
                         p.Location = new UEVector(F(dx + p.Location.x), F(dy + p.Location.y), F((double)dz + p.Location.z));
                     }
-                    if (UseRevolution)
+                    if (lr.UseRevolution)
                     {
                         B("update revolution"); UEVector c = p.RevolutionCenter;
                         var d = new UEVector(F((double)p.Location.x - c.x), F((double)p.Location.y - c.y), F((double)p.Location.z - c.z));
@@ -541,9 +592,9 @@ namespace HP1.UEScript.Render
                 // ---- collision [HP3 0x10466beb] ----
                 bool hit = false;
                 UEVector hitNormal = default, hitLocation = default;
-                if (moved && CoordinateSystem != 1)
+                if (moved && lr.CoordinateSystem != 1)
                 {
-                    if (UseCollision)
+                    if (lr.UseCollision)
                     {
                         var dir = UE2Math.SafeNormal(new UEVector(F((double)p.Location.x - p.OldLocation.x), F((double)p.Location.y - p.OldLocation.y), F((double)p.Location.z - p.OldLocation.z)));
                         float ez = F((double)RealExtentMultiplier.z * dir.z);
@@ -556,8 +607,8 @@ namespace HP1.UEScript.Render
                             hit = true;
                         }
                     }
-                    if (UseCollisionPlanes && !hit)
-                        foreach (UEPlane pl in CollisionPlanes)
+                    if (lr.UseCollisionPlanes && !hit)
+                        foreach (UEPlane pl in lr.CollisionPlanes ??= CollisionPlanes)
                         {
                             double d1 = (((double)pl.Y * p.Location.y + (double)p.Location.z * pl.Z) + (double)pl.X * p.Location.x) - pl.W;
                             double d2 = (((double)p.OldLocation.z * pl.Z + (double)pl.Y * p.OldLocation.y) + (double)p.OldLocation.x * pl.X) - pl.W;
@@ -576,15 +627,15 @@ namespace HP1.UEScript.Render
                     if (UseMaxCollisions && p.HitCount + 1 >= UE2Math.Floor(F(UE2Math.GetRand(Rnd, MaxCollisions))))
                     {
                         B("update max collisions");
-                        if (!RespawnDeadParticles) { p.Flags &= ~1; dead++; continue; }
-                        SpawnParticle(i, F((double)dt * 0.5), 0, 0, default);
+                        if (!lr.RespawnDeadParticles) { p.Flags &= ~1; dead++; continue; }
+                        SpawnParticle(i, F((double)dt * 0.5), 0, 0, default); lr = ReadLoop();
                         bounce = false;
                     }
                     if (bounce)
                     {
-                        B("update bounce"); float hx = F((double)dt * Acceleration.x * 0.5), hz = F((double)dt * Acceleration.z);
+                        B("update bounce"); float hx = F((double)dt * lr.Acceleration.x * 0.5), hz = F((double)dt * lr.Acceleration.z);
                         p.Velocity.x = F((double)p.Velocity.x - hx);
-                        p.Velocity.y = F((double)p.Velocity.y - (double)dt * Acceleration.y * 0.5);
+                        p.Velocity.y = F((double)p.Velocity.y - (double)dt * lr.Acceleration.y * 0.5);
                         p.Velocity.z = F((double)p.Velocity.z - hz * 0.5);
                         p.Velocity = UE2Math.MirrorByVector(p.Velocity, hitNormal);
                         p.Velocity = UE2Math.Mul(p.Velocity, UE2Math.GetRand(Rnd, DampingFactorRange));
@@ -609,7 +660,7 @@ namespace HP1.UEScript.Render
                                     q.Velocity.y = F((double)hitNormal.y * s.y + q.Velocity.y);
                                     q.Velocity.z = F((double)vz + q.Velocity.z);
                                 }
-                                AdvanceIndex(o);
+                                AdvanceIndex(o); lr = ReadLoop();
                             }
                     }
                 }
@@ -625,13 +676,13 @@ namespace HP1.UEScript.Render
                     double r = (double)t / p.MaxLifetime;
                     rel = r < 0 ? 0f : (r < 1.0 ? F(r) : 1f);
                 }
-                if (UseSizeScale)
+                if (lr.UseSizeScale)
                 {
-                    if (UseRegularSizeScale) { B("update size scale regular"); sizeScale = F(1.0 / ((double)p.Time + 1.0)); }
+                    if (lr.UseRegularSizeScale) { B("update size scale regular"); sizeScale = F(1.0 / ((double)p.Time + 1.0)); }
                     else if (p.MaxLifetime != 0)
                     {
-                        float f = F(UE2Math.Fractional(F(((double)SizeScaleRepeats + 1.0) * rel)));
-                        var ss = SizeScale;   // one read of the table for this particle (each read of a bound view converts it)
+                        float f = F(UE2Math.Fractional(F(((double)lr.SizeScaleRepeats + 1.0) * rel)));
+                        var ss = lr.SizeScale ??= SizeScale;
                         int k = FindScale(ss, f);
                         if (k >= 0)
                         {
@@ -643,14 +694,14 @@ namespace HP1.UEScript.Render
                     }
                 }
                 p.Size = new UEVector(F((double)sizeScale * p.StartSize.x), F((double)sizeScale * p.StartSize.y), F((double)sizeScale * p.StartSize.z));
-                if (UseVelocityScale && p.MaxLifetime != 0)
-                    VectorScale(VelocityScale, VelocityScaleRepeats, rel, ref p.VelocityMultiplier);
-                if (UseRevolutionScale && p.MaxLifetime != 0)
-                    VectorScale(RevolutionScale, RevolutionScaleRepeats, rel, ref p.RevolutionsMultiplier);
-                if (UseColorScale && p.MaxLifetime != 0)
+                if (lr.UseVelocityScale && p.MaxLifetime != 0)
+                    VectorScale(lr.VelocityScale ??= VelocityScale, lr.VelocityScaleRepeats, rel, ref p.VelocityMultiplier);
+                if (lr.UseRevolutionScale && p.MaxLifetime != 0)
+                    VectorScale(lr.RevolutionScale ??= RevolutionScale, lr.RevolutionScaleRepeats, rel, ref p.RevolutionsMultiplier);
+                if (lr.UseColorScale && p.MaxLifetime != 0)
                 {
-                    float f = F(UE2Math.Fractional(F(((double)ColorScaleRepeats + 1.0) * rel)));
-                    var cs = ColorScale;   // one read of the table for this particle
+                    float f = F(UE2Math.Fractional(F(((double)lr.ColorScaleRepeats + 1.0) * rel)));
+                    var cs = lr.ColorScale ??= ColorScale;
                     int k = FindScale(cs, f);
                     if (k >= 0)
                     {
@@ -659,7 +710,7 @@ namespace HP1.UEScript.Render
                         double a = curT == 0 ? 1.0 : ((double)f - prevT) / ((double)curT - prevT);
                         int Lerp(int sh) { int c = (int)(cur >> sh) & 0xff, q = (int)(prev >> sh) & 0xff; return UE2Math.Ftol((c - q) * a + q) & 0xff; }
                         uint rr = (uint)Lerp(16), gg = (uint)Lerp(8), bb = (uint)Lerp(0);
-                        uint aa = DrawStyle == 1 ? (uint)Lerp(24) : 0xffu;
+                        uint aa = lr.DrawStyle == 1 ? (uint)Lerp(24) : 0xffu;
                         color = bb | gg << 8 | rr << 16 | aa << 24;
                     }
                 }
@@ -669,16 +720,16 @@ namespace HP1.UEScript.Render
                     uint bb = (uint)(UE2Math.Ftol((color & 0xff) * (double)p.ColorMultiplier.z) & 0xff);
                     color = bb | gg << 8 | rr << 16 | (color & 0xff000000u);
                 }
-                bool fadeOutNow = FadeOut && t > FadeOutStartTime;
-                if ((fadeOutNow && p.MaxLifetime != FadeOutStartTime) || (FadeIn && t < FadeInEndTime && FadeInEndTime != 0))
+                bool fadeOutNow = lr.FadeOut && t > lr.FadeOutStartTime;
+                if ((fadeOutNow && p.MaxLifetime != lr.FadeOutStartTime) || (lr.FadeIn && t < lr.FadeInEndTime && lr.FadeInEndTime != 0))
                 {
                     double f; UEPlane fac;
-                    B("update fade"); if (fadeOutNow) { f = ((double)t - FadeOutStartTime) / ((double)p.MaxLifetime - FadeOutStartTime); fac = FadeOutFactor; }
-                    else { f = ((double)FadeInEndTime - t) / FadeInEndTime; fac = FadeInFactor; }
+                    B("update fade"); if (fadeOutNow) { f = ((double)t - lr.FadeOutStartTime) / ((double)p.MaxLifetime - lr.FadeOutStartTime); fac = lr.FadeOutFactor ??= FadeOutFactor; }
+                    else { f = ((double)lr.FadeInEndTime - t) / lr.FadeInEndTime; fac = lr.FadeInFactor ??= FadeInFactor; }
                     f *= 255.0;
-                    if (DrawStyle == 2)
+                    if (lr.DrawStyle == 2)
                         color = 0x7f7f7fu | (uint)(byte)(0xff - (byte)UE2Math.Ftol(fac.W * f)) << 24;
-                    else if (DrawStyle == 1)
+                    else if (lr.DrawStyle == 1)
                         color = (color & 0xffffffu) | (uint)(Clamp255(((color >> 24) & 0xff) - fac.W * f) & 0xff) << 24;
                     else
                     {
@@ -690,38 +741,38 @@ namespace HP1.UEScript.Render
                     }
                 }
                 p.Color = color;
-                if (Opacity < 1.0 && DrawStyle != 0)
+                if (lr.Opacity < 1.0 && lr.DrawStyle != 0)
                 {
-                    B("update opacity"); if (DrawStyle == 1 || DrawStyle == 2 || DrawStyle == 4)
-                        p.Color = (p.Color & 0xffffffu) | (uint)(UE2Math.Ftol(((p.Color >> 24) & 0xff) * (double)Opacity) & 0xff) << 24;
+                    B("update opacity"); if (lr.DrawStyle == 1 || lr.DrawStyle == 2 || lr.DrawStyle == 4)
+                        p.Color = (p.Color & 0xffffffu) | (uint)(UE2Math.Ftol(((p.Color >> 24) & 0xff) * (double)lr.Opacity) & 0xff) << 24;
                     else
                     {
-                        uint rr = (uint)(UE2Math.Ftol(((p.Color >> 16) & 0xff) * (double)Opacity) & 0xff);
-                        uint gg = (uint)(UE2Math.Ftol(((p.Color >> 8) & 0xff) * (double)Opacity) & 0xff);
-                        uint bb = (uint)(UE2Math.Ftol((p.Color & 0xff) * (double)Opacity) & 0xff);
+                        uint rr = (uint)(UE2Math.Ftol(((p.Color >> 16) & 0xff) * (double)lr.Opacity) & 0xff);
+                        uint gg = (uint)(UE2Math.Ftol(((p.Color >> 8) & 0xff) * (double)lr.Opacity) & 0xff);
+                        uint bb = (uint)(UE2Math.Ftol((p.Color & 0xff) * (double)lr.Opacity) & 0xff);
                         p.Color = bb | gg << 8 | rr << 16 | (p.Color & 0xff000000u);
                     }
                 }
 
                 // ---- bounds, velocity limits [HP3 0x10467ead] ----
-                if (CoordinateSystem == 0 || CoordinateSystem == 2) UE2Math.Add(ref BoundingBox, p.Location);
-                else if (CoordinateSystem == 1)
+                if (lr.CoordinateSystem == 0 || lr.CoordinateSystem == 2) UE2Math.Add(ref BoundingBox, p.Location);
+                else if (lr.CoordinateSystem == 1)
                 {
                     B("update relative bounds"); UEVector w = UE2Math.TransformPointBy(p.Location, UE2Math.Mul(UE2Math.Unit, Owner.Rotation));
                     UE2Math.Add(ref BoundingBox, new UEVector(F((double)w.x + Owner.Location.x), F((double)Owner.Location.y + w.y), F((double)Owner.Location.z + w.z)));
                 }
-                if (MaxAbsVelocity.x != 0) p.Velocity.x = ClampAbs(p.Velocity.x, MaxAbsVelocity.x);
-                if (MaxAbsVelocity.y != 0) p.Velocity.y = ClampAbs(p.Velocity.y, MaxAbsVelocity.y);
-                if (MaxAbsVelocity.z != 0) p.Velocity.z = ClampAbs(p.Velocity.z, MaxAbsVelocity.z);
+                if (lr.MaxAbsVelocity.x != 0) p.Velocity.x = ClampAbs(p.Velocity.x, lr.MaxAbsVelocity.x);
+                if (lr.MaxAbsVelocity.y != 0) p.Velocity.y = ClampAbs(p.Velocity.y, lr.MaxAbsVelocity.y);
+                if (lr.MaxAbsVelocity.z != 0) p.Velocity.z = ClampAbs(p.Velocity.z, lr.MaxAbsVelocity.z);
                 {
-                    UEVector l = UE2Math.GetRand(Rnd, VelocityLossRange);
+                    UEVector l = UE2Math.GetRand(Rnd, lr.VelocityLossRange);
                     float lz = F((double)l.z * p.Velocity.z);
                     float lx = F((double)l.x * p.Velocity.x * dt);
                     p.Velocity.x = F((double)p.Velocity.x - lx);
                     p.Velocity.y = F((double)p.Velocity.y - (double)l.y * p.Velocity.y * dt);
                     p.Velocity.z = F((double)p.Velocity.z - (double)lz * dt);
                 }
-                if (hit && MinSquaredVelocity != 0 && UE2Math.SizeSquared(p.Velocity) < MinSquaredVelocity) { B("update min velocity"); p.Flags |= 2; }
+                if (hit && lr.MinSquaredVelocity != 0 && UE2Math.SizeSquared(p.Velocity) < lr.MinSquaredVelocity) { B("update min velocity"); p.Flags |= 2; }
                 UpdateParticle(dt, i);
             }
 

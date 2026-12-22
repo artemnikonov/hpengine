@@ -280,6 +280,7 @@ namespace HP1.UEScript
             {
                 // Link BEFORE the event; the event may unlink it (225734-225742).
                 touching[slot] = other;
+                other.HeldBy(actor);
                 CallEvent(interp, actor, "Touch", other);
                 if (!ReferenceEquals(touching[slot], other)) return false;
             }

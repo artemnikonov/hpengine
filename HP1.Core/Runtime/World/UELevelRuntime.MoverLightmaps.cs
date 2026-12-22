@@ -206,12 +206,12 @@ namespace HP1.UEScript
             _byExport.Clear(); _byId.Clear();
             var want = new HashSet<int>();
             if (surfDyn is not null) foreach (var (_, d) in _drawn) if (surfDyn.TryGetValue(d.Surf, out int[] ids)) want.UnionWith(ids);
-            foreach (ref readonly ActorSnapshot a in frame.ActorSpan)
-            {
-                if (a.Destroyed) continue;
-                if (a.ExportIndex > 0 && _referenced.Contains(a.ExportIndex)) _byExport[a.ExportIndex] = MoverMode3.FromSnapshot(in a);
-                if (want.Contains(a.ObjectId)) _byId[a.ObjectId] = MoverMode3.FromSnapshot(in a);
-            }
+            ReadOnlySpan<ActorSnapshot> actors = frame.ActorSpan;
+            FrameActorIndex index = FrameActorIndex.Of(frame.Actors);
+            foreach (int ex in _referenced)
+                if (index.SlotOfExport(ex, out int i) && !actors[i].Destroyed) _byExport[ex] = MoverMode3.FromSnapshot(in actors[i]);
+            foreach (int id in want)
+                if (index.SlotOfId(id, out int i) && !actors[i].Destroyed) _byId[id] = MoverMode3.FromSnapshot(in actors[i]);
             foreach (var (li, d) in _drawn)
             {
                 Lm e = _lms[li];

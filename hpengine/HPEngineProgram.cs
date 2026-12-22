@@ -23,6 +23,7 @@ namespace HPEngine
 
         static int Run(string[] args)
         {
+            HugePages.Start();
             HarnessEnv.WarnUnread();   // harness probes do not affect the engine: loud
             SdlLog.Install();   // SDL's own errors and warnings (the GPU backends' refusals) into the run journal
             // macOS: a run with no window the player sees (hidden check runs, offscreen frames, shots, video, GPU selftest)
@@ -954,6 +955,24 @@ namespace HPEngine
             return _displayHz = m != null && m->refresh_rate > 0 ? m->refresh_rate : 0;
         }
         static double _displayHz = -1;
+        // Run log only (issue #21: a run the player calls 120 Hz logged 60): the refresh rate the pacer has, SDL's and macOS's own
+        // answer for the main display, at the start and the end of the window loop, so a missed rate change shows which copy is old.
+        static void LogDisplay(string when, Renderer r)
+        {
+            SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(r.Window));
+            string os = "";
+            if (OperatingSystem.IsMacOS())
+            {
+                IntPtr mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+                if (mode != IntPtr.Zero) { os = FormattableString.Invariant($", macOS main display {CGDisplayModeGetRefreshRate(mode):F2} Hz"); CGDisplayModeRelease(mode); }
+            }
+            Console.WriteLine(FormattableString.Invariant($"[Display] {when}: pacer {_displayHz:F2} Hz, SDL {(m != null ? m->refresh_rate : 0):F2} Hz{os}"));
+        }
+        const string CoreGraphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
+        [System.Runtime.InteropServices.DllImport(CoreGraphics)] static extern uint CGMainDisplayID();
+        [System.Runtime.InteropServices.DllImport(CoreGraphics)] static extern IntPtr CGDisplayCopyDisplayMode(uint display);
+        [System.Runtime.InteropServices.DllImport(CoreGraphics)] static extern double CGDisplayModeGetRefreshRate(IntPtr mode);
+        [System.Runtime.InteropServices.DllImport(CoreGraphics)] static extern void CGDisplayModeRelease(IntPtr mode);
         static void DisplayEvent(SDL_EventType t, Renderer r)
         {
             if (t == SDL_EventType.SDL_EVENT_WINDOW_DISPLAY_CHANGED || (t >= SDL_EventType.SDL_EVENT_DISPLAY_FIRST && t <= SDL_EventType.SDL_EVENT_DISPLAY_LAST))
@@ -1364,14 +1383,16 @@ namespace HPEngine
         }
         // One Core tick's cost (TickJob, Core thread): wall ms, the outermost spawns (count of all, ms), the frame build ms (its
         // occlusion, projection and surface lightmap parts) and the actor pass ms (UELevelRuntime.Phase*: always booked),
-        // package catalogue changes (a lazy package load), GCs and their pause, MB the Core thread allocated.
+        // package catalogue changes (a lazy package load), GCs and their pause, MB the Core thread allocated; Linux / macOS: the
+        // thread's own CPU ms, Linux: KB it read from the disk itself (a tick much longer than cpu + gcpause waited: a cold file, a lock,
+        // the scheduler).
         static TickCost lastTick;
         readonly struct TickCost
         {
-            public readonly long Spawn, Build, Act, Occ, Proj, Lm; public readonly int Spawns, Pkg, Gc0, Gc1, Gc2; public readonly double Pause;
+            public readonly long Spawn, Build, Act, Occ, Proj, Lm; public readonly int Spawns, Pkg, Gc0, Gc1, Gc2; public readonly double Pause, Cpu; public readonly long DiskKb;
             public readonly double Ms; readonly string _text;
             TickCost(long spawn, long build, int spawns, int pkg, double pause, double ms = 0, string text = null)
-            { Spawn = spawn; Build = build; Spawns = spawns; Pkg = pkg; Act = UELevelRuntime.PhaseActorsTicks; Occ = UELevelRuntime.PhaseOccludeTicks; Proj = UELevelRuntime.PhaseProjectTicks; Lm = UELevelRuntime.PhaseLightmapTicks; Gc0 = GC.CollectionCount(0); Gc1 = GC.CollectionCount(1); Gc2 = GC.CollectionCount(2); Pause = pause; Ms = ms; _text = text; }
+            { Spawn = spawn; Build = build; Spawns = spawns; Pkg = pkg; Act = UELevelRuntime.PhaseActorsTicks; Occ = UELevelRuntime.PhaseOccludeTicks; Proj = UELevelRuntime.PhaseProjectTicks; Lm = UELevelRuntime.PhaseLightmapTicks; Gc0 = GC.CollectionCount(0); Gc1 = GC.CollectionCount(1); Gc2 = GC.CollectionCount(2); Pause = pause; Ms = ms; _text = text; (Cpu, DiskKb) = ThreadUsage.Now(); }
             public string Text => _text ?? "";
             public static TickCost Now(UELevelRuntime rt)
                 => new(rt.SpawnTicks, rt.FrameBuildTicks, rt.SpawnCalls, HP1.Core.UEClassRegistry.Shared?.Generation ?? 0, GC.GetTotalPauseDuration().TotalMilliseconds);
@@ -1379,9 +1400,10 @@ namespace HPEngine
             public static TickCost Since(TickCost a, UELevelRuntime rt, int k, long t0, long t1, long alloc0, double hitchMs, bool trace)
             {
                 TickCost b = Now(rt);
+                string made = (t1 - t0) * 1000.0 / Stopwatch.Frequency <= hitchMs ? "" : UESlow.Take();
                 double f = 1000.0 / Stopwatch.Frequency, ms = (t1 - t0) * f;
                 return new(b.Spawn, b.Build, b.Spawns, b.Pkg, b.Pause, ms, ms <= hitchMs && !trace ? null : FormattableString.Invariant(
-                    $"tick={k} ms={ms:F1} spawns={b.Spawns - a.Spawns}/{(b.Spawn - a.Spawn) * f:F1}ms build={(b.Build - a.Build) * f:F1}ms (occlusion={(b.Occ - a.Occ) * f:F1} project={(b.Proj - a.Proj) * f:F1} lightmaps={(b.Lm - a.Lm) * f:F1}) actors={(b.Act - a.Act) * f:F1}ms pkgloads={b.Pkg - a.Pkg} gc={b.Gc0 - a.Gc0}/{b.Gc1 - a.Gc1}/{b.Gc2 - a.Gc2} gcpause={b.Pause - a.Pause:F1}ms coremb={(GC.GetAllocatedBytesForCurrentThread() - alloc0) / 1048576.0:F1} map={System.IO.Path.GetFileNameWithoutExtension(rt.LoadedMapPath ?? "?")}"));
+                    $"tick={k} ms={ms:F1} spawns={b.Spawns - a.Spawns}/{(b.Spawn - a.Spawn) * f:F1}ms build={(b.Build - a.Build) * f:F1}ms (occlusion={(b.Occ - a.Occ) * f:F1} project={(b.Proj - a.Proj) * f:F1} lightmaps={(b.Lm - a.Lm) * f:F1}) actors={(b.Act - a.Act) * f:F1}ms pkgloads={b.Pkg - a.Pkg} gc={b.Gc0 - a.Gc0}/{b.Gc1 - a.Gc1}/{b.Gc2 - a.Gc2} gcpause={b.Pause - a.Pause:F1}ms coremb={(GC.GetAllocatedBytesForCurrentThread() - alloc0) / 1048576.0:F1}{(b.Cpu >= 0 ? FormattableString.Invariant($" cpu={b.Cpu - a.Cpu:F1}ms") : "")}{(b.DiskKb >= 0 ? $" diskkb={b.DiskKb - a.DiskKb}" : "")} map={System.IO.Path.GetFileNameWithoutExtension(rt.LoadedMapPath ?? "?")}{made}"));
             }
         }
         static long traceLast;
@@ -1570,18 +1592,11 @@ namespace HPEngine
                 UEGameEngineNatives.ClipboardPaste = () => MainThread.Invoke(() => SDL_HasClipboardText() ? SDL_GetClipboardText() ?? "" : "");
             }
             var sw = Stopwatch.StartNew();
-            double last = 0, lastRender = 0, acc = 0, core = 0, rend = 0; int frames = 0, ticks = 0; bool tickedSinceDraw = false;
+            double last = 0, lastPost = 0, lastRender = 0, acc = 0, core = 0, rend = 0; int frames = 0, ticks = 0; bool tickedSinceDraw = false;
             string pendingShot = null; int shotScan = 0;   // window script `shot`
             string spotRequest = null; int spotScan = 0;                     // F12 / window script `report <png>`: SpotReport at the next drawn frame
             long allFrames = 0, allTicks = 0; double allCore = 0, allRend = 0;
-            int autoHz = 60, autoWinTicks = 0; double autoWinMs = 0;   // automatic logic rate (the pacing block)
-            // A tick posted with a menu shown is not gameplay: it is left out and restarts the window (issue #21: HP1's options
-            // page cost 35-55 ms a tick on a fast Mac and dropped the game to 30 Hz). Ticks over 100 ms (loading, a GC) are left out.
-            void BookAutoTick(double ms, bool menu)
-            {
-                if (menu) { autoWinTicks = 0; autoWinMs = 0; }
-                else if (ms <= 100) { autoWinMs += ms; autoWinTicks++; }
-            }
+            var autoRate = new AutoLogicRate();   // the pacing block
             bool jobMenu = false;
             FramePacer pacer = null; double pacerDrawHz = -1; double gamescopeHz = 0, gamescopeReadAt = double.NegativeInfinity;
             // The tick's frame the window draws from: the frame before the tick (prev) and after it (cur), level times, the
@@ -1596,6 +1611,7 @@ namespace HPEngine
             void TickJob(float dt, int pxw, int pxh, int menuRegion, int k)
             {
                 long traceT0 = Stopwatch.GetTimestamp(), traceA0 = GC.GetAllocatedBytesForCurrentThread(), tracePa = host.Runtime.SavePersistentActorsTicks; int traceL = loadScreens, traceF = fadeFrames, traceP = progressFrames, tracePaN = host.Runtime.SavePersistentActorsCalls;
+                UESlow.Clear();
                 var hitch0 = TickCost.Now(host.Runtime);
                 string traceFlags = null;
                 if (FrameTrace is not null && host.Runtime.ViewportConsole is UEObject tc)
@@ -1652,6 +1668,8 @@ namespace HPEngine
                     lastUnderruns = ur; lastDropped = qd;
                 }
                 bool held = false;
+                if (sceneChanged || loadShownAt >= 0) { host.Runtime.WarmSave(host.Interp); autoRate.LevelStarted(); }
+                if (sceneChanged || loadShownAt >= 0) LoadSettle.Run(Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? ""));
                 if (loadShownAt >= 0)
                 {
                     while (running && Wall.Elapsed.TotalSeconds - loadShownAt < MinLoadScreenSeconds)
@@ -1684,7 +1702,16 @@ namespace HPEngine
             // Core thread: the pair the window interpolates switches when the next tick is posted (the frames drawn while it
             // runs show the taken tick), and the tick's Core reads are taken now, Core idle (TakeTick at the tick pose).
             bool firstFrame = false, jobPending = false;
-            long hitchLastPresent = 0; int hitchTex = r.TextureCount; TimeSpan hitchLastPause = GC.GetTotalPauseDuration(); double hitchTakeMs = 0, hitchServiceMs = 0;
+            long hitchLastPresent = 0; int hitchTex = r.TextureCount; TimeSpan hitchLastPause = GC.GetTotalPauseDuration(); double hitchTakeMs = 0, hitchServiceMs = 0, hitchPrevAcq = 0;
+            // Run log only: every 10 s what the [Hitch] threshold (two draw periods) leaves out — frames late by half a period or
+            // more, acquires held half a period or more (the swapchain queue is full), the part of them waiting for the GPU,
+            // frames repeating a shown tick (not interpolating), Core ticks over one logic step, ticks posted over 2 ms off it.
+            int psFrames = 0, psTicks = 0, psLate = 0, psHeld = 0, psFence = 0, psRepeat = 0, psSlow = 0, psOff = 0; double psFenceMax = 0, psTickMax = 0, psFrom = sw.Elapsed.TotalSeconds;
+            void PaceSummary(double at)
+            {
+                if (psFrames > 0) Console.WriteLine(FormattableString.Invariant($"[Pace] {at - psFrom:F1} s: frames {psFrames}, ticks {psTicks}; late frames {psLate}, held acquires {psHeld} (GPU {psFence}, max {psFenceMax:F1} ms), repeated frames {psRepeat}, slow ticks {psSlow} (max {psTickMax:F1} ms), uneven ticks {psOff}"));
+                psFrames = psTicks = psLate = psHeld = psFence = psRepeat = psSlow = psOff = 0; psFenceMax = psTickMax = 0; psFrom = at;
+            }
             // The previous frame is Core's too (jobBefore = LatestFrame before the tick): its actor list is one of the three
             // Core rotates, which a tick that builds two frames (save progress, LoadMap fade) overwrites while it is drawn.
             var detached = new[] { new List<ActorSnapshot>(), new List<ActorSnapshot>() }; int detachedNext = 0;
@@ -1698,7 +1725,10 @@ namespace HPEngine
                 presentedDuringJob = false;
             }
             if (threaded) SwitchPair();
+            host.Runtime.WarmSave(host.Interp);
+            LoadSettle.Run(Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? ""));   // the level the program starts in
             Script?.Push(0);
+            bool displayLogged = false;
             bool activationAsked = false;   // macOS: the activation request, on the first loop pass (events already pumped)
             bool focusEverGained = false;   // macOS: until the window first has input focus, a launcher holding activation is asked again
             double activationAskedAt = 0;
@@ -1718,17 +1748,12 @@ namespace HPEngine
                 // Frames beyond 60 are drawn by interpolation (always on; [HPEngine] SmoothMotion=False in the ini turns it off).
                 // [HPEngine] LogicHz 30/60 fixes the rate; unset: automatic (author 2026-12-12, NOT ORIGINAL — the original ticked with
                 // the machine's frame time): a machine whose Core tick does not fit 1/60 s (the Steam Deck: ~21 ms on a real save,
-                // so 60 Hz logic ran at ~40-47 ticks/s and juddered) ticks at 30 Hz; it goes back to 60 with twice the headroom.
-                // Judged every 120 ticks on the mean tick; ticks over 100 ms (loading, a GC) are left out, and a tick posted with a
-                // menu shown restarts the window (BookAutoTick). Window scripts stay fixed.
-                if (autoWinTicks >= 120)
-                {
-                    double mean = autoWinMs / autoWinTicks;
-                    int next = autoHz == 60 && mean > 14.0 ? 30 : autoHz == 30 && mean < 8.0 ? 60 : autoHz;
-                    if (next != autoHz) Console.WriteLine(FormattableString.Invariant($"[Pace] auto: Core tick {mean:F1} ms over {autoWinTicks} ticks -> logic {next} Hz"));
-                    autoHz = next; autoWinTicks = 0; autoWinMs = 0;
-                }
-                double logicHz = FpsFromArgs ? TargetFps : iniLogicHz ?? (Script is not null ? 60 : autoHz);
+                // so 60 Hz logic ran at ~40-47 ticks/s and juddered) ticks at 30 Hz; it goes back to 60 below 12 ms (8 ms until
+                // 2026-12-22: HP2 on the Deck stayed at 30 for a whole session on ticks of 11-13 ms at most).
+                // The rule is AutoLogicRate's. Window scripts stay fixed.
+                if (autoRate.Judge() is { } mean)
+                    Console.WriteLine(FormattableString.Invariant($"[Pace] auto: Core tick {mean:F1} ms over {AutoLogicRate.Window} ticks -> logic {autoRate.Hz} Hz"));
+                double logicHz = FpsFromArgs ? TargetFps : iniLogicHz ?? (Script is not null ? 60 : autoRate.Hz);
                 // The draw rate: --draw-hz; else under gamescope Steam's published limit/refresh (GamescopeRate, read once a
                 // second: the Xwayland mode says 90 whatever the limit); else the swapchain's measured present rate once known
                 // (PresentClock: a mode faster than what is presented); else the mode's refresh.
@@ -1747,9 +1772,10 @@ namespace HPEngine
                 {
                     pacerDrawHz = drawHz;
                     pacer = new FramePacer(logicHz, drawHz, pacer);
-                    r.Presents.Asked = 1.0 / pacer.RenderStep;
+                    r.Presents.Asked = 1.0 / pacer.RenderStep; r.Presents.RateKnown = gamescopeHz > 0 && !(DrawHzOverride > 0);
                     Console.WriteLine($"[Pace] logic {logicHz:F0} Hz, drawing {1.0 / pacer.RenderStep:F1} Hz{(pacer.Interpolates ? " (interpolation)" : "")}"
                         + $" ({(DrawHzOverride > 0 ? "--draw-hz" : gamescopeHz > 0 ? "gamescope" : r.Presents.Hz > 0 ? "measured present rate" : "display mode")})");
+                    if (!displayLogged) { displayLogged = true; LogDisplay("start", r); SystemLoad.Start(); }
                 }
                 // While the Core thread runs a tick no tick is due, only a frame (none while Core's presentation holds the
                 // window): a tick that is already late is no reason to loop without sleeping.
@@ -1840,7 +1866,9 @@ namespace HPEngine
                 {
                     double ms = (jobEnd - jobStart) * 1000.0 / Stopwatch.Frequency;
                     core += ms; allCore += ms; jobStart = 0;
-                    BookAutoTick(ms, jobMenu);
+                    autoRate.Book(ms, jobMenu);
+                    psTicks++; psTickMax = Math.Max(psTickMax, ms);
+                    if (ms > 1000 * pacer.LogicStep) psSlow++;
                 }
                 if (!threaded)
                 {
@@ -1862,7 +1890,7 @@ namespace HPEngine
                         ticked = true; ticks++; allTicks++;
                         double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
                         core += ms; allCore += ms;
-                        BookAutoTick(ms, lastMenuShown);
+                        autoRate.Book(ms, lastMenuShown);
                     }
                 }
                 else if (running && coreIdle && pacer.LogicDue(now))
@@ -1880,8 +1908,14 @@ namespace HPEngine
                     if (Script is not null && tickIndex >= Script.QuitTick) { running = false; post = false; }
                     if (post && running)
                     {
-                        float dt = Script is not null ? WindowScript.Dt : (float)(now - last); last = now;
+                        if (Math.Abs(now - lastPost - pacer.LogicStep) > 0.002) psOff++;
+                        lastPost = now;
+                        // dt on the pacer's grid, not from post to post (DECISIONS 2026-12-22): a post waits behind a frame's draw or a
+                        // held acquire (up to 11 ms on a 90 Hz Steam Deck), while the frames show the tick at its grid time, so the
+                        // world moved unevenly on the screen. The sum is the wall clock's; a load's or a hold's time still falls
+                        // into the next tick's dt.
                         pacer.LogicDone(now);
+                        float dt = Script is not null ? WindowScript.Dt : (float)(pacer.LastTick - last); last = pacer.LastTick;
                         var (pxw, pxh) = r.PixelSize();
                         int menuRegion = MenuRegionFor(pxw, pxh);
                         if (!isolated) cursorRaw = RawCursor(r);
@@ -1924,7 +1958,16 @@ namespace HPEngine
                     double gapMs = hitchLastPresent == 0 ? 0 : (hp - hitchLastPresent) * 1000.0 / Stopwatch.Frequency;
                     TimeSpan hitchPause = GC.GetTotalPauseDuration();
                     if (gapMs > 2000.0 * pacer.RenderStep)
-                        Hitch("frame", FormattableString.Invariant($"gap={gapMs:F1} gcpause={(hitchPause - hitchLastPause).TotalMilliseconds:F1} take={hitchTakeMs:F1} aftertick={HitchAfterTickMs:F1} hold={HitchHoldMs:F1} tiles={HitchTiles} service={hitchServiceMs:F1} draw={(hp - t1) * 1000.0 / Stopwatch.Frequency:F1} acq={(r.Offscreen ? 0 : r.Presents.LastWait * 1000.0):F1} newtex={r.TextureCount - hitchTex} coreBusy={(threaded && coreThread.Busy ? 1 : 0)} lasttick: {(lastTick.Text.Length > 0 ? lastTick.Text : FormattableString.Invariant($"ms={lastTick.Ms:F1}"))}"));
+                        Hitch("frame", FormattableString.Invariant($"gap={gapMs:F1} gcpause={(hitchPause - hitchLastPause).TotalMilliseconds:F1} take={hitchTakeMs:F1} aftertick={HitchAfterTickMs:F1} hold={HitchHoldMs:F1} tiles={HitchTiles} service={hitchServiceMs:F1} draw={(hp - t1) * 1000.0 / Stopwatch.Frequency:F1} acq={(r.Offscreen ? 0 : r.Presents.LastWait * 1000.0):F1} fence={r.Presents.LastFence * 1000.0:F1} prevacq={hitchPrevAcq:F1} newtex={r.TextureCount - hitchTex}{UESlow.Take()} coreBusy={(threaded && coreThread.Busy ? 1 : 0)} lasttick: {(lastTick.Text.Length > 0 ? lastTick.Text : FormattableString.Invariant($"ms={lastTick.Ms:F1}"))}"));
+                    double fenceMs = r.Presents.LastFence * 1000, half = 500 * pacer.RenderStep;
+                    hitchPrevAcq = r.Offscreen ? 0 : r.Presents.LastWait * 1000;
+                    psFrames++; psFenceMax = Math.Max(psFenceMax, fenceMs);
+                    if (gapMs > 3 * half) psLate++;
+                    if (hitchPrevAcq >= half) psHeld++;
+                    if (fenceMs >= half) psFence++;
+                    if (!pacer.Interpolates && !ticked) psRepeat++;
+                    if (now - psFrom >= 10) PaceSummary(now);
+                    UESlow.Clear();   // the window thread's list: the next frame's new textures
                     hitchLastPresent = hp; hitchTex = r.TextureCount; hitchLastPause = hitchPause; hitchTakeMs = hitchServiceMs = HitchAfterTickMs = HitchHoldMs = 0; HitchTiles = 0;
                 }
                 if (Script is not null && pendingShot is null) for (int st = shotScan; st < tickIndex; st++) { shotScan = st + 1; if (Script.ShotAt(st) is string sp) { pendingShot = sp; break; } }
@@ -1955,7 +1998,7 @@ namespace HPEngine
                     pendingShot = null;
                 }
                 r.HideWorld = false;
-                pacer.RenderDone(now);
+                pacer.RenderDone(now, held: !r.Offscreen && r.Presents.TakeFull());
                 double rms = (Stopwatch.GetTimestamp() - t1) * 1000.0 / Stopwatch.Frequency;
                 rend += rms; allRend += rms;
                 frames++; allFrames++; acc += LastRealDt;
@@ -1974,6 +2017,8 @@ namespace HPEngine
                 while (coreThread.Busy) { MainThread.Wake.WaitOne(5); MainThread.Service(); }
                 if (jobPending) coreThread.ThrowIfFailed();
             }
+            PaceSummary(sw.Elapsed.TotalSeconds);
+            if (displayLogged) LogDisplay("end", r);
             host.PreExit();   // Core idle: appPreExit's game part
             DigestOut?.Flush();
             FrameTrace?.Flush();

@@ -26,8 +26,6 @@ namespace HP1.UEScript
         readonly UELevelRuntime _rt;
         readonly List<Entry> _movers = new();
         readonly List<LevelSurfLightmapRuntime.Tile> _out = new();
-        readonly Dictionary<int, int> _byExport = new();   // export -> frame actor index (last wins); not whole ~500-byte snapshots
-        readonly Dictionary<int, int> _indexOfId = new();
         readonly List<MoverMode3.LightIn> _leaf = new();
         readonly Dictionary<int, MoverMode3.LightIn> _byId = new();
         readonly List<int> _order = new();
@@ -70,22 +68,18 @@ namespace HP1.UEScript
             _out.Clear();
             StaticGeometry level = _rt.LatestWorldStatic?.Geometry;
             if (frame is null || level is null || _movers.Count == 0) return _out;
-            _byExport.Clear();
-            // First actor with the id, as the former linear scan (TryAdd keeps the first occurrence).
-            _indexOfId.Clear();
             ReadOnlySpan<ActorSnapshot> actors = frame.ActorSpan;
-            for (int i = 0; i < actors.Length; i++) _indexOfId.TryAdd(actors[i].ObjectId, i);
-            for (int i = 0; i < actors.Length; i++) { int ex = actors[i].ExportIndex; if (ex > 0) _byExport[ex] = i; }
+            FrameActorIndex index = FrameActorIndex.Of(frame.Actors);
             _byId.Clear();
             if (surfDyn is { Count: > 0 })
             {
                 var want = new HashSet<int>();
                 foreach (int[] ids in surfDyn.Values) want.UnionWith(ids);
-                foreach (ref readonly ActorSnapshot a in actors) if (want.Contains(a.ObjectId)) _byId[a.ObjectId] = MoverMode3.FromSnapshot(in a);
+                foreach (int id in want) if (index.SlotOfId(id, out int i)) _byId[id] = MoverMode3.FromSnapshot(in actors[i]);
             }
             foreach (Entry e in _movers)
             {
-                if (!_indexOfId.TryGetValue(e.Actor.ObjectId, out int meIndex)) continue;
+                if (!index.SlotOfId(e.Actor.ObjectId, out int meIndex)) continue;
                 ref readonly ActorSnapshot me = ref actors[meIndex];
                 // Mover leaf lights in pool order (Model->Lights, null-terminated).
                 _leaf.Clear();
@@ -93,7 +87,7 @@ namespace HP1.UEScript
                 bool branch = leaf >= 0 && level.LeafPermeating != null && leaf < level.LeafPermeating.Length;
                 if (branch && level.LeafPermeating[leaf] >= 0)
                     for (int k = level.LeafPermeating[leaf]; k < level.LightExports.Length && level.LightExports[k] != 0; k++)
-                        if (_byExport.TryGetValue(level.LightExports[k], out int li))
+                        if (index.SlotOfExport(level.LightExports[k], out int li))
                         {
                             _leaf.Add(MoverMode3.FromSnapshot(in actors[li]));
                         }

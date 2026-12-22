@@ -64,7 +64,7 @@ namespace HP1.UEScript
     {
         readonly string _systemDir;
         readonly Dictionary<string, Hp1FontMetrics> _cache = new(UEPropNameComparer.Instance);
-        readonly Dictionary<string, (UnrealPackage Pkg, byte[] Bytes)> _packages = new(UEPropNameComparer.Instance);
+        readonly Dictionary<string, (UnrealPackage Pkg, string Path)> _packages = new(UEPropNameComparer.Instance);
         public Hp1FontCatalog(string systemDir) { _systemDir = systemDir; }
 
         // The texture of a font page (the ScriptedTexture text natives lock it: execDrawText passes Pages(i).Texture).
@@ -86,11 +86,11 @@ namespace HP1.UEScript
                 string pkgPath = UEInstallPath.PackageFile(root, pkgName);
                 if (pkgPath is null)
                     throw new FileNotFoundException($"font package missing: {pkgName} (searched [Core.System] Paths from {root})");
-                // Only the name/export tables (read by LoadPackage) and the raw bytes are used: the font body is
-                // parsed from the bytes below, so the package objects are not constructed (perf: a full
-                // InitializePackage of HPBase.u cost ~30 ms / 20 MB on the first HUD text).
+                // Only the name/export tables (read by LoadPackage) and the font export's own bytes are used, so the package
+                // objects are not constructed (perf: a full InitializePackage of HPBase.u cost ~30 ms / 20 MB on the first
+                // HUD text) and the file is not read whole (HP2 HGame.u: 17 MB on the first menu frame).
                 var pkg = HP1.UEScript.UEPackageOpen.Load(pkgPath, FileAccess.Read);
-                loaded = (pkg, File.ReadAllBytes(pkgPath));
+                loaded = (pkg, pkgPath);
                 _packages[pkgName] = loaded;
             }
             UELib.UExportTableItem export = null;
@@ -105,7 +105,9 @@ namespace HP1.UEScript
                 throw new InvalidDataException($"shipped font not found: {path}");
             var names = new string[loaded.Pkg.Names.Count];
             for (int i = 0; i < names.Length; i++) names[i] = loaded.Pkg.Names[i].Name;
-            var metrics = ReadSerialized(path, names, (int)loaded.Pkg.Version, loaded.Bytes, export.SerialOffset, export.SerialSize);
+            var body = new byte[export.SerialSize];
+            using (var f = File.OpenRead(loaded.Path)) { f.Position = export.SerialOffset; f.ReadExactly(body); }
+            var metrics = ReadSerialized(path, names, (int)loaded.Pkg.Version, body, 0, body.Length);
             foreach (Hp1FontPage pg in metrics.Pages)
                 pg.TexturePath = UEProceduralTextureData.RefPath(loaded.Pkg, pkgName, pg.TextureRef);
             _cache[path] = metrics;

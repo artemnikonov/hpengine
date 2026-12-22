@@ -39,9 +39,15 @@ namespace HP1.UEScript.Render
         public static void Clear(UEObject a)
         {
             rev.GetOrCreateValue(a).Value++;
-            if (a.GetProp(PK.AntiPortal) != null) AntiPortalCleared?.Invoke(a);
+            if (a.GetProp(PK.AntiPortal) == null) return;
+            lock (LevelRenders)
+            {
+                LevelRenders.RemoveAll(w => !w.TryGetTarget(out _));
+                foreach (var w in LevelRenders) if (w.TryGetTarget(out UE2LevelRender r)) r.AntiPortalCleared(a);
+            }
         }
-        internal static event Action<UEObject> AntiPortalCleared;
+        // Weak: a level render goes with its level (a subscription kept every level left in memory).
+        internal static readonly List<WeakReference<UE2LevelRender>> LevelRenders = new();
     }
 
     // FDynamicActor, 0xec bytes.
@@ -143,7 +149,7 @@ namespace HP1.UEScript.Render
         public int FrameNumber;                          // [0x109422ec]: RenderLevel's stamp, + 1 per call [0x104be5b6]
         public readonly SortedDictionary<string, int> Skipped = new(StringComparer.Ordinal);   // actors left undrawn, why
 
-        public UE2LevelRender(IUE2ActorAssets assets) { A = assets; UE2RenderRevision.AntiPortalCleared += AntiPortalCleared; }   // ponytail: never unsubscribed (one level render per frame host)
+        public UE2LevelRender(IUE2ActorAssets assets) { A = assets; lock (UE2RenderRevision.LevelRenders) UE2RenderRevision.LevelRenders.Add(new(this)); }
 
         UEObject ZoneActor(int zone) => A.Model.Zones[zone].ZoneActor is int z and > 0 ? A.MapObject(z) ?? A.LevelInfo : A.LevelInfo;
 
@@ -442,7 +448,7 @@ namespace HP1.UEScript.Render
         }
 
         // ClearRenderData's anti-portal part [0x103e54b1..0x103e5510]: the actor leaves the lists of its leaves' zones
-        void AntiPortalCleared(UEObject a)
+        internal void AntiPortalCleared(UEObject a)
         {
             if (!actors.TryGetValue(a, out var d) || d.Leaves.Length == 0) return;   // no render data: AActor::Leaves empty
             if (ZoneAntiPortals == null) throw new NotSupportedException("ClearRenderData: an anti-portal actor's leaves before BuildRenderData made Level +0x112c");

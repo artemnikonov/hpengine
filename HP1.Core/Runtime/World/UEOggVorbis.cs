@@ -29,18 +29,31 @@ namespace HP1.UEScript
             public Packet(int start, int bytes, long gp, bool eos) { Start = start; Bytes = bytes; GranulePos = gp; Eos = eos; }
         }
 
+        // [0, 256): the byte table; [256 * k, ..): the same byte followed by k zero bytes (Crc takes 8 bytes a step).
         static readonly uint[] CrcTable = BuildCrc();
         static uint[] BuildCrc()
         {
-            var t = new uint[256];
+            var t = new uint[256 * 8];
             for (uint i = 0; i < 256; i++)
             {
                 uint r = i << 24;
                 for (int k = 0; k < 8; k++) r = (r & 0x80000000) != 0 ? (r << 1) ^ 0x04c11db7 : r << 1;
                 t[i] = r;
             }
+            for (int i = 256; i < t.Length; i++) t[i] = (t[i - 256] << 8) ^ t[t[i - 256] >> 24];
             return t;
         }
+        static uint Crc(uint crc, ReadOnlySpan<byte> d)
+        {
+            uint[] t = CrcTable;
+            for (; d.Length >= 8; d = d[8..])
+                crc = t[7 * 256 + (byte)((crc >> 24) ^ d[0])] ^ t[6 * 256 + (byte)((crc >> 16) ^ d[1])]
+                    ^ t[5 * 256 + (byte)((crc >> 8) ^ d[2])] ^ t[4 * 256 + (byte)(crc ^ d[3])]
+                    ^ t[3 * 256 + d[4]] ^ t[2 * 256 + d[5]] ^ t[256 + d[6]] ^ t[d[7]];
+            foreach (byte b in d) crc = (crc << 8) ^ t[(crc >> 24) ^ b];
+            return crc;
+        }
+        static readonly byte[] NoCrc = new byte[4];   // the page's own CRC field counts as zeros
 
         // Every packet of the (single) logical stream in order; the header packets are packets 0..2. A packet's granule
         // position is its page's when it is the last packet completed on that page, else -1 (ogg_stream_packetout); EOS
@@ -48,7 +61,7 @@ namespace HP1.UEScript
         // gap, a second serial number, a truncated last page): no shipped file has one (the judge's census).
         static (byte[] Data, List<Packet> Packets) ReadPackets(byte[] file, string what)
         {
-            var data = new List<byte>(file.Length);
+            var data = new byte[file.Length]; int count = 0;
             var packets = new List<Packet>();
             int pos = 0, pending = -1; long expectPage = 0; uint serial = 0;
             while (pos < file.Length)
@@ -58,9 +71,8 @@ namespace HP1.UEScript
                 int segs = file[pos + 26], hdr = 27 + segs, body = 0;
                 for (int i = 0; i < segs; i++) body += file[pos + 27 + i];
                 if (pos + hdr + body > file.Length) throw new NotSupportedException($"{what}: truncated last page (STOP)");
-                uint want = BitConverter.ToUInt32(file, pos + 22), crc = 0;
-                for (int i = 0; i < hdr + body; i++)
-                    crc = (crc << 8) ^ CrcTable[((crc >> 24) & 0xff) ^ (i >= 22 && i < 26 ? 0 : file[pos + i])];
+                uint want = BitConverter.ToUInt32(file, pos + 22);
+                uint crc = Crc(Crc(Crc(0, file.AsSpan(pos, 22)), NoCrc), file.AsSpan(pos + 26, hdr + body - 26));
                 if (crc != want) throw new NotSupportedException($"{what}: page at {pos} fails its CRC (the DLL skips it: STOP)");
                 uint ser = BitConverter.ToUInt32(file, pos + 14);
                 long pageNo = BitConverter.ToUInt32(file, pos + 18);
@@ -72,16 +84,16 @@ namespace HP1.UEScript
                 bool continued = (flags & 1) != 0;
                 if (continued != (pending >= 0)) throw new NotSupportedException($"{what}: continuation flag mismatch at {pos} (STOP)");
                 long gp = BitConverter.ToInt64(file, pos + 6);
-                int b = pos + hdr, lastDone = -1;
+                int lastDone = -1;
+                Buffer.BlockCopy(file, pos + hdr, data, count, body);
                 for (int i = 0; i < segs; i++)
                 {
                     int len = file[pos + 27 + i];
-                    if (pending < 0) pending = data.Count;
-                    for (int k = 0; k < len; k++) data.Add(file[b + k]);
-                    b += len;
+                    if (pending < 0) pending = count;
+                    count += len;
                     if (len < 255)
                     {
-                        packets.Add(new Packet(pending, data.Count - pending, -1, false));
+                        packets.Add(new Packet(pending, count - pending, -1, false));
                         pending = -1; lastDone = packets.Count - 1;
                     }
                 }
@@ -94,7 +106,7 @@ namespace HP1.UEScript
                 pos += hdr + body;
             }
             if (pending >= 0) throw new NotSupportedException($"{what}: the stream ends inside a packet (STOP)");
-            return (data.ToArray(), packets);
+            return (data, packets);
         }
 
         // oggpack_read [ogg.dll 0x100013b0]: LSb first; a read past the end answers -1 and the position still advances.
@@ -105,10 +117,12 @@ namespace HP1.UEScript
             public int Read(int n)
             {
                 if (_pos + n > _end) { _pos += n; return -1; }
-                long v = 0;
-                for (int i = 0; i < n; i++, _pos++)
-                    v |= (long)((_d[_start + (int)(_pos >> 3)] >> (int)(_pos & 7)) & 1) << i;
-                return (int)v;   // a 32-bit read keeps its bit pattern (as the DLL's long)
+                int at = _start + (int)(_pos >> 3), low = (int)(_pos & 7);
+                _pos += n;
+                if (n == 1) return (_d[at] >> low) & 1;
+                ulong v = 0;
+                for (int have = -low; have < n; have += 8) v |= (ulong)_d[at++] << (have + low);
+                return (int)(v >> low & (1UL << n) - 1);   // a 32-bit read keeps its bit pattern (as the DLL's long)
             }
         }
 

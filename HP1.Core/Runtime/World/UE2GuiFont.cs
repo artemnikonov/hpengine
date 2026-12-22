@@ -117,7 +117,7 @@ namespace HP1.UEScript
             UE2Font f = font switch
             {
                 UEObject o when o.Props.ContainsKey(UE2NativeFont.Face) =>
-                    Native(UENativeFonts.Of(UENativeFonts.Create(o.Props[UE2NativeFont.Face] as string, UEValue.ToInt(o.Props[UE2NativeFont.Size])))),
+                    Native(UENativeFonts.Of(UENativeFonts.Create(o.Props[UE2NativeFont.Face] as string, UEValue.ToInt(o.Props[UE2NativeFont.Size]), page: false))),
                 UEResourceRef r when UENativeFonts.Of(r) is UENativeFont nf => Native(nf),
                 UEResourceRef r => Bitmap(r, root),
                 _ => throw new NotSupportedException($"canvas font: a {font.GetType().Name} is not a Font"),
@@ -139,7 +139,7 @@ namespace HP1.UEScript
         {
             string[] path = (r.ObjectPath ?? throw new NotSupportedException($"canvas font {r.Name}: no package path")).Split('.');
             string file = UEInstallPath.PackageFile(root, path[0]) ?? throw new System.IO.FileNotFoundException($"canvas font {r.ObjectPath}: no package {path[0]}");
-            var reader = new UEPackageReader(file);
+            var reader = UEPackageReader.Shared(file);
             PackageExport e = Array.Find(reader.Exports, x => string.Equals(x.Name, path[^1], StringComparison.OrdinalIgnoreCase)
                 && string.Equals(reader.ClassName(x), "Font", StringComparison.OrdinalIgnoreCase))
                 ?? throw new NotSupportedException($"canvas font {r.ObjectPath}: no Font export {path[^1]} in {file}");

@@ -52,15 +52,21 @@ namespace HP1.UEScript
             return false;
         }
 
+        // UELevelRuntime.TransientPropsOf, once per class for a level's saves (UEHp3Level.SaveTransients) or one load
+        // (it walks every field of the class chain)
+        static HashSet<string> Transient(Dictionary<UClass, HashSet<string>> of, UClass cls)
+            => cls is null ? UELevelRuntime.TransientPropsOf(null) : of.TryGetValue(cls, out var set) ? set : of[cls] = UELevelRuntime.TransientPropsOf(cls);
+
         public static byte[] Serialize(UEHp3Level lvl)
         {
+            var transients = lvl.SaveTransients;
             var exportOf = new Dictionary<UEObject, int>(UERefComparer<UEObject>.Instance);
             foreach (var kv in lvl.MapObjects ?? throw new InvalidOperationException("HP3 save: the level has no map objects (UEHp3Level.MapObjects)"))
                 if (kv.Value is not null) exportOf[kv.Value] = kv.Key;
             var table = new List<UEObject>();
             var index = new Dictionary<UEObject, int>(UERefComparer<UEObject>.Instance);
             var importPath = new Dictionary<UEObject, (string Path, bool Subobject)>(UERefComparer<UEObject>.Instance);
-            void Add(UEObject o, string from)
+            void Add(UEObject o, UESaveChunks.Ref from)
             {
                 if (o is null || o.IsStruct || index.ContainsKey(o)) return;
                 if (!o.IsPackage && ((UEObjectConfig.ClassFlags(o.Class) & 8) != 0 || lvl.NativeTransient.Contains(o))) return;   // RF_Transient: saved as None
@@ -76,26 +82,21 @@ namespace HP1.UEScript
                     // else it logs "Missing" and the import, so the reference, loads as None. Written as None here.
                     if (!UEHp3Assets.MadeByLinker(o, out string path, out uint flags, out bool sub) && (UEHp3Assets.NativeMadeFlags(o) & 4u) != 0) return;
                     if (!UEHp3Assets.MadeByLinker(o, out path, out flags, out sub) || (flags & 4u) == 0)
-                        throw new NotSupportedException($"HP3 SaveGame: {from} references {o.Class?.Name} {o.GetProp("Name") ?? path}, a private object outside the level package: the original's SavePackage throws FailedSavePrivate [HP3 Core 0x1014a9..] and the exception leaves UGameEngine::SaveGame");
+                        throw new NotSupportedException($"HP3 SaveGame: {(from.Owner is { } by ? $"{by.Class?.Name} {by.GetProp("Name")}.{from.Key}{(from.Local ? " (state local)" : "")}" : "ULevel::Actors")} references {o.Class?.Name} {o.GetProp("Name") ?? path}, a private object outside the level package: the original's SavePackage throws FailedSavePrivate [HP3 Core 0x1014a9..] and the exception leaves UGameEngine::SaveGame");
                     importPath[o] = (path, sub);
                 }
                 index[o] = table.Count; table.Add(o);
             }
-            foreach (UEObject a in lvl.Actors) Add(a, "ULevel::Actors");
-            for (int i = 0; i < table.Count; i++)
-            {
-                UEObject o = table[i];
-                string from = $"{o.Class?.Name} {o.GetProp("Name")}";
-                if (o.IsPackage || importPath.ContainsKey(o)) continue;   // an import is not serialized: its properties are not walked
-                HashSet<string> transient = UELevelRuntime.TransientPropsOf(o.Class);
-                foreach (var kv in o.Props) if (!transient.Contains(kv.Key)) Collect(kv.Value, $"{from}.{kv.Key}");
-                if (o.StateFrame?.Variables is { } vars) foreach (var kv in vars) Collect(kv.Value, $"{from} (state local {kv.Key})");
-            }
-            void Collect(object v, string from)
+            foreach (UEObject a in lvl.Actors) Add(a, default);
+            // an import is not serialized: its properties are not walked
+            UESaveChunks.WalkReferences(table, o => o.IsPackage || importPath.ContainsKey(o), c => Transient(transients, c),
+                r => Collect(r.Value, r));
+            static bool Holds(object v) => v is UEObject or UEObject[] || v is System.Collections.IList && v is not string;
+            void Collect(object v, UESaveChunks.Ref from)
             {
                 switch (v)
                 {
-                    case UEObject u when u.IsStruct: foreach (var kv in u.Props) Collect(kv.Value, from + "." + kv.Key); return;
+                    case UEObject u when u.IsStruct: foreach (var kv in u.Props) if (Holds(kv.Value)) Collect(kv.Value, from); return;
                     case UEObject u: Add(u, from); return;
                     case UEObject[] arr: foreach (UEObject e in arr) Collect(e, from); return;
                     case System.Collections.IList list when v is not string: foreach (object e in list) Collect(e, from); return;
@@ -113,18 +114,21 @@ namespace HP1.UEScript
                 else if (importPath.TryGetValue(o, out var ip)) { w.Write((byte)(ip.Subobject ? 4 : 3)); w.Write(ip.Path); }
                 else { w.Write((byte)0); w.Write(o.Class?.Package?.PackageName ?? ""); w.Write(o.Class?.Name?.ToString() ?? ""); }
             }
-            foreach (UEObject o in table)
+            var keptOf = new List<KeyValuePair<string, object>>[UESaveChunks.Chunks];
+            UESaveChunks.Write(w, table.Count, (w, i, chunk) =>
             {
-                if (o.IsPackage || importPath.ContainsKey(o)) continue;
+                UEObject o = table[i];
+                if (o.IsPackage || importPath.ContainsKey(o)) return;
                 w.Write(o.Destroyed);
                 w.Write(o.CurrentStateName ?? "");
                 w.Write(o.TimerRate); w.Write(o.TimerCounter); w.Write(o.TimerLoop);
                 WriteFrame(w, lvl, o, index);
-                var kept = new List<KeyValuePair<string, object>>();
-                HashSet<string> transient = UELevelRuntime.TransientPropsOf(o.Class);
+                var kept = keptOf[chunk] ??= new List<KeyValuePair<string, object>>();
+                kept.Clear();
+                HashSet<string> transient = Transient(transients, o.Class);
                 foreach (var kv in o.Props) if (!transient.Contains(kv.Key)) kept.Add(kv);
                 UELevelRuntime.WriteProps(w, kept.Count, kept, index, o, "Props", NoDeps);
-            }
+            });
             w.Write(lvl.Actors.Count);
             foreach (UEObject a in lvl.Actors) w.Write(a is not null && index.TryGetValue(a, out int t) ? t : -1);   // a transient actor's slot: None
             // ULevel::URL (+0x48, serialized with the level): what Browse ?load sets LastURL to (UEHp3Travel); "": none (a level
@@ -244,6 +248,7 @@ namespace HP1.UEScript
                 }
                 if (postLoad is not null && !import[i] && kind != 2 && UEInterpreter.ClassIsA(table[i].Class, "ParticleEmitter")) postLoad(table[i]);
             }
+            var transients = new Dictionary<UClass, HashSet<string>>(UERefComparer<UClass>.Instance);
             // EndLoad's Preload pass: the object imports the exports name, after every export
             if (loadClass is not null) foreach (var (ip, ic) in importClasses) loadClass(ip, ic);
             for (int i = 0; i < n; i++)
@@ -257,7 +262,7 @@ namespace HP1.UEScript
                 o.TimerRate = r.ReadSingle(); o.TimerCounter = r.ReadSingle(); o.TimerLoop = r.ReadBoolean();
                 Action frame = ReadFrame(r, lvl, o, table, ClassIn, where);
                 var props = UELevelRuntime.ReadProps(r, table, interp, where, ClassIn, false);
-                HashSet<string> transient = UELevelRuntime.TransientPropsOf(o.Class);
+                HashSet<string> transient = Transient(transients, o.Class);
                 if (!made[i])
                     foreach (string k in new List<string>(o.Props.Keys)) if (!transient.Contains(k)) o.Props.Remove(k);
                 foreach (var kv in props) o.Props[kv.Key] = kv.Value;

@@ -50,6 +50,31 @@ namespace HP1.UEScript
         int Cmp(double c);
     }
 
+    // PC64 answers from double arithmetic where they are certain (perf, the same bits). d is a sum of up to four products of two
+    // floats (each exact in double and in the 64-bit register) taken in any order, s the sum of their magnitudes: the register's
+    // value and d both lie within 4*2^-53*s of the exact sum, so within s*2^-50 of each other. Not certain (also NaN, inf,
+    // a zero sum): false, and the caller does the x87 steps.
+    public static class CertainPc64
+    {
+        const double Rel = 1.0 / (1L << 50);
+        // the side of the register's value against c: -1 or 1
+        public static bool Side(double d, double s, double c, out int side)
+        {
+            double e = s * Rel, x = d - c;
+            // x is d - c rounded once more: within 2^-53*(|d| + |c|), covered by the second term
+            e += Math.Abs(c) * Rel;
+            side = x < 0 ? -1 : 1;
+            return Math.Abs(x) > e;
+        }
+        // fstp dword of the register's value
+        public static bool Store(double d, double s, out float f)
+        {
+            double e = s * Rel;
+            f = (float)(d - e);
+            return f == (float)(d + e) && f != 0f;   // rounding is monotonic: all between round alike
+        }
+    }
+
     // PC64 (game logic, appEnableFastMath(0)): every operation rounds to nearest at 64 bits (X87Ext carries the IEEE sign of
     // a zero: x + (−x) = +0, ±0 products and quotients by sign, as the CPU gives it).
     public readonly struct FpuPc64 : IFpuMode<FpuPc64>
@@ -291,6 +316,22 @@ namespace HP1.UEScript
                 n.NodeFlags &= 0x3f;
                 Plane pl = _planes[i];
                 float px = (float)pl.X, py = (float)pl.Y, pz = (float)pl.Z, pw = (float)pl.W;
+                if (typeof(F) == typeof(FpuPc64))
+                {
+                    double a = (double)px * sx, b = (double)py * sy, c = (double)pz * sz;
+                    double q = a + b + c - pw, s = Math.Abs(a) + Math.Abs(b) + Math.Abs(c) + Math.Abs((double)pw);
+                    if (CertainPc64.Side(q, s, -(double)r, out int below) && CertainPc64.Side(q, s, r, out int above))
+                    {
+                        if (below < 0) { n.NodeFlags |= 0x80; i = n.Back; }
+                        else if (above > 0) { n.NodeFlags |= 0x40; i = n.Front; }
+                        else
+                        {
+                            if (n.Back != -1) SphereWalk<F>(n.Back, sx, sy, sz, r, false);
+                            i = n.Front;
+                        }
+                        continue;
+                    }
+                }
                 F d = top
                     ? ((F.L(pz) * F.L(sz) + F.L(py) * F.L(sy)) + F.L(sx) * F.L(px)) - F.L(pw)
                     : ((F.L(py) * F.L(sy) + F.L(pz) * F.L(sz)) + F.L(px) * F.L(sx)) - F.L(pw);
@@ -338,6 +379,19 @@ namespace HP1.UEScript
                 Verts0 = m._vertices.Length;
             }
 
+            // Port: room for the polygons of every brush SetupActorBrush will add, so that the tables grow once and not once
+            // per brush (each growth copies them whole: ~25 MB a save on Lev_Tut1b). _surfNum / _vectorNum count what is added.
+            int _surfNum = -1, _vectorNum;
+            public void Reserve(int polys)
+            {
+                if (_ready || _surfNum >= 0) throw new InvalidOperationException("Reserve after SetupActorBrush");
+                _surfNum = Surfs0; _vectorNum = Vectors0;
+                Array.Resize(ref M._surfRec, Surfs0 + polys);
+                Array.Resize(ref M._surfFlags, Surfs0 + polys);
+                Array.Resize(ref M._surfMaterial, Surfs0 + polys);
+                Array.Resize(ref M._vectors, Vectors0 + 3 * polys);
+            }
+
             // SetupActorBrush (FUN_1038d500, Engine.dll.c:238149-238304): per brush FPoly -
             // a surface (Surfs.Add, zeroed), vNormal/vTextureU/vTextureV (Vectors.Add) and pBase
             // (Points.Add); surface: Texture = FPoly.Texture, PolyFlags = FPoly.PolyFlags &
@@ -351,14 +405,9 @@ namespace HP1.UEScript
                 M.CollisionVersion++;
                 bm.FirstNode = -1;
                 int n = bm.Polys.Length;
-                int s0 = M._surfRec.Length;
-                Array.Resize(ref M._surfRec, s0 + n);
-                Array.Resize(ref M._surfFlags, s0 + n);
-                Array.Resize(ref M._surfMaterial, s0 + n);
-                // Vectors.Add(1) x3 per FPoly, zeroed: grown once for the brush (one Resize per Add copied the whole
-                // table each time, ~90 MB per HP2 SaveGame rebuild); the same indices, in the same order.
-                int v0 = M._vectors.Length;
-                Array.Resize(ref M._vectors, v0 + 3 * n);
+                // Surfs.Add(1) and Vectors.Add(1) x3 per FPoly, zeroed: the room is Reserve's; the same indices, in the same order.
+                int s0 = _surfNum, v0 = _vectorNum;
+                _surfNum += n; _vectorNum += 3 * n;
                 for (int i = 0; i < n; i++)
                 {
                     PolyRecord p = bm.Polys[i];
@@ -380,6 +429,8 @@ namespace HP1.UEScript
             public void FinishConstruction()
             {
                 if (_ready) throw new InvalidOperationException("tracker constructor called twice");
+                if (_surfNum != M._surfRec.Length || _vectorNum != M._vectors.Length)
+                    throw new InvalidOperationException($"tracker constructor: {_surfNum} surfaces added, {M._surfRec.Length} reserved");
                 M.CollisionVersion++;
                 _firstMaster = M._pointNum;
                 int num = M._nodes.Length;
@@ -812,8 +863,15 @@ namespace HP1.UEScript
 
             // FVector::TransformVectorBy, inlined mat-vec (disasm 0x103967b6-0x1039680a, same in
             // FCoords::operator*=): (x*A.x + y*A.y) + z*A.z in the register, float store.
-            static float Dot3<F>(float x, float y, float z, float ax, float ay, float az) where F : struct, IFpuMode<F>
-                => ((F.L(x) * F.L(ax) + F.L(y) * F.L(ay)) + F.L(z) * F.L(az)).F;
+            internal static float Dot3<F>(float x, float y, float z, float ax, float ay, float az) where F : struct, IFpuMode<F>
+            {
+                if (typeof(F) == typeof(FpuPc64))
+                {
+                    double a = (double)x * ax, b = (double)y * ay, c = (double)z * az;
+                    if (CertainPc64.Store(a + b + c, Math.Abs(a) + Math.Abs(b) + Math.Abs(c), out float f)) return f;
+                }
+                return ((F.L(x) * F.L(ax) + F.L(y) * F.L(ay)) + F.L(z) * F.L(az)).F;
+            }
 
             // FCoords axes are rows X, Y, Z (9 numbers): this *= b (axes via TransformVectorBy).
             static void MulCoords<F>(float[] a, float[] b) where F : struct, IFpuMode<F>
@@ -940,12 +998,19 @@ namespace HP1.UEScript
 
             static void Point<F>(ref float x, ref float y, ref float z, float[] p, Vector3 pre, Vector3 post) where F : struct, IFpuMode<F>
             {
-                float dx = (F.L(x) - F.L(pre.x)).F, dy = (F.L(y) - F.L(pre.y)).F, dz = (F.L(z) - F.L(pre.z)).F;
+                float dx = Sub<F>(x, pre.x), dy = Sub<F>(y, pre.y), dz = Sub<F>(z, pre.z);
                 float tx = Dot3<F>(dx, dy, dz, p[0], p[1], p[2]);
                 float ty = Dot3<F>(dx, dy, dz, p[3], p[4], p[5]);
                 float tz = Dot3<F>(dx, dy, dz, p[6], p[7], p[8]);
-                x = (F.L(tx) + F.L(post.x)).F; y = (F.L(ty) + F.L(post.y)).F; z = (F.L(tz) + F.L(post.z)).F;
+                x = Add<F>(tx, post.x); y = Add<F>(ty, post.y); z = Add<F>(tz, post.z);
             }
+
+            public static float Sub<F>(float a, float b) where F : struct, IFpuMode<F>
+                => typeof(F) == typeof(FpuPc64) && CertainPc64.Store((double)a - b, Math.Abs((double)a) + Math.Abs((double)b), out float f) ? f
+                    : (F.L(a) - F.L(b)).F;
+            public static float Add<F>(float a, float b) where F : struct, IFpuMode<F>
+                => typeof(F) == typeof(FpuPc64) && CertainPc64.Store((double)a + b, Math.Abs((double)a) + Math.Abs((double)b), out float f) ? f
+                    : (F.L(a) + F.L(b)).F;
 
             // FVector::SafeNormal (Core 0x1014f4e0): (x^2 + y^2) + z^2 in the register; below 1e-8f ->
             // zero; otherwise 1.0f / appSqrt(sum), components stored as float.
@@ -994,6 +1059,17 @@ namespace HP1.UEScript
                 bool bFront = false, bBack = false;
                 for (int i = 0; i < n; i++)
                 {
+                    if (typeof(F) == typeof(FpuPc64))
+                    {
+                        double a = (double)nx * poly.X[i], b = (double)ny * poly.Y[i], c = (double)nz * poly.Z[i];
+                        double q = a + b + c - w, m = Math.Abs(a) + Math.Abs(b) + Math.Abs(c) + Math.Abs((double)w);
+                        if (CertainPc64.Side(q, m, 0.0, out int zero) && CertainPc64.Side(q, m, zero < 0 ? -0.25 : 0.25, out int far))
+                        {
+                            if (zero < 0) { side[i] = 1; if (far < 0) bBack = true; }
+                            else { side[i] = 0; if (far > 0) bFront = true; }
+                            continue;
+                        }
+                    }
                     F d = ((F.L(nz) * F.L(poly.Z[i]) + F.L(nx) * F.L(poly.X[i])) + F.L(ny) * F.L(poly.Y[i])) - F.L(w);
                     if (d.Cmp(0.0) < 0) { side[i] = 1; if (d.Cmp(-0.25) < 0) bBack = true; }
                     else { side[i] = 0; if (d.Cmp(0.25) > 0) bFront = true; }

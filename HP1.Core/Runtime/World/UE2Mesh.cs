@@ -369,6 +369,16 @@ namespace HP1.Core
             return a;
         }
 
+        // The same for a TLazyArray<BYTE> (a texture's mip): the elements are the bytes themselves, copied at once.
+        internal static byte[] ReadLazyBytes(RawReader r)
+        {
+            int end = r.Int32(), n = r.CompactIndex();
+            if (n < 0) throw new System.IO.InvalidDataException($"negative array count {n}");
+            byte[] a = r.Bytes(n);
+            if (r.Position != end) throw new System.IO.InvalidDataException($"lazy array: read to {r.Position}, its end is {end}");
+            return a;
+        }
+
         // The archive's operator<<(FName&): a compact index into the package's name table.
         internal static UEName ReadName(RawReader r)
             => new UEName((r.Names ?? throw new InvalidOperationException("UE2 mesh reader: the reader has no name table"))[r.CompactIndex()]);

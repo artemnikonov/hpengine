@@ -48,12 +48,26 @@ namespace HP1.UEScript
             if (MeshCatalog is null) throw new InvalidOperationException("GetRenderBoundingBox without a mesh catalog");
             if (meshRef.Class.Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase))
             {
-                SkelCache cache = ApplyAnim(actor, rootOnly: true);
-                Hp1SkeletalMesh mesh = MeshCatalog.Get(meshRef);
-                Hp1Box b = SequenceRenderBox(actor);
-                if (!b.IsValid) return BoxByCoords(mesh.PrimitiveBox, cache.MeshCoords);
-                BoneWorld root = DivCoords(CoordsOfPlace(cache.Places[0]), AsBoneWorld(cache.MeshCoords));
-                return BoxByCoords(b, new BrushCoords { Origin = root.Origin, X = root.X, Y = root.Y, Z = root.Z });
+                // The box of the last call while nothing it came from has moved: the actor's values (UEProps.Version; none of the
+                // version-blind keys is read here), its class, the precision window, the mesh scalars hook and the pose cache
+                // (SkelCache.Writes). Kept only when the call left the cache as a repeated call would (Repeats) and no channel
+                // actor takes part. HP1_FRAME_CACHE_VERIFY=1 computes every kept box again.
+                bool pc24 = UEWorldFrameProducer.FastMathWindow;
+                if (_skelCache.TryGetValue(actor, out SkelCache kept) && kept.BoxKept && kept.BoxVersion == actor.Props.Version
+                    && kept.BoxWrites == kept.Writes && kept.BoxPc24 == pc24 && ReferenceEquals(kept.BoxClass, actor.Class)
+                    && ReferenceEquals(kept.BoxHook, MeshHashFieldsHook))
+                {
+                    if (!FrameCacheVerify.Enabled) return kept.Box;
+                    BrushCoords memo = kept.Box, fresh = SkeletalRenderBoundingBox(actor, meshRef, out _);
+                    FrameCacheVerify.Hit("mesh_box", SameCoords(fresh, memo) ? null : $"{actor.GetProp(PK.Name)} memo={memo.Origin} fresh={fresh.Origin}");
+                    return memo;
+                }
+                BrushCoords box = SkeletalRenderBoundingBox(actor, meshRef, out SkelCache cache);
+                cache.BoxKept = cache.Repeats && !_animChannels.ContainsKey(actor)
+                    && actor.GetProp(PK.AuxAnims) is not System.Collections.IList { Count: > 0 };
+                cache.BoxVersion = actor.Props.Version; cache.BoxWrites = cache.Writes; cache.BoxPc24 = pc24;
+                cache.BoxClass = actor.Class; cache.BoxHook = MeshHashFieldsHook; cache.Box = box;
+                return box;
             }
             // UMesh's body for a plain UMesh and a ULodMesh alike (ULodMesh has no override).
             if (meshRef.Class.Equals("LodMesh", StringComparison.OrdinalIgnoreCase)
@@ -61,6 +75,17 @@ namespace HP1.UEScript
                 return VertexMeshRenderBoundingBox(actor, meshRef);
             throw new NotSupportedException(
                 $"GetRenderBoundingBox: mesh of class {meshRef.Class} not ported mesh={meshRef.Name}");
+        }
+
+        // Original: Engine.dll ?GetRenderBoundingBox@USkeletalMesh@@UAE?AVFCoords@@PBVAActor@@H@Z [HP1 0x1041B2F0]
+        BrushCoords SkeletalRenderBoundingBox(UEObject actor, UEResourceRef meshRef, out SkelCache cache)
+        {
+            cache = ApplyAnim(actor, rootOnly: true);
+            Hp1SkeletalMesh mesh = MeshCatalog.Get(meshRef);
+            Hp1Box b = SequenceRenderBox(actor);
+            if (!b.IsValid) return BoxByCoords(mesh.PrimitiveBox, cache.MeshCoords);
+            BoneWorld root = DivCoords(CoordsOfPlace(cache.Places[0]), AsBoneWorld(cache.MeshCoords));
+            return BoxByCoords(b, new BrushCoords { Origin = root.Origin, X = root.X, Y = root.Y, Z = root.Z });
         }
 
         Hp1Box SequenceRenderBox(UEObject actor)

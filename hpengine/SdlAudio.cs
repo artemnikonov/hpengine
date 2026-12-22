@@ -39,6 +39,7 @@ namespace HPEngine
             host.Runtime.PresentAudioNoDrawNow = System.NoteNoDrawTick;   // Core: a browsing tick has no audio frame
             _out = new AudioOutput(System);
             if (!device) return;   // probe without a device: the caller pulls the mixer (System.Fill)
+            UEReadAhead.Start(root);
             Open = pacedNullDevice ? _out.OpenPacedNull(out string err) : _out.Open(out err);
             if (!Open) Console.Error.WriteLine("sound: " + err);
         }

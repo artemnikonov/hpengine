@@ -177,6 +177,8 @@ namespace HP1.UEScript
             ("Tab_OptionsAdvanced", "TabOptionsAdv_OnChange", Hp3AdvancedChange),
             // DECISIONS 2026-12-13 "HP3 HUD shadow text: 1 screen pixel"
             ("Canvas", "DrawShadowText", Hp3DrawShadowText),
+            // DECISIONS 2026-12-22 "HP3 menu open": the same result, computed without the VM (CPU only)
+            ("GUIMultiComponent", "MapControls", Hp3MapControls),
             // DECISIONS 2026-12-16 "HP3 display interpolation, phase 3" (render only, PROPOSED): observers, the shipped body runs
             // unchanged; they only note a camera snap for the display interpolation (UEHp3ViewCut)
             ("FlyToDelegate", "StartFlyTo", Hp3ViewCutFlyTo),
@@ -275,6 +277,58 @@ namespace HP1.UEScript
             self.SetProp("CurX", startX); self.SetProp("CurY", startY);
             Call(interp, self, "DrawText", args[0]);
             UE2Gui.SetColor(self, "DrawColor", save);
+            return null;
+        }
+
+        // GUI.u GUIMultiComponent.MapControls with its TestControls, FindDist and FindCenterPoint: for every focusable control and
+        // each of the 4 directions the nearest control that lies wholly on that side (Links), as the shipped bytecode computes it.
+        // Not a deviation: the bytecode asks the four geometry natives of both controls for every (control, direction, control)
+        // - 16 000 calls when the main page opens, 35 ms on a Steam Deck - and writes only Links, which they do not read, so
+        // here each control is asked once. Every step rounds to a float where the script stores or passes one.
+        // HP3_MAPCONTROLS_CHECK=1: the shipped body runs too and its links are compared (a check; the shipped ones stay).
+        static readonly bool MapControlsCheck = Environment.GetEnvironmentVariable("HP3_MAPCONTROLS_CHECK") == "1";
+        static object Hp3MapControls(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            if (self.GetProp("Controls") is not System.Collections.IList list) return original();
+            int n = list.Count;
+            var c = new UEObject[n];
+            for (int i = 0; i < n; i++) if ((c[i] = list[i] as UEObject) is null) return original();   // the script's Accessed None path
+            float[] x1 = new float[n], x2 = new float[n], y1 = new float[n], y2 = new float[n], cx = new float[n], cy = new float[n];
+            var never = new bool[n];
+            for (int i = 0; i < n; i++)
+            {
+                never[i] = UEInterpreter.ToBool(c[i].GetProp("bNeverFocus"));
+                float w = UE2Gui.ActualWidth(c[i]).ToFloat(), h = UE2Gui.ActualHeight(c[i]).ToFloat();
+                x1[i] = UE2Gui.ActualLeft(c[i]).ToFloat(); y1[i] = UE2Gui.ActualTop(c[i]).ToFloat();
+                x2[i] = X87.Add(x1[i], w); y2[i] = X87.Add(y1[i], h);
+                cx[i] = X87.Add(x1[i], X87.Div(w, 2f)); cy[i] = X87.Add(y1[i], X87.Div(h, 2f));
+            }
+            for (int s = 0; s < n; s++)
+            {
+                if (never[s]) continue;
+                for (int p = 0; p < 4; p++)
+                {
+                    if (UE2Gui.Elem(c[s], "LinkOverrides", p) is UEObject given) { UE2Gui.SetElem(c[s], "Links", p, 4, given); continue; }
+                    UEObject closest = null;
+                    float best = 0f;
+                    for (int t = 0; t < n; t++)
+                    {
+                        if (t == s || never[t]) continue;
+                        if (!(p switch { 0 => y2[t] <= y1[s], 1 => y1[t] >= y2[s], 2 => x2[t] <= x1[s], _ => x1[t] >= x2[s] })) continue;
+                        float a = Math.Abs(X87.Sub(cx[s], cx[t])), b = Math.Abs(X87.Sub(cy[s], cy[t]));
+                        a *= a; b *= b;
+                        float dist = X87.Sqrt(X87.Add(a, b));
+                        if (closest is null || dist < best) { closest = c[t]; best = dist; }
+                    }
+                    UE2Gui.SetElem(c[s], "Links", p, 4, closest);
+                }
+            }
+            if (!MapControlsCheck) return null;
+            var ours = Array.ConvertAll(c, o => new[] { UE2Gui.Elem(o, "Links", 0), UE2Gui.Elem(o, "Links", 1), UE2Gui.Elem(o, "Links", 2), UE2Gui.Elem(o, "Links", 3) });
+            original();
+            int links = 0, differ = 0;
+            for (int s = 0; s < n; s++) for (int p = 0; p < 4; p++) { if (UE2Gui.Elem(c[s], "Links", p) is { } l) links++; if (!ReferenceEquals(ours[s][p], UE2Gui.Elem(c[s], "Links", p))) differ++; }
+            HP1.Core.UETrace.Info($"[MapControls] {self.Class?.Name}: {n} controls, {links} links, {differ} differ");
             return null;
         }
 
@@ -1643,7 +1697,7 @@ namespace HP1.UEScript
         // Cache keyed by the function itself: the check runs on every script call, so it
         // is read WITHOUT a lock — a published snapshot never changes, a new function
         // publishes a copy.
-        static Dictionary<UFunction, Handler> _byFunction = new(UERefComparer<UFunction>.Instance);
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<UFunction, Handler> _byFunction = new(UERefComparer<UFunction>.Instance);
         static readonly object _lock = new object();
         // Moved by the test seam below, the only writer that changes an answer already given (TryGet and Warm only add
         // the first answer for a function): UEInterpreter's per-function memo asks TryGet again when it moved.
@@ -1655,8 +1709,7 @@ namespace HP1.UEScript
         {
             lock (_lock)
             {
-                var snap = new Dictionary<UFunction, Handler>(_byFunction, UERefComparer<UFunction>.Instance) { [fn] = body };
-                System.Threading.Volatile.Write(ref _byFunction, snap);
+                _byFunction[fn] = body;
                 System.Threading.Interlocked.Increment(ref _version);
             }
             return new Restore(fn);
@@ -1668,9 +1721,7 @@ namespace HP1.UEScript
             {
                 lock (_lock)
                 {
-                    var snap = new Dictionary<UFunction, Handler>(_byFunction, UERefComparer<UFunction>.Instance);
-                    snap.Remove(_fn);
-                    System.Threading.Volatile.Write(ref _byFunction, snap);
+                    _byFunction.TryRemove(_fn, out _);
                     System.Threading.Interlocked.Increment(ref _version);
                 }
             }
@@ -1678,14 +1729,11 @@ namespace HP1.UEScript
 
         public static bool TryGet(UFunction fn, out Handler body)
         {
-            if (System.Threading.Volatile.Read(ref _byFunction).TryGetValue(fn, out body)) return body is not null;
+            if (_byFunction.TryGetValue(fn, out body)) return body is not null;
             lock (_lock)
             {
                 if (_byFunction.TryGetValue(fn, out body)) return body is not null;
-                body = Lookup(fn);
-                var snap = new Dictionary<UFunction, Handler>(_byFunction, UERefComparer<UFunction>.Instance);
-                snap[fn] = body;
-                System.Threading.Volatile.Write(ref _byFunction, snap);
+                _byFunction[fn] = body = Lookup(fn);
                 return body is not null;
             }
         }
@@ -1702,19 +1750,12 @@ namespace HP1.UEScript
             return null;
         }
 
-        // TryGet of many functions with ONE snapshot copy (UELevelRuntime.WarmFirstUseCaches, at level load).
+        // TryGet of many functions (UELevelRuntime.WarmFirstUseCaches, at level load).
         public static void Warm(IEnumerable<UFunction> functions)
         {
             lock (_lock)
-            {
-                Dictionary<UFunction, Handler> snap = null;
                 foreach (UFunction fn in functions)
-                {
-                    if (fn is null || _byFunction.ContainsKey(fn) || snap?.ContainsKey(fn) == true) continue;
-                    (snap ??= new Dictionary<UFunction, Handler>(_byFunction, UERefComparer<UFunction>.Instance))[fn] = Lookup(fn);
-                }
-                if (snap is not null) System.Threading.Volatile.Write(ref _byFunction, snap);
-            }
+                    if (fn is not null && !_byFunction.ContainsKey(fn)) _byFunction[fn] = Lookup(fn);
         }
     }
 }

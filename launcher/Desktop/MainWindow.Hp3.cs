@@ -101,7 +101,6 @@ public sealed partial class MainWindow
             var log = new StreamWriter(new FileStream(logFile, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };   // the run's own console output, as Play's
             var psi = new ProcessStartInfo(Exe("HPEngine")) { WorkingDirectory = root, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true };
             foreach (var a in Hp3Scope.PlayArgs(root, _home)) psi.ArgumentList.Add(a);
-            psi.Environment.TryAdd("DOTNET_GCgen0size", "0x1000000");   // HP3 only: a 16 MB gen0 budget (DECISIONS 2026-12-12 "HP3 GC gen0 budget", 2026-12-21 16 MB); a value the user set wins
             var said = new List<string>();
             _hp3RunLogsBefore = GameScope.RunLogs(Hp3Scope.LogsDir(_home));
             var p = Process.Start(psi); _play = p; p.StandardInput.Close();

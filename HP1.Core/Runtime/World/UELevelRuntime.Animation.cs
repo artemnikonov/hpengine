@@ -148,7 +148,7 @@ namespace HP1.UEScript
         // AActor::Tick's animation loop compares its floats with fcom/fnstsw (0x103b39ef..0x103b3c6e) [HP2 0x103c12df..,
         // the same masks and jumps]: "== 0" tests C3 (`test ah,0x40`), which an unordered value also sets.
         static int AnimFcom(float a, float b) => HP1.Core.X87Ext.Fcom(HP1.Core.X87Ext.From(a), HP1.Core.X87Ext.From(b));
-        static bool AnimZero(float v) => (AnimFcom(v, 0f) & HP1.Core.X87Ext.C3) != 0;
+        static bool AnimZero(float v) => v == 0f || float.IsNaN(v);   // C3 of AnimFcom(v, 0): the compare is exact on floats
 
         public void TickAnimation(UEInterpreter interp, UEObject actor, float elapsed)
         {
@@ -167,7 +167,7 @@ namespace HP1.UEScript
                 float tweenRate = UEInterpreter.AsFloat(actor.GetProp(PK.TweenRate));
                 // AnimRate, TweenRate `test ah,0x40` (0x103b39fa, 0x103b3a0a); dt `test ah,0x41; jne` exit (0x103b3a1e).
                 if (!hasSequence || (AnimZero(animRate) && AnimZero(tweenRate))
-                    || (AnimFcom(elapsed, 0f) & (HP1.Core.X87Ext.C0 | HP1.Core.X87Ext.C3)) != 0 || iterations > 4)
+                    || !(elapsed > 0f) || iterations > 4)
                     break;
 
                 if (tweenRate > 0f)

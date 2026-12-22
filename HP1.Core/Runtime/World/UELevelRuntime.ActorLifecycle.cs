@@ -134,19 +134,24 @@ namespace HP1.UEScript
             // link (they hold us, we do not hold them) is found here, not in
             // our own list. bNoNotify=1: the dying side gets no UnTouch (253052).
             bool hp2 = UEGameProfile.Current.Game == UEEdition.Game.HP2;
-            foreach (UEObject a in Actors.ToArray())
+            // The list as it is here, copied only once a notification below can change it: most deaths touch nobody.
+            UEObject[] pass = null;
+            for (int at = FirstHolder(self), count = Actors.Count; at < count; at++)
             {
+                UEObject a = pass is null ? Actors[at] : pass[at];
                 if (hp2 && a is not null)
                     foreach (int parent in TickParentProps)
                         if (ReferenceEquals(a.GetProp(parent), self)) a.Props.Set(parent, null);
                 if (a is null || a.Destroyed || ReferenceEquals(a, self)) continue;
                 if (ReferenceEquals(a.GetProp(PK.Owner) as UEObject, self))
                 {
+                    pass ??= Actors.ToArray();
                     SetOwner(interp, a, null);
                     if (self.Destroyed) return true;
                 }
                 else if (Array.IndexOf(a.TouchList(), self) >= 0)
                 {
+                    pass ??= Actors.ToArray();
                     UELifecycle.EndTouch(interp, self, a, noNotifySelf: true);
                     if (self.Destroyed) return true;
                 }
@@ -178,6 +183,18 @@ namespace HP1.UEScript
             return true;
         }
 
+        // Where DestroyActor's level pass starts: at the first actor that refers to the dying one (nothing before it is changed or
+        // told, so nothing there can start to refer to it); past the end when none does.
+        int FirstHolder(UEObject dying)
+        {
+            if (!dying.HoldersKnown) return 0;
+            int first = int.MaxValue;
+            if (dying.Holders is not null)
+                foreach (UEObject h in dying.Holders)
+                    if (h.Holds(dying) && Actors.IndexOf(h) is var at and >= 0) first = Math.Min(first, at);
+            return first;
+        }
+
         // UObject::ExitProperties (Core 0x1015bdf0), from UObject::Destroy (0x101594e0), which
         // ULevel::DestroyActor calls immediately (ConditionalDestroy, 253087): DestroyValue of every
         // ConstructorLink property — those with CPF_NeedCtorLink (UStrProperty::Link, Core.dll.c:3669; array;
@@ -186,32 +203,44 @@ namespace HP1.UEScript
         // in Props (read from class defaults) is not materialised — a known limit.
         static void ExitProperties(UStruct def, UEObject o)
         {
+            foreach ((UProperty p, string name) in CtorLinkProps(def))
+            {
+                switch (p)
+                {
+                    case UStrProperty when p.ArrayDim > 1:
+                        if (o.Props.TryGetValue(name, out object sa) && sa is System.Collections.IList sl)
+                            for (int i = 0; i < sl.Count; i++) sl[i] = "";
+                        else o.Props[name] = new List<object>(System.Linq.Enumerable.Repeat<object>("", p.ArrayDim));
+                        break;
+                    case UStrProperty:
+                        o.Props[name] = "";
+                        break;
+                    case UArrayProperty:
+                        o.Props[name] = new List<object>();
+                        break;
+                    case UStructProperty sp when sp.Struct is not null:
+                        if (!o.Props.TryGetValue(name, out object v)) break;
+                        if (v is UEObject bag) ExitProperties(sp.Struct, bag);
+                        else if (v is System.Collections.IList items)
+                            foreach (object e in items) if (e is UEObject eb) ExitProperties(sp.Struct, eb);
+                        break;
+                }
+            }
+        }
+
+        // The properties ExitProperties looks at, in its order; kept per class while the class catalogue is the same.
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UStruct, Tuple<HP1.Core.UEClassRegistry, int, List<(UProperty, string)>>> _ctorLinkProps = new();
+        static List<(UProperty, string)> CtorLinkProps(UStruct def)
+        {
+            var reg = HP1.Core.UEClassRegistry.Shared; int gen = reg?.Generation ?? 0;
+            if (def is null) return new();
+            if (_ctorLinkProps.TryGetValue(def, out var kept) && ReferenceEquals(kept.Item1, reg) && kept.Item2 == gen) return kept.Item3;
+            var list = new List<(UProperty, string)>();
             for (UStruct c = def; c is not null; c = c is UClass cls ? UEInterpreter.CanonicalSuper(cls) : c.Super as UStruct)
                 foreach (UProperty p in c.EnumerateFields<UProperty>())
-                {
-                    string name = p.Name?.ToString();
-                    if (name is null) continue;
-                    switch (p)
-                    {
-                        case UStrProperty when p.ArrayDim > 1:
-                            if (o.Props.TryGetValue(name, out object sa) && sa is System.Collections.IList sl)
-                                for (int i = 0; i < sl.Count; i++) sl[i] = "";
-                            else o.Props[name] = new List<object>(System.Linq.Enumerable.Repeat<object>("", p.ArrayDim));
-                            break;
-                        case UStrProperty:
-                            o.Props[name] = "";
-                            break;
-                        case UArrayProperty:
-                            o.Props[name] = new List<object>();
-                            break;
-                        case UStructProperty sp when sp.Struct is not null:
-                            if (!o.Props.TryGetValue(name, out object v)) break;
-                            if (v is UEObject bag) ExitProperties(sp.Struct, bag);
-                            else if (v is System.Collections.IList items)
-                                foreach (object e in items) if (e is UEObject eb) ExitProperties(sp.Struct, eb);
-                            break;
-                    }
-                }
+                    if (p is UStrProperty or UArrayProperty or UStructProperty && p.Name?.ToString() is { } name) list.Add((p, name));
+            _ctorLinkProps.AddOrUpdate(def, Tuple.Create(reg, gen, list));
+            return list;
         }
 
         // ── AActor::SetOwner (Engine.dll.c:44726): LostChild on the old owner,
@@ -349,7 +378,7 @@ namespace HP1.UEScript
                 finally { _spawnDepth--; }
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             try { SpawnCalls++; return SpawnActorBody(interp, self, cls, owner, tag, location, rotation, premadeFactory, instigator, noCollisionFail, name); }
-            finally { _spawnDepth--; SpawnTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; }
+            finally { _spawnDepth--; SpawnTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; UESlow.Note("actors", cls?.Name ?? "?", t0); }
         }
         int _spawnDepth;
         public long SpawnTicks; public int SpawnCalls;

@@ -193,7 +193,7 @@ namespace HP1.UEScript
                 if (LatestFrame is { } lf)
                     LastLoadMapScreen = new WorldFrame(lf.Tick, "loading", Array.Empty<ActorSnapshot>(), default,
                         Array.Empty<AudioCommand>(), default, lf.Hud, Array.Empty<ParticleInstance>(), -1,
-                        canvasScale: lf.CanvasScale, textureFrames: lf.TextureFrames);
+                        canvasScale: lf.CanvasScale, textureFrames: lf.TextureFrames, enhancedVisuals: lf.EnhancedVisuals);
                 if (LastLoadMapScreen is not null) PresentLoadMapScreenNow?.Invoke(LastLoadMapScreen);
                 Log($"loadmap_loading_screen flash={LatestFrame?.ViewFlash.R},{LatestFrame?.ViewFlash.G},{LatestFrame?.ViewFlash.B},{LatestFrame?.ViewFlash.W} bShowLoadingScreen="
                     + UEInterpreter.ToBool((Viewport?.GetProp(PK.Actor) as UEObject)?.GetProp("bShowLoadingScreen"))

@@ -96,6 +96,18 @@ namespace HP1.Core
             public Imp[] Imports;
             public byte[] Data;          // HP3: the file's bytes
             public int Fertile;          // HP3: 0 unknown, 1 yes, 2 no
+            // Port (CPU only): the exports of a name, in table order, indexed at the first question (FindExportIndex)
+            Dictionary<string, List<int>> _named;
+            public List<int> Named(string name)
+            {
+                if (_named is null)
+                {
+                    _named = new(StringComparer.OrdinalIgnoreCase);
+                    for (int k = 0; k < Exports.Length; k++) if (_named.TryGetValue(Exports[k].Name, out var at)) at.Add(k); else _named[Exports[k].Name] = new() { k };
+                }
+                return _named.GetValueOrDefault(name) ?? NoExports;
+            }
+            static readonly List<int> NoExports = new();   // read only
         }
         sealed class Exp
         {
@@ -345,10 +357,11 @@ namespace HP1.Core
         // Original: not exported: FUN_1014a120 [HP1 Core 0x1014a120] (ULinkerLoad::FindExportIndex; thunk 0x101019ba) [HP2 0x1014b9b0, identical; callee of StaticLoadObject]
         static int FindExportIndex(Linker l, string name, string cls)
         {
-            for (int k = l.Exports.Length - 1; k >= 0; k--)
+            List<int> named = l.Named(name);
+            for (int i = named.Count - 1; i >= 0; i--)
             {
+                int k = named[i];
                 Exp e = l.Exports[k];
-                if (!NameEq(e.Name, name)) continue;
                 if (cls is null) return k;
                 string ec = e.ClassIndex < 0 ? l.Names[l.Imports[-e.ClassIndex - 1].ObjectName] : e.ClassIndex == 0 ? "Class" : l.Exports[e.ClassIndex - 1].Name;
                 if (NameEq(ec, cls) || (NameEq(cls, "Mesh") && NameEq(ec, "LodMesh"))) return k;

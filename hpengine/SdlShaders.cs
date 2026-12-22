@@ -20,7 +20,7 @@ namespace HPEngine
             return 0;
         }
 
-        // set: "classic" (shaders/) | "hud" (Hud/shaders/) | "ue2ff", "ue2gamma" (Hp3/shaders/); stage: "vert" | "frag".
+        // set: "classic" (shaders/) | "hud" (Hud/shaders/) | "ue2ff", "ue2gamma", "ue2gather" (Hp3/shaders/); stage: "vert" | "frag" | "comp".
         // For MSL: source text (SDL compiles it itself).
         public static byte[] Load(string set, string stage, SDL_GPUShaderFormat fmt)
         {

@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.4.5 — 2026-12-22
+
+Smoother play, mostly on the Steam Deck and other handhelds; nothing in the games' logic changes.
+
+Fixed:
+
+- Prisoner of Azkaban and Chamber of Secrets: a short freeze at the start of a cutscene the first time it plays. The
+  cutscene's script was read from the disk at that moment, and a drive that had gone idle took 35 ms to answer (Steam
+  Deck).
+- All three games: the first dialogue line, song, menu picture or spell effect of a session no longer waits for the disk;
+  the game's files are read in the background at start.
+- Prisoner of Azkaban: memory grew by about 200 MB with every level visited; a level left is now released.
+- Prisoner of Azkaban: characters' mouths did not move for a line heard again after a level change or a load.
+- Prisoner of Azkaban: shorter level starts and fewer stalls in play (first spell, first subtitle, student spawns, a new
+  sound), and much less graphics work per frame in large scenes.
+- Philosopher's Stone and Chamber of Secrets: a save no longer stalls the game for as long (Steam Deck: 168 to 57 ms and
+  182 to 119 ms); even frame steps; the 30 Hz logic fallback no longer switches on because of a level's first seconds.
+- Chamber of Secrets on the Steam Deck: steadier play in the hubs, and a shorter stall when a chest throws out its cards.
+- Windows (Direct3D 12): draws with many textures in one frame could overrun a driver table (all three games).
+
+Logs (for bug reports):
+
+- The run log names what a slow tick or frame created for the first time, the machine's load every 10 s, and on Linux
+  how much a slow tick read from the disk.
+
 ## 1.4.4 — 2026-12-21
 
 Fixed:

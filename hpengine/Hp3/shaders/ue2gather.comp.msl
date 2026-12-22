@@ -1,0 +1,93 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct type_ByteAddressBuffer
+{
+    uint _m0[1];
+};
+
+struct type_RWByteAddressBuffer
+{
+    uint _m0[1];
+};
+
+struct type_G
+{
+    uint Table;
+    uint Runs;
+    uint Words;
+    uint Stride;
+};
+
+kernel void cs_main(constant type_G& G [[buffer(0)]], device type_ByteAddressBuffer& I [[buffer(1)]], device type_ByteAddressBuffer& V0 [[buffer(2)]], device type_ByteAddressBuffer& V1 [[buffer(3)]], device type_ByteAddressBuffer& V2 [[buffer(4)]], device type_ByteAddressBuffer& V3 [[buffer(5)]], device type_ByteAddressBuffer& V4 [[buffer(6)]], device type_ByteAddressBuffer& V5 [[buffer(7)]], device type_ByteAddressBuffer& V6 [[buffer(8)]], device type_RWByteAddressBuffer& O [[buffer(9)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
+{
+    for (uint _42 = gl_GlobalInvocationID.x; _42 < G.Words; _42 += G.Stride)
+    {
+        uint _52 = G.Runs - 1u;
+        uint _57;
+        _57 = 0u;
+        uint _58;
+        uint _55;
+        for (uint _54 = _52; _57 < _54; _54 = _55, _57 = _58)
+        {
+            uint _64 = ((_57 + _54) + 1u) / 2u;
+            bool _73 = I._m0[((G.Table + (4u * _64)) * 4u) >> 2u] <= _42;
+            if (_73)
+            {
+                _55 = _54;
+            }
+            else
+            {
+                _55 = _64 - 1u;
+            }
+            _58 = _73 ? _64 : _57;
+        }
+        uint _83 = ((G.Table + (4u * _57)) * 4u) >> 2u;
+        uint _95 = _42 - I._m0[_83];
+        uint _96 = _95 / 46u;
+        uint _109 = ((I._m0[((I._m0[_83 + 1u] + _96) * 4u) >> 2u] * 46u) + (_95 - (_96 * 46u))) * 4u;
+        uint _139;
+        switch (I._m0[_83 + 3u])
+        {
+            case 0u:
+            {
+                _139 = V0._m0[_109 >> 2u];
+                break;
+            }
+            case 1u:
+            {
+                _139 = V1._m0[_109 >> 2u];
+                break;
+            }
+            case 2u:
+            {
+                _139 = V2._m0[_109 >> 2u];
+                break;
+            }
+            case 3u:
+            {
+                _139 = V3._m0[_109 >> 2u];
+                break;
+            }
+            case 4u:
+            {
+                _139 = V4._m0[_109 >> 2u];
+                break;
+            }
+            case 5u:
+            {
+                _139 = V5._m0[_109 >> 2u];
+                break;
+            }
+            default:
+            {
+                _139 = V6._m0[_109 >> 2u];
+                break;
+            }
+        }
+        O._m0[((I._m0[_83 + 2u] + _95) * 4u) >> 2u] = _139;
+    }
+}
+

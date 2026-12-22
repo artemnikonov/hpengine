@@ -342,19 +342,44 @@ namespace HP1.UEScript
         // without Children (Harry.PlayerWalking -> Engine
         // PlayerPawn.PlayerWalking), so the same-named state declared in the
         // canonical owner class is taken.
+        // Port (CPU only, 2026-12-21 perf/hp3-script): the answer per state while the class catalogue is the same (the
+        // registry and its Generation; ForgetReleasedClasses clears it too), once the owner class and the fields walked are
+        // deserialized. The walk is a pure function of the state and the catalogue, but each call re-read the owner class
+        // from the package file (UELib Load has no "already loaded" test) and scanned its fields: every GotoState label walk
+        // (ResolveStateLabel) and every FindEventFunction miss of an actor in a state paid that per hop. The first call per
+        // state still makes the BeginDeserializing call.
         UState CanonicalSuperState(UState st)
         {
+            if (st is null) return null;
+            UEClassRegistry reg = UEClassRegistry.Shared;
+            if (!ReferenceEquals(_superStateReg, reg) || _superStateGen != reg.Generation)
+            { _superState.Clear(); _superStateReg = reg; _superStateGen = reg.Generation; }
+            if (_superState.TryGetValue(st, out UState known)) return known;
+            UState r = CanonicalSuperStateWalk(st, out bool final);
+            if (final) _superState[st] = r;
+            return r;
+        }
+        readonly Dictionary<UState, UState> _superState = new(UERefComparer<UState>.Instance);
+        UEClassRegistry _superStateReg; int _superStateGen = -1;
+
+        UState CanonicalSuperStateWalk(UState st, out bool final)
+        {
+            final = true;
             if (st?.Super is not UState sup || sup is UClass) return null;
             string owner = (sup.Outer as UClass)?.Name ?? sup.Outer?.Name?.ToString();
             UClass canon = owner is null ? null : UEClassRegistry.Shared.Find(owner);
             if (canon != null)
             {
                 try { canon.BeginDeserializing(); } catch { }
+                final = (canon.DeserializationState & UObject.ObjectState.Deserialized) != 0;
                 string supName = sup.Name?.ToString();
-                foreach (var s in canon.EnumerateFields<UState>())
-                    if (s is not UClass && string.Equals(s.Name?.ToString(), supName,
-                                                         StringComparison.OrdinalIgnoreCase))
+                foreach (var f in canon.EnumerateFields<UField>())
+                {
+                    if ((f.DeserializationState & UObject.ObjectState.Deserialized) == 0) final = false;
+                    if (f is UState s && s is not UClass && string.Equals(s.Name?.ToString(), supName,
+                                                                          StringComparison.OrdinalIgnoreCase))
                         return s;
+                }
             }
             return sup;
         }
@@ -451,25 +476,39 @@ namespace HP1.UEScript
             // PlayerPawn.PlayerWalking). So the walk follows the state Super chain,
             // not only same-named class states: otherwise inherited
             // Fly.BeginState was not found for BEATER/Chaser.
-            {
-                for (UState st = stateNode; st != null && result is null;
-                     st = CanonicalSuperState(st))
-                    foreach (var fn in st.EnumerateFields<UFunction>())
-                        if (string.Equals(fn.Name?.ToString(), name,
-                                          StringComparison.OrdinalIgnoreCase))
-                        { result = fn; break; }
-            }
+            for (UState st = stateNode; st != null && result is null; st = CanonicalSuperState(st))
+                result = DeclaredFunction(st, name);
 
             if (result is null)
                 for (var c = obj.Class; c != null && result is null; c = CanonicalSuper(c))
-                    foreach (var fn in c.EnumerateFields<UFunction>())
-                        if (string.Equals(fn.Name?.ToString(), name,
-                                          StringComparison.OrdinalIgnoreCase))
-                        { result = fn; break; }
+                    result = DeclaredFunction(c, name);
             _eventFnCache[key] = result;
             m = new EventFnHit { Cls = obj.Class, State = stateNode, Name = name, Fn = result };
             return result;
         }
+
+        // The first function declared directly in a struct (its Children, in field order) whose name equals `name`
+        // case-insensitively: what one level of the FindEventFunction / FindGlobalFunction walks returns. Port (CPU only,
+        // 2026-12-21 perf/hp3-script): the struct's functions by name, indexed once per struct instead of a field walk per
+        // (class, state, name) miss - a first `foreach AllActors(class'Actor', A) A.OnLumosOn()` walked ~200 000 fields
+        // (190 class/state chains). First-declared wins, as the walk's break. Kept only when the struct and every field in
+        // its chain are deserialized (NextField final); otherwise the walk, every time, as before.
+        UFunction DeclaredFunction(UStruct s, string name)
+        {
+            if (!_declaredFns.TryGetValue(s, out var byName))
+            {
+                bool final = (s.DeserializationState & UObject.ObjectState.Deserialized) != 0;
+                byName = new Dictionary<string, UFunction>(StringComparer.OrdinalIgnoreCase);
+                foreach (UField f in s.EnumerateFields<UField>())
+                {
+                    if ((f.DeserializationState & UObject.ObjectState.Deserialized) == 0) final = false;
+                    if (f is UFunction fn && fn.Name?.ToString() is string n) byName.TryAdd(n, fn);
+                }
+                if (final) _declaredFns[s] = byName;
+            }
+            return byName.TryGetValue(name, out UFunction r) ? r : null;
+        }
+        readonly Dictionary<UStruct, Dictionary<string, UFunction>> _declaredFns = new(UERefComparer<UStruct>.Instance);
 
         // FindEventFunction for the virtual call token being handled (frame.Cursor - 1): the site's last answer while the
         // target's class and state node are the ones it was found for (the token's name is fixed), else the lookup.
@@ -510,10 +549,7 @@ namespace HP1.UEScript
             if (_globalFnCache.TryGetValue(key, out UFunction cached)) return cached;
             UFunction result = null;
             for (var c = obj.Class; c != null && result is null; c = CanonicalSuper(c))
-                foreach (var fn in c.EnumerateFields<UFunction>())
-                    if (string.Equals(fn.Name?.ToString(), name,
-                                      StringComparison.OrdinalIgnoreCase))
-                    { result = fn; break; }
+                result = DeclaredFunction(c, name);
             _globalFnCache[key] = result;
             return result;
         }

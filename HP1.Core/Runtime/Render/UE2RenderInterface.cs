@@ -219,6 +219,8 @@ namespace HP1.UEScript.Render
             if (fb.Material != null) n.R["Material"] = material;
             return n;
         }
+        // A new level: the layers the last batch wrote (rewritten before each use) and its kept compile held the level before in memory.
+        internal static void LevelGone() { TerrainMaterialNode.R.Clear(); TerrainMaterialNode.BindMemo = null; }
         static readonly UEMaterialNode TerrainMaterialNode = new() { Id = "TerrainMaterial", Classes = new[] { "TerrainMaterial", "RenderedMaterial", "Material" } };
 
         // UShadowBitmapMaterial::Get (UE2ShadowBitmap.Get): the list SetMaterial records on and the material's node
@@ -353,10 +355,12 @@ namespace HP1.UEScript.Render
         // A slot keeps up to MemoEntries lists, one per (binder, canvas key, interface state bools, UseFallbacks), newest first:
         // a texture drawn both with and without a lightmap, or as a root and inside a canvas FinalBlend, keeps both.
         const int MemoEntries = 4;
+        static long s_ids;
+        readonly long _id = System.Threading.Interlocked.Increment(ref s_ids);
         sealed class BindMemo
         {
             public BindMemo Next;
-            public UE2MaterialBinder Binder;
+            public long Binder;   // UE2MaterialBinder._id: a reference kept the binder's level through a node of the process
             public bool DetailEnable, UseDynamicLighting, UseStaticLighting, Modulate2X, LightingOnly, Lightmap, UseFallbacks;
             public uint CanvasKey;    // CanvasKey of the canvas FinalBlend, 0: the slot's node is the root
             public uint[] Camera;     // null: not read
@@ -371,7 +375,7 @@ namespace HP1.UEScript.Render
 
         // the entry of this binder, epoch, canvas key, state bools and UseFallbacks (at most one: Store replaces it)
         bool SameKey(BindMemo m, uint canvasKey)
-            => ReferenceEquals(m.Binder, this) && m.FrozenEpoch == _frozenEpoch && m.CanvasKey == canvasKey
+            => m.Binder == _id && m.FrozenEpoch == _frozenEpoch && m.CanvasKey == canvasKey
                && m.DetailEnable == _cfg.DetailEnable && m.UseDynamicLighting == _cfg.UseDynamicLighting && m.UseStaticLighting == _cfg.UseStaticLighting
                && m.Modulate2X == _cfg.Modulate2X && m.LightingOnly == _cfg.LightingOnly && m.Lightmap == _cfg.Lightmap && m.UseFallbacks == _cfg.UseFallbacks;
 
@@ -401,7 +405,7 @@ namespace HP1.UEScript.Render
             for (BindMemo e = slot.BindMemo as BindMemo, next; e is not null && kept < MemoEntries; e = next)
             {
                 next = e.Next;
-                if (!ReferenceEquals(e.Binder, this) || e.FrozenEpoch != _frozenEpoch || SameKey(e, canvasKey)) continue;
+                if (e.Binder != _id || e.FrozenEpoch != _frozenEpoch || SameKey(e, canvasKey)) continue;
                 e.Next = null;
                 if (tail is null) head = e; else tail.Next = e;
                 tail = e; kept++;
@@ -409,7 +413,7 @@ namespace HP1.UEScript.Render
             slot.BindMemo = new BindMemo
             {
                 Next = head,
-                Binder = this,
+                Binder = _id,
                 DetailEnable = _cfg.DetailEnable,
                 UseDynamicLighting = _cfg.UseDynamicLighting,
                 UseStaticLighting = _cfg.UseStaticLighting,

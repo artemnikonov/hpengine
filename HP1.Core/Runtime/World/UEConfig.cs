@@ -568,8 +568,20 @@ namespace HP1.UEScript
         // at 2880 px 4 / 6 / 8 instead of Standard -1 / +1 (5 / 6 / 7, barely different); up to 1600 px the same as -1 / +1.
         // Missing or any other value = 0. Core owns the choice and the formula; the frontend only reads the scale.
         public const string UIScaleStepKey = "UIScaleStep";
+        // Kept while the overlay is the same (Generation): HP3's GUI asks it for every ActualLeft / Top / Width / Height, 16 000
+        // times when its menu opens.
         public int UIScaleStep
-            => Get(ScopeSystem, HPEngineSection, UIScaleStepKey) switch { "-1" => -1, "1" => 1, _ => 0 };
+        {
+            get
+            {
+                (int Generation, int Step) known = _uiScaleStep;
+                if (known.Generation == Generation + 1) return known.Step;
+                int step = Get(ScopeSystem, HPEngineSection, UIScaleStepKey) switch { "-1" => -1, "1" => 1, _ => 0 };
+                _uiScaleStep = (Generation + 1, step);
+                return step;
+            }
+        }
+        (int Generation, int Step) _uiScaleStep;   // Generation + 1 (0: not asked yet); one 8-byte value
         public static int UIScaleFor(int screenHeight, int step)
         {
             int standard = Math.Max(1, screenHeight / 480);

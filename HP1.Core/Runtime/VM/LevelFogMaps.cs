@@ -209,38 +209,19 @@ namespace HP1.UEScript
             return keep;
         }
 
-        public static Dictionary<int, int> ObjectsByExport(IReadOnlyList<ActorSnapshot> actors)
-            => FillObjectsByExport(actors, new Dictionary<int, int>());
+        public static Dictionary<int, int> ObjectsByExport(IReadOnlyList<ActorSnapshot> actors) => FrameActorIndex.Of(actors).IdOfExport;
 
-        // The same map into a caller-owned dictionary (cleared first; reused per tick — allocation only).
-        public static Dictionary<int, int> FillObjectsByExport(IReadOnlyList<ActorSnapshot> actors, Dictionary<int, int> by)
+        // A Model->Lights export's position and VolumeRadius in this frame (a destroyed light stays in Model->Lights).
+        public static Func<int, (bool, UEVector, int)> LightsByExport(IReadOnlyList<ActorSnapshot> actors, FrameActorIndex index = null)
         {
-            by.Clear();
-            foreach (ref readonly ActorSnapshot a in WorldFrame.SnapshotSpan(actors)) if (a.ExportIndex > 0) by[a.ExportIndex] = a.ObjectId;
-            return by;
+            index ??= FrameActorIndex.Of(actors);
+            return ex =>
+            {
+                if (!index.SlotOfExport(ex, out int slot)) return (false, default, 0);
+                ref readonly ActorSnapshot a = ref WorldFrame.SnapshotSpan(actors)[slot];
+                return (true, a.Location, a.Light.VolumeRadius);
+            };
         }
-
-        public static Func<int, (bool, UEVector, int)> LightsByExport(IReadOnlyList<ActorSnapshot> actors)
-        {
-            var by = new Dictionary<int, (UEVector Location, int VolumeRadius)>(actors.Count);
-            FillLightsByExport(actors, by);
-            return LightLookup(by);
-        }
-
-        // Only the two read fields are kept: a whole ActorSnapshot per entry was ~70% of Core's per-tick allocation.
-        // Caller-owned dictionary (cleared first) for the per-tick callers; LightLookup(by) reads it at call time.
-        public static void FillLightsByExport(IReadOnlyList<ActorSnapshot> actors, Dictionary<int, (UEVector Location, int VolumeRadius)> by)
-        {
-            by.Clear();
-            foreach (ref readonly ActorSnapshot a in WorldFrame.SnapshotSpan(actors)) if (a.ExportIndex > 0) by[a.ExportIndex] = (a.Location, a.Light.VolumeRadius);   // a destroyed light stays in Model->Lights
-        }
-
-        public static Func<int, (bool, UEVector, int)> LightLookup(Dictionary<int, (UEVector Location, int VolumeRadius)> by)
-            => ex => by.TryGetValue(ex, out var a) ? (true, a.Location, a.VolumeRadius) : (false, default, 0);
-
-        readonly Dictionary<int, (UEVector Location, int VolumeRadius)> _lightsBy = new();
-        readonly Dictionary<int, int> _objectsBy = new();
-        Func<int, (bool, UEVector, int)> _lightOf;
 
         // The fog record a draw of node `node` through zone `zone` with draw-record flags `polyFlags` reads, or -1: no fog
         // map — not a fog surface, a zone without bFogZone, or a translucent record (SetupForSurf `(Draw->PolyFlags & 4)
@@ -275,9 +256,8 @@ namespace HP1.UEScript
             void Walk(UESceneNode f) { frames.Add(f); foreach (UESceneNode c in f.Children) Walk(c); }
             Walk(master);
             LastLights = 0;
-            FillLightsByExport(actors, _lightsBy);
-            Func<int, (bool, UEVector, int)> lightOf = _lightOf ??= LightLookup(_lightsBy);
-            Dictionary<int, int> objectOf = null;
+            FrameActorIndex index = FrameActorIndex.Of(actors);
+            Func<int, (bool, UEVector, int)> lightOf = LightsByExport(actors, index);
             foreach (UESceneNode fr in frames)
             {
                 var tiles = new Dictionary<int, byte[]>();
@@ -332,12 +312,13 @@ namespace HP1.UEScript
                 UEVector cam = c.Origin, ax = c.X, ay = -c.Y, az = c.Z;
                 var vol = new HashSet<int>();
                 var joinStatic = new Dictionary<int, int>(); var joinDynamic = new Dictionary<int, int>();
-                HashSet<int> stat = FrameStaticVolumetric(_g, fr, lightOf, -1, vol, objectOf ??= FillObjectsByExport(actors, _objectsBy),
+                HashSet<int> stat = FrameStaticVolumetric(_g, fr, lightOf, -1, vol, index.IdOfExport,
                     (dyn, key, li) => (dyn ? joinDynamic : joinStatic)[key] = li);
                 _lights.Clear();
                 var lightJoin = new List<int>(); var lightAt = new List<UEVector>(); var lightVrad = new List<int>();
-                foreach (ActorSnapshot a in actors)
+                foreach (int slot in index.Lights)
                 {
+                    ref readonly ActorSnapshot a = ref WorldFrame.SnapshotSpan(actors)[slot];
                     if (a.Destroyed) continue;
                     LightState L = a.Light;
                     if (L.Type == 0 || L.Brightness <= 0) continue;   // LightRadius is not read (LeafVolumetricLighting 0x10b22090..0x10b2236b reads only VolumeRadius +0x1eb)

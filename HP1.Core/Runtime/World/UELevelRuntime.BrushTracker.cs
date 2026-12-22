@@ -117,6 +117,10 @@ namespace HP1.UEScript
             if (Bsp is null) throw new InvalidOperationException("GNewBrushTracker: the level has no model (Level->Model)");
             _trackerHost ??= new TrackerHost(this);
             HeadlessBspModel.MovingBrushTracker t = Bsp.CreateTracker();
+            int polys = 0;
+            foreach (UEObject a in Actors)
+                if (TrackedBrush(a) && UEInterpreter.ClassIsA(a.Class, "Mover")) polys += TrackedBrushModelOf(a).Polys.Length;
+            t.Reserve(polys);
             foreach (UEObject a in Actors)
             {
                 if (!TrackedBrush(a)) continue;
@@ -182,8 +186,11 @@ namespace HP1.UEScript
             if (t is null) return new Dictionary<(int, int), List<Vector3[]>>();
             List<int> movedNow = _cutMovedSpare;
             movedNow.Clear();
-            foreach (UEObject a in Actors)
-                if (TrackedBrush(a) && _trackerHost.Moved(a)) movedNow.Add(a.ObjectId);
+            for (int i = 0; i < Actors.Count; i++)
+            {
+                UEPrefetch.Actors(Actors, i);
+                if (Actors[i] is { } a && TrackedBrush(a) && _trackerHost.Moved(a)) movedNow.Add(a.ObjectId);
+            }
             if (_cutCache is not null && ReferenceEquals(_cutTracker, t) && _cutUpdates == t.Updates && System.Linq.Enumerable.SequenceEqual(movedNow, _cutMoved))
                 return _cutCache;
             var result = new Dictionary<(int, int), List<Vector3[]>>();

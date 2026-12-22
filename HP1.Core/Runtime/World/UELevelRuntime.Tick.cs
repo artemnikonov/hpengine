@@ -47,6 +47,7 @@ namespace HP1.UEScript
             // head of the array (SortActorsForPlay) do not tick.
             for (int i = Math.Min(FirstDynamicActor, Actors.Count); i < Actors.Count; i++)
             {
+                UEPrefetch.Actors(Actors, i);
                 UEObject actor = Actors[i];
                 if (actor is null || actor.Destroyed) continue;
                 if (paused)

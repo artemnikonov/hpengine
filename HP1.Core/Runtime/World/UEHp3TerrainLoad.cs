@@ -31,7 +31,7 @@ public static class UEHp3TerrainLoad
         // listing's order is the file system's, and System holds Engine.dll / Engine.int next to Engine.u (NTFS lists
         // Engine.dll first: every Engine.* texture was read from the DLL on Windows, issue #23).
         string f = UEInstallPath.PackageFile(c.Root, pkg) ?? throw new FileNotFoundException($"package {pkg} not in the release");
-        return c.Readers[pkg] = new UEPackageReader(f);
+        return c.Readers[pkg] = UEPackageReader.Shared(f);
     }
 
     // An object reference of reader -> (its package's reader, export index 1-based)

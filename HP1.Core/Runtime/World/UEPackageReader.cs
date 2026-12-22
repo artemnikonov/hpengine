@@ -26,6 +26,24 @@ namespace HP1.UEScript
         protected readonly int _version;
         public readonly string PackageName;
 
+        // CPU only: the reader of a file that somebody still holds, else a new one (the tables and the bytes are never written;
+        // the lazy path maps are pure). An HP3 level's loaders and its first frame each read the same texture and mesh packages
+        // whole, 390 MB for a travel to HP3_Ch3Glacius of 145 MB of files. Held weakly: a package lives as long as its users.
+        // Not for the level's own package: the loaders tell it from the others by its reader's identity (UEHp3Boot.Load).
+        public static UEPackageReader Shared(string path)
+        {
+            string key = Path.GetFullPath(path);
+            DateTime written = File.GetLastWriteTimeUtc(key);
+            lock (_shared)
+            {
+                if (_shared.TryGetValue(key, out var w) && w.Reader.TryGetTarget(out var have) && w.Written == written) return have;
+                var made = new UEPackageReader(path);
+                _shared[key] = (new WeakReference<UEPackageReader>(made), written);
+                return made;
+            }
+        }
+        static readonly Dictionary<string, (WeakReference<UEPackageReader> Reader, DateTime Written)> _shared = new(StringComparer.Ordinal);
+
         public UEPackageReader(string path)
         {
             PackageName = Path.GetFileNameWithoutExtension(path);
@@ -736,6 +754,7 @@ namespace HP1.UEScript
         }
         public void Skip(int count) => Position = checked(Position + count);
         public byte Byte() { Require(1); return _data[_position++]; }
+        public byte[] Bytes(int count) { Require(count); byte[] a = _data.AsSpan(_position, count).ToArray(); _position += count; return a; }
         public ushort UInt16() { Require(2); ushort v = BitConverter.ToUInt16(_data, _position); _position += 2; return v; }
         public uint UInt32() { Require(4); uint v = BitConverter.ToUInt32(_data, _position); _position += 4; return v; }
         public short Int16() { Require(2); short v = BitConverter.ToInt16(_data, _position); _position += 2; return v; }

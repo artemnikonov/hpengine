@@ -111,6 +111,15 @@ namespace HP1.UEScript
             public bool CoordsPc24;
             public object CoordsHook;
             public BrushCoords CoordsBeforeLocation;   // MeshCoordsBeforeLocation of the same inputs
+            // MeshRenderBoundingBox memo (not shipped fields). Writes: calls that may have written Places or the root state.
+            // Repeats: the last ApplyAnim, run again on the state it left, would leave it as it is.
+            public int Writes;
+            public bool Repeats;
+            public bool BoxKept, BoxPc24;
+            public int BoxVersion, BoxWrites;
+            public UELib.Core.UClass BoxClass;
+            public object BoxHook;
+            public BrushCoords Box;
         }
         readonly Dictionary<UEObject, SkelCache> _skelCache = new();
 
@@ -264,6 +273,7 @@ namespace HP1.UEScript
             // actor as its own owner), a root-only call writes nothing (bone 0 is outside every channel range).
             if (channelMode)
             {
+                cache.Writes++; cache.Repeats = false;
                 if (!rootOnly) OverlayChannel(actor, meshRef, skel, cache.Places);
                 return cache;
             }
@@ -271,8 +281,13 @@ namespace HP1.UEScript
             float frame = UEInterpreter.AsFloat(actor.GetProp(PK.AnimFrame));
             float alpha = UEInterpreter.AsFloat(actor.GetProp(PK.TweenAlpha));
             bool memo = SameName(cache.Seq, seq) && cache.Frame == frame && cache.Alpha == alpha;
+            cache.Repeats = true;
             if (!memo)
             {
+                cache.Writes++;
+                // SampleBones: no blend with the old places (wOld 0) and no root block, so the places depend on the inputs only.
+                cache.Repeats = !UEInterpreter.ToBool(actor.GetProp(PK.bAnimMove))
+                    && (!cache.HasPose || alpha == 1f || UEInterpreter.AsFloat(actor.GetProp(PK.TweenRate)) == 0f);
                 if (actor.GetProp(PK.SkelAnim) is not UEResourceRef && skel.AnimObject is not null)
                     actor.Props["SkelAnim"] = DefaultAnimationRef(meshRef, skel);
                 IReadOnlyDictionary<string, Hp1AnimSequence> anim = AnimationOf(actor, skel);
@@ -319,6 +334,7 @@ namespace HP1.UEScript
         {
             if (_animChannels.TryGetValue(actor, out List<AnimChannelEntry> channels))
             {
+                if (_skelCache.TryGetValue(actor, out SkelCache own)) own.Writes++;
                 bool reaped = false;
                 for (int i = 0; i < channels.Count; i++)
                 {
@@ -698,6 +714,7 @@ namespace HP1.UEScript
             float tweenAlpha = UEInterpreter.AsFloat(channel.GetProp(PK.TweenAlpha));
             float wOld = cache.HasPose && tweenRate != 0f ? 1f - tweenAlpha : 0f;   // 0x1041bf0c..0x1041bf1a
             BonePlace[] written = cache.Places;
+            cache.Writes++;
 
             float t = Math.Min(UEInterpreter.AsFloat(channel.GetProp(PK.AnimFrame)), 1f);
             // `AnimBone <= i && i <= Bones[AnimBone].NumChildren + AnimBone` [HP2 0x1042a81d..0x1042a83b]: Bones[AnimBone] is read only

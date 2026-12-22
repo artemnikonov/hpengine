@@ -51,7 +51,7 @@ namespace HP1.UEScript
                 _smCls = UE2NativeDeclarations.StaticMesh(_objCls);
             }
 
-            public UEPackageReader Reader(string file) => _readers.TryGetValue(file, out var r) ? r : _readers[file] = new UEPackageReader(file);
+            public UEPackageReader Reader(string file) => _readers.TryGetValue(file, out var r) ? r : _readers[file] = UEPackageReader.Shared(file);
 
             public (UEPackageReader, int) Resolve(UEPackageReader from, string reference, string cls)
             {
@@ -252,7 +252,7 @@ namespace HP1.UEScript
                 if (dot < 0) throw new InvalidDataException($"{path}: no package file");
                 if (!filesBySpan.TryGetValue(path.AsSpan(0, dot), out string file)) files[path[..dot]] = file = UEInstallPath.PackageFile(root, path[..dot]);
                 if (file is null) throw new InvalidDataException($"{path}: no package file");
-                if (!readers.TryGetValue(file, out UEPackageReader rd)) readers[file] = rd = new UEPackageReader(file);
+                if (!readers.TryGetValue(file, out UEPackageReader rd)) readers[file] = rd = UEPackageReader.Shared(file);
                 int other = 0;
                 foreach (int i in rd.ExportsAt(path))
                 {
@@ -359,7 +359,7 @@ namespace HP1.UEScript
                 int dot = path.IndexOf('.');
                 string file = dot > 0 ? UEInstallPath.ScriptPackageFile(root, path[..dot]) : null;
                 if (file is null) throw new InvalidDataException($"{path}: no package file");
-                if (!readers.TryGetValue(file, out UEPackageReader rd)) readers[file] = rd = new UEPackageReader(file);
+                if (!readers.TryGetValue(file, out UEPackageReader rd)) readers[file] = rd = UEPackageReader.Shared(file);
                 // a UClass export (class None) is the registry's script class, never an object made here: a package may hold a
                 // class and an object of the same name (kwGame's class CompanionTrigger and its Texture CompanionTrigger, the
                 // class's default sprite), and the object is the one asked for
@@ -371,7 +371,7 @@ namespace HP1.UEScript
                     o.LoadDefaults();
                     // a reference out of the subobject: by path, as a class default's (an index is the map's own)
                     foreach (var wr in UETaggedProperties.Export(rd, rd.Exports[i - 1], c, x => x == 0 ? null : new UEResourceRef("Object", null, rd.ObjectFullPath(x))).Writes) UETaggedProperties.Apply(o, wr);
-                    lock (LinkerMade) LinkerMade[o] = (path, CreateExportFlags(rd.Exports[i - 1]), true);
+                    LinkerMade.AddOrUpdate(o, new Made(path, CreateExportFlags(rd.Exports[i - 1]), true));
                     return o;
                 }
                 throw new InvalidDataException($"{path} not found in {file}");
@@ -393,16 +393,22 @@ namespace HP1.UEScript
         // SubobjectLoader's): its full path and UObject::ObjectFlags, the export's serialized flags masked by
         // ULinkerLoad::CreateExport FUN_101312e0 (`and ecx, 0x67f01a5; or ecx, 0x1000200` [HP3 Core 0x10131449], the flags of its
         // StaticConstructObject; RF_Public 4 survives the mask, RF_Transient 0x4000 does not). False: not made by these loaders.
-        static readonly Dictionary<UEObject, (string Path, uint Flags, bool Subobject)> LinkerMade = new(UERefComparer<UEObject>.Instance);
+        // A new level: an object script or a native made into a package's object (MovieTexture.Movie: the texture lives for the
+        // process) is given the new level's interpreter; the old one held its whole level in memory.
+        internal static void Rehome(UEInterpreter interp)
+        {
+            foreach (UEObject o in PackageObjects.Values)
+                foreach (var kv in o.Props) if (kv.Value is UEObject { Interp: not null } made) made.Interp = interp;
+        }
+        // Weak: a strong table kept every object of every level left, and through the emitters' views the levels themselves.
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UEObject, Made> LinkerMade = new();
+        sealed record Made(string Path, uint Flags, bool Subobject);
         static uint CreateExportFlags(PackageExport e) => (e.Flags & 0x67f01a5u) | 0x1000200u;
         public static bool MadeByLinker(UEObject o, out string path, out uint flags, out bool subobject)
         {
-            lock (LinkerMade)
-            {
-                bool hit = LinkerMade.TryGetValue(o, out var r);
-                (path, flags, subobject) = r;
-                return hit;
-            }
+            bool hit = LinkerMade.TryGetValue(o, out Made r);
+            (path, flags, subobject) = hit ? (r.Path, r.Flags, r.Subobject) : default;
+            return hit;
         }
         // An object a native made outside any linker with explicit RF_ flags (UWindowsViewport::CreateNativeFont: RF_Public),
         // its UObject::ObjectFlags; 0 when not recorded.
@@ -419,7 +425,7 @@ namespace HP1.UEScript
                 int dot = path.IndexOf('.');
                 string pkg = dot > 0 ? path[..dot] : throw new InvalidDataException($"{path}: no package");
                 string file = UEInstallPath.PackageFile(root, pkg) ?? throw new InvalidDataException($"{path}: package {pkg} not found on the Paths");
-                if (!readers.TryGetValue(file, out UEPackageReader rd)) readers[file] = rd = new UEPackageReader(file);
+                if (!readers.TryGetValue(file, out UEPackageReader rd)) readers[file] = rd = UEPackageReader.Shared(file);
                 // a UClass export (class None) is the registry's script class, never an object made here: a package may hold a
                 // class and an object of the same name (kwGame's class CompanionTrigger and its Texture CompanionTrigger, the
                 // class's default sprite), and the object is the one asked for
@@ -430,7 +436,7 @@ namespace HP1.UEScript
                     var o = new UEObject { Class = c };
                     o.LoadDefaults();
                     foreach (var wr in UETaggedProperties.Export(rd, rd.Exports[i - 1], c, x => x == 0 ? null : new UEResourceRef("Object", null, rd.ObjectFullPath(x))).Writes) UETaggedProperties.Apply(o, wr);
-                    lock (LinkerMade) LinkerMade[o] = (path, CreateExportFlags(rd.Exports[i - 1]), false);
+                    LinkerMade.AddOrUpdate(o, new Made(path, CreateExportFlags(rd.Exports[i - 1]), false));
                     return PackageObjects[path] = o;
                 }
                 throw new InvalidDataException($"{path} not found in {file}");

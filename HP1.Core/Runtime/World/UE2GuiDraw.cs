@@ -123,8 +123,8 @@ namespace HP1.UEScript
         public static void SetColor(UEObject o, string name, uint bits) => o.SetProp(name, ColorOf(bits));
 
         // A static array element (`var T X[N]`: the port keeps a list of N).
-        static object Elem(UEObject o, string name, int i) => o.GetProp(name) is IList l && i < l.Count ? l[i] : null;
-        static void SetElem(UEObject o, string name, int i, int dim, object v)
+        internal static object Elem(UEObject o, string name, int i) => o.GetProp(name) is IList l && i < l.Count ? l[i] : null;
+        internal static void SetElem(UEObject o, string name, int i, int dim, object v)
         {
             if (o.GetProp(name) is not IList l) { var n = new List<object>(); for (int k = 0; k < dim; k++) n.Add(null); o.SetProp(name, l = n); }
             while (l.Count < dim) l.Add(null);

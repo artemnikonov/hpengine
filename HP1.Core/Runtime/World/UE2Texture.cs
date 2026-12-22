@@ -64,7 +64,7 @@ namespace HP1.Core
             {
                 Mips = UE2StaticMeshReader.Array(r, rr =>
                 {
-                    var m = new FMipmap { DataArray = UE2MeshReader.ReadLazy(rr, x => x.Byte()) };
+                    var m = new FMipmap { DataArray = UE2MeshReader.ReadLazyBytes(rr) };
                     m.USize = rr.Int32(); m.VSize = rr.Int32(); m.UBits = rr.Byte(); m.VBits = rr.Byte();
                     return m;
                 }),
@@ -178,7 +178,7 @@ namespace HP1.Core
                 FMipmap m = t.Mips[i];
                 int d3d = Format(texf).d3d;
                 mips[i] = new byte[d3d == D3DFMT_A8R8G8B8 ? m.USize * m.VSize * 4 : Math.Max(m.USize, 4) / 4 * (Math.Max(m.VSize, 4) / 4) * (d3d == D3DFMT_DXT1 ? 8 : 16)];
-                UnwrittenLevels++;
+                System.Threading.Interlocked.Increment(ref UnwrittenLevels);
             }
             return mips;
         }

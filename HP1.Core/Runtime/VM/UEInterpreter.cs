@@ -603,6 +603,7 @@ namespace HP1.UEScript
             if (ReferenceEquals(_portBypass, fn)) _portBypass = null;
             else if (memo.PortOverride(fn) is { } portBody)
                 return InvokePortOverride(obj, fn, args, portBody);
+            if (!plan.IsNative && memo.RefGuard(this, fn) is { } guard && RefGuardFails(guard, memo, fn, plan, obj, args)) return null;
             // Pooled (UEVmPool): released below only on the two normal returns (native body, script body); the
             // stub/import paths and exceptions leave the frame to the GC.
             var frame = Pool.RentFrame(obj, fn);
@@ -869,6 +870,34 @@ namespace HP1.UEScript
             }
             _emptyBody[fn] = empty;
             return empty;
+        }
+
+        // A body that is one `if (<object variable of self> == <parameter>) {...}` and the bare return (HP1 / HP2 Pawn.Killed,
+        // called on every pawn of the level for each destroyed pawn: an HP2 card chest makes and destroys 18-98 cards in one
+        // tick). While the two references differ the body has one effect, the runaway count of its execJumpIfNot, so no frame is
+        // built (as for an empty body). Recognised by the tokens, not by name: a mod's other body runs as script.
+        internal sealed class RefGuardBody { public int PropId, Param; }
+        static RefGuardBody RefGuardOf(UFunction fn, CallPlan plan)
+        {
+            if (plan.IsStatic || plan.Singular || plan.Params.AnyOut) return null;
+            List<Tok.Token> t = LoadTokens(fn).FindAll(x => x is not Tok.DebugInfoToken);
+            if (t.Count < 7 || t[0] is not Tok.JumpIfNotToken jump || t[1] is not Tok.NativeFunctionToken { NativeItem: { ByteToken: 114 } }
+                || t[2] is not Tok.InstanceVariableToken iv || t[3] is not Tok.LocalVariableToken lv || KindOf(t[4]) != TokenKind.EndFunctionParms) return null;
+            int end = t.FindIndex(x => x.Position == jump.CodeOffset);
+            if (end < 5 || t[end] is not Tok.ReturnToken || end + 1 >= t.Count || KindOf(t[end + 1]) != TokenKind.Nothing) return null;
+            var pr = new UEPropRef(iv, iv.Object);
+            int param = Array.IndexOf(plan.Params.Props, lv.Object as UProperty);
+            return pr.PropId >= 0 && pr.Special == UEPropRef.None && param >= 0 ? new RefGuardBody { PropId = pr.PropId, Param = param } : null;
+        }
+        bool RefGuardFails(RefGuardBody g, FnMemo memo, UFunction fn, CallPlan plan, UEObject self, object[] args)
+        {
+            // Two script objects, or None against one: anything else is the native's own comparison.
+            if (self is null || args is null || g.Param >= args.Length || args[g.Param] is not UEObject other) return false;
+            object own = self.Props.GetSlot(self.Props.Layout.SlotForProp(g.PropId));
+            if (own is not (null or UEObject) || ReferenceEquals(own, other)) return false;
+            if (UECoverage.On || NativeCoverageHook is not null || _runawayJumps >= RunawayLimit) return false;
+            if (IsProbing(self, memo.ProbeBit(fn, out int bit), bit)) _runawayJumps++;   // a disabled function does not run
+            return true;
         }
 
         // UObject::ProcessInternal (Core.dll.c:21624): Step until EX_Return; state
@@ -1202,6 +1231,12 @@ namespace HP1.UEScript
             {
                 if (_empty == 0) _empty = UEInterpreter.IsEmptyBody(fn) ? (byte)1 : (byte)2;
                 return _empty == 1;
+            }
+            bool _guardKnown; RefGuardBody _guard;
+            public RefGuardBody RefGuard(UEInterpreter interp, UFunction fn)
+            {
+                if (!_guardKnown) { _guard = RefGuardOf(fn, Plan(fn)); _guardKnown = true; }
+                return _guard;
             }
             public UEPortScriptOverrides.Handler PortOverride(UFunction fn)
             {

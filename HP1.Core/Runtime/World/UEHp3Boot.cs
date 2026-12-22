@@ -390,6 +390,9 @@ namespace HP1.UEScript
             UEObject.DefaultInterp = interp;
             var lvl = m.Level = new UEHp3Level(interp) { PackageName = map, SaveDir = SaveDirOrScratch() };
             var natives = m.Natives = new UEHp3PartialNatives(lvl, randState);
+            UE2EmitterViews.Rehome(natives.Ticker.EmitterWorld);   // the class-default emitters the levels before used
+            UEHp3Assets.Rehome(interp);
+            UE2MaterialBinder.LevelGone(); UEHp3Physics.LevelGone();
             interp.Natives = natives;
 
             UClass objCls = Reg.Find("Core", "Object");
@@ -1293,6 +1296,7 @@ namespace HP1.UEScript
             UE2Gui.InterfaceScaleOn = true;   // NOT ORIGINAL (D-44 Interface Size): the product's canvas and GUI at screen / scale
             UE2Gui.GuiRegionOn = true;   // NOT ORIGINAL (DECISIONS 2026-12-12 "HP3 display"): the GUI in the 4:3 region of a wide screen
             UE2Canvas.SmoothText = true;   // NOT ORIGINAL (DECISIONS 2026-12-13 "HP3 text in the bundled font"): text drawn smooth in the bundled font
+            UENativeFonts.WarmFrom(UE2Gui.InterfaceScale(height), aliased: false);   // the letters SmoothText draws, ahead of the first page
             Action<string, string> first = (fn, ctx) => log($"[HP3] not ported, returns nothing: {fn} ({ctx})");
             UEHp3Map entry = boot.Load(boot.MapPath("Entry"), "Entry", true, boot.RandAfterEntry);
             entry.Natives.OnFirstUnported = first;

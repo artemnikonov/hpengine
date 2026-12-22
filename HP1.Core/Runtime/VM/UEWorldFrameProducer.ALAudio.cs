@@ -164,12 +164,18 @@ namespace HP1.UEScript
             public int ViewTarget => (View?.GetProp(PK.ViewTarget) as UEObject)?.ObjectId ?? 0;
             public int ShowFlags => UEValue.ToInt(View?.GetProp(PK.ShowFlags));
             public bool Paused => !string.IsNullOrEmpty((View?.GetProp(PK.Level) as UEObject)?.GetProp(PK.Pauser)?.ToString());
+            // An actor without an ambient sound is listed as 0, like an empty slot: Rescan, the only reader, skips both.
             public IReadOnlyList<int> LevelActors
             {
                 get
                 {
                     var ids = new List<int>(_rt.Actors.Count);
-                    foreach (UEObject a in _rt.Actors) ids.Add(a is null || a.Destroyed ? 0 : a.ObjectId);
+                    for (int i = 0; i < _rt.Actors.Count; i++)
+                    {
+                        UEPrefetch.Actors(_rt.Actors, i);
+                        UEObject a = _rt.Actors[i];
+                        ids.Add(a is null || a.Destroyed || a.GetProp(UEObject.PropKey(a.Class, "Actor", "AmbientSound")) is null ? 0 : a.ObjectId);
+                    }
                     return ids;
                 }
             }

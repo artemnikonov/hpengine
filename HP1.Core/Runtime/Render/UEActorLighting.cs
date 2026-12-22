@@ -113,7 +113,7 @@ namespace HP1.UEScript
             if (frame.LevelAmbient.Valid)
                 LevelAmbient = FGetHSV(frame.LevelAmbient.Hue, frame.LevelAmbient.Saturation, frame.LevelAmbient.Brightness);
             ReadOnlySpan<ActorSnapshot> actors = frame.ActorSpan;
-            for (int i = 0; i < actors.Length; i++)
+            foreach (int i in FrameActorIndex.Of(frame.Actors).Lights)
             {
                 ref readonly ActorSnapshot a = ref actors[i];
                 if (a.Destroyed) continue;

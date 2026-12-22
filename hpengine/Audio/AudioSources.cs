@@ -15,6 +15,8 @@ namespace HPEngine.Audio
         string PathForUniqueLeaf(string leaf);
         // A voice's own stream (USound::newSoundStream per play), read by the Galaxy feeder as it fills the ring.
         ISoundStream OpenStream(string objectPath) => LoadPcm(objectPath) is UEPcm p ? new PcmSoundStream(p) : null;
+        // An OpenAL buffer's data as a source reads it (AL_BUFFER): the decoded PCM.
+        ISoundStream OpenBuffer(string objectPath) => LoadPcm(objectPath) is UEPcm p ? new PcmSoundStream(p) : null;
     }
 
     // A sound's stream: channel-interleaved samples (8-bit data as (b-128)<<8); 0 — end of the lap; Restart — the next lap.

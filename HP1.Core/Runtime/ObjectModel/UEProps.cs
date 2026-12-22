@@ -55,6 +55,31 @@ namespace HP1.UEScript
         static int _count;
         static readonly Memo[] _memo = new Memo[8192];     // string reference -> id
 
+        // The keys the tick reads on most actors, most read first (counted on three HP2 hubs and HP1 Lev_Tut1b: 32 keys are
+        // 61 % of the object/key pairs a tick touches, 96 keys 91 %). They get the first key ids and the first slots of every
+        // class layout, so one actor's reads fall into a few neighbouring cache lines instead of a line each. Storage only:
+        // ids and slots are not observable (enumeration follows insertion order), a name not listed works the same.
+        internal static readonly string[] HotKeys =
+        {
+            "Brush", "bHidden", "bHighDetail", "LightType", "AmbientSound", "bStatic", "Owner", "bDynamicLight",
+            "Location", "Velocity", "AnimBone", "AnimRate", "AnimSequence", "bAnimMove", "LifeSpan", "Physics", "Role",
+            "TweenRate", "bTicked", "bInSpecialPause", "bStasis", "RemoteRole", "bOnlyOwnerSee", "VisibilityHeight",
+            "VisibilityRadius", "bOwnerNoSee", "DrawType", "Shadow", "TickParent", "TickParent2", "DrawScale", "Rotation",
+            "SpriteProjForward", "Texture", "AuxAnims", "Mesh", "TweenAlpha", "AnimFrame", "SkelAnim", "CollisionHeight",
+            "CollideType", "bCollideWorld", "PrePivot", "bAdvancedTactics", "bIsPlayer", "PainTime", "Weapon",
+            "SightCounter", "SpeechTime", "bAlignBottom", "Wideness", "nextPawn", "fCurrTime", "SavedPrePivotZ",
+            "bAlignBottomAlways", "bInterpolating", "Name", "Region", "bCorona", "SoundPitch", "SoundRadius",
+            "PendingTouch", "SoundVolume", "LightBrightness", "Style", "Opacity", "bMovable", "Level", "Skin", "LightHue",
+            "LightSaturation", "bNoSmooth", "Base", "Acceleration", "AmbientGlow", "Fatness", "SpecularGlow",
+            "SpecularWidth", "bDarkLight", "bMeshEnviroMap", "bNoDelete", "bSpecialLit", "bUnlit", "LightCone",
+            "LightEffect", "LightPeriod", "LightPhase", "LightRadius", "LightRadiusInner", "LightSource", "MultiSkins",
+            "PhysAlpha", "ScaleGlow", "VolumeBrightness", "VolumeFog", "VolumeRadius", "bCollideActors", "LatentFloat",
+            "CollisionRadius", "RotationRate", "ExportIndex", "CollisionWidth", "MoveTimer", "ViewRotation",
+            "DesiredRotation", "AvgPhysicsTime", "bRotateToDesired", "GroundSpeed", "AccelRate", "Tag", "StandingCount",
+            "CutName"
+        };
+        internal static readonly int[] HotIds = Array.ConvertAll(HotKeys, Id);
+
         public static int Count => Volatile.Read(ref _count);
         public static string Name(int id) => Volatile.Read(ref _names)[id];
 
@@ -164,7 +189,8 @@ namespace HP1.UEScript
         readonly object _lock = new object();
         string[] _keys = new string[16];   // slot -> key
         int[] _keyIds = new int[16];       // slot -> key id
-        bool[] _versionBlind = new bool[16];   // slot -> its key is in UEProps.VersionBlindKeys
+        byte[] _marks = new byte[16];      // slot -> VersionBlind (its key is in UEProps.VersionBlindKeys) | Link (in UEProps.LinkKeys)
+        internal const byte VersionBlind = 1, Link = 2;
         int _count;
         int[] _slotByKey = Array.Empty<int>();    // key id -> slot+1
         int[] _slotByProp = Array.Empty<int>();   // UProperty id -> slot+1
@@ -173,7 +199,7 @@ namespace HP1.UEScript
         public string KeyAt(int slot) => Volatile.Read(ref _keys)[slot];
         public int KeyIdAt(int slot) => Volatile.Read(ref _keyIds)[slot];
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal bool VersionBlindAt(int slot) => Volatile.Read(ref _versionBlind)[slot];
+        internal byte MarksAt(int slot) => Volatile.Read(ref _marks)[slot];
 
         // Static arrays of a struct layout (function locals `local T X[N]`): slot and
         // declaration. UE1 zeroes the whole frame memory, which for an array means ArrayDim
@@ -214,14 +240,15 @@ namespace HP1.UEScript
             {
                 var nk = new string[slot * 2]; Array.Copy(_keys, nk, slot);
                 var ni = new int[slot * 2]; Array.Copy(_keyIds, ni, slot);
-                var nb = new bool[slot * 2]; Array.Copy(_versionBlind, nb, slot);
+                var nb = new byte[slot * 2]; Array.Copy(_marks, nb, slot);
                 Volatile.Write(ref _keys, nk);
                 Volatile.Write(ref _keyIds, ni);
-                Volatile.Write(ref _versionBlind, nb);
+                Volatile.Write(ref _marks, nb);
             }
             _keys[slot] = UEPropKeys.Name(keyId);
             _keyIds[slot] = keyId;
-            _versionBlind[slot] = Array.Exists(UEProps.VersionBlindKeys, k => UEPropNameComparer.Instance.Equals(k, _keys[slot]));
+            bool In(string[] set) => Array.Exists(set, k => UEPropNameComparer.Instance.Equals(k, _keys[slot]));
+            _marks[slot] = (byte)((In(UEProps.VersionBlindKeys) ? VersionBlind : 0) | (In(UEProps.LinkKeys) ? Link : 0));
             Volatile.Write(ref _count, slot + 1);
             if (keyId >= a.Length)
             {
@@ -269,7 +296,9 @@ namespace HP1.UEScript
         // ── Layout registry ───────────────────────────────────────────────
         static readonly object _regLock = new object();
         static readonly Dictionary<UClass, UEPropLayout> _byClass = new(UERefComparer<UClass>.Instance);
-        static readonly Dictionary<UStruct, UEPropLayout> _byStruct = new(UERefComparer<UStruct>.Instance);
+        // Read without the lock (locals layout of a function's first call); written under it. Not a published copy: that
+        // copied every known struct for each new one, most of the VM's cost in a tick that calls much new script.
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<UStruct, UEPropLayout> _byStruct = new(UERefComparer<UStruct>.Instance);
         static readonly Dictionary<string, UEPropLayout> _byName = new(StringComparer.OrdinalIgnoreCase);
 
         // Shared layout for objects with no class and no known struct.
@@ -283,46 +312,38 @@ namespace HP1.UEScript
                 if (_byClass.TryGetValue(cls, out var l)) return l;
                 l = new UEPropLayout(cls, cls.Name);
                 // Declarations become slots in chain order from the root, like offsets in
-                // object memory; a slot's key is what the string API sees.
+                // object memory, after the hot keys the class has (UEPropKeys.HotKeys); a slot's key is what the
+                // string API sees.
                 var chain = new List<UClass>();
                 for (var c = cls; c != null; c = HP1.Core.UEClassRegistry.Shared.CanonicalSuper(c)) chain.Add(c);
+                var props = new List<int>();
+                var keys = new HashSet<int>();
                 for (int i = chain.Count - 1; i >= 0; i--)
                     foreach (var p in chain[i].EnumerateFields<UProperty>())
-                        if (p?.Name != null) l.SlotForProp(UEPropKeys.PropId(p));
+                        if (p?.Name != null)
+                        {
+                            props.Add(UEPropKeys.PropId(p));
+                            keys.Add(UEPropKeys.Id(UEObject.ShadowKey(l.Shadow, UEObject.PropDeclClassName(p), p.Name.ToString())));
+                        }
+                foreach (int id in UEPropKeys.HotIds) if (keys.Contains(id)) l.SlotForKey(id);
+                foreach (int id in props) l.SlotForProp(id);
                 _byClass[cls] = l;
                 return l;
             }
         }
 
-        // Read on every function call (locals layout): a lock-free snapshot; a new
-        // struct publishes a copy.
-        static Dictionary<UStruct, UEPropLayout> _byStructSnap = new(UERefComparer<UStruct>.Instance);
-
         public static UEPropLayout ForStruct(UStruct st)
         {
             if (st is null) return Loose;
-            if (Volatile.Read(ref _byStructSnap).TryGetValue(st, out var hit)) return hit;
-            lock (_regLock)
-            {
-                int had = _byStruct.Count;
-                UEPropLayout l = BuildStructLocked(st);
-                if (_byStruct.Count != had)
-                    Volatile.Write(ref _byStructSnap, new Dictionary<UStruct, UEPropLayout>(_byStruct, UERefComparer<UStruct>.Instance));
-                return l;
-            }
+            if (_byStruct.TryGetValue(st, out var hit)) return hit;
+            lock (_regLock) return BuildStructLocked(st);
         }
 
-        // ForStruct of many structs with ONE snapshot copy (UELevelRuntime.WarmFirstUseCaches: function locals at level
-        // load; a copy per new struct made the first calls of a level quadratic in the number of known structs).
+        // ForStruct of many structs (UELevelRuntime.WarmFirstUseCaches: function locals at level load).
         public static void WarmStructs(IEnumerable<UStruct> structs)
         {
             lock (_regLock)
-            {
-                int had = _byStruct.Count;
                 foreach (UStruct st in structs) if (st is not null) BuildStructLocked(st);
-                if (_byStruct.Count != had)
-                    Volatile.Write(ref _byStructSnap, new Dictionary<UStruct, UEPropLayout>(_byStruct, UERefComparer<UStruct>.Instance));
-            }
         }
 
         static UEPropLayout BuildStructLocked(UStruct st)
@@ -382,9 +403,12 @@ namespace HP1.UEScript
         int _version;        // every write: the enumerator's modification check
         int _valueVersion;   // writes that change a value (see Version)
 
+        internal UEObject Of;   // the object these are the values of (null: a call frame, a snapshot)
+
         public UEProps(UEPropLayout layout) { _layout = layout ?? UEPropLayout.Loose; }
 
         public UEPropLayout Layout => _layout;
+        internal object SlotArray => _v;   // UEPrefetch: its address only
 
         // Frame-local static arrays (`local float L[3]`): zeroed lists of ArrayDim elements,
         // like object fields (UEObject.ZeroStaticArray). Without them a write `L[i] = x`
@@ -464,7 +488,14 @@ namespace HP1.UEScript
             object old = v[slot], stored = value ?? PresentNull;
             v[slot] = stored;
             _version++;
-            if (versioned && !SameValue(old, stored) && !_layout.VersionBlindAt(slot)) _valueVersion++;
+            if (!versioned || SameValue(old, stored)) return;
+            byte marks = _layout.MarksAt(slot);
+            if ((marks & UEPropLayout.VersionBlind) == 0) _valueVersion++;
+            if ((marks & UEPropLayout.Link) != 0 && Of is not null)
+            {
+                if (value is UEObject held) held.HeldBy(Of);
+                else if (value is UEObject[] list) foreach (UEObject t in list) t?.HeldBy(Of);
+            }
         }
 
         // Keys whose value changes do not move Version (every write of them is SetUnversioned): Version's only reader is
@@ -476,6 +507,9 @@ namespace HP1.UEScript
         // shadowed duplicate's key is not matched and stays versioned). HP1_FRAME_CACHE_VERIFY=1 re-projects every hit.
         internal static readonly string[] VersionBlindKeys =
             { "SightCounter", "LatentFloat", "Age", "fCurrTime", "ExtraTag", "LightingTag", "SpecialTag" };
+
+        // The references ULevel::DestroyActor's level pass looks for: writing one notes the holder on the object (UEObject.HeldBy).
+        internal static readonly string[] LinkKeys = { "Owner", "TickParent", "TickParent2", "Touching" };
 
         // A rewrite of the same value: the same reference (not an array or list: one re-stored after an in-place change
         // is a change), or a boxed scalar/vector/rotator with the same bits (so 0 and -0, or two NaN payloads, are
@@ -593,6 +627,24 @@ namespace HP1.UEScript
                 _v[s] = ReferenceEquals(o, PresentNull) ? o : (map(o) ?? PresentNull);
             }
             _version++; _valueVersion++;
+        }
+
+        // `this[key] = map(value)` for every value of `src` in its order; between bags of one layout slot to slot, with no name lookup.
+        // `next`: the bag the caller applies right after this one; a value it overwrites is not mapped here, only its place in the order is taken.
+        internal void SetAll(UEProps src, Func<object, object> map, UEProps next = null)
+        {
+            if (!ReferenceEquals(src._layout, _layout))
+            {
+                foreach (KeyValuePair<string, object> kv in src) this[kv.Key] = map(kv.Value);
+                return;
+            }
+            object[] over = next is not null && ReferenceEquals(next._layout, _layout) ? next._v : NoValues;
+            for (int i = 0; i < src._n; i++)
+            {
+                int s = src._order[i];
+                object o = src._v[s];
+                SetSlot(s, ReferenceEquals(o, PresentNull) || (uint)s < (uint)over.Length && over[s] is not null ? null : map(o));
+            }
         }
 
         public KeyCollection Keys => new KeyCollection(this);

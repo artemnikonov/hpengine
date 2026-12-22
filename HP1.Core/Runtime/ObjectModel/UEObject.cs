@@ -42,9 +42,9 @@ namespace HP1.UEScript
         // first segment of its objects' path names. No script class (Core.u declares none): Class stays null.
         public bool IsPackage;
         public readonly UEProps Props;
-        public UEObject() { Props = new UEProps(UEPropLayout.Loose); }
+        public UEObject() { Props = new UEProps(UEPropLayout.Loose) { Of = this }; }
         // Struct bag with a known layout (UEPropLayout.ForStruct/ForStructName).
-        public UEObject(UEPropLayout layout) { Props = new UEProps(layout); }
+        public UEObject(UEPropLayout layout) { Props = new UEProps(layout) { Of = this }; }
         // The driving interpreter.
         public UEInterpreter Interp;
         // Frontend fallback for objects materialised during default loading
@@ -74,6 +74,7 @@ namespace HP1.UEScript
         internal object FrameProjMemo;
         internal UEOctreeActor Hp3Octree;   // UEHp3ActorViews.Octree's view of this object (a memo of its dictionary)
         internal UEHp3TickActor Hp3Tick;    // UEHp3ActorViews.Tick's view of this object (a memo of its dictionary)
+        internal int FrameProjClaim;   // WorldFrameProjector.FreshMemos: taken in the walk with this stamp
         internal int FrameProjStamp;   // WorldFrameProjector.ProjectWorld: projected in the walk with this stamp
         // UELevelRuntime.TickClassOf's memo of this object's class tests (class, registry and its generation they hold for).
         internal UClass TickIsAClass; internal object TickIsAReg; internal int TickIsAGen; internal byte TickIsABits;
@@ -93,10 +94,31 @@ namespace HP1.UEScript
         // SpecialHandling, Engine Inventory/Teleporter, HPBase JumpLineTrigger).
         // Stored in Props so bytecode `Touching[i]` reads it via ArrayElementToken.
         // TouchTo (Engine.dll.c:225632, FUN_1037a0a0): 4 Touching slots (+0xd4).
+        // Who may refer to this object by Owner, TickParent, TickParent2 or Touching (port cost only, no original counterpart):
+        // every write of such a reference notes its holder (UEProps.SetSlot, UELifecycle.TouchTo), so DestroyActor finds the
+        // actors it has to change without reading them all. A holder that let go stays listed until the list is full;
+        // more than MostHolders at once: not listed any more (HoldersKnown false).
+        const int MostHolders = 16;
+        internal List<UEObject> Holders;
+        internal bool HoldersKnown = true;
+        internal void HeldBy(UEObject holder)
+        {
+            if (!HoldersKnown) return;
+            Holders ??= new List<UEObject>(2);
+            foreach (UEObject h in Holders) if (ReferenceEquals(h, holder)) return;
+            if (Holders.Count == MostHolders) Holders.RemoveAll(h => !h.Holds(this));
+            if (Holders.Count == MostHolders) { Holders = null; HoldersKnown = false; }
+            else Holders.Add(holder);
+        }
+        internal bool Holds(UEObject other)
+            => ReferenceEquals(Props.Get(PK.Owner), other) || ReferenceEquals(Props.Get(PK.TickParent), other)
+               || ReferenceEquals(Props.Get(PK.TickParent2), other)
+               || Props.Get(PK.Touching) is UEObject[] touching && Array.IndexOf(touching, other) >= 0;
+
         public const int TouchingArraySize = 4;                 // TouchTo FUN_1037a0a0: cmp 4 at 0x1037a12c over +0xd4
         public UEObject[] TouchList()
         {
-            if (Props.TryGetValue("Touching", out var v) && v is UEObject[] arr) return arr;
+            if (Props.TryGetValue(PK.Touching, out var v) && v is UEObject[] arr) return arr;
             var a = new UEObject[TouchingArraySize];
             Props["Touching"] = a;
             return a;
@@ -130,7 +152,7 @@ namespace HP1.UEScript
         public bool IsStruct;
         public UEObject CloneStruct()
         {
-            var c = new UEObject(Props.Layout) { Interp = Interp, IsStruct = true };
+            var c = new UEObject(Props.Layout) { IsStruct = true };   // no Interp: a value has no owner (written into a package's object, it held the writer's level in memory)
             c._class = Class;
             c.Props.CopyFrom(Props, CloneMember);
             return c;
@@ -255,14 +277,14 @@ namespace HP1.UEScript
             // spent ~1 ms each here, 2026-12-12). Port cost only: no original counterpart.
             DefaultsStamp stamp = Class is not null && Props.Count == 0 ? DefaultsStamp.Now() : null;
             if (stamp is not null && _parsedDefaults.TryGetValue(Class, out ParsedDefaults pd) && stamp.Equals(pd.Stamp))
-                foreach (KeyValuePair<string, object> kv in pd.Props) Props[kv.Key] = HP1.UEScript.UEValue.CopyValue(kv.Value);
+                Props.SetAll(pd.Props, CloneMember, LiveDefaults()?.Props);
             else
             {
                 ParseDefaults();
                 if (stamp is not null && stamp.Equals(DefaultsStamp.Now()))   // nothing the parse read changed during it
                 {
-                    var snap = new List<KeyValuePair<string, object>>(Props.Count);
-                    foreach (KeyValuePair<string, object> kv in Props) snap.Add(new(kv.Key, HP1.UEScript.UEValue.CopyValue(kv.Value)));
+                    var snap = new UEProps(Props.Layout);
+                    snap.SetAll(Props, CloneMember);
                     _parsedDefaults.AddOrUpdate(Class, new ParsedDefaults(stamp, snap));
                 }
             }
@@ -283,7 +305,7 @@ namespace HP1.UEScript
             }
             // Reference identity for the config and the registry (a record compares them with Equals, which they do not override).
         }
-        sealed record ParsedDefaults(DefaultsStamp Stamp, List<KeyValuePair<string, object>> Props);
+        sealed record ParsedDefaults(DefaultsStamp Stamp, UEProps Props);
         static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UClass, ParsedDefaults> _parsedDefaults = new();
 
         void ParseDefaults()
@@ -334,14 +356,15 @@ namespace HP1.UEScript
                 UEObjectConfig.LoadConfig(gconfig, this, Class, Class, propagate: true, isInstance: false);
         }
 
+        UEObject LiveDefaults() => Interp?.BuiltClassDefaults(Class) is { } live && !ReferenceEquals(live, this) ? live : null;
+
         void ApplyLiveDefaultsAndConstructor()
         {
             // StaticAllocateObject copies Class->Defaults: once the class's default object is built (ClassDefaultsBag), what
             // script (`default.X = ...`, HP2 CutScript.GenerateUniqueCue `default.lastCueNum++`) or SET wrote there reaches
             // every object made after it.
             // Original: Core.dll ?StaticAllocateObject@UObject@@SAPAV1@PAVUClass@@PAV1@VFName@@K1PAVFOutputDevice@@1@Z [HP1 0x101618E0] [HP2 0x10164CB0] (InitProperties from the class Defaults, HP2 Core.dll.c:60689)
-            if (Interp?.BuiltClassDefaults(Class) is { } live && !ReferenceEquals(live, this))
-                foreach (var kv in live.Props) Props[kv.Key] = HP1.UEScript.UEValue.CopyValue(kv.Value);
+            if (LiveDefaults() is { } live) Props.SetAll(live.Props, CloneMember);
             // NOTE: scalar props absent from BOTH the JSON and the defaultproperties block
             // stay ABSENT (GetProp → null); the VM coerces null→zero on read (ToInt/ToBool/
             // AsFloat), matching UE1's type-zero default. A blanket zero-init of every

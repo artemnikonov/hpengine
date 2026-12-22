@@ -206,15 +206,19 @@ namespace HP1.UEScript
             UnrealPackage pkg = Open(pkgPath);
             string pkgName = System.IO.Path.GetFileNameWithoutExtension(pkgPath);
             lock (pkg)
-                foreach (var exp in pkg.Exports)
+            {
+                // The package's texture exports by full path, the first of equal paths.
+                if (!_textureExports.TryGetValue(pkg, out var byPath))
                 {
-                    string cls = exp.ClassName?.ToString() ?? "Class";
-                    if (!_textureClasses.Contains(cls)) continue;
-                    if (!string.Equals(FullPath(pkgName, exp), uePath, StringComparison.OrdinalIgnoreCase)) continue;
-                    return Read(pkgPath, pkgName, exp, cls);
+                    byPath = new Dictionary<string, UExportTableItem>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var exp in pkg.Exports)
+                        if (_textureClasses.Contains(exp.ClassName?.ToString() ?? "Class")) byPath.TryAdd(FullPath(pkgName, exp), exp);
+                    _textureExports.Add(pkg, byPath);
                 }
-            return null;
+                return byPath.TryGetValue(uePath, out var e) ? Read(pkgPath, pkgName, e, e.ClassName?.ToString() ?? "Class") : null;
+            }
         }
+        readonly System.Runtime.CompilerServices.ConditionalWeakTable<UnrealPackage, Dictionary<string, UExportTableItem>> _textureExports = new();
 
         // Paths of all shipped textures in exporter order, without reading content — for the mesh "package + leaf"
         // index and "does the store know this path" queries.

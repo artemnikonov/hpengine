@@ -28,6 +28,7 @@ namespace HPEngine.Hp3
         const int VFloats = 46;   // pos 3, normal 3, diffuse 4, specular 4, 8 texcoord sets x 4 (ue2ff.hlsl VIn)
         SDL_GPUDevice* _dev;   // null after Dispose
         readonly SDL_GPUShader* _vs;
+        readonly SDL_GPUComputePipeline* _gather;   // the vertex cache's gather (null: the cache is off)
         // the fragment entry points of ue2ff.hlsl by [two stages at most, alpha test]: fs_main, fs_noat, fs_two, fs_twonoat, then
         // the fixed cascade (FastWords) by alpha test: fs_fastnoat, fs_fast
         readonly SDL_GPUShader*[] _fsVariant = new SDL_GPUShader*[6];
@@ -45,7 +46,8 @@ namespace HPEngine.Hp3
         // a pipeline per its state (the key's fields as Pipeline takes them)
         readonly record struct PipeKey(int PrimClass, bool Blend, uint Src, uint Dst, uint ZFunc, uint ZWrite, uint Cull, uint Fill, int ZBias, int FsVariant);
         readonly Dictionary<PipeKey, nint> _pipes = new();
-        readonly Dictionary<object, (int rev, float[] data)> _streamCache = new();
+        // dyn: the id's data changed after its first upload (a skin's pose, a replayed unit's pool): not kept by the vertex cache
+        readonly Dictionary<object, (int rev, float[] data, bool dyn)> _streamCache = new();
         readonly Dictionary<object, (int rev, ushort[] idx)> _indexCache = new();
         public readonly SortedDictionary<string, int> Refused = new(StringComparer.Ordinal);
         public int Draws, StandInStages;
@@ -71,6 +73,9 @@ namespace HPEngine.Hp3
             public object Target;                                                // SetRenderTarget's target (null: the frame's)
             public bool Canvas;                                                  // a canvas draw (FCanvasUtil's stream: HUD, GUI, movies)
             public int SX, SY, SW, SH;                                           // a shadow projector's scissor (SW 0: none), see ProjectorScissor
+            public VEntry Cache; public int IOff, GOff, GChunk;                  // a cached draw (VOff -1): its stream set's vertices, its first index in _idx, its first vertex in its gather buffer, that buffer (EndFrame)
+            public int LBuf = -1, LOff;                                          // a cached draw drawn from the list cache: its list buffer, its first vertex there (ListDraw)
+            public bool Drawn => VOff >= 0 || Cache != null;                     // a draw (else a Clear)
         }
         // Core's render targets (UE2TextureImage.RenderTarget): a colour texture that is also sampled, and its depth buffer;
         // kept across frames by the target object's identity, as D3DDrv keeps the render target texture.
@@ -96,15 +101,17 @@ namespace HPEngine.Hp3
         // frame's young arrays alive past a garbage collection (each would be promoted, and every collection became gen 1)
         void ReturnPending()
         {
-            for (int i = 0; i < _rented; i++) { var p = _pendingPool[i]; p.World = p.View = p.Proj = null; p.Target = null; }
-            _frame.Clear(); _vertsUsed = 0; _rented = 0;
+            for (int i = 0; i < _rented; i++) { var p = _pendingPool[i]; p.World = p.View = p.Proj = null; p.Target = null; p.Cache = null; }
+            _frame.Clear(); _order.Clear(); _vertsUsed = 0; _rented = 0; _idxUsed = 0;
+            VCacheFrameEnd();
         }
         Pending Rent()
         {
             if (_rented == _pendingPool.Count) _pendingPool.Add(new Pending());
             var p = _pendingPool[_rented++];
             p.VOff = -1; p.Count = 0; p.Pipe = 0; Array.Clear(p.Tex); Array.Clear(p.Smp);
-            p.World = p.View = p.Proj = null; p.DebugCamera = false; p.ClearFlags = 0; p.ClearColor = 0; p.ClearZ = 0; p.Target = null; p.Canvas = false; p.SW = 0;
+            p.World = p.View = p.Proj = null; p.DebugCamera = false; p.ClearFlags = 0; p.ClearColor = 0; p.ClearZ = 0; p.Target = null; p.Canvas = false; p.SW = 0; p.LBuf = -1;
+            p.Cache = null; p.IOff = 0;
             return p;
         }
         // The frame's expanded vertices, the draws' in order: written straight into the mapped upload buffer _vtb (render
@@ -175,6 +182,33 @@ namespace HPEngine.Hp3
             bool missing = _vs == null;
             for (int i = 0; i < 6; i++) missing |= (_fsVariant[i] = Shader(fmt, fe[i], SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_FRAGMENT, 9, 1, fb[i])) == null;
             if (missing) throw new InvalidOperationException("ue2ff shaders: " + SDL_GetError());
+            // the vertex cache's gather; a device that refuses it draws every draw by Vertices' per-draw path (said once), as
+            // does HP3_VCACHE=0 (a measurement aid: the same frames without the cache, for byte comparisons)
+            byte[] gc = Shaders.Load("ue2gather", "comp", fmt);
+            byte[] ge = System.Text.Encoding.UTF8.GetBytes("cs_main\0");
+            if (Environment.GetEnvironmentVariable("HP3_VCACHE") == "0") Console.WriteLine("[HP3] GPU vertex cache off (HP3_VCACHE=0)");
+            else fixed (byte* c = gc) fixed (byte* pe = ge)
+            {
+                var ci = new SDL_GPUComputePipelineCreateInfo
+                {
+                    code_size = (nuint)gc.Length,
+                    code = c,
+                    entrypoint = pe,
+                    format = fmt,
+                    num_readonly_storage_buffers = 1 + GatherSlots,
+                    num_readwrite_storage_buffers = 1,
+                    num_uniform_buffers = 1,
+                    threadcount_x = 64,
+                    threadcount_y = 1,
+                    threadcount_z = 1,
+                };
+                _gather = SDL_CreateGPUComputePipeline(_dev, &ci);
+                // the gather's filler buffers (never read: a slot no entry of the dispatch uses)
+                var fci = new SDL_GPUBufferCreateInfo { usage = SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, size = 16 };
+                for (int k = 0; k < GatherSlots && _gather != null; k++)
+                    if ((_gfill[k] = (nint)SDL_CreateGPUBuffer(_dev, &fci)) == 0) { SDL_ReleaseGPUComputePipeline(_dev, _gather); _gather = null; }
+            }
+            if (_gather == null && Environment.GetEnvironmentVariable("HP3_VCACHE") != "0") Console.WriteLine("[HP3] GPU vertex cache off (the gather's compute pipeline refused): " + SDL_GetError());
             Surfaces(w, h);
             // A NULL stage texture: opaque black (what D3D8 drivers return for a stage without a texture).
             _black = Upload(new UE2TextureImage { D3DFormat = UE2TextureData.D3DFMT_A8R8G8B8, Width = 1, Height = 1, Mips = new[] { new byte[] { 0, 0, 0, 255 } } });
@@ -215,9 +249,27 @@ namespace HPEngine.Hp3
             byte[] e = System.Text.Encoding.UTF8.GetBytes(entry + "\0");
             fixed (byte* c = code) fixed (byte* pe = e)
             {
-                var ci = new SDL_GPUShaderCreateInfo { code_size = (nuint)code.Length, code = c, entrypoint = pe, format = fmt, stage = stage, num_samplers = samplers, num_uniform_buffers = uniforms };
+                var ci = new SDL_GPUShaderCreateInfo { code_size = (nuint)code.Length, code = c, entrypoint = pe, format = fmt, stage = stage, num_samplers = SetSamplers(samplers), num_uniform_buffers = uniforms };
                 return SDL_CreateGPUShader(_dev, &ci);
             }
+        }
+
+        // Direct3D 12: every fragment sampler set has SetSize = 16 slots (the most a stage may have, D3D12's and SDL's), the last
+        // binding repeated in the ones the shader does not read. SDL's D3D12 backend (3.5.0: ea7a2da and b733aef; upstream main
+        // 2026-12-21) writes a set (a draw after a pipeline bind or a changed texture / sampler) into the command buffer's
+        // sampler heap of 2048 and takes new heaps only when the index has reached 2048 (D3D12_INTERNAL_WriteGPUDescriptors):
+        // the 228th set of 9 wrote 4 descriptors past the heap's end (debug layer #646), which on WARP lost parts of frames.
+        // 2048 = 128 x 16, so sets of 16 end exactly there. One size for all of a command buffer's sets: another moves those
+        // after it off that end, so SDL_BlitGPUTexture (a set of 1) gives way to RampPass there. The new heaps are both new
+        // (the texture view heap of 65536 too: at most the gather's views and 128 sets in one). Metal and Vulkan: as the shader has.
+        const uint SetSize = 16;
+        uint SetSamplers(uint n) => n > 0 && Driver == "direct3d12" ? SetSize : n;
+        void BindSamplers(SDL_GPURenderPass* pass, SDL_GPUTextureSamplerBinding* samplers, uint n)
+        {
+            var set = stackalloc SDL_GPUTextureSamplerBinding[(int)SetSize];
+            uint count = SetSamplers(n);
+            for (uint i = 0; i < count; i++) set[i] = samplers[Math.Min(i, n - 1)];
+            SDL_BindGPUFragmentSamplers(pass, 0, set, count);
         }
 
         SDL_GPUTexture* Tex(SDL_GPUTextureFormat f, int w, int h, int levels, SDL_GPUTextureUsageFlags usage, bool cube = false)
@@ -392,6 +444,7 @@ namespace HPEngine.Hp3
         nint Pipeline(PipeKey key, int primClass, bool blend, uint src, uint dst, uint zfunc, bool zwrite, uint cull, uint fill, int zbias, int fsVariant)
         {
             if (_pipes.TryGetValue(key, out nint p)) return p;
+            long pipe0 = System.Diagnostics.Stopwatch.GetTimestamp();
             var attrs = stackalloc SDL_GPUVertexAttribute[12];
             int[] sizes = { 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4 };
             uint off = 0;
@@ -441,8 +494,12 @@ namespace HPEngine.Hp3
             };
             p = (nint)SDL_CreateGPUGraphicsPipeline(_dev, &ci);
             if (p == 0) throw new InvalidOperationException("pipeline " + key + ": " + SDL_GetError());
+            _pipesNew++; _pipesMs += System.Diagnostics.Stopwatch.GetElapsedTime(pipe0).TotalMilliseconds;
             return _pipes[key] = p;
         }
+        // Run log: the pipelines created since the last call and their time (the hitch line: a first draw waits for the driver).
+        int _pipesNew; double _pipesMs;
+        public (int Count, double Ms) TakeNewPipelines() { var r = (_pipesNew, _pipesMs); _pipesNew = 0; _pipesMs = 0; return r; }
 
         static readonly HashSet<uint> Ops = new() { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 24, 25, 26 };
 
@@ -542,7 +599,7 @@ namespace HPEngine.Hp3
             Buffer.BlockCopy(vu, 0, p.VU, 0, p.VU.Length);
 
             // vertices: the draw's primitives expanded into a list
-            if (!Vertices(s, call, out p.VOff, out p.Count, out int primClass, out string why)) { Refuse(why); return; }
+            if (!Vertices(s, call, p, out int primClass, out string why)) { Refuse(why); return; }
             // NOT ORIGINAL (author 2026-12-13, DECISIONS "HP3 canvas tiles: CLAMP inside the texture"): a canvas batch
             // (FCanvasUtil's stream) samples a WRAP axis with CLAMP when every vertex's coordinate on it lies in [0,1] (no
             // repetition), so a magnified tile's edge pixel does not blend the opposite texture edge in. Sampling only.
@@ -557,7 +614,7 @@ namespace HPEngine.Hp3
                     if (k == cubeStage || tci > 7 || ps.TexMatrix[k] != null || t.GetValueOrDefault(UE2PassState.TEXTURETRANSFORMFLAGS, 0u) != 0) continue;
                     uint au = t.GetValueOrDefault(UE2PassState.ADDRESSU, 1u), av = t.GetValueOrDefault(UE2PassState.ADDRESSV, 1u);
                     bool inU = true, inV = true;
-                    for (int i = 0, o = p.VOff + 14 + 4 * (int)tci; i < p.Count; i++, o += VFloats) { inU &= _verts[o] is >= 0f and <= 1f; inV &= _verts[o + 1] is >= 0f and <= 1f; }
+                    for (int i = 0, o = 14 + 4 * (int)tci; i < p.Count; i++) { float* v = Vert(p, i); inU &= v[o] is >= 0f and <= 1f; inV &= v[o + 1] is >= 0f and <= 1f; }
                     if (au == 1 && inU) au = 3;
                     if (av == 1 && inV) av = 3;
                     p.Smp[k] = Sampler(au, av, t.GetValueOrDefault(UE2PassState.MIPMAPLODBIAS, 0u));
@@ -666,7 +723,27 @@ namespace HPEngine.Hp3
         static bool IsIdentity(float[] m) { for (int i = 0; i < 16; i++) if (m[i] != Identity[i]) return false; return true; }
         static void Color(uint c, Span<float> o, int at) { o[at] = (c >> 16 & 0xff) / 255f; o[at + 1] = (c >> 8 & 0xff) / 255f; o[at + 2] = (c & 0xff) / 255f; o[at + 3] = (c >> 24) / 255f; }
 
-        public void Flush(object cacheId) { _streamCache.Remove(cacheId); _indexCache.Remove(cacheId); }
+        public void Flush(object cacheId)
+        {
+            _streamCache.Remove(cacheId); _indexCache.Remove(cacheId);
+            // the vertex cache's entries built from it: released after the frame (a draw recorded this frame may use one)
+            foreach (var list in _vcache.Values)
+                for (int i = list.Count - 1; i >= 0; i--)
+                    if (Array.IndexOf(list[i].Ids, cacheId) >= 0) { _vretire.Add(list[i]); list.RemoveAt(i); VStat[(int)VS.EvictFlush]++; }
+        }
+        // The level the frames came from is gone (between two frames): everything kept per object of Core's goes, on the GPU and
+        // here. A texture, stream or target still in use is uploaded again by its next draw (the frame carries its data). Kept,
+        // each level left its textures and vertices on the card and, through the keys, itself in memory (~200 MB a level).
+        public void LevelGone()
+        {
+            foreach (nint t in _texCache.Values) if (t != (nint)_standIn) SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)t);
+            foreach (var (_, t) in _bled.Values) if (t != 0) SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)t);
+            foreach (var (c, d) in _targets.Values) { SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)c); SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)d); }
+            _texCache.Clear(); _texImage.Clear(); _cubes.Clear(); _bled.Clear(); _targets.Clear(); _target = null;
+            _streamCache.Clear(); _indexCache.Clear();
+            foreach (var list in _vcache.Values) _vretire.AddRange(list);
+            _vcache.Clear();
+        }
         // The movie surface of the frame (D3DDrv's RenderToNative after the list: Core's UE2RenderList.MovieSurface, w x h
         // X8R8G8B8 rows) that EndFrame writes over the drawn frame: at the frame's size it replaces the frame as given; another
         // size is scaled into Core's rect (UE2RenderList.MovieRect, the 4:3 region) over black. Executed as given.
@@ -685,13 +762,17 @@ namespace HPEngine.Hp3
             _frame.Add(p);
         }
 
-        float[] StreamData(UE2VertexStream st)
+        // stable: a cached stream whose data has not changed since its first upload (the vertex cache may keep it)
+        float[] StreamData(UE2VertexStream st, out bool stable)
         {
+            stable = false;
             if (st.CacheId is null) return st.Data;
             // a cached stream: the device keeps what it uploaded at the last revision change (FD3DVertexStream::Cache)
             // (a new Upload array is a new upload too: the replay's ordinals restart when a judge unit resets its pool)
-            if (!_streamCache.TryGetValue(st.CacheId, out var c) || c.rev != st.Revision || (st.Upload != null && !ReferenceEquals(st.Upload, c.data)))
-                _streamCache[st.CacheId] = c = (st.Revision, st.Upload ?? st.Data);
+            bool had = _streamCache.TryGetValue(st.CacheId, out var c);
+            if (!had || c.rev != st.Revision || (st.Upload != null && !ReferenceEquals(st.Upload, c.data)))
+                _streamCache[st.CacheId] = c = (st.Revision, st.Upload ?? st.Data, had);
+            stable = !c.dyn;
             return c.data;
         }
         ushort[] IndexData(UE2IndexBuffer ib)
@@ -732,9 +813,9 @@ namespace HPEngine.Hp3
             };
         }
 
-        bool Vertices(UE2ExecState s, in UE2DrawCall call, out int voff, out int count, out int primClass, out string why)
+        bool Vertices(UE2ExecState s, in UE2DrawCall call, Pending p, out int primClass, out string why)
         {
-            voff = -1; count = 0; primClass = 0; why = null;
+            p.VOff = -1; p.Count = 0; primClass = 0; why = null;
             int n = call.PrimCount;
             int len = call.Type switch { 4 or 5 or 6 => 3 * n, 1 => n, 2 => 2 * n, _ => -1 };
             if (len < 0) { why = "D3DPRIMITIVETYPE " + call.Type; return false; }
@@ -755,57 +836,354 @@ namespace HPEngine.Hp3
             }
             else for (int i = 0; i < len; i++) vtx[i] = call.Start - s.StreamBase + SeqAt(call.Type, i);
 
+            // a draw of cached streams: the stream set's vertices from the vertex cache, the draw's list as indices into them
+            switch (CachedSet(s, vtx, len, out VEntry e, out why))
+            {
+                case -1: return false;
+                case 1:
+                    if ((long)len * VFloats * 4 > GatherLimit) break;   // more than one gather buffer holds: per-draw path
+                    if (ListDraw(e, vtx, len, p)) return true;
+                    if (_idx.Length < _idxUsed + len) Array.Resize(ref _idx, Math.Max(_idxUsed + len, 2 * _idx.Length));
+                    Array.Copy(vtx, 0, _idx, _idxUsed, len);
+                    p.Cache = e; p.IOff = _idxUsed; p.Count = len; _idxUsed += len;
+                    return true;
+            }
+
             // the draw's vertices at the end of the frame's buffer (kept only when the draw is not refused)
             VertexRoom(_vertsUsed + len * VFloats);
-            var verts = new Span<float>(_verts + _vertsUsed, len * VFloats);
-            for (int i = 0; i < len; i++) VertexStart.CopyTo(verts.Slice(i * VFloats, VFloats));
+            float* verts = _verts + _vertsUsed;
+            for (int i = 0; i < len; i++) VertexStart.CopyTo(new Span<float>(verts + i * VFloats, VFloats));
             foreach (var st in s.Streams)
             {
-                float[] d = StreamData(st);
+                float[] d = StreamData(st, out _);
                 if (d is null) { why = $"stream {st.Kind} without data"; return false; }
                 if (st.Components is null) { why = $"stream {st.Kind} without components"; return false; }
                 int sf = st.Stride / 4;
                 // the components' destinations, decided once per stream (the first one the per-vertex walk would refuse ends it
                 // at the first vertex in range, with the same reason)
-                var comps = st.Components;
-                int nc = comps.Length;
-                if (_cDst.Length < nc) { _cDst = new int[nc]; _cType = new int[nc]; }
-                string bad = null;
-                for (int j = 0; j < nc && bad is null; j++)
-                {
-                    var c = comps[j];
-                    int dst = c.Function switch { 0 => 0, 1 => 3, 2 => 6, 3 => 10, >= 4 and < 12 => 14 + 4 * (c.Function - 4), _ => -1 };
-                    if (dst < 0) { bad = "vertex component function " + c.Function; nc = j; break; }
-                    if (c.Type is not (1 or 2 or 4)) { bad = "vertex component type " + c.Type; nc = j; break; }
-                    _cDst[j] = dst; _cType[j] = c.Type;
-                }
-                int[] cDst = _cDst, cType = _cType;
+                string bad = Destinations(st.Components, out int nc);
                 for (int i = 0; i < len; i++)
                 {
                     int b = vtx[i] * sf;
                     if (b < 0 || b + sf > d.Length) { why = $"vertex {vtx[i]} past stream {st.Kind}"; return false; }
                     if (bad is not null) { why = bad; return false; }
-                    int o = i * VFloats, at = b;
-                    for (int j = 0; j < nc; j++)
-                    {
-                        int dst = o + cDst[j];
-                        switch (cType[j])
-                        {
-                            case 1: verts[dst] = d[at]; verts[dst + 1] = d[at + 1]; verts[dst + 2] = d[at + 2]; if (cDst[j] >= 14) verts[dst + 3] = 1; at += 3; break;
-                            case 2: verts[dst] = d[at]; verts[dst + 1] = d[at + 1]; at += 2; break;
-                            default:
-                                {
-                                    uint col = BitConverter.SingleToUInt32Bits(d[at]); at++;
-                                    Color(col, verts, dst);
-                                    break;
-                                }
-                        }
-                    }
+                    PutVertex(verts + i * VFloats, d, b, nc, _cDst, _cType);
                 }
             }
-            count = len;
-            voff = _vertsUsed; _vertsUsed += len * VFloats;
+            p.Count = len;
+            p.VOff = _vertsUsed; _vertsUsed += len * VFloats;
             return true;
+        }
+
+        // A stream's components' destinations in a vertex (_cDst) and types (_cType): the first nc of them, and the refusal of
+        // the one after (null: every component is drawn)
+        string Destinations(UE2VertexComponent[] comps, out int nc)
+        {
+            nc = comps.Length;
+            if (_cDst.Length < nc) { _cDst = new int[nc]; _cType = new int[nc]; }
+            for (int j = 0; j < nc; j++)
+            {
+                var c = comps[j];
+                int dst = c.Function switch { 0 => 0, 1 => 3, 2 => 6, 3 => 10, >= 4 and < 12 => 14 + 4 * (c.Function - 4), _ => -1 };
+                if (dst < 0) { nc = j; return "vertex component function " + c.Function; }
+                if (c.Type is not (1 or 2 or 4)) { nc = j; return "vertex component type " + c.Type; }
+                _cDst[j] = dst; _cType[j] = c.Type;
+            }
+            return null;
+        }
+        // one stream's components of one vertex (its floats in d from `at`) into the vertex's VFloats floats at o
+        static void PutVertex(float* o, float[] d, int at, int nc, int[] cDst, int[] cType)
+        {
+            for (int j = 0; j < nc; j++)
+            {
+                float* dst = o + cDst[j];
+                switch (cType[j])
+                {
+                    case 1: dst[0] = d[at]; dst[1] = d[at + 1]; dst[2] = d[at + 2]; if (cDst[j] >= 14) dst[3] = 1; at += 3; break;
+                    case 2: dst[0] = d[at]; dst[1] = d[at + 1]; at += 2; break;
+                    default:
+                        {
+                            uint col = BitConverter.SingleToUInt32Bits(d[at]); at++;
+                            Color(col, new Span<float>(dst, 4), 0);
+                            break;
+                        }
+                }
+            }
+        }
+        // The draw's i-th vertex in list order, VFloats floats (a cached draw's through its index list)
+        float* Vert(Pending p, int i) => p.Cache is { } c ? c.Cpu + (long)_idx[p.IOff + i] * VFloats : _verts + p.VOff + (long)i * VFloats;
+
+        // The vertex cache (render scheduling only, CLAUDE.md §1; DECISIONS 2026-12-21 "HP3 executor GPU vertex cache"): a draw
+        // whose every stream is a cached one (a cache id, data unchanged since its first upload) takes its vertices from the
+        // stream set's, expanded once - the same VFloats floats per vertex Vertices writes - and kept in a GPU buffer across
+        // frames (with the CPU copy the readers of a draw's vertices use, Vert), as D3D keeps a cached stream's vertex buffer.
+        // The draw itself is unchanged: its list vertices are drawn non-indexed like every other draw, from the list cache
+        // (ListDraw: kept from an earlier frame, or copied on the CPU from the entry) or else from the frame's gather buffer,
+        // into which EndFrame's gather (ue2gather.hlsl, a compute pass) copies their words from the entry by its index list (_idx). (Drawn indexed from the entry, the shared vertices' single vertex-shader run moved terrain edge
+        // pixels on Metal: not identical, see DECISIONS.) Any draw that would be refused, or whose streams are not all such, takes Vertices' per-draw path (the same
+        // refusals in the same order). An entry is keyed by its streams' cache ids, data arrays, revisions, strides and
+        // components; released when one of its ids is flushed, after VCacheAge frames unused, and the least recently used ones
+        // first while the cache holds more than VCacheBudget bytes.
+        // The list cache (render scheduling only; DECISIONS 2026-12-21 "HP3 vertex cache: list cache, batched gather"): a
+        // cached draw's list vertices - the bytes the gather writes for it - kept across frames in list buffers, by the entry
+        // and the draw's index list (compared whole), so a list drawn again is drawn from there with no gather: most of a
+        // frame's cached draws repeat the last frame's lists (GroundsHub 89 % of the vertices, Adv1Express 99 %), and a compute
+        // pass costs the GPU tens of microseconds however little it copies. A list not in the cache is copied on the CPU from
+        // the entry's CPU copy into the frame's vertex upload buffer and drawn from there like a per-draw draw; when the last
+        // frame drew it too, the same bytes are also uploaded into a list buffer region and it is kept. Past ListFrameLimit
+        // bytes of such copies in a frame (the level's precache frame) the rest go to the gather, unkept. List buffers are
+        // ListBufBytes each, at most ListBuffers; when they are full the cache is dropped at the frame's end and filled again.
+        sealed class LEntry { public int[] Idx; public int Buf, Off, LastFrame; }
+        // HP3_VLIST_ROOM=<bytes> (a test hook, inert unset): one list buffer of that many bytes (at most 4 MB) instead of 8 of 4 MB,
+        // so that the list cache fills and is dropped (tools/hp3/vcache_campaign.sh: the drop path executes)
+        static readonly int ListRoom = int.TryParse(Environment.GetEnvironmentVariable("HP3_VLIST_ROOM"), out int lr) && lr > 0 ? Math.Min(lr, 4 << 20) : 0;
+        static readonly int ListBufBytes = ListRoom > 0 ? ListRoom : 4 << 20, ListBuffers = ListRoom > 0 ? 1 : 8;
+        // HP3_VLIST_LIMIT=<bytes> (a test hook, inert unset): another ListFrameLimit, so that a replay's frames have list cache hits
+        // and gathered draws together (the check of the gather's run tables in such frames: MixedFrames)
+        static readonly int ListFrameLimit = int.TryParse(Environment.GetEnvironmentVariable("HP3_VLIST_LIMIT"), out int vl) && vl >= 0 ? vl : 4 << 20;
+        public int MixedFrames;   // frames whose gather ran with list cache hits in the same frame
+        // Branch counters (HP3_VCACHE_STATS=1 prints them at Dispose; vcache_campaign.sh refuses a verdict on a branch that did not
+        // execute): entry hits / builds, list hits / CPU copies / kept copies, gathered draws, gather frames, evictions (flushed,
+        // aged, over the budget), list cache drops (full) and forgotten lists
+        enum VS { EntryHit, EntryBuild, ListHit, ListCopy, ListKept, Gathered, GatherFrame, EvictFlush, EvictAge, EvictBudget, ListDrop, ListForget, N }
+        readonly long[] VStat = new long[(int)VS.N];
+        readonly Dictionary<(VEntry, int, long), LEntry> _lists = new();
+        HashSet<(VEntry, int, long)> _lseen = new(), _lseenNext = new();   // the lists copied in the last frame / this one
+        readonly List<nint> _lb = new();   // the list buffers
+        int _lbUsed;                       // bytes used in the last one
+        long _listFrame; bool _listFull;
+        readonly List<(int VOff, int Bytes, int Buf, int Off)> _lup = new();   // the frame's kept lists: upload buffer floats -> list buffer bytes
+        bool ListDraw(VEntry e, int[] vtx, int len, Pending p)
+        {
+            int bytes = len * VFloats * 4;
+            if (bytes > ListBufBytes) return false;
+            bool copy = _listFrame + bytes <= ListFrameLimit;
+            if (!copy && _lists.Count == 0) return false;   // nothing to find, no room to copy: the gather
+            ulong h = 14695981039346656037UL;
+            for (int i = 0; i < len; i++) h = (h ^ (uint)vtx[i]) * 1099511628211UL;
+            var key = (e, len, (long)h);
+            if (_lists.TryGetValue(key, out var l))
+            {
+                if (!vtx.AsSpan(0, len).SequenceEqual(l.Idx)) return false;   // another list with the same hash: the gather
+                l.LastFrame = _vframe;
+                if (_idx.Length < _idxUsed + len) Array.Resize(ref _idx, Math.Max(_idxUsed + len, 2 * _idx.Length));
+                Array.Copy(vtx, 0, _idx, _idxUsed, len);   // for Vert's readers
+                p.Cache = e; p.IOff = _idxUsed; p.Count = len; _idxUsed += len;
+                p.LBuf = l.Buf; p.LOff = l.Off;
+                VStat[(int)VS.ListHit]++;
+                return true;
+            }
+            if (!copy) return false;
+            // this frame: the list's vertices copied from the entry into the frame's upload buffer (a per-draw draw of the
+            // same bytes); kept (uploaded from there into a list buffer region, EndFrame) when the last frame copied it too
+            bool keep = false;
+            if (!_listFull && _lseen.Contains(key))
+            {
+                if (_lb.Count == 0 || _lbUsed + bytes > ListBufBytes)
+                {
+                    if (_lb.Count == ListBuffers) _listFull = true;
+                    else
+                    {
+                        var bci = new SDL_GPUBufferCreateInfo { usage = SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_VERTEX, size = (uint)ListBufBytes };
+                        var lb = SDL_CreateGPUBuffer(_dev, &bci);
+                        if (lb == null) _listFull = true; else { _lb.Add((nint)lb); _lbUsed = 0; }
+                    }
+                }
+                keep = !_listFull;
+            }
+            else _lseenNext.Add(key);
+            VertexRoom(_vertsUsed + len * VFloats);
+            float* verts = _verts + _vertsUsed;
+            for (int i = 0; i < len; i++) Buffer.MemoryCopy(e.Cpu + (long)vtx[i] * VFloats, verts + (long)i * VFloats, VFloats * 4, VFloats * 4);
+            p.Count = len; p.VOff = _vertsUsed; _vertsUsed += len * VFloats;
+            _listFrame += bytes;
+            VStat[(int)VS.ListCopy]++;
+            if (keep)
+            {
+                VStat[(int)VS.ListKept]++;
+                _lists[key] = new LEntry { Idx = vtx.AsSpan(0, len).ToArray(), Buf = _lb.Count - 1, Off = _lbUsed / (VFloats * 4), LastFrame = _vframe };
+                _lup.Add((p.VOff, bytes, _lb.Count - 1, _lbUsed));
+                _lbUsed += bytes;
+            }
+            return true;
+        }
+        // At the frame's end (after its submission): a full cache is dropped (SDL keeps a released buffer until the frames
+        // using it finish); every 64 frames the lists of released entries and those unused for VCacheAge frames are forgotten
+        // (their bytes stay used until the next drop).
+        void ListFrameEnd()
+        {
+            _lup.Clear(); _listFrame = 0;
+            (_lseen, _lseenNext) = (_lseenNext, _lseen); _lseenNext.Clear();
+            if (_listFull)
+            {
+                foreach (nint b in _lb) SDL_ReleaseGPUBuffer(_dev, (SDL_GPUBuffer*)b);
+                _lb.Clear(); _lists.Clear(); _lbUsed = 0; _listFull = false;
+                VStat[(int)VS.ListDrop]++;
+            }
+            else if (_vframe % 64 == 0 && _lists.Count > 0)
+            {
+                List<(VEntry, int, long)> gone = null;
+                foreach (var (k, l) in _lists) if (k.Item1.Cpu == null || _vframe - l.LastFrame > VCacheAge) (gone ??= new()).Add(k);
+                if (gone is not null) foreach (var k in gone) { _lists.Remove(k); VStat[(int)VS.ListForget]++; }
+            }
+        }
+
+        internal sealed class VEntry
+        {
+            public object[] Ids; public float[][] Data; public int[] Revs, Strides; public UE2VertexComponent[][] Comps;
+            public float* Cpu; public SDL_GPUBuffer* Gpu; public long Bytes; public int LastFrame;
+        }
+        // HP3_VCACHE_BUDGET=<bytes> (a test hook, inert unset): another VCacheBudget, so that the least recently used entries are
+        // released every frame (vcache_campaign.sh: the eviction path executes)
+        static readonly long VCacheBudget = long.TryParse(Environment.GetEnvironmentVariable("HP3_VCACHE_BUDGET"), out long vb) && vb > 0 ? vb : 384L << 20;
+        const int VCacheAge = 1800;
+        readonly Dictionary<object, List<VEntry>> _vcache = new(ReferenceEqualityComparer.Instance);   // by the first stream's cache id
+        readonly List<VEntry> _vretire = new();   // released at the frame's end (a draw of this frame may use them)
+        long _vcacheBytes; int _vframe;
+        int[] _idx = new int[1024]; int _idxUsed;   // the frame's index lists of cached draws
+        // The bytes a storage buffer may have (SDL binds the whole buffer; Vulkan guarantees maxStorageBufferRange >= 2^27 and
+        // lavapipe has exactly that): an entry and a gather buffer (EndFrame) stay within it; a cached draw whose list would
+        // not fit one gather buffer takes the per-draw path.
+        const long GatherLimit = 1L << 27;
+        float[][] _sd = new float[8][];   // the draw's streams' data (reused)
+        // NOT ORIGINAL bookkeeping of the frontend: arrays rewritten in place between frames (UE2Interp's slot buffers): never kept
+        public Func<float[], bool> Volatile;
+
+        // 1: the draw is cached (e: its entry), 0: not (Vertices' per-draw path), -1: refused (why: the GPU refused the entry's buffer)
+        int CachedSet(UE2ExecState s, int[] vtx, int len, out VEntry e, out string why)
+        {
+            e = null; why = null;
+            var sts = s.Streams;
+            int ns = sts.Length;
+            if (len == 0 || ns == 0 || _gather == null) return 0;
+            int vmin = int.MaxValue, vmax = int.MinValue;
+            for (int i = 0; i < len; i++) { int v = vtx[i]; if (v < vmin) vmin = v; if (v > vmax) vmax = v; }
+            if (vmin < 0) return 0;
+            if (_sd.Length < ns) _sd = new float[ns][];
+            long nv = long.MaxValue;
+            // per stream in Vertices' order (StreamData is asked for no stream that Vertices would not reach)
+            for (int j = 0; j < ns; j++)
+            {
+                var st = sts[j];
+                if (st.CacheId is null) return 0;
+                float[] d = StreamData(st, out bool stable);
+                if (!stable || d is null || st.Components is null || Volatile?.Invoke(d) == true) return 0;
+                int sf = st.Stride / 4;
+                if (sf <= 0 || Destinations(st.Components, out int nc) is not null) return 0;
+                int floats = 0;
+                for (int k = 0; k < nc; k++) floats += _cType[k] switch { 1 => 3, 2 => 2, _ => 1 };
+                if (floats > sf || ((long)vmax + 1) * sf > d.Length) return 0;
+                nv = Math.Min(nv, d.Length / sf);
+                _sd[j] = d;
+            }
+            if (nv * VFloats * 4 > GatherLimit) return 0;
+            if (!_vcache.TryGetValue(sts[0].CacheId, out var list)) _vcache[sts[0].CacheId] = list = new List<VEntry>(1);
+            foreach (var c in list)
+                if (Same(c, sts))
+                {
+                    c.LastFrame = _vframe; e = c;
+                    VStat[(int)VS.EntryHit]++;
+                    return 1;
+                }
+            e = Build(sts, (int)nv, out why);
+            if (e is null) return -1;
+            list.Add(e);
+            VStat[(int)VS.EntryBuild]++;
+            return 1;
+        }
+        bool Same(VEntry c, UE2VertexStream[] sts)
+        {
+            if (c.Ids.Length != sts.Length) return false;
+            for (int j = 0; j < sts.Length; j++)
+            {
+                var st = sts[j];
+                if (!ReferenceEquals(c.Ids[j], st.CacheId) || !ReferenceEquals(c.Data[j], _sd[j]) || c.Revs[j] != st.Revision || c.Strides[j] != st.Stride
+                    || !(ReferenceEquals(c.Comps[j], st.Components) || c.Comps[j].AsSpan().SequenceEqual(st.Components))) return false;
+            }
+            return true;
+        }
+        // The stream set's nv vertices expanded (VertexStart, then each stream's components in stream order, as Vertices), and
+        // uploaded into a GPU vertex buffer of their own; null with why when the GPU refuses a buffer or the upload.
+        VEntry Build(UE2VertexStream[] sts, int nv, out string why)
+        {
+            why = null;
+            int ns = sts.Length;
+            long bytes = (long)nv * VFloats * 4;
+            float* cpu = (float*)NativeMemory.Alloc((nuint)bytes);
+            for (int v = 0; v < nv; v++) VertexStart.CopyTo(new Span<float>(cpu + (long)v * VFloats, VFloats));
+            var e = new VEntry { Ids = new object[ns], Data = new float[ns][], Revs = new int[ns], Strides = new int[ns], Comps = new UE2VertexComponent[ns][], Cpu = cpu, Bytes = bytes, LastFrame = _vframe };
+            for (int j = 0; j < ns; j++)
+            {
+                var st = sts[j];
+                float[] d = _sd[j];
+                e.Ids[j] = st.CacheId; e.Data[j] = d; e.Revs[j] = st.Revision; e.Strides[j] = st.Stride; e.Comps[j] = st.Components;
+                int sf = st.Stride / 4;
+                Destinations(st.Components, out int nc);
+                for (int v = 0; v < nv; v++) PutVertex(cpu + (long)v * VFloats, d, v * sf, nc, _cDst, _cType);
+            }
+            var bci = new SDL_GPUBufferCreateInfo { usage = SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, size = (uint)bytes };
+            e.Gpu = SDL_CreateGPUBuffer(_dev, &bci);
+            if (e.Gpu == null) { why = "GPU vertex cache buffer not created: " + SDL_GetError(); NativeMemory.Free(cpu); return null; }
+            var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = (uint)bytes };
+            var tb = SDL_CreateGPUTransferBuffer(_dev, &tci);
+            void* map = tb == null ? null : (void*)SDL_MapGPUTransferBuffer(_dev, tb, false);
+            var cmd = map == null ? null : SDL_AcquireGPUCommandBuffer(_dev);
+            if (cmd == null)
+            {
+                why = "GPU vertex cache upload: " + SDL_GetError();
+                if (map != null) SDL_UnmapGPUTransferBuffer(_dev, tb);
+                if (tb != null) SDL_ReleaseGPUTransferBuffer(_dev, tb);
+                SDL_ReleaseGPUBuffer(_dev, e.Gpu); NativeMemory.Free(cpu);
+                return null;
+            }
+            Buffer.MemoryCopy(cpu, map, bytes, bytes);
+            SDL_UnmapGPUTransferBuffer(_dev, tb);
+            var cp = SDL_BeginGPUCopyPass(cmd);
+            var sl = new SDL_GPUTransferBufferLocation { transfer_buffer = tb };
+            var dr = new SDL_GPUBufferRegion { buffer = e.Gpu, size = (uint)bytes };
+            SDL_UploadToGPUBuffer(cp, &sl, &dr, false);
+            SDL_EndGPUCopyPass(cp);
+            bool ok = SDL_SubmitGPUCommandBuffer(cmd);
+            SDL_ReleaseGPUTransferBuffer(_dev, tb);
+            if (!ok) { why = "GPU vertex cache upload: " + SDL_GetError(); SDL_ReleaseGPUBuffer(_dev, e.Gpu); NativeMemory.Free(cpu); return null; }
+            _vcacheBytes += bytes;
+            return e;
+        }
+        void Release(VEntry e)
+        {
+            if (e.Cpu == null) return;
+            NativeMemory.Free(e.Cpu); e.Cpu = null;
+            SDL_ReleaseGPUBuffer(_dev, e.Gpu); e.Gpu = null;
+            _vcacheBytes -= e.Bytes;
+        }
+        // After the frame's submission (SDL releases a buffer once the GPU is done with it): the flushed entries, then those
+        // unused for VCacheAge frames, then the least recently used while over VCacheBudget.
+        readonly List<VEntry> _vall = new();
+        void VCacheFrameEnd()
+        {
+            foreach (var r in _vretire) Release(r);
+            _vretire.Clear();
+            _vframe++;
+            ListFrameEnd();
+            if (_vframe % 64 != 0 && _vcacheBytes <= VCacheBudget) return;
+            _vall.Clear();
+            foreach (var list in _vcache.Values)
+                for (int i = list.Count - 1; i >= 0; i--)
+                    if (_vframe - list[i].LastFrame > VCacheAge) { Release(list[i]); list.RemoveAt(i); VStat[(int)VS.EvictAge]++; }
+                    else _vall.Add(list[i]);
+            if (_vcacheBytes > VCacheBudget)
+            {
+                _vall.Sort((a, b) => a.LastFrame.CompareTo(b.LastFrame));
+                foreach (var r in _vall)
+                {
+                    if (_vcacheBytes <= VCacheBudget) break;
+                    _vcache[r.Ids[0]].Remove(r); Release(r); VStat[(int)VS.EvictBudget]++;
+                }
+            }
+            List<object> empty = null;
+            foreach (var (k, list) in _vcache) if (list.Count == 0) (empty ??= new()).Add(k);
+            if (empty is not null) foreach (var k in empty) _vcache.Remove(k);
+            _vall.Clear();
         }
 
         // Debug camera for lists that never set a view / projection (an emitter's or a mesh's list alone: the scene sets the
@@ -814,10 +1192,11 @@ namespace HPEngine.Hp3
         {
             float[] lo = { float.MaxValue, float.MaxValue, float.MaxValue }, hi = { float.MinValue, float.MinValue, float.MinValue };
             foreach (var p in _frame)
-                if (p.DebugCamera && p.VOff >= 0)
+                if (p.DebugCamera && p.Drawn)
                     for (int i = 0; i < p.Count; i++)
                     {
-                        float x = _verts[p.VOff + i * VFloats], y = _verts[p.VOff + i * VFloats + 1], z = _verts[p.VOff + i * VFloats + 2], w = p.World[3] * x + p.World[7] * y + p.World[11] * z + p.World[15];
+                        float* q = Vert(p, i);
+                        float x = q[0], y = q[1], z = q[2], w = p.World[3] * x + p.World[7] * y + p.World[11] * z + p.World[15];
                         for (int a = 0; a < 3; a++)
                         {
                             float v = (x * p.World[a] + y * p.World[4 + a] + z * p.World[8 + a] + p.World[12 + a]) / (w == 0 ? 1 : w);
@@ -867,27 +1246,12 @@ namespace HPEngine.Hp3
         readonly Dictionary<SDL_GPUTextureFormat, nint> _gammaPipes = new();
         bool _gammaFailSaid;
 
-        // The finished frame onto dst (w x h, stretched, linear): a plain blit, or with a gamma ramp the ue2gamma pass, which
-        // maps each channel of the stretched frame through the ramp (hpengine/Hp3/shaders/ue2gamma.hlsl).
+        // The finished frame onto dst (w x h, stretched, linear): a plain blit, or with a gamma ramp (on Direct3D 12 always:
+        // IdentityRamp) the ue2gamma pass, which maps each channel of the stretched frame through the ramp
+        // (hpengine/Hp3/shaders/ue2gamma.hlsl).
         void Present(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* dst, uint w, uint h, SDL_GPUTextureFormat fmt)
         {
-            if (GammaRamp is { } ramp && GammaPipe(fmt) is var pipe && pipe != 0)
-            {
-                if (!ReferenceEquals(ramp, _rampShown))
-                {
-                    for (int i = 0; i < 256; i++) _rampUniform[i] = ramp[i] / 65535f;
-                    _rampShown = ramp;
-                }
-                var ct = new SDL_GPUColorTargetInfo { texture = dst, load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_DONT_CARE, store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE };
-                var pass = SDL_BeginGPURenderPass(cmd, &ct, 1, null);
-                SDL_BindGPUGraphicsPipeline(pass, (SDL_GPUGraphicsPipeline*)pipe);
-                var tsb = new SDL_GPUTextureSamplerBinding { texture = _color, sampler = _gammaSampler };
-                SDL_BindGPUFragmentSamplers(pass, 0, &tsb, 1);
-                fixed (float* u = _rampUniform) SDL_PushGPUFragmentUniformData(cmd, 0, (nint)u, 256 * 4);
-                SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
-                SDL_EndGPURenderPass(pass);
-                return;
-            }
+            if (RampPass(cmd, GammaRamp ?? BlitRamp, _color, dst, fmt, SDL_GPULoadOp.SDL_GPU_LOADOP_DONT_CARE, null)) return;
             var bi = new SDL_GPUBlitInfo
             {
                 source = new SDL_GPUBlitRegion { texture = _color, w = (uint)Width, h = (uint)Height },
@@ -896,6 +1260,34 @@ namespace HPEngine.Hp3
                 filter = SDL_GPUFilter.SDL_GPU_FILTER_LINEAR,
             };
             SDL_BlitGPUTexture(cmd, &bi);
+        }
+
+        // The ramp SDL's plain linear blit is replaced with on Direct3D 12 (SetSamplers): entry i is i / 255, the same 8-bit
+        // colours; null elsewhere.
+        static readonly ushort[] IdentityRamp = Array.ConvertAll(System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Range(0, 256)), i => (ushort)(i * 257));
+        ushort[] BlitRamp => Driver == "direct3d12" ? IdentityRamp : null;
+
+        // src stretched (linear) over dst, or over the viewport vp of it, through the ramp; false when there is no ramp or the
+        // device refuses the pipeline.
+        bool RampPass(SDL_GPUCommandBuffer* cmd, ushort[] ramp, SDL_GPUTexture* src, SDL_GPUTexture* dst, SDL_GPUTextureFormat fmt, SDL_GPULoadOp load, SDL_GPUViewport* vp)
+        {
+            nint pipe = ramp is null ? 0 : GammaPipe(fmt);
+            if (pipe == 0) return false;
+            if (!ReferenceEquals(ramp, _rampShown))
+            {
+                for (int i = 0; i < 256; i++) _rampUniform[i] = ramp[i] / 65535f;
+                _rampShown = ramp;
+            }
+            var ct = new SDL_GPUColorTargetInfo { texture = dst, load_op = load, store_op = SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE };
+            var pass = SDL_BeginGPURenderPass(cmd, &ct, 1, null);
+            if (vp != null) SDL_SetGPUViewport(pass, vp);
+            SDL_BindGPUGraphicsPipeline(pass, (SDL_GPUGraphicsPipeline*)pipe);
+            var tsb = new SDL_GPUTextureSamplerBinding { texture = src, sampler = _gammaSampler };
+            BindSamplers(pass, &tsb, 1);
+            fixed (float* u = _rampUniform) SDL_PushGPUFragmentUniformData(cmd, 0, (nint)u, 256 * 4);
+            SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+            SDL_EndGPURenderPass(pass);
+            return true;
         }
 
         // The ue2gamma pipeline for a target format (made once per format); 0 when the device refuses it (said once: the
@@ -940,7 +1332,7 @@ namespace HPEngine.Hp3
             byte[] e = System.Text.Encoding.UTF8.GetBytes((st == SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_VERTEX ? "vs_main" : "fs_main") + "\0");
             fixed (byte* c = code) fixed (byte* pe = e)
             {
-                var ci = new SDL_GPUShaderCreateInfo { code_size = (nuint)code.Length, code = c, entrypoint = pe, format = fmt, stage = st, num_samplers = samplers, num_uniform_buffers = uniforms };
+                var ci = new SDL_GPUShaderCreateInfo { code_size = (nuint)code.Length, code = c, entrypoint = pe, format = fmt, stage = st, num_samplers = SetSamplers(samplers), num_uniform_buffers = uniforms };
                 return SDL_CreateGPUShader(_dev, &ci);
             }
         }
@@ -1000,7 +1392,7 @@ namespace HPEngine.Hp3
                 var pass = SDL_BeginGPURenderPass(cmd, &ct, 1, null);
                 SDL_BindGPUGraphicsPipeline(pass, (SDL_GPUGraphicsPipeline*)pipe);
                 var tsb = new SDL_GPUTextureSamplerBinding { texture = _color, sampler = _gammaSampler };
-                SDL_BindGPUFragmentSamplers(pass, 0, &tsb, 1);
+                BindSamplers(pass, &tsb, 1);
                 fixed (float* u = _rampUniform) SDL_PushGPUFragmentUniformData(cmd, 0, (nint)u, 256 * 4);
                 SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
                 SDL_EndGPURenderPass(pass);
@@ -1040,8 +1432,8 @@ namespace HPEngine.Hp3
             {
                 for (int k = 0; k < 3; k++)
                 {
-                    int o = p.VOff + (i + k) * VFloats;
-                    double x = _verts[o], y = _verts[o + 1], z = _verts[o + 2];
+                    float* q = Vert(p, i + k);
+                    double x = q[0], y = q[1], z = q[2];
                     double wx = x * w[0] + y * w[4] + z * w[8] + w[12], wy = x * w[1] + y * w[5] + z * w[9] + w[13], wz = x * w[2] + y * w[6] + z * w[10] + w[14];
                     tri[4 * k] = wx * v[0] + wy * v[4] + wz * v[8] + v[12];
                     tri[4 * k + 1] = wx * v[1] + wy * v[5] + wz * v[9] + v[13];
@@ -1102,6 +1494,144 @@ namespace HPEngine.Hp3
         // HP3_SCISSOR=0 (a measurement aid): no projector scissor
         static readonly bool ScissorOff = Environment.GetEnvironmentVariable("HP3_SCISSOR") == "0";
         static readonly bool PassLog = Environment.GetEnvironmentVariable("HP3_PASS_LOG") == "1";
+        // HP3_PASS_ORDER=0 (a measurement aid): the draws in recorded order
+        static readonly bool PassOrderOff = Environment.GetEnvironmentVariable("HP3_PASS_ORDER") == "0";
+
+        // NOT ORIGINAL in its scheduling only (render scheduling, CLAUDE.md §1; DECISIONS 2026-12-21 "HP3 render target runs
+        // drawn early"): the frame's items in the order EndFrame draws them. A run (the items one after another on one target,
+        // its Clears included) on a Core render target moves before the runs ahead of it as far as no data passes between
+        // them: not past a run on the same target (that target's draws and Clears keep their order), a run that samples its
+        // target (that draw keeps the texels it saw) or a run on a target it samples (it keeps the texels it saw). Every draw
+        // then reads the same texels and blends onto the same pixels as in the recorded order, so every target ends with the
+        // same bytes; the frame's own target is never sampled. A shadow projector's bitmap is drawn (128x128, and its blur)
+        // between the frame's draws (UShadowBitmapMaterial::Get as the projector is drawn); moved ahead, the frame's runs
+        // between them join into one pass instead of a store and load of the whole frame (colour and depth: 47 MB at
+        // 3024x1964) around each shadow.
+        readonly List<Pending> _order = new();
+        readonly List<(int Start, int End)> _runs = new(), _placed = new();
+        List<Pending> PassOrder()
+        {
+            if (PassOrderOff) return _frame;
+            _runs.Clear(); _placed.Clear(); _order.Clear();
+            for (int i = 0; i < _frame.Count;)
+            {
+                int j = i + 1;
+                while (j < _frame.Count && ReferenceEquals(_frame[j].Target, _frame[i].Target)) j++;
+                _runs.Add((i, j)); i = j;
+            }
+            foreach (var x in _runs)
+            {
+                int at = _placed.Count;
+                if (_frame[x.Start].Target is { } xt)
+                {
+                    nint xc = Target(xt).color;
+                    for (; at > 0; at--)
+                    {
+                        var y = _placed[at - 1];
+                        object yt = _frame[y.Start].Target;
+                        if (ReferenceEquals(yt, xt) || Samples(y, xc) || yt is not null && Samples(x, Target(yt).color)) break;
+                    }
+                }
+                _placed.Insert(at, x);
+            }
+            foreach (var (s, e) in _placed) for (int i = s; i < e; i++) _order.Add(_frame[i]);
+            return _order;
+        }
+        // a draw of the run samples the texture
+        bool Samples((int Start, int End) run, nint tex)
+        {
+            for (int i = run.Start; i < run.End; i++)
+            {
+                var p = _frame[i];
+                if (p.Drawn) for (int k = 0; k < 9; k++) if (p.Tex[k] == tex) return true;
+            }
+            return false;
+        }
+        // The gather's dispatches (ue2gather.hlsl): per gather buffer (chunk), the runs of cached draws (consecutive draws of one
+        // entry whose index lists and gather ranges follow each other), their entries GatherSlots at a time in order of first
+        // use, a dispatch per such group with its run table appended to _idx. An entry keeps its slot while it stays bound
+        // within the compute pass and never sits in two slots (SDL's D3D12 backend moves a buffer's resource state per slot it
+        // enters and leaves); an unused slot holds its own filler buffer (_gfill). Render scheduling only.
+        const int GatherSlots = 7;
+        readonly nint[] _gfill = new nint[GatherSlots];
+        struct GDisp { public int Chunk, Table, Runs; public uint Words; }
+        readonly List<GDisp> _gdisp = new();
+        readonly List<VEntry> _gslots = new();   // GatherSlots per dispatch (null: the slot's filler)
+        readonly List<(VEntry E, int IOff, int Out, int Count)> _gruns = new();
+        readonly List<VEntry> _gents = new();
+        readonly VEntry[] _gbound = new VEntry[GatherSlots];
+        void GatherPlan(int chunks)
+        {
+            _gdisp.Clear(); _gslots.Clear();
+            for (int c = 0; c < chunks; c++)
+            {
+                _gruns.Clear(); _gents.Clear(); Array.Clear(_gbound);
+                foreach (var p in _frame)
+                {
+                    if (p.Cache is null || p.LBuf >= 0 || p.GChunk != c) continue;   // a list cache hit has no gather slot (GChunk / GOff unset)
+                    if (_gruns.Count > 0 && _gruns[^1] is var r && r.E == p.Cache && r.IOff + r.Count == p.IOff && r.Out + r.Count * VFloats == p.GOff * VFloats)
+                        _gruns[^1] = (r.E, r.IOff, r.Out, r.Count + p.Count);
+                    else _gruns.Add((p.Cache, p.IOff, p.GOff * VFloats, p.Count));
+                    if (!_gents.Contains(p.Cache)) _gents.Add(p.Cache);
+                }
+                for (int b = 0; b < _gents.Count; b += GatherSlots)
+                {
+                    int n = Math.Min(GatherSlots, _gents.Count - b);
+                    // the group's entries already bound keep their slots, the others take slots whose entry is not in the group
+                    var slots = new int[n];
+                    for (int j = 0; j < n; j++) slots[j] = Array.IndexOf(_gbound, _gents[b + j]);
+                    for (int j = 0; j < n; j++)
+                    {
+                        if (slots[j] >= 0) continue;
+                        int k = 0;
+                        while (_gbound[k] is { } o && _gents.IndexOf(o, b, n) >= 0) k++;
+                        _gbound[k] = _gents[b + j]; slots[j] = k;
+                    }
+                    int table = _idxUsed, runs = 0; uint words = 0;
+                    foreach (var (e, ioff, o, count) in _gruns)
+                    {
+                        int j = _gents.IndexOf(e, b, n);
+                        if (j < 0) continue;
+                        if (_idx.Length < _idxUsed + 4) Array.Resize(ref _idx, Math.Max(_idxUsed + 4, 2 * _idx.Length));
+                        _idx[_idxUsed] = (int)words; _idx[_idxUsed + 1] = ioff; _idx[_idxUsed + 2] = o; _idx[_idxUsed + 3] = slots[j - b];
+                        _idxUsed += 4; runs++; words += (uint)(count * VFloats);
+                    }
+                    _gdisp.Add(new GDisp { Chunk = c, Table = table, Runs = runs, Words = words });
+                    for (int k = 0; k < GatherSlots; k++) _gslots.Add(_gbound[k]);
+                }
+            }
+        }
+        // The frame's index lists (the gather's storage buffer I) and their upload buffer, kept across frames and grown as the
+        // vertex ones (cycled, so a frame in flight keeps the buffer it read; given back as they are when a frame needs less
+        // than a quarter of one over ShrinkFloor): _idx written into the mapped upload buffer; the reason when the GPU refuses one.
+        SDL_GPUBuffer* _ib; SDL_GPUTransferBuffer* _itb; uint _ibCap;
+        // the frame's gather buffers (EndFrame): the cached draws' vertices in draw order, a new buffer where the next draw's
+        // would pass GatherLimit; grown and given back as the vertex buffer
+        readonly List<nint> _gb = new(); readonly List<uint> _gbCap = new();
+        string IndexUpload()
+        {
+            uint need = (uint)_idxUsed * 4u;
+            bool shrink = _ibCap > ShrinkFloor && need < _ibCap / 4;
+            if (need > _ibCap || shrink)
+            {
+                uint cap = shrink ? Math.Max(2 * need, 1u << 16) : Math.Max(need, Math.Max(2 * _ibCap, 1u << 16));
+                if (_ib != null) SDL_ReleaseGPUBuffer(_dev, _ib);
+                if (_itb != null) SDL_ReleaseGPUTransferBuffer(_dev, _itb);
+                _itb = null; _ibCap = 0;
+                var bci = new SDL_GPUBufferCreateInfo { usage = SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, size = cap };
+                _ib = SDL_CreateGPUBuffer(_dev, &bci);
+                if (_ib == null) return "frame index list buffer not created: " + SDL_GetError();
+                var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = cap };
+                _itb = SDL_CreateGPUTransferBuffer(_dev, &tci);
+                if (_itb == null) { SDL_ReleaseGPUBuffer(_dev, _ib); _ib = null; return "frame index list upload buffer not created: " + SDL_GetError(); }
+                _ibCap = cap;
+            }
+            int* m = (int*)SDL_MapGPUTransferBuffer(_dev, _itb, true);
+            if (m == null) return "frame index list upload buffer map: " + SDL_GetError();
+            new ReadOnlySpan<int>(_idx, 0, _idxUsed).CopyTo(new Span<int>(m, _idxUsed));
+            SDL_UnmapGPUTransferBuffer(_dev, _itb);
+            return null;
+        }
         int _endFrames;
         const int MaxFramesInFlight = 2;
         readonly Queue<nint> _inFlight = new();   // the fences of the frames submitted by EndFrame, oldest first
@@ -1109,16 +1639,38 @@ namespace HPEngine.Hp3
         {
             debugCamera = _frame.Exists(p => p.DebugCamera);
             var (dv, dp) = debugCamera ? DebugCamera() : (null, null);
-            int total = 0; foreach (var p in _frame) total += p.Count * VFloats * 4;
+            int total = 0; foreach (var p in _frame) if (p.Cache is null) total += p.Count * VFloats * 4;
             float* written = _verts;   // the mapped upload buffer (null: no draw this frame mapped it)
             VertexUnmap();
+            // the cached draws' vertices, in draw order, in the frame's gather buffers (vertex buffers of their own, each bound
+            // whole by a compute pass, so at most GatherLimit bytes: GChunk, GOff), and the gather's dispatches (GatherPlan)
+            var gNeed = new List<long>();
+            foreach (var p in _frame)
+                if (p.Cache is not null && p.LBuf < 0)
+                {
+                    long bytes = (long)p.Count * VFloats * 4;
+                    if (gNeed.Count == 0 || gNeed[^1] + bytes > GatherLimit) gNeed.Add(0);
+                    p.GChunk = gNeed.Count - 1; p.GOff = (int)(gNeed[^1] / (VFloats * 4)); gNeed[^1] += bytes;
+                }
+            GatherPlan(gNeed.Count);
+            if (gNeed.Count > 0 && _frame.Exists(p => p.LBuf >= 0)) MixedFrames++;
+            if (gNeed.Count > 0) { VStat[(int)VS.GatherFrame]++; foreach (var p in _frame) if (p.Cache is not null && p.LBuf < 0) VStat[(int)VS.Gathered]++; }
+            // the gathered draws' index lists and the run tables (_idx) into the frame's index upload buffer; a buffer the GPU
+            // refuses refuses them
+            if (gNeed.Count > 0 && IndexUpload() is string iwhy)
+            {
+                foreach (var p in _frame) if (p.Cache is not null && p.LBuf < 0) { Refuse(iwhy); p.Cache = null; }
+                gNeed.Clear(); _gdisp.Clear();
+            }
+            _frame.RemoveAll(p => p.ClearFlags == 0 && !p.Drawn);
+            bool gather = gNeed.Count > 0;
             // A frame far smaller than the buffers (the frames after a level's precache frame: Adv1Express 265 MB, then a few
             // MB) gives them back: SDL cycles each per frame in flight, so their size is held once per frame in flight for
             // as long as they live (issue #23's WARP run ran out of memory). The upload buffer is made again at the next
-            // frame's first draw (VertexRoom) once this frame's upload is recorded, the vertex buffer below. Render
+            // frame's first draw (VertexRoom) once this frame's upload is recorded, the vertex and gather buffers below (the
+            // index list buffer in IndexUpload; a gather buffer this frame does not use counts as needing nothing). Render
             // scheduling only.
             bool shrink = _vbCap > ShrinkFloor && (uint)total < _vbCap / 4, shrinkUpload = _vtbCap > ShrinkFloor && (uint)total < _vtbCap / 4;
-            _frame.RemoveAll(p => p.ClearFlags == 0 && p.VOff < 0);
             _target = null;   // each frame starts on the viewport (UD3DRenderDevice::Lock)
             SDL_GPUBuffer* vb = null;
             var cmd = SDL_AcquireGPUCommandBuffer(_dev);
@@ -1133,17 +1685,77 @@ namespace HPEngine.Hp3
                     if (_vb == null) throw new InvalidOperationException("frame vertex buffer: " + SDL_GetError());
                 }
                 vb = _vb;
-                int off = 0;
-                foreach (var p in _frame) if (p.VOff >= 0) { if (p.VOff != off) throw new InvalidOperationException("frame vertices not contiguous"); off += p.Count * VFloats; }
-                if (written == null) throw new InvalidOperationException("frame vertices without a mapped upload buffer");
-                // the draws' vertices, in draw order from 0 (Vertices wrote them into the mapped upload buffer)
+            }
+            for (int c = 0; c < Math.Max(gNeed.Count, _gb.Count); c++)
+            {
+                long need = c < gNeed.Count ? gNeed[c] : 0;
+                if (c == _gb.Count) { _gb.Add(0); _gbCap.Add(0); }
+                bool shrinkGather = _gbCap[c] > ShrinkFloor && need < _gbCap[c] / 4;
+                if (need > _gbCap[c] || shrinkGather)
+                {
+                    uint cap = (uint)Math.Min(GatherLimit, shrinkGather ? 2 * need : Math.Max(need, 2L * _gbCap[c]));
+                    if (_gb[c] != 0) SDL_ReleaseGPUBuffer(_dev, (SDL_GPUBuffer*)_gb[c]);
+                    _gb[c] = 0; _gbCap[c] = 0;
+                    if (need == 0) continue;
+                    // written by the gather's compute pass, read as the cached draws' vertex buffer
+                    var bci = new SDL_GPUBufferCreateInfo { usage = SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_VERTEX | SDL_GPUBufferUsageFlags.SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, size = cap };
+                    var gb = SDL_CreateGPUBuffer(_dev, &bci);
+                    if (gb == null) throw new InvalidOperationException("frame gather buffer: " + SDL_GetError());
+                    _gb[c] = (nint)gb; _gbCap[c] = cap;
+                }
+            }
+            if (total > 0 || gather)
+            {
                 var cp = SDL_BeginGPUCopyPass(cmd);
-                var sl = new SDL_GPUTransferBufferLocation { transfer_buffer = _vtb };
-                var dr = new SDL_GPUBufferRegion { buffer = vb, size = (uint)total };
-                SDL_UploadToGPUBuffer(cp, &sl, &dr, true);
+                if (total > 0)
+                {
+                    int off = 0;
+                    foreach (var p in _frame) if (p.VOff >= 0) { if (p.VOff != off) throw new InvalidOperationException("frame vertices not contiguous"); off += p.Count * VFloats; }
+                    if (written == null) throw new InvalidOperationException("frame vertices without a mapped upload buffer");
+                    // the draws' vertices, in draw order from 0 (Vertices wrote them into the mapped upload buffer)
+                    var sl = new SDL_GPUTransferBufferLocation { transfer_buffer = _vtb };
+                    var dr = new SDL_GPUBufferRegion { buffer = vb, size = (uint)total };
+                    SDL_UploadToGPUBuffer(cp, &sl, &dr, true);
+                    // the frame's new lists into their list buffer regions (not cycled: the regions other frames draw from stay)
+                    foreach (var (voff, bytes, buf, loff) in _lup)
+                    {
+                        var lsl = new SDL_GPUTransferBufferLocation { transfer_buffer = _vtb, offset = (uint)voff * 4 };
+                        var ldr = new SDL_GPUBufferRegion { buffer = (SDL_GPUBuffer*)_lb[buf], offset = (uint)loff, size = (uint)bytes };
+                        SDL_UploadToGPUBuffer(cp, &lsl, &ldr, false);
+                    }
+                }
+                if (gather)
+                {
+                    var isl = new SDL_GPUTransferBufferLocation { transfer_buffer = _itb };
+                    var idr = new SDL_GPUBufferRegion { buffer = _ib, size = (uint)_idxUsed * 4 };
+                    SDL_UploadToGPUBuffer(cp, &isl, &idr, true);
+                }
                 SDL_EndGPUCopyPass(cp);
             }
             if (shrinkUpload) { SDL_ReleaseGPUTransferBuffer(_dev, _vtb); _vtb = null; _vtbCap = 0; }
+            // the gather (ue2gather.hlsl): each cached draw's list vertices copied from its entry into its gather buffer at
+            // GOff, before the render passes read them; a compute pass per gather buffer (cycled: a frame in flight keeps the
+            // one it reads), GatherPlan's dispatches
+            var ro = stackalloc SDL_GPUBuffer*[1 + GatherSlots];
+            var gu = stackalloc uint[4];
+            ro[0] = _ib;
+            for (int c = 0, d = 0; c < gNeed.Count; c++)
+            {
+                var rw = new SDL_GPUStorageBufferReadWriteBinding { buffer = (SDL_GPUBuffer*)_gb[c], cycle = true };
+                var cpass = SDL_BeginGPUComputePass(cmd, null, 0, &rw, 1);
+                SDL_BindGPUComputePipeline(cpass, _gather);
+                for (; d < _gdisp.Count && _gdisp[d].Chunk == c; d++)
+                {
+                    var g = _gdisp[d];
+                    for (int k = 0; k < GatherSlots; k++) ro[1 + k] = _gslots[d * GatherSlots + k] is { } se ? se.Gpu : (SDL_GPUBuffer*)_gfill[k];
+                    SDL_BindGPUComputeStorageBuffers(cpass, 0, ro, 1 + GatherSlots);
+                    uint groups = Math.Min((g.Words + 63) / 64, 65535u);
+                    gu[0] = (uint)g.Table; gu[1] = (uint)g.Runs; gu[2] = g.Words; gu[3] = groups * 64;
+                    SDL_PushGPUComputeUniformData(cmd, 0, (nint)gu, 16);
+                    SDL_DispatchGPUCompute(cpass, groups, 1, 1);
+                }
+                SDL_EndGPUComputePass(cpass);
+            }
             // the pass's attachments (on the stack: Begin / End below reach them through their pointers)
             var color = stackalloc SDL_GPUColorTargetInfo[1];
             *color = new SDL_GPUColorTargetInfo
@@ -1158,16 +1770,20 @@ namespace HPEngine.Hp3
             // The render passes (render scheduling only, no pixel changes): a pass begins at the first draw after a target
             // change or a Clear, with the Clears since then folded into its load ops (a Clear between draws, or a target set
             // and left with no draw, no longer costs an empty pass - each a load and store of the whole target on a tiled
-            // GPU); Clears not followed by a draw on their target are still executed by a pass of their own. The frame's
-            // depth is not stored by its last pass: no later pass or read uses it (the next frame clears it, and the
-            // download, PresentLast and the movie read the colour only).
+            // GPU; Clears one after another fold into one); Clears not followed by a draw on their target are still
+            // executed by a pass of their own, except the frame's own target's: they wait for its next run (nothing samples
+            // the frame's colour or depth). The draws run in PassOrder's order. The frame's depth is not stored by its last
+            // pass: no later pass or read uses it (the next frame clears it, and the download, PresentLast and the movie
+            // read the colour only); nor is a frame pass's colour or depth that a Clear before the frame's next draw clears.
+            var draws = PassOrder();
             SDL_GPURenderPass* pass = null;
             bool clearPending = true;   // the load ops hold a Clear not yet executed (at first: the frame's own clear)
             object cur = null;
-            uint first = 0;
+            // the frame target's Clears held while another target's run is drawn (see above)
+            bool held = false; var heldColorOp = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD; var heldDepthOp = heldColorOp; var heldColor = default(SDL_FColor); float heldZ = 0;
             // frameAfter[i]: an item at i or later is on the frame's own target
-            var frameAfter = new bool[_frame.Count + 1];
-            for (int i = _frame.Count - 1; i >= 0; i--) frameAfter[i] = frameAfter[i + 1] || _frame[i].Target is null;
+            var frameAfter = new bool[draws.Count + 1];
+            for (int i = draws.Count - 1; i >= 0; i--) frameAfter[i] = frameAfter[i + 1] || draws[i].Target is null;
             // HP3_PASS_LOG=1 (a measurement aid): every 300th frame, one line per render pass - why it began, its target, its
             // world / canvas draws and vertices (the GPU trace's encoders in order: Metal System Trace names them by index only)
             var passLog = PassLog && _endFrames++ % 300 == 0 ? new System.Text.StringBuilder() : null;
@@ -1175,18 +1791,29 @@ namespace HPEngine.Hp3
             string plWhy = "frame";
             var bind = stackalloc SDL_GPUTextureSamplerBinding[9];
             // what the render pass has bound (a bind repeating it is skipped; render scheduling only): reset with each new pass
-            nint boundPipe = 0; bool vbBound = false, smpBound = false, scissored = false;
+            nint boundPipe = 0; bool smpBound = false, scissored = false;
+            SDL_GPUBuffer* boundVb = null;
             var boundTex = stackalloc nint[9]; var boundSmp = stackalloc nint[9];
             // begins the pass at item i (its run of draws ends at the next Clear or target change, item j)
             void Begin(int i)
             {
                 int j = i;
-                while (j < _frame.Count && _frame[j].VOff >= 0 && ReferenceEquals(_frame[j].Target, cur)) j++;
-                depth->store_op = cur is null && !frameAfter[j] ? SDL_GPUStoreOp.SDL_GPU_STOREOP_DONT_CARE : SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE;
+                while (j < draws.Count && draws[j].Drawn && ReferenceEquals(draws[j].Target, cur)) j++;
+                // the frame's own target: what its next draw finds cleared (by the Clears before it), or its depth with no draw
+                // after this pass, is not stored
+                int dead = 0;
+                if (cur is null)
+                {
+                    int k = j;
+                    for (; k < draws.Count && !(draws[k].Target is null && draws[k].Drawn); k++) if (draws[k].Target is null) dead |= draws[k].ClearFlags;
+                    if (k == draws.Count) dead |= 2;
+                }
+                color->store_op = (dead & 1) != 0 ? SDL_GPUStoreOp.SDL_GPU_STOREOP_DONT_CARE : SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE;
+                depth->store_op = (dead & 2) != 0 ? SDL_GPUStoreOp.SDL_GPU_STOREOP_DONT_CARE : SDL_GPUStoreOp.SDL_GPU_STOREOP_STORE;
                 pass = SDL_BeginGPURenderPass(cmd, color, 1, depth);
                 color->load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD; depth->load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD;
                 clearPending = false;
-                boundPipe = 0; vbBound = smpBound = false; scissored = false;
+                boundPipe = 0; boundVb = null; smpBound = false; scissored = false;
             }
             void End(int i, string next)
             {
@@ -1208,12 +1835,17 @@ namespace HPEngine.Hp3
             // target's last row and column uncovered: black texels the shadow projectors then multiply into the floor.
             float hx = 1f / Width, hy = -1f / Height;
             var projHalf = new float[16];
-            for (int pi = 0; pi < _frame.Count; pi++)
+            for (int pi = 0; pi < draws.Count; pi++)
             {
-                var p = _frame[pi];
+                var p = draws[pi];
                 if (!ReferenceEquals(p.Target, cur))
                 {
                     // another render target: its pass keeps what it holds
+                    if (cur is null && pass == null && clearPending && frameAfter[pi])
+                    {
+                        held = true; clearPending = false;
+                        heldColorOp = color->load_op; heldColor = color->clear_color; heldDepthOp = depth->load_op; heldZ = depth->clear_depth;
+                    }
                     End(pi, "target");
                     cur = p.Target;
                     var (tc, td) = cur is null ? ((nint)_color, (nint)_depth) : Target(cur);
@@ -1221,11 +1853,16 @@ namespace HPEngine.Hp3
                     hx = 1f / (ti?.Width ?? Width); hy = -1f / (ti?.Height ?? Height);
                     color->texture = (SDL_GPUTexture*)tc; depth->texture = (SDL_GPUTexture*)td;
                     color->load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD; depth->load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD;
+                    if (cur is null && held)
+                    {
+                        held = false; clearPending = true;
+                        color->load_op = heldColorOp; color->clear_color = heldColor; depth->load_op = heldDepthOp; depth->clear_depth = heldZ;
+                    }
                 }
-                if (p.VOff < 0)
+                if (!p.Drawn)
                 {
                     // a Clear: the next pass on the target clears it (D3DCLEAR_TARGET) and / or the depth (ZBUFFER) and keeps the rest
-                    End(pi, "clear");
+                    if (pass != null) End(pi, "clear");
                     uint c = p.ClearColor;   // D3DCOLOR: A R G B from the high byte
                     if ((p.ClearFlags & 1) != 0)
                     {
@@ -1250,30 +1887,31 @@ namespace HPEngine.Hp3
                     Buffer.BlockCopy(p.View, 0, p.VU, 64, 64); Buffer.BlockCopy(projHalf, 0, p.VU, 128, 64);
                 }
                 if (p.Pipe != boundPipe) { SDL_BindGPUGraphicsPipeline(pass, (SDL_GPUGraphicsPipeline*)p.Pipe); boundPipe = p.Pipe; }
-                if (!vbBound) { var vbb = new SDL_GPUBufferBinding { buffer = vb, offset = 0 }; SDL_BindGPUVertexBuffers(pass, 0, &vbb, 1); vbBound = true; }
+                // a cached draw's vertices are in its list buffer or its gather buffer
+                var dvb = p.LBuf >= 0 ? (SDL_GPUBuffer*)_lb[p.LBuf] : p.Cache is not null ? (SDL_GPUBuffer*)_gb[p.GChunk] : vb;
+                if (dvb != boundVb) { var vbb = new SDL_GPUBufferBinding { buffer = dvb, offset = 0 }; SDL_BindGPUVertexBuffers(pass, 0, &vbb, 1); boundVb = dvb; }
                 bool sameSmp = smpBound;
                 for (int k = 0; k < 9 && sameSmp; k++) sameSmp = boundTex[k] == p.Tex[k] && boundSmp[k] == p.Smp[k];
                 if (!sameSmp)
                 {
                     for (int k = 0; k < 9; k++) { bind[k] = new SDL_GPUTextureSamplerBinding { texture = (SDL_GPUTexture*)p.Tex[k], sampler = (SDL_GPUSampler*)p.Smp[k] }; boundTex[k] = p.Tex[k]; boundSmp[k] = p.Smp[k]; }
-                    SDL_BindGPUFragmentSamplers(pass, 0, bind, 9);
+                    BindSamplers(pass, bind, 9);
                     smpBound = true;
                 }
                 fixed (byte* v = p.VU) SDL_PushGPUVertexUniformData(cmd, 0, (nint)v, (uint)p.VU.Length);
                 fixed (byte* f = p.FU) SDL_PushGPUFragmentUniformData(cmd, 0, (nint)f, (uint)p.FU.Length);
                 if (p.SW != 0 || scissored)
                 {
-                    if (p.SW < 0) { first += (uint)p.Count; continue; }   // a shadow projector whose [0,1]^2 region is off the screen
+                    if (p.SW < 0) continue;   // a shadow projector whose [0,1]^2 region is off the screen
                     var r = p.SW > 0 ? new SDL_Rect { x = p.SX, y = p.SY, w = p.SW, h = p.SH } : new SDL_Rect { x = 0, y = 0, w = Width, h = Height };
                     SDL_SetGPUScissor(pass, &r);
                     scissored = p.SW > 0;
                 }
-                SDL_DrawGPUPrimitives(pass, (uint)p.Count, 1, first, 0);
-                first += (uint)p.Count;
+                SDL_DrawGPUPrimitives(pass, (uint)p.Count, 1, p.LBuf >= 0 ? (uint)p.LOff : p.Cache is not null ? (uint)p.GOff : (uint)(p.VOff / VFloats), 0);
                 if (p.Canvas) plCanvas++; else plWorld++;
                 plVerts += p.Count;
             }
-            End(_frame.Count, null);
+            End(draws.Count, null);
             if (passLog is not null) Console.Write($"[HP3pass] frame {_endFrames - 1} {Width}x{Height}:\n{passLog}");
             SDL_GPUTransferBuffer* mtb = null;
             SDL_GPUTexture* mtex = null;
@@ -1305,7 +1943,8 @@ namespace HPEngine.Hp3
                         load_op = SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD,
                         filter = SDL_GPUFilter.SDL_GPU_FILTER_LINEAR,
                     };
-                    SDL_BlitGPUTexture(cmd, &mb);
+                    var mvp = new SDL_GPUViewport { x = _movieRect.X, y = _movieRect.Y, w = _movieRect.W, h = _movieRect.H, max_depth = 1 };
+                    if (!RampPass(cmd, BlitRamp, mtex, _color, SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPULoadOp.SDL_GPU_LOADOP_LOAD, &mvp)) SDL_BlitGPUTexture(cmd, &mb);
                 }
                 _movie = null;
             }
@@ -1353,6 +1992,13 @@ namespace HPEngine.Hp3
             // instance teardown on a Wayland/gamescope display touched the destroyed surface: SIGSEGV at exit on the Steam Deck),
             // and the `using` at the end of Run comes back here.
             if (_dev == null) return;
+            if (Environment.GetEnvironmentVariable("HP3_VLIST_LIMIT") is not null) Console.WriteLine($"[HP3] vertex cache: list-hit+gather frames={MixedFrames}");
+            if (Environment.GetEnvironmentVariable("HP3_VCACHE_STATS") == "1")
+            {
+                var sb = new System.Text.StringBuilder("[HP3] vertex cache branches:");
+                for (int i = 0; i < (int)VS.N; i++) sb.Append($" {(VS)i}={VStat[i]}");
+                Console.WriteLine(sb.Append($" Mixed={MixedFrames}").ToString());
+            }
             SDL_WaitForGPUIdle(_dev);
             foreach (nint f in _inFlight) if (f != 0) SDL_ReleaseGPUFence(_dev, (SDL_GPUFence*)f);
             _inFlight.Clear();
@@ -1368,6 +2014,17 @@ namespace HPEngine.Hp3
             VertexUnmap();
             if (_vb != null) SDL_ReleaseGPUBuffer(_dev, _vb);
             if (_vtb != null) SDL_ReleaseGPUTransferBuffer(_dev, _vtb);
+            foreach (var list in _vcache.Values) foreach (var e in list) Release(e);
+            foreach (var e in _vretire) Release(e);
+            _vcache.Clear(); _vretire.Clear();
+            foreach (nint g in _gb) if (g != 0) SDL_ReleaseGPUBuffer(_dev, (SDL_GPUBuffer*)g);
+            _gb.Clear(); _gbCap.Clear();
+            if (_ib != null) SDL_ReleaseGPUBuffer(_dev, _ib);
+            if (_itb != null) SDL_ReleaseGPUTransferBuffer(_dev, _itb);
+            if (_gather != null) SDL_ReleaseGPUComputePipeline(_dev, _gather);
+            foreach (nint f in _gfill) if (f != 0) SDL_ReleaseGPUBuffer(_dev, (SDL_GPUBuffer*)f);
+            foreach (nint b in _lb) SDL_ReleaseGPUBuffer(_dev, (SDL_GPUBuffer*)b);
+            _lb.Clear(); _lists.Clear(); _lseen.Clear(); _lseenNext.Clear();
             SDL_ReleaseGPUShader(_dev, _vs); foreach (var f in _fsVariant) SDL_ReleaseGPUShader(_dev, f);
             foreach (nint p in _gammaPipes.Values) if (p != 0) SDL_ReleaseGPUGraphicsPipeline(_dev, (SDL_GPUGraphicsPipeline*)p);
             if (_gammaVs != null) SDL_ReleaseGPUShader(_dev, _gammaVs);

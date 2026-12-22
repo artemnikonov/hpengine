@@ -293,6 +293,16 @@ namespace HP1.UEScript
             return sound;
         }
 
+        // Opens the .uax packages now (UELevelRuntime.WarmFirstUseCaches: at level load, not at the first line of dialogue). A
+        // package that does not open is left to the sound that asks for it.
+        public void WarmPackages()
+        {
+            lock (_lock)
+                foreach (string name in _packageFiles.Where(kv => Path.GetExtension(kv.Value).EndsWith("uax", StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key))
+                    try { OpenPackage(name); }
+                    catch (Exception e) { HP1.Core.UETrace.Warn($"[Sound] package {name} not opened at level load: {e.Message}"); }
+        }
+
         private UnrealPackage OpenPackage(string packageName)
         {
             if (_packages.TryGetValue(packageName, out UnrealPackage package)) return package;

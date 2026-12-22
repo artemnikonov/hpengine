@@ -48,13 +48,12 @@ namespace HP1.UEScript
         // `sizeField` is USound+0x70 (-1: keep the decoded length). The decoded bytes are BinkGetTrackData's per frame.
         public static Pcm Decompress(byte[] bik, int sizeField, string what)
         {
-            var file = new BinkFile(bik, what);
-            var track = new Track(file, what);
+            var frames = new Frames(bik, what);
             var out_ = new List<byte>(bik.Length * 8);
-            byte[] frameOut = new byte[track.MaxSize];
-            for (int f = 0; f < file.Frames; f++)
+            byte[] frameOut = new byte[frames.MaxBytes];
+            for (int f = 0; f < frames.Count; f++)
             {
-                int n = track.GetTrackData(f, frameOut);
+                int n = frames.Next(frameOut);
                 for (int i = 0; i < n; i++) out_.Add(frameOut[i]);
             }
             if (sizeField != -1 && sizeField != out_.Count)
@@ -62,7 +61,33 @@ namespace HP1.UEScript
                 if (sizeField > out_.Count) out_.AddRange(new byte[sizeField - out_.Count]);    // TArray::Add + appMemset 0
                 else out_.RemoveRange(sizeField, out_.Count - sizeField);                       // TArray::Remove(Size, Num - Size)
             }
-            return new Pcm(track.Rate, track.Channels, out_.ToArray(), track.Bits);
+            return new Pcm(frames.Rate, frames.Channels, out_.ToArray(), frames.Bits);
+        }
+
+        // Decompress's loop one frame at a time (BinkOpen + BinkOpenTrack(0) at construction, then BinkGetTrackData +
+        // BinkNextFrame per Next): a host fills the decoded bytes as they come (UEHp3Sound.BinkFill). Frames are read in
+        // order, each once.
+        public sealed class Frames
+        {
+            readonly BinkFile _file;
+            readonly Track _track;
+            int _next;
+            public Frames(byte[] bik, string what) { _file = new BinkFile(bik, what); _track = new Track(_file, what); }
+            public int Count => _file.Frames;
+            public int Rate => _track.Rate;
+            public int Channels => _track.Channels;
+            public int Bits => _track.Bits;
+            public int MaxBytes => _track.MaxSize;   // the most bytes one frame gives
+            // the bytes the whole loop gives, 16-bit output: GetTrackData returns each frame's packet total (`remaining`, the
+            // blocks' counts cut to it), 0 for an empty packet
+            public long Bytes16()
+            {
+                long t = 0;
+                for (int f = 0; f < _file.Frames; f++) { int p = _file.FrameStart(f); if (_file.U32(p) != 0) t += _file.U32(p + 4); }
+                return t;
+            }
+            // the next frame's decoded bytes into dest (MaxBytes long); their count
+            public int Next(byte[] dest) => _track.GetTrackData(_next++, dest);
         }
 
         // FSoundData::GetPeriod's "BIK" branch [HP3 Engine 0x103e9c34..0x103e9d80] (the whole body: UEHp3Sound.GetPeriod):

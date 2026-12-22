@@ -451,11 +451,11 @@ namespace HP1.UEScript
             if (_exportsSet.Count != 0) { _previousSet.Clear(); _previousSet.AddRange(_exportsSet); previous = _previousSet; }
             _exportsSet.Clear();
             ReadOnlySpan<ActorSnapshot> actors = frame.ActorSpan;
-            for (int i = 0; i < actors.Length; i++)
+            ReadOnlySpan<int> exports = FrameActorIndex.Of(frame.Actors).Exports;
+            for (int i = 0; i < exports.Length; i++)
             {
-                ref readonly ActorSnapshot a = ref actors[i];
-                if (a.Destroyed || a.ExportIndex <= 0) continue;
-                int ex = a.ExportIndex;
+                int ex = exports[i];
+                if (ex <= 0) continue;
                 if (ex >= _byExport.Length)
                 {
                     int n = Math.Max(ex + 1, _byExport.Length * 2);
@@ -469,6 +469,8 @@ namespace HP1.UEScript
                     Array.Resize(ref _exportChanged, n);
                 }
                 if (ex >= _referenced.Length || !_referenced[ex]) continue;
+                ref readonly ActorSnapshot a = ref actors[i];
+                if (a.Destroyed) continue;
                 MoverMode3.LightIn li = MoverMode3.FromSnapshot(in a);
                 _byExport[ex] = li;
                 ulong fp = Fingerprint(in li);

@@ -28,13 +28,15 @@ namespace HP1.UEScript
         public readonly int F1c, Fps, First, Last;   // +0x1c..+0x28 (Serialize [HP3 0x103eb750]: four ints)
         public readonly float[] Weights;             // +0x2c (TArray<float>: compact count, floats [HP3 0x103eac40])
         readonly string _what;
-        readonly Func<int, (UEObject Actor, UEInterpreter Interp)> _actor;   // a device actor id (UObject index) -> the object
+        // A device actor id (UObject index) -> the object, in the level now running: the USound outlives a level, so a travel or a
+        // load gives it the new level's (UEHp3Audio.Carry).
+        internal Func<int, (UEObject Actor, UEInterpreter Interp)> ActorOf;
         UE2SkeletalMeshInstance _inst;     // +8
         double _start, _last;              // +0xc, +0x14
 
         public UEHp3LipGen(string what, int f1c, int fps, int first, int last, float[] weights, Func<int, (UEObject, UEInterpreter)> actor)
         {
-            _what = what; F1c = f1c; Fps = fps; First = first; Last = last; Weights = weights; _actor = actor;
+            _what = what; F1c = f1c; Fps = fps; First = first; Last = last; Weights = weights; ActorOf = actor;
         }
 
         // Original: not exported: FUN_103e9f90 [HP3 0x103e9f90] (FLipGenLipSync vtable +4; ALAudio PlaySound after alSourcePlay)
@@ -47,7 +49,7 @@ namespace HP1.UEScript
             _start = time; _last = 0;
             _inst = null;
             if (actor == 0) return;
-            var (pawn, interp) = _actor(actor);
+            var (pawn, interp) = ActorOf(actor);
             if (pawn is null || !UEInterpreter.ClassIsA(pawn.Class, "Pawn") || pawn.GetProp("Mesh") is null) return;
             _inst = UEHp3AnimNatives.SkeletalInstanceOf(pawn, interp, "FLipGenLipSync::Start");
             if (_inst is null) return;

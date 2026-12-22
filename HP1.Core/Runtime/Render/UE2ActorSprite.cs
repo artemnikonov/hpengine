@@ -79,6 +79,7 @@ namespace HP1.UEScript.Render
                 }
                 // the device reads the FinalBlend at SetMaterial; the static changes on the next sprite, so the list keeps a copy
                 material = new UE2CanvasFinalBlend { Material = fb.Material, FrameBufferBlending = fb.FrameBufferBlending, Flags44 = fb.Flags44, AlphaRef = fb.AlphaRef };
+                fb.Material = null;   // written before every use; kept, it held the texture's level in memory
             }
 
             // [0x1049c7f3..0x1049c98f]: A = L - R and B = L + R (stored floats), then (A - U, UV 0 0), (B - U, 1 0), (B + U, 1 1),

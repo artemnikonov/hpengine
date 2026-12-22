@@ -30,6 +30,8 @@ namespace HP1.UEScript
         int _used;
         Func<UEVector, UEVector, bool> _lineClear;
         WorldFrame _frame;   // the frame Update runs on
+        readonly Dictionary<int, int> _poseOf = new();            // Update: ObjectId -> its first pose in the frame's MeshPoses
+        readonly Dictionary<int, UESprite> _spriteOf = new();     // Update: ObjectId -> its first sprite of the node being walked
 
         public UEActorLights(StaticGeometry g, HashSet<int> fogZones)
         {
@@ -107,7 +109,8 @@ namespace HP1.UEScript
             // viewport's frame time (Render.dll.c:21210-21212), the same for every call of the tick, so an actor drawn by k
             // frames advances its pair counters k times; each frame draws with the list of its own call.
             var drawn = new HashSet<int>();
-            foreach (MeshPose mp in frame.MeshPoses) drawn.Add(mp.ObjectId);
+            _poseOf.Clear();
+            for (int i = 0; i < frame.MeshPoses.Count; i++) { int id = frame.MeshPoses[i].ObjectId; drawn.Add(id); _poseOf.TryAdd(id, i); }
             var viewOf = new Dictionary<UESceneNode, int>();
             for (int i = 0; i < _frames.Count; i++) viewOf[_frames[i]] = i - 1;
             var post = new List<UESceneNode>();
@@ -117,23 +120,38 @@ namespace HP1.UEScript
             // 0x10b32ea1 the actor, 0x10b33085 the weapon): its SetupForActor call follows the pawn's.
             Dictionary<int, int> weaponOf = rt.FrameProducer?.WeaponPawns;
             ReadOnlySpan<ActorSnapshot> span = frame.ActorSpan;
+            FrameActorIndex index = FrameActorIndex.Of(frame.Actors);
             // Each pawn's weapons as span indices in span order: the same calls in the same order as scanning the whole
             // span per actor (that scan was actors^2 per frame: HP2 Entryhall_hub ticks 50-100 ms).
             Dictionary<int, List<int>> weaponsOf = null;
             if (weaponOf is { Count: > 0 })
             {
                 weaponsOf = new Dictionary<int, List<int>>();
-                for (int w = 0; w < span.Length; w++)
-                    if (weaponOf.TryGetValue(span[w].ObjectId, out int pawn))
-                    {
-                        if (!weaponsOf.TryGetValue(pawn, out List<int> l)) weaponsOf[pawn] = l = new List<int>();
-                        l.Add(w);
-                    }
+                foreach (int w in SlotsOf(weaponOf.Keys))
+                {
+                    int pawn = weaponOf[span[w].ObjectId];
+                    if (!weaponsOf.TryGetValue(pawn, out List<int> l)) weaponsOf[pawn] = l = new List<int>();
+                    l.Add(w);
+                }
             }
+            // The span slots of these actors in span order, as a walk over the whole span would meet them.
+            List<int> SlotsOf(IEnumerable<int> ids)
+            {
+                var slots = new List<int>();
+                foreach (int id in ids) if (index.SlotOfId(id, out int slot)) slots.Add(slot);
+                slots.Sort();
+                return slots;
+            }
+            // Only a drawn actor, or a pawn whose weapon is, takes part in the walk below.
+            var takes = new HashSet<int>(drawn);
+            if (weaponsOf is not null) takes.UnionWith(weaponsOf.Keys);
+            List<int> walk = SlotsOf(takes);
             foreach (UESceneNode node in post)
             {
                 int view = viewOf[node];
-                for (int i = 0; i < span.Length; i++)
+                _spriteOf.Clear();
+                foreach (UESprite sp in node.Sprites) if (sp.Actor is { } sa) _spriteOf.TryAdd(sa.ObjectId, sp);
+                foreach (int i in walk)
                 {
                     ref readonly ActorSnapshot a = ref span[i];
                     if (weaponOf is not null && weaponOf.ContainsKey(a.ObjectId)) continue;
@@ -175,9 +193,8 @@ namespace HP1.UEScript
         // tick pose; a plain UMesh: DrawMesh's own UMesh branch and its accepted count (MeshTriangleOrder.UMeshOrder).
         bool FacesAccepted(UELevelRuntime rt, in ActorSnapshot a, int view, UESceneNode node)
         {
-            MeshPose mp = default; bool found = false;
-            foreach (MeshPose m in _frame.MeshPoses) if (m.ObjectId == a.ObjectId) { mp = m; found = true; break; }
-            if (!found) throw new InvalidOperationException($"actor lights: mesh {a.Name} drawn without a pose (WorldFrame.MeshPoses)");
+            if (!_poseOf.TryGetValue(a.ObjectId, out int pose)) throw new InvalidOperationException($"actor lights: mesh {a.Name} drawn without a pose (WorldFrame.MeshPoses)");
+            MeshPose mp = _frame.MeshPoses[pose];
             UEMeshSource src = rt.MeshSource;
             string cls = src?.Find(mp.MeshPath)?.Class;
             int[] wedgeVertex, materialFlags, tri, mat;
@@ -222,14 +239,13 @@ namespace HP1.UEScript
             // third-person weapon is drawn with its pawn's sprite (UEWorldFrameProducer.WeaponPawns).
             int[] dispatched = Array.Empty<int>();
             int id = rt.FrameProducer is { } fp && fp.WeaponPawns.TryGetValue(a.ObjectId, out int pawn) ? pawn : a.ObjectId;
-            foreach (UESprite sp in node.Sprites) if (sp.Actor?.ObjectId == id) { dispatched = sp.LeafLights; break; }
+            if (_spriteOf.TryGetValue(id, out UESprite sprite)) dispatched = sprite.LeafLights;
             // SetupForActor's actor: HP1 DrawMesh passes its own Actor argument ([ebp+0x10], HP1 0x10b0f413) — the weapon;
             // HP2 DrawMesh passes the sprite's actor (Sprite+0x98, HP2 0x10b111ff) — the pawn, so a third-person weapon's
             // call runs on the pawn (its cache, location, leaf and flags; SwARc host: both calls on Harry's Index).
             ref readonly ActorSnapshot lit = ref a;
             if (id != a.ObjectId && UEGameProfile.Current.Game == UEEdition.Game.HP2)
-                foreach (ref readonly ActorSnapshot o in _frame.ActorSpan)
-                    if (o.ObjectId == id) { lit = ref o; break; }
+                if (FrameActorIndex.Of(_frame.Actors).SlotOfId(id, out int slot)) lit = ref _frame.ActorSpan[slot];
             s.Count = Lighting.Gather(lit.ObjectId, lit.Location, lit.Leaf, lit.Light.SpecialLit, lit.Unlit, _lineClear, s.Lights, dispatched);
             _sets[(a.ObjectId, view)] = s;
         }

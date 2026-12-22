@@ -114,12 +114,21 @@ namespace HPEngine
         void Run()
         {
             Interactive();
+            // Linux only (measured on the Steam Deck); macOS has its own request above, Windows is not measured. HPE_STAY_AWAKE=0: off.
+            var awake = OperatingSystem.IsLinux() && Environment.ProcessorCount >= 6
+                && Environment.GetEnvironmentVariable("HPE_STAY_AWAKE") != "0" ? new StayAwake() : null;
+            long done = 0;
             while (true)
             {
+                if (awake is { On: true })
+                    while (_go.CurrentCount == 0 && System.Diagnostics.Stopwatch.GetElapsedTime(done).TotalMilliseconds < StayAwake.LimitMs) Thread.SpinWait(20);
                 _go.Wait();
                 if (_stop) return;
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 try { _job(); }
                 catch (Exception e) { _error = ExceptionDispatchInfo.Capture(e); }
+                done = System.Diagnostics.Stopwatch.GetTimestamp();
+                awake?.Book(System.Diagnostics.Stopwatch.GetElapsedTime(t0, done).TotalMilliseconds);
                 _job = null;
                 UECoreOwner.SetOwner(0);
                 _busy = false;
@@ -153,6 +162,33 @@ namespace HPEngine
         public string DisplayModes => MainThread.Invoke(() => inner.DisplayModes);
         public ViewportResizeOutcome Resize(int sizeX, int sizeY, int colorBytes, bool fullscreen)
             => MainThread.Invoke(() => { ViewportResizeOutcome o = inner.Resize(sizeX, sizeY, colorBytes, fullscreen); Take(); return o; });
+    }
+
+    // The calling thread's own cost so far (the hitch record's cpu= and diskkb=, a measurement aid): CPU ms, and on Linux the KB the
+    // kernel read from the disk for it (rusage.ru_inblock, 512-byte blocks; a page-cache hit counts nothing). -1: not known here.
+    static unsafe class ThreadUsage
+    {
+        [System.Runtime.InteropServices.DllImport("libc")] static extern int getrusage(int who, long* usage);
+        [System.Runtime.InteropServices.DllImport("libSystem.dylib")] static extern ulong clock_gettime_nsec_np(int clock);
+        static bool _off = !Environment.Is64BitProcess;
+
+        public static (double Cpu, long DiskKb) Now()
+        {
+            if (_off) return (-1, -1);
+            try
+            {
+                if (OperatingSystem.IsMacOS()) return (clock_gettime_nsec_np(16) / 1e6, -1);   // CLOCK_THREAD_CPUTIME_ID
+                if (OperatingSystem.IsLinux())
+                {
+                    // struct rusage, 64-bit: utime and stime (s, us each), then 14 longs; ru_inblock is the 8th of them. RUSAGE_THREAD = 1.
+                    long* u = stackalloc long[18];
+                    if (getrusage(1, u) == 0) return ((u[0] + u[2]) * 1000.0 + (u[1] + u[3]) / 1000.0, u[11] / 2);
+                }
+            }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+            _off = true;
+            return (-1, -1);
+        }
     }
 
     // JUDGE SESSION (--window-script <file>): the window loop on a fixed step with a scripted input sequence, so the single-
@@ -417,6 +453,8 @@ namespace HPEngine
         static string F(float v) => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         static string V(UEVector v) => $"{F(v.x)},{F(v.y)},{F(v.z)}";
 
+        // An emitter by the order it first shows up: its id is the port's object counter, which moves with every temporary copy.
+        static readonly Dictionary<int, int> Emitters = new();
         static string Line(WorldFrame f, int mixed, string samples)
         {
             var sb = new System.Text.StringBuilder();
@@ -425,7 +463,7 @@ namespace HPEngine
                 foreach (var p in ch) sb.Append("chan ").Append(p is null ? "-" : $"{p.Serial} {p.Sound} {p.Playing} {p.Started} {p.Ended} {p.Pos.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}").Append('\n');
             if (f.ALCommands is { } al) foreach (var c in al) sb.Append("al ").Append(c.ToString()).Append('\n');
             foreach (ParticleInstance p in f.Particles)
-                sb.Append("p ").Append(p.EmitterId).Append(' ').Append(p.Serial).Append(' ').Append(p.View).Append(' ').Append(V(p.Pos)).Append(' ').Append(V(p.Vel))
+                sb.Append("p ").Append(Emitters.TryGetValue(p.EmitterId, out int nth) ? nth : Emitters[p.EmitterId] = Emitters.Count).Append(' ').Append(p.Serial).Append(' ').Append(p.View).Append(' ').Append(V(p.Pos)).Append(' ').Append(V(p.Vel))
                   .Append(' ').Append(F(p.Width)).Append(' ').Append(F(p.Length)).Append(' ').Append(F(p.Alpha)).Append(' ').Append(V(p.Color)).Append(' ').Append(F(p.SpinPos))
                   .Append(' ').Append(F(p.DripTimer)).Append(' ').Append(p.TexturePath).Append('\n');
             foreach (var kv in f.TextureFrames.OrderBy(k => k.Key, StringComparer.Ordinal)) sb.Append("tex ").Append(kv.Key).Append('=').Append(kv.Value).Append('\n');

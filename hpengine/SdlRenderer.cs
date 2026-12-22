@@ -146,17 +146,18 @@ namespace HPEngine
         // Multisampled colour and depth of the world passes (Samples), w×h; _msKeep only once a pass needs it.
         void EnsureMs(int w, int h, bool keep)
         {
-            if (_msW != w || _msH != h)
-            {
-                if (_msColor != null) SDL_ReleaseGPUTexture(_dev, _msColor);
-                if (_msKeep != null) SDL_ReleaseGPUTexture(_dev, _msKeep);
-                if (_msDepth != null) SDL_ReleaseGPUTexture(_dev, _msDepth);
-                _msColor = _msKeep = _msDepth = null;
-                _msW = w; _msH = h;
-            }
+            if (_msW != w || _msH != h) { DropMs(); _msW = w; _msH = h; }
             if (_msColor == null) _msColor = Tex(_colorFmt, w, h, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, Samples);
             if (_msDepth == null) _msDepth = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_D32_FLOAT, w, h, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, Samples);
             if (keep && _msKeep == null) _msKeep = Tex(_colorFmt, w, h, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, Samples);
+        }
+
+        void DropMs()
+        {
+            if (_msColor != null) SDL_ReleaseGPUTexture(_dev, _msColor);
+            if (_msKeep != null) SDL_ReleaseGPUTexture(_dev, _msKeep);
+            if (_msDepth != null) SDL_ReleaseGPUTexture(_dev, _msDepth);
+            _msColor = _msKeep = _msDepth = null;
         }
 
         SDL_GPUTexture* Tex(SDL_GPUTextureFormat f, int w, int h, int levels, SDL_GPUTextureUsageFlags usage, int samples = 1)
@@ -241,13 +242,29 @@ namespace HPEngine
                     entrypoint = e,
                     format = _shaderFmt,
                     stage = stage,
-                    num_samplers = samplers,
+                    num_samplers = SetSamplers(samplers),
                     num_uniform_buffers = uniforms,
                 };
                 var s = SDL_CreateGPUShader(_dev, &ci);
                 if (s == null) Console.Error.WriteLine($"shader {entry}: {SDL_GetError()}");
                 return s;
             }
+        }
+
+        // Direct3D 12: every fragment sampler set, world and HUD, has 4 slots, the last binding repeated in the ones the shader
+        // does not read. SDL's D3D12 backend (3.5.0 b733aef, upstream main 2026-12-21) writes a set (a draw after a pipeline
+        // bind or a changed texture / sampler) into the command buffer's sampler heap of 2048 and takes a new heap only when
+        // the index has reached 2048 (D3D12_INTERNAL_WriteGPUDescriptors), so the 683rd set of 3 wrote one descriptor past the
+        // heap's end; sets of 4 end exactly at 2048 (and at the 65536 of the texture view heap). One count for all of the
+        // command buffer's sets: a set of another size moves the ones after it off that end. Metal and Vulkan: as the shader has.
+        uint SetSamplers(uint n) => n > 0 && Driver == "direct3d12" ? 4u : n;
+
+        void BindSamplers(SDL_GPURenderPass* pass, SDL_GPUTextureSamplerBinding* samplers, uint n)
+        {
+            var set = stackalloc SDL_GPUTextureSamplerBinding[4];
+            uint count = SetSamplers(n);
+            for (uint i = 0; i < count; i++) set[i] = samplers[Math.Min(i, n - 1)];
+            SDL_BindGPUFragmentSamplers(pass, 0, set, count);
         }
 
         // Depth state of D3DDrv (HP1 and HP2 identical; inventory: HP1_archive/night_2026-11-18/depth_reversed_z.md):
@@ -419,14 +436,17 @@ namespace HPEngine
 
         internal int FirstMip(string path, TexLod lod) => TextureDetail.FirstMip(_src?.Get(path), lod, _texDetail, _skinDetail);
 
+        long _texGpuTicks;   // UploadLevels' time since TextureFor began a texture
         nint TextureFor(string path, TexDraw variant, TexLod lod = TexLod.Client)
         {
             int mip = FirstMip(path, lod);
             string key = mip == 0 ? TexKey(path, variant) : TexKey(path, variant) + "#mip" + mip;
             if (!_textures.TryGetValue(key, out nint t))
             {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp(); _texGpuTicks = 0;
                 var pt = LoadProc(path);
                 t = pt != null ? (nint)pt : (nint)LoadTexture(_src, path, variant, mip); _textures[key] = t;
+                HP1.UEScript.UESlow.Note(_texGpuTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency > 2 ? "textures (slow upload)" : pt != null ? "procedural textures" : "textures", key, t0);
                 if (t == 0 && TexRefusals.Add(key)) Console.Error.WriteLine($"[GPU] texture not created: {key} (drawn without it)");
             }
             return t;
@@ -511,31 +531,30 @@ namespace HPEngine
             bool maskedDraw = variant == TexDraw.Masked;
             byte[] opal = variant is TexDraw.Opacity or TexDraw.OpacityMasked
                 ? HPEngine.ActorFx.ActorOpacity.OpacityPalette(d.Palette, masked: variant == TexDraw.OpacityMasked || d.Masked) : null;
+            // The texel of each palette index, then a table lookup per texel.
+            var texel = new byte[256 * 4];
+            for (int c = 0; c < 256 && c * 4 + 3 < d.Palette.Length; c++)
+            {
+                if (opal != null) { opal.AsSpan(c * 4, 4).CopyTo(texel.AsSpan(c * 4)); continue; }
+                texel[c * 4] = d.Palette[c * 4]; texel[c * 4 + 1] = d.Palette[c * 4 + 1]; texel[c * 4 + 2] = d.Palette[c * 4 + 2];
+                // D3DDrv rule: regular drawing A = 255, index 0 has A = 0 (under bMasked entry 0 = 0x00000000);
+                // masked drawing of a texture without bMasked uses the D3DDrv P8->8888 table (FUN_10002490):
+                // A = palette alpha, entry 0 = 0x00000000 (the alpha test >127 also cuts indices with palette alpha
+                // ≤127). Palette alpha is as in the original's MEMORY: for packages of version < 0x42 (GenFX, Detail,
+                // FireEng, GreatFire, Liquids, Palettes) it is 0xFF (UPalette::Serialize, UETextureSource);
+                // GenFX.Mask.* (cobweb) is bMasked, so only index 0 cuts it (memory of Lev4_Sneak2).
+                bool paletteAlpha = maskedDraw && !d.Masked;
+                if (c == 0 && (paletteAlpha || d.Masked)) { texel[c * 4] = texel[c * 4 + 1] = texel[c * 4 + 2] = 0; texel[c * 4 + 3] = 0; }
+                else texel[c * 4 + 3] = paletteAlpha ? d.Palette[c * 4 + 3] : c == 0 ? (byte)0 : (byte)255;
+            }
+            ReadOnlySpan<uint> table = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(texel);
             var levels = new (int, int, byte[])[d.Levels.Length - firstMip];
             for (int l = 0; l < levels.Length; l++)
             {
                 var (u, v, p8) = d.Levels[firstMip + l];
                 var rgba = new byte[u * v * 4];
-                if (opal != null)
-                {
-                    for (int i = 0; i < u * v; i++) opal.AsSpan(p8[i] * 4, 4).CopyTo(rgba.AsSpan(i * 4));
-                    levels[l] = (u, v, rgba);
-                    continue;
-                }
-                for (int i = 0; i < u * v; i++)
-                {
-                    int c = p8[i];
-                    rgba[i * 4] = d.Palette[c * 4]; rgba[i * 4 + 1] = d.Palette[c * 4 + 1]; rgba[i * 4 + 2] = d.Palette[c * 4 + 2];
-                    // D3DDrv rule: regular drawing A = 255, index 0 has A = 0 (under bMasked entry 0 = 0x00000000);
-                    // masked drawing of a texture without bMasked uses the D3DDrv P8->8888 table (FUN_10002490):
-                    // A = palette alpha, entry 0 = 0x00000000 (the alpha test >127 also cuts indices with palette alpha
-                    // ≤127). Palette alpha is as in the original's MEMORY: for packages of version < 0x42 (GenFX, Detail,
-                    // FireEng, GreatFire, Liquids, Palettes) it is 0xFF (UPalette::Serialize, UETextureSource);
-                    // GenFX.Mask.* (cobweb) is bMasked, so only index 0 cuts it (memory of Lev4_Sneak2).
-                    bool paletteAlpha = maskedDraw && !d.Masked;
-                    if (c == 0 && (paletteAlpha || d.Masked)) { rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = 0; rgba[i * 4 + 3] = 0; }
-                    else rgba[i * 4 + 3] = paletteAlpha ? d.Palette[c * 4 + 3] : c == 0 ? (byte)0 : (byte)255;
-                }
+                Span<uint> to = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(rgba);
+                for (int i = 0; i < to.Length; i++) to[i] = table[p8[i]];
                 levels[l] = (u, v, rgba);
             }
             return levels;
@@ -562,6 +581,7 @@ namespace HPEngine
 
         void UploadLevels(SDL_GPUTexture* tex, (int w, int h, byte[] rgba)[] levels, int x = 0, int y = 0)
         {
+            long gpu0 = System.Diagnostics.Stopwatch.GetTimestamp();
             int total = 0;
             foreach (var l in levels) total += l.rgba.Length;
             var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = (uint)total };
@@ -583,6 +603,7 @@ namespace HPEngine
             SDL_EndGPUCopyPass(cp);
             SDL_SubmitGPUCommandBuffer(cmd);
             SDL_ReleaseGPUTransferBuffer(_dev, tb);
+            _texGpuTicks += System.Diagnostics.Stopwatch.GetTimestamp() - gpu0;
         }
 
         // Fog atlases (FogScene): one per Core frame (index 0 master, i + 1 WorldFrame.Views[i]) — a surface's fog map is
@@ -621,7 +642,11 @@ namespace HPEngine
             UploadLevels(_atlas2, new[] { (LightmapAtlas.Width, atlas.Height, atlas.Rgba) });
         }
 
-        // Core frame tiles -> atlas (CPU copy + region upload in one copy pass).
+        // Core frame tiles -> atlas (CPU copy + region upload in one copy pass). The regions are uploaded as bands: tiles whose
+        // rows overlap go up as one rectangle (their rows, from the leftmost to the rightmost column) copied from atlas.Rgba,
+        // which equals the GPU atlas outside the regions just written (the atlas is created from Rgba, and Rgba changes only
+        // through Write, whose regions are uploaded here) — the same texels with fewer copies: each copy costs a fixed GPU
+        // time (Apple M3 Max, Lev_Tut1b: 47 tiles per tick in 7 bands, 0.34 -> 0.03 ms of GPU per tick).
         public int TilesLastFrame;
         public void UpdateTiles(LightmapAtlas atlas, LevelSurfLightmapRuntime lm, bool moverAtlas = false)
             => UpdateTiles(atlas, lm?.Tiles, moverAtlas);
@@ -636,6 +661,24 @@ namespace HPEngine
                 if (atlas.Write(t, out int x0, out int y0, out int w, out int h)) { regions.Add((x0, y0, w, h)); total += w * h * 4; }
             if (total == 0) return;
             TilesLastFrame = regions.Count;
+            var bands = new List<(int x, int y, int w, int h)>();
+            foreach (var region in regions)
+            {
+                var r = region;
+                for (int i = bands.Count - 1; i >= 0; i--)
+                {
+                    var b = bands[i];
+                    if (r.y >= b.y + b.h || b.y >= r.y + r.h) continue;
+                    int bx = Math.Min(b.x, r.x), by = Math.Min(b.y, r.y);
+                    r = (bx, by, Math.Max(b.x + b.w, r.x + r.w) - bx, Math.Max(b.y + b.h, r.y + r.h) - by);
+                    bands.RemoveAt(i);
+                    i = bands.Count;   // the grown rows may now meet a band already passed
+                }
+                bands.Add(r);
+            }
+            regions = bands;
+            total = 0;
+            foreach (var r in regions) total += r.w * r.h * 4;
             var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = (uint)total };
             var tb = SDL_CreateGPUTransferBuffer(_dev, &tci);
             byte* map = (byte*)SDL_MapGPUTransferBuffer(_dev, tb, false);
@@ -1038,6 +1081,7 @@ namespace HPEngine
                 }
                 else UseSamples(true);
             }
+            else if (!EnhancedVisuals) DropMs();   // Original draws single-sampled: 8x targets at 1920x1200 hold 140 MB
             BuildWorldIndices();
             UploadWorldIndices(cmd);
             for (int vi = 0; vi < _views.Count; vi++) FogTex(_frameOfView[vi] + 1);   // every view's atlas exists before the passes
@@ -1140,7 +1184,7 @@ namespace HPEngine
                     samplers[0] = new SDL_GPUTextureSamplerBinding { texture = _viewRt[child], sampler = _lmSampler };
                     samplers[1] = new SDL_GPUTextureSamplerBinding { texture = _atlas2 != null ? _atlas2 : _atlas, sampler = _lmSampler };
                     samplers[2] = new SDL_GPUTextureSamplerBinding { texture = _fog, sampler = _lmSampler };
-                    SDL_BindGPUFragmentSamplers(pass, 0, samplers, 3);
+                    BindSamplers(pass, samplers, 3);
                     if (DrawLog.On) DrawLog.Draw("MIRRORREFL", d.group, ridx, false, d.polyFlags, "mirror" + child, _logSrc.GetValueOrDefault(d.first)?.LogOwner, null, d.count);
                     SDL_DrawGPUIndexedPrimitives(pass, d.count, 1, d.first, 0, 0);
                     if (!RenderRules.MirrorSurfaceDrawn(d.polyFlags)) continue;
@@ -1159,7 +1203,7 @@ namespace HPEngine
                 samplers[0] = new SDL_GPUTextureSamplerBinding { texture = (SDL_GPUTexture*)d.tex, sampler = d.noSmooth ? _point : World };
                 samplers[1] = new SDL_GPUTextureSamplerBinding { texture = _atlas2 != null ? _atlas2 : _atlas, sampler = _lmSampler };
                 samplers[2] = new SDL_GPUTextureSamplerBinding { texture = _fog, sampler = _lmSampler };
-                SDL_BindGPUFragmentSamplers(pass, 0, samplers, 3);
+                BindSamplers(pass, samplers, 3);
                 var (first, count) = _clipped.TryGetValue(d.first, out var cr) ? cr : (d.first, d.count);
                 if (count == 0) continue;   // every face clipped away (SdlMeshClip): the original sends no call
                 if (DrawLog.On && _logSrc.GetValueOrDefault(d.first) is { } ld) DrawLog.Draw(ld.LogKind ?? "MESH", d.group, pidx, d.alphaTest, d.polyFlags, ld.Texture, ld.LogOwner, null, count, DrawLog.Geom(_curView == 0 ? _rows : _viewRows, DynVerts(first, count), pidx / Modes) + (ld.LogFog is null ? "" : "\tfogown=" + ld.LogFog));
@@ -1288,7 +1332,7 @@ namespace HPEngine
                     samplers[0] = new SDL_GPUTextureSamplerBinding { texture = (SDL_GPUTexture*)t, sampler = refl ? _lmSampler : b.NoSmooth ? _point : World };
                     samplers[1] = new SDL_GPUTextureSamplerBinding { texture = _atlas, sampler = _lmSampler };
                     samplers[2] = new SDL_GPUTextureSamplerBinding { texture = _fog, sampler = _lmSampler };
-                    SDL_BindGPUFragmentSamplers(pass, 0, samplers, 3);
+                    BindSamplers(pass, samplers, 3);
                     if (DrawLog.On) DrawLog.Draw(!refl ? "WORLD" : b.WarpPortal >= 0 ? "WARPREFL" : "MIRRORREFL", b.Group, pidx, !refl && b.AlphaTest, b.PolyFlags,
                         !refl ? b.Material : b.WarpPortal >= 0 ? "warp" + WarpSurf(child) : "mirror" + child, $"{b.At.x:F0},{b.At.y:F0},{b.At.z:F0}", _logSurfs[_curView * _draws.Count + di], count);
                     SDL_DrawGPUIndexedPrimitives(pass, count, 1, first, 0, 0);
@@ -1346,7 +1390,7 @@ namespace HPEngine
                 samplers[0] = new SDL_GPUTextureSamplerBinding { texture = (SDL_GPUTexture*)tex, sampler = b.NoSmooth ? _point : World };
                 samplers[1] = new SDL_GPUTextureSamplerBinding { texture = _atlas, sampler = _lmSampler };
                 samplers[2] = new SDL_GPUTextureSamplerBinding { texture = _fog, sampler = _lmSampler };
-                SDL_BindGPUFragmentSamplers(pass, 0, samplers, 3);
+                BindSamplers(pass, samplers, 3);
                 if (DrawLog.On) DrawLog.Draw("WORLD", b.Group, pidx, at, pf, b.Material, $"{b.At.x:F0},{b.At.y:F0},{b.At.z:F0}", new[] { surf }, count, fogMap ? "\tlumos=texel" : $"\tlumos={alpha}");
                 SDL_DrawGPUIndexedPrimitives(pass, count, 1, first, 0, 0);
                 fu[7] = 0; fu[15] = 0;
@@ -1440,6 +1484,10 @@ namespace HPEngine
             var cmd = SDL_AcquireGPUCommandBuffer(_dev);
             SDL_GPUTexture* sc; uint w, h;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            // The first half of the acquire below on its own (SDL waits the same fence there: the GPU has finished the frame two
+            // back), timed for the hitch record: the rest of the acquire is the wait for the display to release a drawable.
+            SDL_WaitForGPUSwapchain(_dev, Window);
+            Presents.LastFence = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) / (double)System.Diagnostics.Stopwatch.Frequency;
             if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, Window, &sc, &w, &h) || sc == null) { SDL_SubmitGPUCommandBuffer(cmd); return; }
             Presents.Acquired(t0 / (double)System.Diagnostics.Stopwatch.Frequency, System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency);
             Draw(cmd, sc, (int)w, (int)h, cam);

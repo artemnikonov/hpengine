@@ -407,11 +407,15 @@ namespace HPEngine.Hp3
             if (cmds is List<UE2RenderCommand> l) _copy.AddRange(l); else for (int i = 0; i < cmds.Count; i++) _copy.Add(cmds[i]);
             return _copy;
         }
+        // The slot buffers: rewritten in place by every display frame under the same cache id and revision, so the device must
+        // not keep what it built from one (UE2GpuDevice.Volatile)
+        readonly HashSet<float[]> _slotBufs = new(ReferenceEqualityComparer.Instance);
+        public bool SlotBuffer(float[] a) => _slotBufs.Contains(a);
         // the key's reused stream slot, its buffer at n floats
         StreamSlot Slot(Key k, int n)
         {
             if (!_slots.TryGetValue(k, out var sl)) _slots[k] = sl = new StreamSlot();
-            if (sl.Buf is null || sl.Buf.Length != n) sl.Buf = new float[n];
+            if (sl.Buf is null || sl.Buf.Length != n) { if (sl.Buf is not null) _slotBufs.Remove(sl.Buf); _slotBufs.Add(sl.Buf = new float[n]); }
             sl.Arr ??= new[] { sl.S };
             return sl;
         }

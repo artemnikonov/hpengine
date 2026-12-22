@@ -143,6 +143,7 @@ namespace HPEngine.Hp3
             gaps.Event($"run start {map}");
             try { OnCore(core, () => game = UEHp3Game.Start(root, map, Console.WriteLine, w, h, null, saves, (mode.SizeX, mode.SizeY))); }
             catch (Exception e) { Console.Error.WriteLine($"[HP3] STOP booting {map}: {e.GetType().Name}: {e.Message}"); Console.Error.WriteLine(e.StackTrace); GapStop(gaps, e); return 1; }
+            UEReadAhead.StartHp3(root);   // a first spell hit, door or line otherwise waits for the disk inside its tick (35-60 ms on the Deck)
             Console.WriteLine($"[HP3] {map} booted in {sw.ElapsedMilliseconds} ms ({game.Map.Level.Actors.Count(a => a is not null)} actors)");
 
             UE2FinishedFrame frame = null;
@@ -161,6 +162,7 @@ namespace HPEngine.Hp3
             try { OnCore(core, () => smooth = UEConfig.Global?.SmoothMotion ?? true); }
             catch (Exception e) { Console.Error.WriteLine($"[HP3] STOP: {e.GetType().Name}: {e.Message}"); return 1; }
             var interp = smooth ? new UE2Interp() : null;
+            if (interp is not null) dev.Volatile = interp.SlotBuffer;
             Console.WriteLine($"[HP3] anisotropy {dev.Anisotropy} on world textures (D-53)");
             SDL_Window* window = null;
             if (!hidden)
@@ -282,7 +284,7 @@ namespace HPEngine.Hp3
                 long ap0 = Stopwatch.GetTimestamp();
                 // a tick's drain (not a loading frame's): the display frames due while the new sounds decode are shown meanwhile
                 // (render scheduling only: the window thread waits for the decode as before, Core stays idle)
-                sounds.Prepare(a.Calls.Where(c => c.Op == "Buffer" && c.A != 0f && c.Sound is not null).Select(c => c.Sound),
+                sounds.Prepare(a.Calls.Where(c => ((c.Op == "Buffer" && c.A != 0f) || (c.Op == "QueueBuffers" && !c.Ogg)) && c.Sound is not null).Select(c => c.Sound),
                     tick >= 0 ? showDue : null);
                 long ap1 = Stopwatch.GetTimestamp();
                 s_hitchPrepMs += (ap1 - ap0) * 1000.0 / Stopwatch.Frequency; s_gapPrepMs += (ap1 - ap0) * 1000.0 / Stopwatch.Frequency;
@@ -349,6 +351,7 @@ namespace HPEngine.Hp3
             };
             var pace = new Hp3Pacer(PaceHz(), MinTickSeconds, perTickWork: interp is not null, paceMode);
             if (!hidden || pace.Hz > 0) Console.WriteLine($"[HP3] frame pacing: {pace}");
+            HPEngine.SystemLoad.Start();
             // HP3_FRAME_LOG=1 (a measurement aid): one line per presented frame - its tick's wall start, DeltaTime and Core ms, the
             // frame's executor and EndFrame+present ms and the wall time it was handed to the display (tools/hp3/frame_pacing.py)
             bool frameLog = Environment.GetEnvironmentVariable("HP3_FRAME_LOG") == "1";
@@ -381,6 +384,7 @@ namespace HPEngine.Hp3
                 if (hStart < 0) return;
                 double totalMs = (now - hStart) * 1000, periodMs = 1000 * pc.PeriodSeconds;
                 if (totalMs <= Math.Max(50, 3 * periodMs)) return;
+                var newPipes = dev.TakeNewPipelines();
                 var tags = new List<string>();
                 if (hTravel is not null) tags.Add($"load travel={hTravel}");
                 else if (hLoads != hLoadsAtStart) tags.Add("load");
@@ -393,7 +397,8 @@ namespace HPEngine.Hp3
                 long dr = (audio is null ? 0 : (long)audio.QueueDropped) - hDropped;
                 string gcs = FormattableString.Invariant($"{GC.CollectionCount(0) - hG0}/{GC.CollectionCount(1) - hG1}/{GC.CollectionCount(2) - hG2}");
                 Console.WriteLine(FormattableString.Invariant($"[HP3] hitch tick={hTick} map={hMap} wall={hWall:HH:mm:ss.fff} total={totalMs:F1} core={hCore:F1} exec={hExec:F1} present={hPresent:F1} wait={waitMs:F1} div={hDiv} gc={gcs}")
-                    + (audio is null ? "" : $" audio-dropped={dr}") + FormattableString.Invariant($" pump-gap={hPumpGap:F1} sound-prep={s_hitchPrepMs:F1} audio-apply={s_hitchAudioMs:F1}") + (tags.Count == 0 ? "" : " " + string.Join(" ", tags)));
+                    + (audio is null ? "" : $" audio-dropped={dr}") + FormattableString.Invariant($" pump-gap={hPumpGap:F1} sound-prep={s_hitchPrepMs:F1} sound-wait={Hp3Sounds.TakeWaitMs():F1} audio-apply={s_hitchAudioMs:F1}")
+                    + (sounds?.TakeLargest() is { } big ? " sound-new=" + big : "") + (newPipes.Count == 0 ? "" : FormattableString.Invariant($" new-pipelines={newPipes.Count}/{newPipes.Ms:F1}ms")) + (tags.Count == 0 ? "" : " " + string.Join(" ", tags)));
             }
             var held = new List<(int Until, string Key)>();
             var heldButtons = new List<(int Until, int Ofs)>();
@@ -640,8 +645,8 @@ namespace HPEngine.Hp3
                 next = Math.Max(next + step, now - 0.25);   // a late fixed tick catches up at most 1/4 s
                 float dt = fixedStep ? step : (float)(now - lastTime);
                 HitchEnd(now, pace);
-                hStart = now; hTick = ticks; hMap = game.Map.Name; hDiv = pace.Div; hWall = DateTime.Now; hCore = hExec = hPresent = hPumpGap = 0; hWaitFrom = double.NaN; s_hitchPrepMs = s_hitchAudioMs = 0;
-                hTravel = null; hSave = false; hLoadsAtStart = hLoads; hG0 = GC.CollectionCount(0); hG1 = GC.CollectionCount(1); hG2 = GC.CollectionCount(2);
+                hStart = now; hTick = ticks; hMap = game.Map.Name; hDiv = pace.Div; hWall = DateTime.Now; hCore = hExec = hPresent = hPumpGap = 0; hWaitFrom = double.NaN; s_hitchPrepMs = s_hitchAudioMs = 0; Hp3Sounds.TakeWaitMs(); sounds?.TakeLargest();
+                hTravel = null; hSave = false; hLoadsAtStart = hLoads; dev.TakeNewPipelines(); hG0 = GC.CollectionCount(0); hG1 = GC.CollectionCount(1); hG2 = GC.CollectionCount(2);
                 hDropped = audio is null ? 0 : (long)audio.QueueDropped;
                 if (!fixedStep)
                 {
@@ -689,18 +694,22 @@ namespace HPEngine.Hp3
                     core.Start(() =>
                     {
                         jobStart = Stopwatch.GetTimestamp();
-                        var sched0 = perf is null ? default : Hp3Perf.Sched();
+                        var sched0 = perf is null ? default : Hp3Perf.Sched(); long disk0 = perf is null ? -1 : Hp3Perf.DiskRead();
                         game.FramesReleased(heldFrom);
                         if (logPawn || logPad) Console.WriteLine($"[HP3] tick {ticks} before input: {PawnLine(game)}{PadLine(game)}");
                         if (logPad && padGraph) Console.WriteLine($"[HP3] tick {ticks} padgraph {game.Map.PadGraph()}");
                         foreach (var ev in events) ev(game.Map);
                         foreach (var q in midTick) MainThread.Invoke(() => { Console.WriteLine($"[HP3] sdl {q.Event} while Core ticks {q.Tick}"); PushSdl(q.Event); input.Pump(); });
+                        UESlow.Clear();
+                        long new0 = Stopwatch.GetTimestamp();
                         ticked = game.Tick(dt);
+                        s_slowNew = Stopwatch.GetElapsedTime(new0).TotalMilliseconds > SlowTickMs ? UESlow.Take() : "";
                         vpFull = game.Map.Fullscreen; vpCapture = game.Map.MouseCaptured; vpLook = game.Map.WindowedMouseLook; vpGamma = game.Map.PresentedGammaRamp;
                         if (audio is not null) tickAudio = game.Map.Audio.Drain();
                         if (coreScale > 1) { long spinTo = Stopwatch.GetTimestamp() + (long)((Stopwatch.GetTimestamp() - jobStart) * (coreScale - 1)); while (Stopwatch.GetTimestamp() < spinTo) Thread.SpinWait(50); }
                         jobEnd = Stopwatch.GetTimestamp();
                         if (perf is not null && sched0.Run >= 0) { var sched1 = Hp3Perf.Sched(); perf.SchedRun = (sched1.Run - sched0.Run) / 1e6; perf.SchedWait = (sched1.Wait - sched0.Wait) / 1e6; }
+                        if (perf is not null && disk0 >= 0) perf.DiskKb = (Hp3Perf.DiskRead() - disk0) / 1024.0;
                     });
                     // the previous tick's frame is executed and presented while Core ticks this one (render scheduling only,
                     // DECISIONS "HP3 frame overlap": the executor reads the finished frame, which Core no longer writes)
@@ -746,6 +755,8 @@ namespace HPEngine.Hp3
                 if (game.Map.Name != mapBefore) hTravel = $"{mapBefore}->{game.Map.Name}";
                 // a travel or a loading frame: the next display frames do not reach back across it
                 if (game.Map.Name != mapBefore || hLoads != hLoadsAtStart) { FinishSeq(); interp?.Reset(); }
+                if (game.Map.Name != mapBefore || hLoads != hLoadsAtStart) { dev.LevelGone(); gapHost = null; }
+                if (ticks == 1 || game.Map.Name != mapBefore || hLoads != hLoadsAtStart) LoadSettle.Run(game.Map.Name);
                 if (game.Map.Name != mapBefore)
                     Console.WriteLine($"[HP3] tick {ticks - 1}: travel {mapBefore} -> {game.Map.Name} ({game.Map.Level.Actors.Count(a => a is not null)} actors): {PawnLine(game)}");
                 if (audio is not null) ApplyAudio(tickAudio, ticks - 1);
@@ -1324,25 +1335,47 @@ namespace HPEngine.Hp3
             // The decoded data per sound, as the original's OpenAL buffer (decoded once at RegisterSound): a Bink sound is not
             // decoded again at each play or rewind.
             readonly Dictionary<string, UEPcm> _pcm = new(StringComparer.OrdinalIgnoreCase);
+            // A BIK sound being decoded on a pool thread (Prepare): its sources read it as it fills.
+            readonly Dictionary<string, FillingPcm> _filling = new(StringComparer.OrdinalIgnoreCase);
             public Hp3Sounds(Func<UEHp3Audio> a) { _a = a; }
             public bool Exists(string objectPath) => LoadPcm(objectPath) is not null;
             public UEPcm LoadPcm(string objectPath)
             {
+                if (_filling.TryGetValue(objectPath, out var f)) return f.WaitAll() ? f.Pcm : null;
                 if (_pcm.TryGetValue(objectPath, out var cached)) return cached;
                 try { var p = _a().Pcm(objectPath); if (p is not null) _pcm[objectPath] = p; return p; }
                 catch (NotSupportedException e) { if (_refused.Add(objectPath)) Console.Error.WriteLine("[HP3] audio: " + e.Message); return null; }
             }
+            public HPEngine.Audio.ISoundStream OpenBuffer(string objectPath) => _filling.TryGetValue(objectPath, out var f) ? new FillingReader(f)
+                : LoadPcm(objectPath) is UEPcm p ? new HPEngine.Audio.PcmSoundStream(p) : null;
+            public HPEngine.Audio.ISoundStream OpenStream(string objectPath) => OpenBuffer(objectPath);
             public string PathForUniqueLeaf(string leaf) => null;
-            // The sounds not decoded yet, decoded together: their data is read here (Core idle: the drain's place), the decodes run
-            // in parallel; a refusal as LoadPcm's.
+            // The largest sound Prepare took since the last call (the hitch line): its path, file type, rate, channels, samples.
+            public string TakeLargest() { string s = _largest; _largest = null; _largestSamples = -1; return s; }
+            string _largest; long _largestSamples = -1;
+            void Note(string path, string type, int rate, int ch, long samples)
+            {
+                if (samples <= _largestSamples) return;
+                _largestSamples = samples;
+                _largest = FormattableString.Invariant($"{path}:{type}:{rate}x{ch}:{(rate > 0 && ch > 0 ? (double)samples / ch / rate : 0):F1}s");
+            }
+            // The sounds not decoded yet: their data is read here (Core idle: the drain's place). A BIK sound (nearly all) starts
+            // decoding on a pool thread and is attached at once, its sources reading the samples as they are decoded (the
+            // decode runs ~100x faster than real time); the others decode in parallel and the calling thread waits for them;
+            // a refusal as LoadPcm's.
             public void Prepare(IEnumerable<string> paths, Action whileDecoding = null)
             {
-                var todo = new List<(string Path, Func<UEPcm> Decode)>();
+                var todo = new List<(string Path, string Type, Func<UEPcm> Decode)>();
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (string p in paths)
                 {
-                    if (_pcm.ContainsKey(p) || _refused.Contains(p) || !seen.Add(p)) continue;
-                    try { if (_a().PcmDecoder(p) is { } d) todo.Add((p, d)); }
+                    if (_pcm.ContainsKey(p) || _filling.ContainsKey(p) || _refused.Contains(p) || !seen.Add(p)) continue;
+                    try
+                    {
+                        if (_a().PcmDecoder(p) is not { } d) continue;
+                        if (d.Bink is { } b) { _filling[p] = new FillingPcm(b, p); Note(p, d.FileType, b.SampleRate, b.Channels, b.Samples); }
+                        else todo.Add((p, d.FileType, d.Whole));
+                    }
                     catch (NotSupportedException e) { if (_refused.Add(p)) Console.Error.WriteLine("[HP3] audio: " + e.Message); }
                 }
                 if (todo.Count == 0) return;
@@ -1354,8 +1387,68 @@ namespace HPEngine.Hp3
                 try { decode.Wait(); }
                 catch (AggregateException e) { var inner = e.Flatten().InnerExceptions[0]; System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(inner).Throw(); }
                 for (int i = 0; i < todo.Count; i++)
-                    if (pcm[i] is not null) _pcm[todo[i].Path] = pcm[i];
+                    if (pcm[i] is not null) { _pcm[todo[i].Path] = pcm[i]; Note(todo[i].Path, todo[i].Type, pcm[i].SampleRate, pcm[i].Channels, pcm[i].Samples.Length); }
                     else if (refused[i] is not null && _refused.Add(todo[i].Path)) Console.Error.WriteLine("[HP3] audio: " + refused[i].Message);
+            }
+
+            // The readers' waits for samples not decoded yet, ms (the hitch line's sound-wait; any thread that mixes).
+            public static double TakeWaitMs() => Interlocked.Exchange(ref s_waitTicks, 0) * 1000.0 / Stopwatch.Frequency;
+            static long s_waitTicks;
+
+            // A BIK sound's PCM decoded on a pool thread (UEHp3Sound.BinkFill: the samples DecodePcm gives, zero until written).
+            sealed class FillingPcm
+            {
+                public readonly UEPcm Pcm;
+                readonly object _gate = new();
+                int _ready;          // samples [0, _ready) final
+                bool _ended, _failed;
+                public FillingPcm(UEHp3Sound.BinkFill b, string path)
+                {
+                    Pcm = new UEPcm { SampleRate = b.SampleRate, Channels = b.Channels, Samples = new short[b.Samples] };
+                    Task.Run(() =>
+                    {
+                        try { b.Run(Pcm.Samples, n => { if (n - Volatile.Read(ref _ready) >= 4096 || n == Pcm.Samples.Length) Publish(n, false); }); }
+                        // a decode that fails part way (no shipped sound: tools/hp3/bink_audio_judge.py decodes them all) is loud;
+                        // the part not decoded stays silent
+                        catch (Exception e) { Console.Error.WriteLine($"[HP3] audio: {path}: decode failed at sample {Volatile.Read(ref _ready)}: {e.Message}"); Publish(Volatile.Read(ref _ready), true); return; }
+                        Publish(Pcm.Samples.Length, false);
+                    });
+                }
+                void Publish(int n, bool failed)
+                {
+                    lock (_gate) { Volatile.Write(ref _ready, n); if (failed) _failed = true; if (failed || n == Pcm.Samples.Length) _ended = true; Monitor.PulseAll(_gate); }
+                }
+                // samples [0, need) final (or the decode ended)
+                public void WaitFor(long need)
+                {
+                    if (Volatile.Read(ref _ready) >= need) return;
+                    long t0 = Stopwatch.GetTimestamp();
+                    lock (_gate) while (_ready < need && !_ended) Monitor.Wait(_gate);
+                    Interlocked.Add(ref s_waitTicks, Stopwatch.GetTimestamp() - t0);
+                }
+                public bool WaitAll() { WaitFor(Pcm.Samples.Length); lock (_gate) return !_failed; }
+            }
+
+            // PcmSoundStream over a filling sound: a read waits for its samples.
+            sealed class FillingReader : HPEngine.Audio.ISoundStream
+            {
+                readonly FillingPcm _f;
+                long _pos;
+                public FillingReader(FillingPcm f) { _f = f; }
+                public int SampleRate => _f.Pcm.SampleRate;
+                public int Channels => _f.Pcm.Channels;
+                public int SampleBytes => 2;
+                public int Read(short[] dst, int offset, int count)
+                {
+                    short[] s = _f.Pcm.Samples;
+                    int n = (int)Math.Min(count, s.Length - _pos);
+                    if (n <= 0) return 0;
+                    _f.WaitFor(_pos + n);
+                    Array.Copy(s, _pos, dst, offset, n);
+                    _pos += n;
+                    return n;
+                }
+                public void Restart() => _pos = (long)_f.Pcm.LoopStart * _f.Pcm.Channels;
             }
         }
 
@@ -1457,7 +1550,9 @@ namespace HPEngine.Hp3
                 : FormattableString.Invariant($"{Hz:F2} Hz display interpolated, ticks back to back (at most {1 / _minTick:F0} ticks/s)");
         }
 
-        // the hitch line's main-thread audio time in the loop turn: new sounds decoded (Hp3Sounds.Prepare), the rest of ApplyAudio
+        // the hitch line's main-thread audio time in the loop turn: new sounds decoded (Hp3Sounds.Prepare), the rest of ApplyAudio;
+        // sound-wait: the mixing's waits for samples still decoding (any thread); sound-new: the largest new sound (path:type:
+        // rate x channels:seconds)
         static double s_hitchPrepMs, s_hitchAudioMs, s_gapPrepMs;
 
         // A Core tick over two 60 Hz steps (the presenter then runs out of ticks to show): one "[HP3] slow tick" line with the
@@ -1468,6 +1563,7 @@ namespace HPEngine.Hp3
         static readonly long[] s_phPrev = new long[UEHp3Perf.Names.Length], s_phNow = new long[UEHp3Perf.Names.Length];
         static double s_slowPause = -1, s_slowLogAt = double.NegativeInfinity;
         static int s_slowG0, s_slowG1, s_slowG2, s_slowLines, s_slowHeld;
+        static string s_slowNew = "";   // what the tick made for the first time (UESlow), written on the Core thread before the tick is handed over
         static void SlowTick(double ms, int tick, string map, double now)
         {
             if (!UEHp3Perf.Phases) return;
@@ -1487,7 +1583,7 @@ namespace HPEngine.Hp3
                         double d = (s_phNow[i] - s_phPrev[i]) * f; named += d;
                         if (d >= 1) sb.Append(' ').Append(UEHp3Perf.Names[i]).Append('=').Append(d.ToString("F1", inv));
                     }
-                    Console.WriteLine(FormattableString.Invariant($"[HP3] slow tick={tick} map={map} core={ms:F1}{sb} other={ms - named:F1} gc={g0 - s_slowG0}/{g1 - s_slowG1}/{g2 - s_slowG2} gcpause={pause - s_slowPause:F1}")
+                    Console.WriteLine(FormattableString.Invariant($"[HP3] slow tick={tick} map={map} core={ms:F1}{sb} other={ms - named:F1} gc={g0 - s_slowG0}/{g1 - s_slowG1}/{g2 - s_slowG2} gcpause={pause - s_slowPause:F1}") + s_slowNew
                         + (s_slowHeld > 0 ? $" (held back since the last: {s_slowHeld})" : ""));
                     s_slowLogAt = now; s_slowHeld = 0; s_slowLines++;
                 }
@@ -1530,6 +1626,21 @@ namespace HPEngine.Hp3
                 }
                 catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException) { return (-1_000_000, -1_000_000); }
             }
+            // Linux (a measurement aid): bytes the Core thread itself fetched from the storage in the tick (/proc/thread-self/io
+            // read_bytes: the block layer's count, 0 for a read the OS file cache answered). A tick that reads waits for the disk:
+            // 35 ms on the Deck when its SSD has been idle for 2 s (UEReadAhead).
+            public double DiskKb = -1;
+            public static long DiskRead()
+            {
+                if (!OperatingSystem.IsLinux()) return -1;
+                try
+                {
+                    foreach (string l in File.ReadLines("/proc/thread-self/io"))
+                        if (l.StartsWith("read_bytes:", StringComparison.Ordinal)) return long.Parse(l.AsSpan(11), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture);
+                }
+                catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException) { }
+                return -1;
+            }
             public void Spike(double ms, int tick, string map)
             {
                 if (SpikeMs <= 0) return;
@@ -1545,6 +1656,7 @@ namespace HPEngine.Hp3
                     parts.Add($"other={(ms - named).ToString("F1", inv)}");
                     for (int i = 0; i < cn.Length; i++) if (cn[i] != spikeCn[i]) parts.Add($"n:{UEHp3Perf.CountNames[i]}={cn[i] - spikeCn[i]}");
                     string sched = SchedRun >= 0 ? $" cpu={SchedRun.ToString("F1", inv)} runq={SchedWait.ToString("F1", inv)}" : "";
+                    if (DiskKb > 0) sched += $" disk={DiskKb.ToString("F0", inv)}kB";
                     Console.WriteLine($"[HP3spike] {map} tick {tick}: core={ms.ToString("F1", inv)}{sched} gc={g0 - sg0}/{g1 - sg1}/{g2 - sg2} {string.Join(" ", parts)}");
                     if (tables is not null)
                         foreach (var (table, key, st) in tables.GroupBy(t => t.Table).SelectMany(g => g.OrderByDescending(t => t.S.Ticks).Take(8)))

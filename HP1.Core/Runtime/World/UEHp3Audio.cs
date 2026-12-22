@@ -47,7 +47,11 @@ namespace HP1.UEScript
         public static UEHp3Audio Carry(UEHp3Audio old, UEHp3Level lvl)
         {
             var a = new UEHp3Audio(old.Device, lvl, old._viewport) { _drainedClock = old._drainedClock };
-            foreach (var kv in old._sounds) a._sounds[kv.Key] = kv.Value;
+            foreach (var kv in old._sounds)
+            {
+                a._sounds[kv.Key] = kv.Value;
+                if (kv.Value.Hp3Lip is { } lip) lip.ActorOf = a.LipActor;   // else a line heard before the travel moves no mouth after it
+            }
             foreach (var kv in old._where) a._where[kv.Key] = kv.Value;
             return a;
         }
@@ -61,6 +65,7 @@ namespace HP1.UEScript
             foreach (UEObject x in _lvl.Actors) if (x is not null) _actors[x.ObjectId] = x;
             return _actors.GetValueOrDefault(id);
         }
+        (UEObject, UEInterpreter) LipActor(int id) => (Obj(id), _lvl.Interp);
         static int Id(object o) => (o as UEObject)?.ObjectId ?? 0;
         static object A(UEObject a, string n) => a.GetProp(UEObject.PropKey(a.Class, "Actor", n));   // AActor's slot
 
@@ -145,7 +150,7 @@ namespace HP1.UEScript
             s.Flags = 0;
             s.RegisterFails = type is not ("BIK" or "WAV");
             s.HandleFlags = loops ? 2u : 0u;
-            if (lip is { } g) s.Hp3Lip = new UEHp3LipGen(path, g.F1c, g.Fps, g.First, g.Last, g.Weights, id => (Obj(id), _lvl.Interp));
+            if (lip is { } g) s.Hp3Lip = new UEHp3LipGen(path, g.F1c, g.Fps, g.First, g.Last, g.Weights, LipActor);
             if (!s.RegisterFails) s.Length = package is null ? UEHp3Sound.GetDuration(path) : UEHp3Sound.GetDuration(path, package, export);
             return _sounds[path] = s;
         }
@@ -163,10 +168,11 @@ namespace HP1.UEScript
         }
 
         // The data of a device sound the frontend mixes (a Command's Sound path): read only.
-        public UEPcm Pcm(string path) => PcmDecoder(path)?.Invoke();
+        public UEPcm Pcm(string path) => PcmDecoder(path)?.Whole();
         // ... in two parts (UEHp3Sound.PcmDecoder): what Core holds is read now, on Core's side; the returned decode reads nothing
         // of Core's and may run on another thread. Null: no such sound.
-        public Func<UEPcm> PcmDecoder(string path) => _movieWav.TryGetValue(path, out byte[] wav) ? () => UESoundPcm.Decode(wav, "WAV", "HP3 movie sound " + path)
+        public UEHp3Sound.PcmDecode PcmDecoder(string path) => _movieWav.TryGetValue(path, out byte[] wav)
+                ? new UEHp3Sound.PcmDecode { FileType = "WAV", Whole = () => UESoundPcm.Decode(wav, "WAV", "HP3 movie sound " + path) }
             : _where.TryGetValue(path, out var w) ? UEHp3Sound.PcmDecoder(path, w.Package, w.Export) : null;
 
         // A movie's soundtrack (FBinkMovie's constructor, UEHp3Movie): a new USound of the transient package, NAME_None, FileType

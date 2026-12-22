@@ -108,7 +108,7 @@ namespace HPEngine.Audio
             s.Reader = data is null ? null
                 : s.Ogg ? (_music.Open(data) is IMusicStream m ? new MusicReader(m) : null)
                 : s.Stream ? _sounds.OpenStream(data)
-                : _sounds.LoadPcm(data) is UEPcm p ? new PcmSoundStream(p) : null;
+                : _sounds.OpenBuffer(data);
             s.Read = false; s.Primed = false; s.Frac = 0;
         }
 

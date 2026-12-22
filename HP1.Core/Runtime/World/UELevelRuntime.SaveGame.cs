@@ -120,10 +120,22 @@ namespace HP1.UEScript
             // ~5 MB on HP2 Entryhall_hub) can trigger a gen2 on the ~800 MB heap; on that tick the HP2 save took 340-535 ms
             // instead of ~110 (audit/product_budget.sh, budget 250). LowLatency defers gen2 to after the save; gen0/1 still
             // run. Not game state: the GC mode changes no value the save writes.
+            // Workstation GC (HP1): its young budget is under 1 MB, so the save's ~16 MB ran 20-70 collections, 20-50 ms of its
+            // tick (Steam Deck). The room is taken beforehand and none runs; without the room (false) as before.
+            if (!System.Runtime.GCSettings.IsServerGC && NoCollections(SaveRoomBytes))
+                try { return SaveGameBody(interp, mods); }
+                finally { if (System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion) GC.EndNoGCRegion(); }   // else more than the room was used: it has ended
             var mode = System.Runtime.GCSettings.LatencyMode;
             System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.LowLatency;
             try { return SaveGameBody(interp, mods); }
             finally { System.Runtime.GCSettings.LatencyMode = mode; }
+        }
+
+        const long SaveRoomBytes = 48L << 20;
+        static bool NoCollections(long bytes)
+        {
+            try { return GC.TryStartNoGCRegion(bytes, disallowFullBlockingGC: true); }
+            catch (Exception e) when (e is InvalidOperationException or ArgumentOutOfRangeException) { return false; }   // one is running; over the heap's limit
         }
 
         byte[] SaveGameBody(UEInterpreter interp, IReadOnlyList<string> mods)
@@ -144,6 +156,8 @@ namespace HP1.UEScript
             // (vtbl+0xc0 = 0x10302419): a Core frame with its script and game RNG, BEFORE SavePackage;
             // the frontend only decides whether to show PendingProgressFrame.
             level.Props["LevelAction"] = (byte)2;
+            long t = System.Diagnostics.Stopwatch.GetTimestamp();
+            void Phase(string name) { UESlow.Note("save", name, t); t = System.Diagnostics.Stopwatch.GetTimestamp(); }   // the slow-tick log only
             bool hp2 = UEGameProfile.Current.Game == UEEdition.Game.HP2;
             try
             {
@@ -154,8 +168,10 @@ namespace HP1.UEScript
                 if (hp2)
                     for (int i = 0; i < Actors.Count; i++)
                         if (Actors[i] is UEObject a) UELifecycle.CallEvent(interp, a, "PreSaveGame");
+                Phase("events");
                 if (!hp2 || !(Viewport?.GetProp(PK.Actor) is UEObject vpa && UEInterpreter.ToBool(vpa.GetProp("bShowLoadingScreen"))))
                     PaintProgress(interp);
+                Phase("progress frame");
                 // 0x103a23af-0x103a23c5: delete Level->BrushTracker; = 0 — BEFORE
                 // CleanupDestroyed: the model is truncated to the constructor counts (mover fragments
                 // go away, UEMovingBrushTracker.cs); the destructor does not touch actors.
@@ -164,7 +180,9 @@ namespace HP1.UEScript
                 // AFTER the progress frame and BEFORE SavePackage.
                 CleanupDestroyed();
                 FreeFirstDeleted();   // bForce: the list is freed entirely
+                Phase("cleanup");
                 byte[] saved = SerializeWorld(interp, level, mods);
+                Phase("write");
                 // 0x103a256e-0x103a2610: AFTER SavePackage (does not reach the file)
                 // every Mover in the actor list gets SavedPos = (-1,-1,-1).
                 foreach (UEObject a in Actors)
@@ -173,6 +191,7 @@ namespace HP1.UEScript
                 // 0x103a2616-0x103a2628: Level->BrushTracker = GNewBrushTracker(Level)
                 // (SetupActorBrush, then Update(0): SavedPos/SavedRot = Location/Rotation).
                 CreateBrushTracker();
+                Phase("brush tracker");
                 // 0x103a26b2: LevelAction = 0, then 0x103a26b9: GCache.Flush(0, ~0, 0).
                 level.Props["LevelAction"] = (byte)0;
                 FlushGCache();
@@ -350,14 +369,32 @@ namespace HP1.UEScript
 
         // Script package -> GUID of everything the save being written depends on (SerializeWorld, format 5).
         SortedDictionary<string, string> _saveDeps;
+        readonly HashSet<UClass> _saveDepsSeen = new(UERefComparer<UClass>.Instance);   // classes added with their chain (this save)
 
         void AddSaveDeps(UClass c)
         {
-            for (; c is not null; c = UEInterpreter.CanonicalSuper(c))
+            for (; c is not null && _saveDepsSeen.Add(c); c = UEInterpreter.CanonicalSuper(c))
             {
                 UClass real = UEClassRegistry.IsImportStub(c) ? UEClassRegistry.Shared.FindForStub(c) ?? c : c;
                 if (real.Package is { } pkg) _saveDeps[pkg.PackageName] = pkg.GUID;
             }
+        }
+
+        // What a level's first save makes for the whole level (the classes' cleanup plans and transient names, the code of the
+        // write itself), made behind the loading picture instead (scheduling only; 60-90 ms of a first save in play on the
+        // Steam Deck). It reads the world and writes none of it.
+        public void WarmSave(UEInterpreter interp)
+        {
+            if (string.IsNullOrEmpty(LoadedMapPath) || interp?.GetLevelInfo() is null) return;
+            foreach (UEObject a in Actors) if (a is not null && !a.Destroyed && a.Class is not null) WarmCleanupPlans(a, a.Class);
+            try { WorldStateBytes(interp); }
+            catch (NotSupportedException) { }   // a state no save can write now: a real save says so itself
+        }
+
+        static void WarmCleanupPlans(UEObject bag, UStruct st)
+        {
+            foreach (var (key, objRef, inner) in CleanupPlan(bag, st))
+                if (!objRef && inner is not null && bag.Props.TryGetValue(key, out object v) && v is UEObject { IsStruct: true } sb) WarmCleanupPlans(sb, inner);
         }
 
         // The world as SaveGame writes it, without saving (no LevelAction, progress frame, brush tracker, CleanupDestroyed or
@@ -380,8 +417,9 @@ namespace HP1.UEScript
                 index[a] = table.Count; table.Add(a);
             }
             int actorCount = table.Count;
-            for (int i = 0; i < table.Count; i++)
-                CollectReachable(table[i], table, index);
+            long walk = System.Diagnostics.Stopwatch.GetTimestamp();
+            UESaveChunks.WalkReferences(table, null, TransientProps, r => CollectValue(r.Value, table, index));
+            if (save) UESlow.Note("save", "object walk (in write)", walk);
 
             using var ms = new MemoryStream();
             using var w = new BinaryWriter(ms, Encoding.UTF8);
@@ -400,7 +438,16 @@ namespace HP1.UEScript
             using var travel = new MemoryStream();
             try
             {
-                for (int i = 0; i < table.Count; i++) WriteObject(w, table[i], index, interp);
+                var classes = new HashSet<UClass>[UESaveChunks.Chunks];   // the classes each chunk names, for the package record
+                var kept = new List<KeyValuePair<string, object>>[UESaveChunks.Chunks];
+                var sinks = new Action<UClass>[UESaveChunks.Chunks];
+                static Action<UClass> SinkOf(HashSet<UClass> into) => c => { if (c is not null) into.Add(c); };
+                UESaveChunks.Write(w, table.Count, (part, i, chunk) =>
+                {
+                    Action<UClass> named = sinks[chunk] ??= SinkOf(classes[chunk] = new(UERefComparer<UClass>.Instance));
+                    WriteObject(part, table[i], index, kept[chunk] ??= new(), named);
+                });
+                foreach (HashSet<UClass> named in classes) if (named is not null) foreach (UClass c in named) AddSaveDeps(c);
                 using (var tw = new BinaryWriter(travel, Encoding.UTF8, leaveOpen: true))
                 {
                     WriteEntryTravel(tw, LevelEntryTravel);
@@ -412,7 +459,7 @@ namespace HP1.UEScript
                 w.Write(_saveDeps.Count);
                 foreach (var kv in _saveDeps) { w.Write(kv.Key); w.Write(kv.Value); }
             }
-            finally { _saveDeps = null; }
+            finally { _saveDeps = null; _saveDepsSeen.Clear(); }
             w.Write(travel.GetBuffer(), 0, (int)travel.Length);
             w.Flush();
             if (!save) return ms.ToArray();
@@ -426,20 +473,12 @@ namespace HP1.UEScript
         // A CPF_Transient property is not serialized (WriteObject, TransientProps), so SavePackage never tags an object
         // reached only through one — e.g. the ParticleFX constructor's UParticleListPriv (ParticleList, transient, no UClass):
         // the load's constructor makes it again (UELevelRuntime.CreateParticleList).
-        void CollectReachable(UEObject o, List<UEObject> table, Dictionary<UEObject, int> index)
-        {
-            HashSet<string> transient = o.IsStruct ? null : TransientProps(o.Class);
-            foreach (var kv in o.Props) if (transient is null || !transient.Contains(kv.Key)) CollectValue(kv.Value, table, index);
-            if (o.StateFrame?.Variables is not null)
-                foreach (var kv in o.StateFrame.Variables) CollectValue(kv.Value, table, index);
-        }
-
         void CollectValue(object v, List<UEObject> table, Dictionary<UEObject, int> index)
         {
             switch (v)
             {
                 case UEObject u:
-                    if (u.IsStruct) { CollectReachable(u, table, index); return; }
+                    if (u.IsStruct) { foreach (var kv in u.Props) CollectValue(kv.Value, table, index); return; }
                     if (IsRuntimeOwned(u) || index.ContainsKey(u)) return;
                     index[u] = table.Count; table.Add(u);
                     return;
@@ -447,7 +486,7 @@ namespace HP1.UEScript
                     foreach (UEObject e in arr) if (e is not null) CollectValue(e, table, index);
                     return;
                 case System.Collections.IList list when v is not string:
-                    foreach (object e in list) CollectValue(e, table, index);
+                    for (int i = 0; i < list.Count; i++) CollectValue(list[i], table, index);
                     return;
             }
         }
@@ -467,9 +506,9 @@ namespace HP1.UEScript
                                           // (XLevel, WarpZoneInfo.OtherSideLevel), and they are not written to the file.
                                           || UEInterpreter.ClassIsA(u.Class, "Level")));
 
-        void WriteObject(BinaryWriter w, UEObject o, Dictionary<UEObject, int> index, UEInterpreter interp)
+        void WriteObject(BinaryWriter w, UEObject o, Dictionary<UEObject, int> index, List<KeyValuePair<string, object>> kept, Action<UClass> deps)
         {
-            AddSaveDeps(o.Class);
+            deps(o.Class);
             w.Write(o.Class?.Name?.ToString() ?? "");
             w.Write(o.Class?.Package?.PackageName ?? "");
             w.Write(o.Destroyed);
@@ -491,7 +530,7 @@ namespace HP1.UEScript
                     throw new NotSupportedException(
                         $"SaveGame: {o.GetProp(PK.Name)} has an open iterator inside latent state code {st.Name} — UE1 does not allow that, nothing to save");
                 w.Write(true);
-                AddSaveDeps(st.Outer as UClass);
+                deps(st.Outer as UClass);
                 // The state is EXACT: the frame may run state code of a
                 // PARENT class (ResolveStateLabel follows the label
                 // up through Super and switches Func), so the owner class is
@@ -508,16 +547,14 @@ namespace HP1.UEScript
                 w.Write(sf.ProbeMask);
                 w.Write(sf.LatentState.ToString());
                 w.Write(sf.SleepTimeLeft);
-                WriteProps(w, sf.Variables, index, o, "StateFrame.Variables");
+                WriteProps(w, sf.Variables.Count, sf.Variables, index, o, "StateFrame.Variables", deps);
             }
-            List<KeyValuePair<string, object>> kept = _keptProps;   // one object at a time (WriteValue never reaches WriteObject)
             kept.Clear();
             HashSet<string> transient = TransientProps(o.Class);
             foreach (var kv in o.Props) if (!transient.Contains(kv.Key)) kept.Add(kv);
-            WriteProps(w, kept.Count, kept, index, o, "Props");
+            WriteProps(w, kept.Count, kept, index, o, "Props", deps);
             kept.Clear();
         }
-        readonly List<KeyValuePair<string, object>> _keptProps = new();
 
         // UProperty::ShouldSerializeValue (Core.dll.c:21717): a persistent archive (SavePackage, Ar+0x1c != 0)
         // does not write a CPF_Transient (0x2000) property — after load it has the class default. Among them
@@ -554,6 +591,15 @@ namespace HP1.UEScript
         Action<UClass> SaveDepsSink => _saveDepsSink ??= AddSaveDeps;
 
         // The value encoding, shared with the HP3 save (UEHp3Save): deps receives every class a value names.
+        internal static void WriteProps(BinaryWriter w, UEProps props, Dictionary<UEObject, int> index, UEObject owner, string where, Action<UClass> deps)
+        {
+            w.Write(props.Count);
+            foreach (var kv in props)   // the struct enumerator: no garbage per struct value
+            {
+                w.Write(kv.Key);
+                WriteValue(w, kv.Value, index, owner, kv.Key, deps);
+            }
+        }
         internal static void WriteProps(BinaryWriter w, int count, IEnumerable<KeyValuePair<string, object>> props, Dictionary<UEObject, int> index, UEObject owner, string where, Action<UClass> deps)
         {
             w.Write(count);
@@ -595,7 +641,7 @@ namespace HP1.UEScript
                 case UEMapRef map: w.Write((byte)V.MapRef); w.Write(map.Index); return;
                 case UEObject u when u.IsStruct:
                     w.Write((byte)V.Struct); w.Write(u.Class?.Name?.ToString() ?? "");
-                    WriteProps(w, u.Props.Count, u.Props, index, u, prop, deps); return;
+                    WriteProps(w, u.Props, index, u, prop, deps); return;
                 case UEObject u:
                     w.Write((byte)V.ObjRef);
                     w.Write(index.TryGetValue(u, out int id) ? id : -1); return;

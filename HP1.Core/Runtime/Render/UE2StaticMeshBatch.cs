@@ -122,10 +122,10 @@ namespace HP1.UEScript.Render
         UE2VertexStream _stream;
         UE2IndexBuffer _indices;
         // The device's copies (built when first drawn; the original's cache ids make the device upload them once).
-        public UE2VertexStream Stream => _stream ??= MakeStream();
-        UE2VertexStream MakeStream()
+        public UE2VertexStream Stream => _stream ??= MakeStream(null);
+        UE2VertexStream MakeStream(HashSet<UE2StaticMeshInstance> relit)
         {
-            float[] d = Array.ConvertAll(StreamData(), BitConverter.UInt32BitsToSingle);
+            float[] d = System.Runtime.InteropServices.MemoryMarshal.Cast<uint, float>(StreamData(relit)).ToArray();
             return new UE2VertexStream
             {
                 Owner = this,
@@ -138,6 +138,40 @@ namespace HP1.UEScript.Render
                 CacheSize = VertexBytes,
                 Upload = d,
             };
+        }
+
+        // CPU only: the streams the coming draws ask for the first time, built at once on the pool threads (a level's first
+        // frame builds nearly all of them). An instance's light pass runs once instead of once per element of its actor: the
+        // render data and the lights do not change between two draws of the list. Nothing is built ahead when two actors
+        // share an instance (the draw order would decide its colours).
+        public static void BuildStreams(IReadOnlyList<UE2StaticMeshBatch> batches, List<int> drawn)
+        {
+            int missing = 0;
+            foreach (int b in drawn) if (batches[b]._stream is null) missing++;
+            if (missing < 2) return;
+            var todo = new List<UE2StaticMeshBatch>(missing);
+            foreach (int b in drawn) if (batches[b]._stream is null) todo.Add(batches[b]);
+            var lit = new Dictionary<UE2StaticMeshInstance, UE2SmActor>(ReferenceEqualityComparer.Instance);
+            foreach (UE2StaticMeshBatch b in todo)
+                foreach (UE2SmElement e in b.Elements)
+                    if (LitInstance(e.Actor) is { } si && !lit.TryAdd(si, e.Actor) && !ReferenceEquals(lit[si], e.Actor)) return;
+            try
+            {
+                System.Threading.Tasks.Parallel.ForEach(lit, kv => UE2SmStaticLight.Relight(kv.Value.StaticMesh.Data, kv.Key, kv.Value));
+                var relit = new HashSet<UE2StaticMeshInstance>(lit.Keys, ReferenceEqualityComparer.Instance);
+                System.Threading.Tasks.Parallel.ForEach(todo, b => b._stream = b.MakeStream(relit));
+            }
+            catch (AggregateException x) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(x.InnerException); }
+        }
+
+        // The actor's instance when its colours count: they cover the mesh and every light info's bit mask covers the vertices.
+        static UE2StaticMeshInstance LitInstance(UE2SmActor a)
+        {
+            int n = a.StaticMesh.Data.Vertices.Length;
+            if (a.StaticMeshInstance is not { } si || si.ColorStream.Colors.Length != n) return null;
+            int bytes = (n + 7) >> 3;   // (n + 7) / 8 with the sign fix-up of cdq/and/sar (n >= 0)
+            foreach (FStaticMeshLightInfo li in si.LightInfos) if (li.Bytes04.Length != bytes) return null;
+            return si;
         }
 
         // Original: Engine.dll ?GetComponents@FStaticMeshBatchVertexStream@@UAEHPAUFVertexComponent@@@Z [HP3 thunk 0x10303e86,
@@ -207,7 +241,8 @@ namespace HP1.UEScript.Render
         // Per element, per section vertex (MinVertexIndex..MaxVertexIndex): position = LocalToWorld * (p, 1), normal =
         // LocalToWorld * (n, 0) (x87 at 53 bits: ((x·m0 + y·m4) + z·m8) + w·m12, stored as floats), diffuse, then the
         // mesh's UV streams up to the batch's count (zeros past the mesh's). Dwords of the stream, Stride / 4 per vertex.
-        public uint[] StreamData()
+        // relit: instances whose light pass has already run for these draws (BuildStreams): only their revision advances here.
+        public uint[] StreamData(HashSet<UE2StaticMeshInstance> relit = null)
         {
             var o = new uint[VertexBytes / 4];
             int w = 0;
@@ -218,23 +253,20 @@ namespace HP1.UEScript.Render
                 UE2SmRenderData rd = a.RenderData;
                 float[] M = rd.LocalToWorld;
                 FStaticMeshSection s = m.Sections[e.Section];
-                // the instance's colours count when they cover the mesh and every light info's bit mask covers the vertices
-                UE2StaticMeshInstance inst = null;
-                if (a.StaticMeshInstance is { } si && si.ColorStream.Colors.Length == m.Vertices.Length)
+                UE2StaticMeshInstance inst = LitInstance(a);
+                if (inst is not null)
                 {
-                    int bytes = (m.Vertices.Length + 7) >> 3;   // (n + 7) / 8 with the sign fix-up of cdq/and/sar (n >= 0)
-                    bool all = true;
-                    foreach (FStaticMeshLightInfo li in si.LightInfos) if (li.Bytes04.Length != bytes) { all = false; break; }
-                    if (all) { inst = si; UE2SmStaticLight.Apply(m, si, a); }
+                    if (relit is not null && relit.Contains(inst)) System.Threading.Interlocked.Increment(ref inst.ColorStream.Revision);
+                    else UE2SmStaticLight.Apply(m, inst, a);
                 }
                 int nuv = Math.Min(NumUVs, m.UVStreams.Length);
+                uint ambient = UE2Canvas.FColorFromPlane(Half(rd.AmbientColor >> 16), Half(rd.AmbientColor >> 8), Half(rd.AmbientColor), Half(rd.AmbientColor >> 24));
                 for (int v = s.Word0A; v <= s.Word0C; v++)
                 {
                     FStaticMeshVertex vx = m.Vertices[v];
                     Transform(M, vx.Position, 1f, o, w);
                     if (Normals) Transform(M, vx.Normal, 0f, o, w + 3);
                     int c = w + (Normals ? 6 : 3);
-                    uint ambient = UE2Canvas.FColorFromPlane(Half(rd.AmbientColor >> 16), Half(rd.AmbientColor >> 8), Half(rd.AmbientColor), Half(rd.AmbientColor >> 24));
                     if (a.bUnlit) o[c] = 0xff7f7f7f;
                     else if (inst is null) o[c] = ambient;
                     else o[c] = UE2SmStaticLight.AddSaturate(inst.ColorStream.Colors[v], ambient);
@@ -310,6 +342,7 @@ namespace HP1.UEScript.Render
         // of its registered elements sorted back to front (UE2SmSortedIndexBuffer). The lists are emptied after.
         public void Render(UE2RenderList ri, UE2SmView v)
         {
+            UE2StaticMeshBatch.BuildStreams(_batches, _order);
             ri.SetTransform(0, Identity);
             ri.SetCullMode(0);
             bool lit = v.HasActor && (v.RendMap is 5 or 7 or 8 or 0x1e || (v.RendMap == 0x10 && v.Actor5c8 != 0));
@@ -471,9 +504,15 @@ namespace HP1.UEScript.Render
         // UseVertexColor multiplies R, G, B by the mesh colour / 255, and alpha is the mesh colour's.
         public static void Apply(UE2StaticMesh mesh, UE2StaticMeshInstance inst, UE2SmActor actor)
         {
+            inst.ColorStream.Revision++;
+            Relight(mesh, inst, actor);
+        }
+
+        // Apply without the revision: writes the instance's colours and its light infos' +0x10 only.
+        internal static void Relight(UE2StaticMesh mesh, UE2StaticMeshInstance inst, UE2SmActor actor)
+        {
             uint[] col = inst.ColorStream.Colors;
             Array.Clear(col);
-            inst.ColorStream.Revision++;
             float[] M = actor.RenderData.LocalToWorld;
             for (int i = 0; i < inst.LightInfos.Length; i++)
             {
@@ -485,11 +524,11 @@ namespace HP1.UEScript.Render
                 var pw = new uint[3]; var nw = new uint[3];
                 for (int v = 0; v < mesh.Vertices.Length; v++)
                 {
+                    if ((li.Bytes04[v >> 3] & (1 << (v & 7))) == 0) continue;   // tested before the transforms, whose results nothing else reads
                     UE2StaticMeshBatch.Transform(M, mesh.Vertices[v].Position, 1f, pw, 0);
                     UE2StaticMeshBatch.Transform(M, mesh.Vertices[v].Normal, 0f, nw, 0);
                     var pos = new UEVector(F(pw[0]), F(pw[1]), F(pw[2]));
                     UEVector n = UE2Math.SafeNormal(new UEVector(F(nw[0]), F(nw[1]), F(nw[2])));
-                    if ((li.Bytes04[v >> 3] & (1 << (v & 7))) == 0) continue;
                     float scale = actor.ScaleGlow * 0.5f;
                     float cr = scale * l.R, cg = scale * l.G, cb = scale * l.B;
                     float I = (float)SampleIntensity(l, pos, n);

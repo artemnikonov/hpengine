@@ -474,6 +474,7 @@ namespace HP1.UEScript
         readonly byte[] _pal = new byte[256 * 4];
         readonly Dictionary<(int Index, int Scale), byte[]> _cov = new();
         public readonly string Chain;   // the fonts, for the log
+        internal readonly bool HasPage;
 
         // The characters rasterised into the page: Latin-1, Latin Extended-A, Cyrillic, general punctuation, № and ™.
         static IEnumerable<int> Repertoire()
@@ -487,15 +488,19 @@ namespace HP1.UEScript
         // `fonts`: the chain, first the font whose metrics make the line (Ascent, LineHeight) and whose .notdef stands for a
         // missing character; a character is drawn with the first font that has a glyph for it (NOT ORIGINAL, DECISIONS
         // 2026-12-15 "HP3 fonts": the bundled Philosopher then Belleza for Latin Extended-A; a system CJK font first for Chinese).
-        internal UENativeFont(string name, string face, int height, UETrueType[] fonts, string chain)
+        // `page` false (HP3, which rasters strings from the outlines and never reads the page): no repertoire and no page; every
+        // character is measured on first use (Glyph), to the same box. The page of ~500 glyphs cost the first subtitle's tick
+        // 60 ms on a Steam Deck.
+        internal UENativeFont(string name, string face, int height, UETrueType[] fonts, string chain, bool page)
         {
-            Name = name; Face = face; Height = height; _fonts = fonts; Chain = chain;
+            Name = name; Face = face; Height = height; _fonts = fonts; Chain = chain; HasPage = page;
             PagePath = "Transient." + name + "Page";
             _s = Array.ConvertAll(fonts, f => (double)height / f.UnitsPerEm);
             UETrueType tt = fonts[0];
             double s = _s[0];
             Ascent = (int)Math.Round(tt.WinAscent * s);
             LineHeight = Ascent + (int)Math.Round(tt.WinDescent * s);
+            if (!page) { _pageH = 1; _notdef = Measure(0, 0); return; }
             // The .notdef then the repertoire's characters a font of the chain has, in order; their boxes measured in parallel
             // (a pure function of the outline: the same boxes, kept in this order)
             var keys = new List<(int Key, int F, int G)> { (-1, 0, 0) };
@@ -656,19 +661,66 @@ namespace HP1.UEScript
         // overlapping glyphs keep the larger coverage.
         public byte[] Smooth(string text, int x0, int w, int h, int scale = 1) => Raster(text, x0, w, h, scale, false);
 
+        // The filled boxes of Raster by (font, glyph, scale, aliased): a pure function of these, kept for the next string.
+        // Guarded by itself.
+        readonly Dictionary<(int F, int G, int Scale, bool Aliased), byte[]> _cells = new();
+
+        // The cells of these characters; the ones not filled yet are filled in parallel (a subtitle's first draw filled its
+        // letters one after another inside the tick's frame build: 12-24 ms on a Steam Deck).
+        byte[][] Cells(string text, int scale, bool aliased)
+        {
+            var keys = new (int F, int G, int Scale, bool Aliased)[text.Length];
+            for (int i = 0; i < text.Length; i++) { var (f, g) = Source(text[i]); keys[i] = (f, g, scale, aliased); }
+            var result = new byte[text.Length][];
+            UENativeFonts.WarmFrom(scale, aliased);
+            lock (_cells)
+            {
+                var todo = new List<((int F, int G, int Scale, bool Aliased) Key, UENativeGlyph Box)>();
+                var asked = new HashSet<(int, int, int, bool)>();
+                for (int i = 0; i < text.Length; i++)
+                    if (!_cells.ContainsKey(keys[i]) && asked.Add(keys[i])) todo.Add((keys[i], Glyph(text[i])));
+                var filled = new byte[todo.Count][];
+                System.Threading.Tasks.Parallel.For(0, todo.Count, k =>
+                {
+                    var (key, b) = todo[k];
+                    filled[k] = Fill(Edges(_fonts[key.F].Outline(key.G), _s[key.F], scale), b.OffX * scale, (b.OffY - Ascent) * scale, b.W * scale, b.H * scale, aliased);
+                });
+                for (int k = 0; k < todo.Count; k++) _cells[todo[k].Key] = filled[k];
+                for (int i = 0; i < text.Length; i++) result[i] = _cells[keys[i]];
+            }
+            return result;
+        }
+
+        // The repertoire's letters measured and filled ahead of their first string (UENativeFonts.WarmFrom, on its thread): the
+        // cells Cells would fill, one at a time outside the lock.
+        internal void Warm(int scale, bool aliased)
+        {
+            foreach (int c in Repertoire())
+            {
+                if (Find(c).G == 0) continue;
+                UENativeGlyph b = Glyph((char)c);
+                var (f, g) = Source((char)c);
+                var key = (f, g, scale, aliased);
+                lock (_cells) if (_cells.ContainsKey(key)) continue;
+                byte[] cell = Fill(Edges(_fonts[f].Outline(g), _s[f], scale), b.OffX * scale, (b.OffY - Ascent) * scale, b.W * scale, b.H * scale, aliased);
+                lock (_cells) _cells.TryAdd(key, cell);
+            }
+        }
+
         byte[] Raster(string text, int x0, int w, int h, int scale, bool aliased)
         {
+            byte[][] cells = Cells(text, scale, aliased);
+            int at = 0;
             int sw = w * scale, sh = h * scale;
             var px = new byte[sw * sh];
             int pen = 0;
             foreach (char c in text)
             {
+                byte[] m = cells[at++];
                 UENativeGlyph b = Glyph(c);
                 int gx = (pen + b.OffX - x0) * scale, oy = b.OffY * scale, bw = b.W * scale, bh = b.H * scale;
                 pen += b.Advance;
                 if (b.W == 0 || gx >= sw || gx + bw <= 0) continue;
-                var (f, g) = Source(c);
-                byte[] m = Fill(Edges(_fonts[f].Outline(g), _s[f], scale), b.OffX * scale, (b.OffY - Ascent) * scale, bw, bh, aliased);
                 for (int r = 0; r < bh && oy + r < sh; r++)
                     for (int i = 0; i < bw; i++)
                         if (m[r * bw + i] != 0 && gx + i >= 0 && gx + i < sw && oy + r >= 0)
@@ -926,7 +978,8 @@ namespace HP1.UEScript
         // user's Windows (FontSubstitutes), not from any shipped binary. The port serves every face of a Latin or Cyrillic
         // language with the bundled chain, a CJK language's with the system font first (ChainFor), and says so once per
         // (face, height). Characters no font of the chain has draw as its .notdef.
-        public static UEResourceRef Create(string face, int height)
+        // page: UENativeFont's (one frontend per process, so a name is always asked for with the same one).
+        public static UEResourceRef Create(string face, int height, bool page = true)
         {
             if (height <= 0)
                 throw new NotSupportedException($"CreateNativeFont('{face}', {height}): a non-positive height is not ported");
@@ -938,8 +991,9 @@ namespace HP1.UEScript
                 name = "NativeFont" + height + chain.Tag;
                 if (!_byName.TryGetValue(name, out font))
                 {
-                    font = new UENativeFont(name, face, height, chain.Fonts, chain.Desc);
+                    font = new UENativeFont(name, face, height, chain.Fonts, chain.Desc, page);
                     _byName[name] = font;
+                    QueueWarm(font);
                 }
                 if (_logged.Add(((face ?? "").ToUpperInvariant(), height)))
                     UETrace.Info($"[Font] CreateNativeFont('{face}', {height}) -> {chain.Desc} (NOT ORIGINAL), line {font.LineHeight}");
@@ -947,6 +1001,42 @@ namespace HP1.UEScript
             // A Font is a native class without script state: the VM carries it as a resource reference, the form a
             // Font literal has on the defaults path.
             return new UEResourceRef("Font", name, "Transient." + name);
+        }
+
+        // HP3's fonts (page: false) get their letters filled in the background from the first string drawn on, at its scale: the
+        // first page of the menu or subtitle in a font otherwise fills them inside its tick (the in-game menu's first open on a
+        // Steam Deck: ~30 ms of an 80-ms tick). A font made later follows. Port scheduling: the cells are the same.
+        static (int Scale, bool Aliased)? _warm;
+        static readonly Queue<(UENativeFont Font, int Scale, bool Aliased)> _toWarm = new();   // guarded by _byName
+        static bool _warming;
+
+        internal static void WarmFrom(int scale, bool aliased)
+        {
+            lock (_byName)
+            {
+                if (_warm is { } w && w.Scale == scale && w.Aliased == aliased) return;
+                _warm = (scale, aliased);
+                foreach (UENativeFont f in _byName.Values) QueueWarm(f);
+            }
+        }
+
+        static void QueueWarm(UENativeFont f)
+        {
+            if (_warm is not { } w || f.HasPage) return;
+            _toWarm.Enqueue((f, w.Scale, w.Aliased));
+            if (_warming) return;
+            _warming = true;
+            new System.Threading.Thread(WarmQueued) { IsBackground = true, Name = "FontWarm", Priority = System.Threading.ThreadPriority.BelowNormal }.Start();
+        }
+
+        static void WarmQueued()
+        {
+            while (true)
+            {
+                (UENativeFont Font, int Scale, bool Aliased) next;
+                lock (_byName) if (!_toWarm.TryDequeue(out next)) { _warming = false; return; }
+                next.Font.Warm(next.Scale, next.Aliased);
+            }
         }
 
         // The native font behind a Canvas.Font value (a VM object made by Create), or null.

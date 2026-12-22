@@ -89,11 +89,8 @@ namespace HP1.UEScript
             BrushCoords mc = UESceneNode.MasterCoords(cs.Location, cs.Rotation);   // frame Coords: X right, Y down, Z forward
             Cam = cs.Location; AxX = mc.X; AxY = -mc.Y; AxZ = mc.Z;
             CameraBasisValid = true;
-            LevelFogMaps.FillLightsByExport(frame.Actors, _lightsBy);
-            _lightOf ??= LevelFogMaps.LightLookup(_lightsBy);
-            _exportOf.Clear();
-            foreach (ref readonly ActorSnapshot a in frame.ActorSpan) if (a.ExportIndex > 0) _exportOf[a.ObjectId] = a.ExportIndex;
-            LevelFogMaps.FillObjectsByExport(frame.Actors, _objectOf);
+            _index = FrameActorIndex.Of(frame.Actors);
+            _lightOf = LevelFogMaps.LightsByExport(frame.Actors, _index);
             _master.Cam = Cam; _master.AxX = AxX; _master.AxY = AxY; _master.AxZ = AxZ;
             BuildRecords(frame, frames[0], levelBrightness, _master);
             _records.Clear(); foreach (var kv in _master.Records) _records[kv.Key] = kv.Value;
@@ -114,10 +111,8 @@ namespace HP1.UEScript
             foreach (ViewBasis vb in _views) if (vb.MarkOf.TryGetValue(pawn, out int mv)) vb.MarkOf[weapon] = mv;
         }
 
-        Func<int, (bool, UEVector, int)> _lightOf;           // reads _lightsBy, refilled per Begin (allocation only)
-        readonly Dictionary<int, (UEVector Location, int VolumeRadius)> _lightsBy = new();
-        readonly Dictionary<int, int> _exportOf = new();   // ObjectId -> ExportIndex (static volumetric lights are by export)
-        readonly Dictionary<int, int> _objectOf = new();             // ExportIndex -> ObjectId (the shared +0xec Stamp)
+        Func<int, (bool, UEVector, int)> _lightOf;           // of this Begin's frame
+        FrameActorIndex _index;                              // ObjectId -> ExportIndex (static volumetric lights are by export) and back (the shared +0xec Stamp)
 
         void BuildRecords(WorldFrame frame, UESceneNode node, float levelBrightness, ViewBasis vb)
         {
@@ -127,10 +122,10 @@ namespace HP1.UEScript
             foreach (UESprite sp in node.Sprites) if (sp.Actor is not null) vb.MarkOf[sp.Actor.ObjectId] = sp.VolLeafMark;
             // Records: what this frame's LeafVolumetricLighting created (leaf walk + static cull), as for surface fog maps.
             var vol = new HashSet<int>();
-            HashSet<int> stat = _g is null ? new HashSet<int>() : LevelFogMaps.FrameStaticVolumetric(_g, node, _lightOf, -1, vol, _objectOf);   // _lightOf: this Begin's frame.Actors
+            HashSet<int> stat = _g is null ? new HashSet<int>() : LevelFogMaps.FrameStaticVolumetric(_g, node, _lightOf, -1, vol, _index.IdOfExport);
             _records.Clear();
             ReadOnlySpan<ActorSnapshot> actors = frame.ActorSpan;
-            for (int i = 0; i < actors.Length; i++)
+            foreach (int i in _index.Lights)
             {
                 ref readonly ActorSnapshot a = ref actors[i];
                 if (a.Destroyed) continue;   // a bHidden light still SHINES
@@ -168,12 +163,12 @@ namespace HP1.UEScript
                 if (!vb.ByMark.TryGetValue(mark, out sel))
                 {
                     var dyn = new HashSet<int>();
-                    var st = _g is null ? new HashSet<int>() : LevelFogMaps.FrameStaticVolumetric(_g, vb.Node, _lightOf, mark, dyn, _objectOf);
+                    var st = _g is null ? new HashSet<int>() : LevelFogMaps.FrameStaticVolumetric(_g, vb.Node, _lightOf, mark, dyn, _index.IdOfExport);
                     vb.ByMark[mark] = sel = (st, dyn);
                 }
             var lights = new List<FogMap.Light>();
             foreach (var kv in vb.Records)
-                if (sel.Dynamic.Contains(kv.Key) || (_exportOf.TryGetValue(kv.Key, out int ex) && sel.Static.Contains(ex))) lights.Add(kv.Value);
+                if (sel.Dynamic.Contains(kv.Key) || (_index.SlotOfId(kv.Key, out int slot) && _index.Exports[slot] is > 0 and int ex && sel.Static.Contains(ex))) lights.Add(kv.Value);
             if (lights.Count == 0) { Interlocked.Increment(ref SkipNoVolumetric); return false; }
             FogMap.SortFarFirst(lights);
             int n = positions.Length;

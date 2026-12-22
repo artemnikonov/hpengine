@@ -260,13 +260,8 @@ namespace HP1.Core
         public UClass Find(string packageName, string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
-            if (!string.IsNullOrEmpty(packageName)
-                && _packageByName.TryGetValue(packageName, out UnrealPackage package))
-                foreach (var export in package.Exports)
-                    if (export.Object is UClass cls && !IsImportStub(cls)
-                        && string.Equals(cls.Name, name, StringComparison.OrdinalIgnoreCase))
-                        return cls;
-            return Find(name);
+            // ExactClass: the first export of the package that is a class of that name, no import stub (kept per catalogue)
+            return (string.IsNullOrEmpty(packageName) ? null : ExactClass(packageName, name)) ?? Find(name);
         }
 
         // Import package = root of its Outer chain (ULinkerLoad::CreateImport).
@@ -284,8 +279,36 @@ namespace HP1.Core
         }
 
         // Import stub -> real class of the SAME package (the stub's Outer).
+        // Port (CPU only, 2026-12-21 perf/hp3-script): the answer per stub while the catalogue is the same (Generation; a
+        // pure function of the stub and the catalogue). Find(package, name) scans the package's whole export table, and
+        // CanonicalSuper asks it at every cross-package hop of every class-chain walk.
         public UClass FindForStub(UClass stub)
-            => stub is null ? null : Find(stub.Outer is UClass ? null : stub.Outer?.Name?.ToString(), stub.Name);
+        {
+            if (stub is null) return null;
+            lock (_stubCanon)
+            {
+                if (_stubCanonGen != Generation) { _stubCanon.Clear(); _stubCanonGen = Generation; }
+                if (_stubCanon.TryGetValue(stub, out UClass known)) return known;
+            }
+            string package = stub.Outer is UClass ? null : stub.Outer?.Name?.ToString();
+            UClass found = Find(package, stub.Name);
+            // kept once the stub's package has no raw class left (a raw class reads as a stub: the scan could still change)
+            if (PackageClassesLoaded(package)) lock (_stubCanon) if (_stubCanonGen == Generation) _stubCanon[stub] = found;
+            return found;
+        }
+        readonly Dictionary<UClass, UClass> _stubCanon = new(HP1.UEScript.UERefComparer<UClass>.Instance);
+        // every UClass export of the package deserialized (monotonic: a deserialized class stays so); a package not catalogued: true
+        bool PackageClassesLoaded(string packageName)
+        {
+            if (string.IsNullOrEmpty(packageName) || !_packageByName.TryGetValue(packageName, out UnrealPackage package)) return true;
+            lock (_classesLoaded) if (_classesLoaded.Contains(package)) return true;
+            foreach (var export in package.Exports)
+                if (export.Object is UClass cls && (cls.DeserializationState & UObject.ObjectState.Deserialized) == 0) return false;
+            lock (_classesLoaded) _classesLoaded.Add(package);
+            return true;
+        }
+        readonly HashSet<UnrealPackage> _classesLoaded = new(HP1.UEScript.UERefComparer<UnrealPackage>.Instance);
+        int _stubCanonGen = -1;
 
         // ── ENUM VALUE NAMES BY INDEX ───────────────────────────────────────
         //
@@ -397,17 +420,23 @@ namespace HP1.Core
             if (string.IsNullOrEmpty(targetName) || cls is null) return false;
             int h = (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(cls) * 31
                      + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(targetName)) & (IsAMemoSize - 1);
-            ref IsAHit m = ref _isAMemo[h];
-            if (ReferenceEquals(m.C, cls) && ReferenceEquals(m.T, targetName)) return m.R;
-            bool r = ClassIsASlow(cls, targetName);
-            m = new IsAHit { C = cls, T = targetName, R = r };
+            IsAHit m = System.Threading.Volatile.Read(ref _isAMemo[h]);
+            if (m is not null && ReferenceEquals(m.C, cls) && ReferenceEquals(m.T, targetName)) return m.R;
+            bool r;
+            lock (_isACache) r = ClassIsASlow(cls, targetName);
+            System.Threading.Volatile.Write(ref _isAMemo[h], new IsAHit(cls, targetName, r));
             return r;
         }
 
         // Port (CPU only): direct-mapped memo in front of _isACache by reference identity of the class and the target string
         // (call sites pass literals). Both caches are invalidated only by ReleaseLevelPackage (a class's ancestry does not
-        // change while the catalogue does not); single-threaded like _isACache.
-        struct IsAHit { public UClass C; public string T; public bool R; }
+        // change while the catalogue does not). An entry is one immutable object and the slow path takes a lock: the frame
+        // projection asks from several threads (WorldFrameProjector.FreshMemos).
+        sealed class IsAHit
+        {
+            public readonly UClass C; public readonly string T; public readonly bool R;
+            public IsAHit(UClass c, string t, bool r) { C = c; T = t; R = r; }
+        }
         const int IsAMemoSize = 8192;
         readonly IsAHit[] _isAMemo = new IsAHit[IsAMemoSize];
 
@@ -547,15 +576,28 @@ namespace HP1.Core
         public int Hp3FindExportIndex(UnrealPackage table, string packageName, string className, string classPackage, string objectName, int packageIndex)
         {
             bool Eq(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
-            bool Here(UExportTableItem e) => Eq(e.ObjectName.ToString(), objectName) && (packageIndex == -1 || (int)e.OuterIndex == packageIndex);
+            bool Here(UExportTableItem e) => packageIndex == -1 || (int)e.OuterIndex == packageIndex;
+            // Port (CPU only): the exports of that name in table order, from an index of the table made once
+            List<int> named = _exportsNamed.GetValue(table, static t =>
+            {
+                var by = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+                for (int k = 0; k < t.Exports.Count; k++)
+                {
+                    string n = t.Exports[k].ObjectName.ToString();
+                    if (by.TryGetValue(n, out var at)) at.Add(k); else by[n] = new() { k };
+                }
+                return by;
+            }).GetValueOrDefault(objectName);
+            if (named is null) return -1;
             while (true)
             {
-                for (int k = table.Exports.Count - 1; k >= 0; k--)
+                for (int i = named.Count - 1; i >= 0; i--)
                 {
+                    int k = named[i];
                     var e = table.Exports[k];
                     if (Here(e) && Eq(ExportClassPackage(e, packageName), classPackage) && Eq(e.Class?.ObjectName.ToString() ?? "Class", className)) return k;
                 }
-                for (int k = 0; k < table.Exports.Count; k++)
+                foreach (int k in named)
                 {
                     var e = table.Exports[k];
                     if (!Here(e) || e.Class is null) continue;   // ClassIndex 0: IndexToObject(0) is NULL
@@ -576,6 +618,8 @@ namespace HP1.Core
                 className = "LodMesh";
             }
         }
+
+        readonly System.Runtime.CompilerServices.ConditionalWeakTable<UnrealPackage, Dictionary<string, List<int>>> _exportsNamed = new();
 
         // HP3 Engine classes with no script export, as the export classes of the packages DynamicLoadObject reads: the SuperClass
         // argument of each IMPLEMENT_CLASS UClass::UClass call (IAT [0x10965460], this in ecx) in Engine.dll's static
@@ -615,13 +659,39 @@ namespace HP1.Core
         // The package of an export's class as ULinkerLoad names it (ClassIndex 0: Core.Class; an export class: this package).
         public static string Hp3ExportClassPackage(UExportTableItem e, string sourcePackage) => ExportClassPackage(e, sourcePackage);
 
+        // Port (CPU only, 2026-12-21 perf/hp3-script): the answer (a miss too) per (package, name), case-insensitive like the
+        // comparison, while the catalogue is the same (Generation) and once every class of the package is deserialized (a raw
+        // class reads as an import stub, so before that the answer could still change): DynamicLoadObject's
+        // FindExportIndex and the IsA of a mesh it returns asked it per export, each a scan of the package's export table.
         UClass ExactClass(string packageName, string name)
         {
+            var key = (packageName ?? "", name ?? "");
+            lock (_exactClass)
+            {
+                if (_exactClassGen != Generation) { _exactClass.Clear(); _exactClassGen = Generation; }
+                if (_exactClass.TryGetValue(key, out UClass known)) return known;
+            }
+            UClass found = null;
+            bool final = true;
             if (FindPackage(packageName) is { } package)
                 foreach (var export in package.Exports)
-                    if (export.Object is UClass cls && !IsImportStub(cls) && string.Equals(cls.Name, name, StringComparison.OrdinalIgnoreCase))
-                        return cls;
-            return null;
+                    if (export.Object is UClass cls)
+                    {
+                        if ((cls.DeserializationState & UObject.ObjectState.Deserialized) == 0) final = false;
+                        if (found is null && !IsImportStub(cls) && string.Equals(cls.Name, name, StringComparison.OrdinalIgnoreCase)) found = cls;
+                    }
+            if (final) lock (_exactClass) if (_exactClassGen == Generation) _exactClass[key] = found;
+            return found;
+        }
+        readonly Dictionary<(string, string), UClass> _exactClass = new(PairIgnoreCase.Instance);
+        int _exactClassGen = -1;
+        sealed class PairIgnoreCase : IEqualityComparer<(string, string)>
+        {
+            public static readonly PairIgnoreCase Instance = new();
+            public bool Equals((string, string) a, (string, string) b)
+                => string.Equals(a.Item1, b.Item1, StringComparison.OrdinalIgnoreCase) && string.Equals(a.Item2, b.Item2, StringComparison.OrdinalIgnoreCase);
+            public int GetHashCode((string, string) k)
+                => HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(k.Item1), StringComparer.OrdinalIgnoreCase.GetHashCode(k.Item2));
         }
 
         // EXACT resource resolution by full path "Package.Group....Name" and class: package,

@@ -1,7 +1,7 @@
 // LOAD-TIME WARM-UP OF FIRST-USE DATA CACHES.
 //
 // The first ticks of a level decoded shipped data lazily: skeletal meshes and their animation objects (first pose),
-// the music export index (first song), sprite texture sizes (first frame), the Engine.dll
+// the music export index (first song), the sound packages (first dialogue line), sprite texture sizes (first frame), the Engine.dll
 // export table (sprite sort key of a native class), and per script function the locals layout (UEPropLayout.ForStruct)
 // and the port-override lookup (UEPortScriptOverrides.TryGet) — for the class chains of the level's actors. Each is a
 // pure function of the install's bytes (or of the function object) cached by key; nothing here runs script, touches the
@@ -38,6 +38,7 @@ namespace HP1.UEScript
                 catch (Exception e) { LoadWarmExceptions++; LoadWarmExceptionKinds.Add(e.GetType().Name + ": " + e.Message); }
             }
             Try(UEMusicCatalog.Shared.WarmIndex);
+            Try(UESoundCatalog.Shared.WarmPackages);
             Func<string, (int, int)?> spriteSize = FrameProducer?.SpriteTextureSize;
             var reg = HP1.Core.UEClassRegistry.Shared;
             var classes = new HashSet<UClass>(UERefComparer<UClass>.Instance);

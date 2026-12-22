@@ -377,6 +377,7 @@ namespace HP1.UEScript
         public static readonly int Transition = UEPropKeys.Id("Transition");
         public static readonly int TurnRateX = UEPropKeys.Id("TurnRateX");
         public static readonly int TurnRateZ = UEPropKeys.Id("TurnRateZ");
+        public static readonly int Touching = UEPropKeys.Id("Touching");
         public static readonly int TweenAlpha = UEPropKeys.Id("TweenAlpha");
         public static readonly int TweenRate = UEPropKeys.Id("TweenRate");
         public static readonly int UpButton = UEPropKeys.Id("UpButton");

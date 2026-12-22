@@ -140,7 +140,8 @@ namespace HP1.UEScript
             HudCommand[] hud = _hud.ToArray();
             _hud.Clear(); _hudDepthZ = null;
             return new WorldFrame(tick, "levelinfo", Array.Empty<ActorSnapshot>(), default,
-                Array.Empty<AudioCommand>(), default, hud, Array.Empty<ParticleInstance>(), -1, canvasScale: _canvasScale);
+                Array.Empty<AudioCommand>(), default, hud, Array.Empty<ParticleInstance>(), -1, canvasScale: _canvasScale,
+                enhancedVisuals: UEConfig.Global?.VisualModeIsOriginal != true);
         }
         public UEObject CanvasForTest => _canvas;
 

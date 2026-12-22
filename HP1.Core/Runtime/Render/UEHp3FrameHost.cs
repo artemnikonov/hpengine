@@ -208,21 +208,73 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         if (vectorPages.TryGetValue(vp, out var n)) return n;
         UEMaterialNode orig = graph.Node(vp.Original);
         UE2TextureImage src = Image(orig);
+        int k = vp.Scale, tw = (src?.Width ?? 0) * k, th = (src?.Height ?? 0) * k;
+        if (src is null || src.Faces != 1 || src.Mips.Length == 0) return vectorPages[vp] = orig;
+        // Port (CPU only): the finished pages outlive the level (a frame host is a level's), keyed by everything they are made
+        // from: the page's pixels, the font's characters, the scale. Made again for every level, they cost the first menu of
+        // each level ~20 ms of its tick on a Steam Deck.
+        var key = VectorPageKey(vp, src);
+        byte[] mip;
+        lock (FinishedPages) FinishedPages.TryGetValue(key, out mip);
+        if (mip is null)
+        {
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            mip = VectorPagePixels(vp, src);
+            UESlow.Note("font pages", vp.ToString(), t0);
+            if (mip is null) return vectorPages[vp] = orig;
+            lock (FinishedPages) FinishedPages[key] = mip;
+        }
+        var o = new UEObject { Class = textureClass };
+        o.LoadDefaults();
+        n = vectorPages[vp] = graph.Node(o);
+        n.Id = vp.ToString();
+        n.V["Format"] = UE2TextureData.TEXF_RGBA8; n.V["USize"] = n.V["UClamp"] = (uint)tw; n.V["VSize"] = n.V["VClamp"] = (uint)th;
+        n.V["UBits"] = (uint)CeilLog2(tw); n.V["VBits"] = (uint)CeilLog2(th); n.V["bAlphaTexture"] = 1; n.V["LODSet"] = 0;
+        madeImages[n] = new UE2TextureImage { D3DFormat = UE2TextureData.D3DFMT_A8R8G8B8, Width = tw, Height = th, Mips = new[] { mip } };
+        return n;
+    }
+
+    static readonly Dictionary<string, byte[]> FinishedPages = new();   // a font page per (font, scale) of the game: a few MB
+    static string VectorPageKey(UE2VectorFontPage vp, UE2TextureImage src)
+    {
+        using var sha = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        sha.AppendData(src.Mips[0]);
+        // the metrics come from the letters H, 0 and x of any page of the font (VectorFontMetrics): its other pages count too
+        sha.AppendData(System.Text.Encoding.UTF8.GetBytes(string.Join("|", vp.Font.Pages.Select(p => p?.ToString() ?? "-"))));
+        foreach (UE2FontCharacter c in vp.Font.Characters)
+            sha.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes<int>(new[] { c.StartU, c.StartV, c.USize, c.VSize, (int)c.TextureIndex }));
+        return $"{Convert.ToHexString(sha.GetHashAndReset())} {vp.Page} x{vp.Scale} {src.Width}x{src.Height} f{src.D3DFormat}";
+    }
+
+    // The pixels of VectorPageNode's texture (B, G, R, A); null: a page whose format has no decoder here.
+    byte[] VectorPagePixels(UE2VectorFontPage vp, UE2TextureImage src)
+    {
         byte[] sp = Bgra(src);
-        if (sp is null) return vectorPages[vp] = orig;
+        if (sp is null) return null;
         int k = vp.Scale, sw = src.Width, sh = src.Height, tw = sw * k, th = sh * k;
         byte[] mip = new byte[tw * th * 4];
         UETrueType tt = UENativeFonts.Bundled;
         var (ppu, baseline) = VectorFontMetrics(vp.Font, tt);
         UE2FontCharacter[] chars = vp.Font.Characters;
+        // CPU only: the glyphs' coverages, computed together on the pool threads (a page of 200 glyphs took 100 ms on the Deck in
+        // the tick that first draws the font); the cells are written below, in the characters' order
+        var covs = new byte[chars.Length][];
+        System.Threading.Tasks.Parallel.For(0x21, Math.Max(0x21, chars.Length), c =>
+        {
+            UE2FontCharacter fc = chars[c];
+            int g = tt.GlyphIndex(c);
+            if (g == 0 || fc.TextureIndex != vp.Page || fc.USize <= 0 || fc.VSize <= 0) return;
+            int cw = fc.USize * k;
+            double adv = tt.Advance(g) * ppu * k, xs = adv > cw ? cw / adv : 1.0, pen = adv > cw ? 0 : (cw - adv) / 2;
+            covs[c] = UENativeFont.CellCoverage(tt, g, ppu * k, xs, pen, baseline * k, cw, fc.VSize * k);
+        });
         for (int c = 0; c < chars.Length; c++)
         {
             UE2FontCharacter fc = chars[c];
             if (fc.TextureIndex != vp.Page || fc.USize <= 0 || fc.VSize <= 0) continue;
             int u0 = Math.Max(0, fc.StartU), v0 = Math.Max(0, fc.StartV), u1 = Math.Min(sw, fc.StartU + fc.USize), v1 = Math.Min(sh, fc.StartV + fc.VSize);
             if (u1 <= u0 || v1 <= v0) continue;
-            int g = c > 0x20 ? tt.GlyphIndex(c) : 0;
-            if (g == 0)
+            if (covs[c] is not { } cov)   // no glyph
             {
                 for (int y = v0 * k; y < v1 * k; y++)
                     for (int x = u0 * k; x < u1 * k; x++)
@@ -239,8 +291,6 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
                 }
             byte b0 = opaque > 0 ? (byte)(mb / opaque) : (byte)0xff, g0 = opaque > 0 ? (byte)(mg / opaque) : (byte)0xff, r0 = opaque > 0 ? (byte)(mr / opaque) : (byte)0xff;
             int cw = fc.USize * k, chh = fc.VSize * k;
-            double adv = tt.Advance(g) * ppu * k, xs = adv > cw ? cw / adv : 1.0, pen = adv > cw ? 0 : (cw - adv) / 2;
-            byte[] cov = UENativeFont.CellCoverage(tt, g, ppu * k, xs, pen, baseline * k, cw, chh);
             for (int y = 0; y < chh; y++)
             {
                 int py = fc.StartV * k + y;
@@ -256,14 +306,7 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
                 }
             }
         }
-        var o = new UEObject { Class = textureClass };
-        o.LoadDefaults();
-        n = vectorPages[vp] = graph.Node(o);
-        n.Id = vp.ToString();
-        n.V["Format"] = UE2TextureData.TEXF_RGBA8; n.V["USize"] = n.V["UClamp"] = (uint)tw; n.V["VSize"] = n.V["VClamp"] = (uint)th;
-        n.V["UBits"] = (uint)CeilLog2(tw); n.V["VBits"] = (uint)CeilLog2(th); n.V["bAlphaTexture"] = 1; n.V["LODSet"] = 0;
-        madeImages[n] = new UE2TextureImage { D3DFormat = UE2TextureData.D3DFMT_A8R8G8B8, Width = tw, Height = th, Mips = new[] { mip } };
-        return n;
+        return mip;
     }
 
     // Mip 0 of a 2D texture's pixels as B, G, R, A bytes: A8R8G8B8 as it is, DXT1 / DXT3 / DXT5 decoded (the shipped font pages
@@ -402,18 +445,9 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
             { ImageRefused[$"{n.Id}: {x.Message}"] = 1; return images[n] = null; }
         try
         {
-            var (tx, texf, pal, _) = Decode(n);
-            if (tx.Mips.Length == 0) throw new NotSupportedException("no mips");
-            // From mip 0: FStaticTexture::GetFirstMip [HP3 Engine 0x1030c865 thunk] clamps NormalLOD + the LODSet's bias to
-            // MaxLOD, which is 0 on every shipped texture, so it answers 0 under every ETextureDetail the menus offer
-            // (census --hp3-texlod-census over both releases, DECISIONS.md 2026-12-14 "HP3 GetFirstMip").
-            img = new UE2TextureImage
-            {
-                D3DFormat = UE2TextureData.Format(texf).d3d,
-                Width = tx.Mips[0].USize,
-                Height = tx.Mips[0].VSize,
-                Mips = UE2TextureData.CacheMips(tx, texf, pal, n.B("bMasked")),
-            };
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            img = TextureJob(n)();
+            UESlow.Note("textures", n.Id, t0);
         }
         catch (Exception x) when (x is NotSupportedException or InvalidDataException)
         {
@@ -422,6 +456,36 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         }
         TexCacheDump(n, img);
         return images[n] = img;
+    }
+
+    // CPU only: the plain textures a finished frame names for the first time, decoded at once on the pool threads (a level's
+    // first frame names a few hundred). What reads Core's objects and the packages' tables runs here first, the pixels'
+    // copy on the pool; a texture that fails either is left to Image, which refuses it as always.
+    void DecodeAhead(UE2RenderList ri)
+    {
+        List<UEMaterialNode> todo = null;
+        HashSet<UEMaterialNode> seen = null;
+        foreach (var c in ri.Commands)
+            if (c.Passes != null)
+                foreach (var p in c.Passes)
+                    foreach (object t in p.Tex)
+                        if (t is UEMaterialNode n && !images.ContainsKey(n) && n.IsA("Texture") && !n.IsA("Cubemap") && !madeImages.ContainsKey(n)
+                            && !UE2MovieTextures.Is(n) && !UE2ProceduralTextures.Is(n) && UE2SolidColorProxy.ImageOf(n) is null
+                            && (seen ??= new(ReferenceEqualityComparer.Instance)).Add(n)) (todo ??= new()).Add(n);
+        if (todo is null || todo.Count < 4) return;
+        var jobs = todo.ConvertAll(n =>
+        {
+            try { return TextureJob(n); }
+            catch (Exception x) when (x is NotSupportedException or InvalidDataException) { return null; }
+        });
+        var got = new UE2TextureImage[jobs.Count];
+        System.Threading.Tasks.Parallel.For(0, jobs.Count, i =>
+        {
+            try { got[i] = jobs[i]?.Invoke(); }
+            catch (Exception x) when (x is NotSupportedException or InvalidDataException) { }
+        });
+        for (int i = 0; i < got.Length; i++)
+            if (got[i] is not null) { TexCacheDump(todo[i], got[i]); images[todo[i]] = got[i]; }
     }
 
     // HP3_TEXCACHE=<file>|<substring>,<substring>: the levels Core uploads for a texture or cubemap whose path contains one
@@ -450,14 +514,38 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
             }
     }
 
+    // A plain texture's pixels: Core's objects and the package tables are read by this call, the rest by the function it
+    // returns, which touches nothing shared (DecodeAhead runs it on a pool thread).
+    Func<UE2TextureImage> TextureJob(UEMaterialNode n)
+    {
+        var read = TextureSource(n);
+        bool masked = n.B("bMasked");
+        return () =>
+        {
+            var (tx, texf, pal, _) = read();
+            if (tx.Mips.Length == 0) throw new NotSupportedException("no mips");
+            // From mip 0: FStaticTexture::GetFirstMip [HP3 Engine 0x1030c865 thunk] clamps NormalLOD + the LODSet's bias to
+            // MaxLOD, which is 0 on every shipped texture, so it answers 0 under every ETextureDetail the menus offer
+            // (census --hp3-texlod-census over both releases, DECISIONS.md 2026-12-14 "HP3 GetFirstMip").
+            return new UE2TextureImage
+            {
+                D3DFormat = UE2TextureData.Format(texf).d3d,
+                Width = tx.Mips[0].USize,
+                Height = tx.Mips[0].VSize,
+                Mips = UE2TextureData.CacheMips(tx, texf, pal, masked),
+            };
+        };
+    }
+
     // A texture node's export as UTexture::Serialize leaves it (UE2TextureReader), its format, its palette (P8), and the
     // reader after the mips (a subclass's Serialize continues there).
-    (UE2Texture, byte, UE2Palette, RawReader) Decode(UEMaterialNode n)
+    (UE2Texture, byte, UE2Palette, RawReader) Decode(UEMaterialNode n) => TextureSource(n)();
+    Func<(UE2Texture, byte, UE2Palette, RawReader)> TextureSource(UEMaterialNode n)
     {
         var (rd, e) = Export(PathOf(graph.Objects[n]));
         int end = UETaggedProperties.Export(rd, e, ClassOf(rd, e), i => i).End;
         var r = new RawReader(rd.Data) { Position = e.Offset + end, Names = rd.NameTable };
-        var tx = UE2TextureReader.ReadTexture(r, rd.Version, n.B("bParametric"), n.B("bHasComp"));
+        bool parametric = n.B("bParametric"), hasComp = n.B("bHasComp");
         byte texf = (byte)n.U("Format");
         UE2Palette pal = null;
         if (texf == UE2TextureData.TEXF_P8)
@@ -466,7 +554,7 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
             int pend = UETaggedProperties.Export(pr, pe, ClassOf(pr, pe), i => i).End;
             pal = UE2TextureReader.ReadPalette(new RawReader(pr.Data) { Position = pe.Offset + pend, Names = pr.NameTable }, pr.Version);
         }
-        return (tx, texf, pal, r);
+        return () => (UE2TextureReader.ReadTexture(r, rd.Version, parametric, hasComp), texf, pal, r);
     }
 
     // A UCubemap as FD3DTexture::Cache uploads it on the capture device (UseCubemaps +0x4c set, TextureCaps CUBEMAP and
@@ -686,6 +774,7 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
             ff.Labels[o] = Label(o);
             if (Image(o) is { } img) ff.Images[o] = img;
         }
+        DecodeAhead(ri);
         foreach (var c in ri.Commands)
         {
             if (c.Ref is UE2IndexBuffer ib) { Obj(ib.Owner); Obj(ib.CacheId); } else Obj(c.Ref);
@@ -739,6 +828,11 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         if (r is null) return null;
         string path = PathOf(r);
         if (meshes.TryGetValue(path, out var m)) return m;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return ReadMesh(path); } finally { UESlow.Note("meshes", path, t0); }
+    }
+    UE2SmMesh ReadMesh(string path)
+    {
         // the tagged properties applied onto an object of the native StaticMesh class (the script loader does not load it)
         var (rd, e) = Export(path);
         var o = new UEObject { Class = smCls ??= UE2NativeDeclarations.StaticMesh(objCls) };

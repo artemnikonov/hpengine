@@ -591,6 +591,9 @@ namespace HP1.UEScript
 
         // the static Visited[4] SetPath keeps between calls (DAT_107e539c [HP3])
         static readonly UEOctreeActor[] SetPathVisited = new UEOctreeActor[4];
+        // A new level: a kept actor of the level before stays a taken slot that equals nothing, without holding that level in memory.
+        static readonly UEOctreeActor GoneActor = (UEOctreeActor)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(UEOctreeActor));
+        internal static void LevelGone() { for (int i = 0; i < 4; i++) if (SetPathVisited[i] is not null) SetPathVisited[i] = GoneActor; }
 
         // Original: Engine.dll ?SetPath@AController@@QAEPAVAActor@@H@Z [HP3 0x103fc810]
         static UEOctreeActor SetPath(IUEHp3PhysHost h, UEHp3ControllerActor c, bool bInitialPath)

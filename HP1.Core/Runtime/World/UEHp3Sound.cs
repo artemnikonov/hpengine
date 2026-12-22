@@ -110,18 +110,71 @@ namespace HP1.UEScript
         // (UEBinkAudio.Decompress, with the size field +0x70), which RegisterSound [HP3 ALAudio 0x100077e0] hands to
         // alBufferData as 16-bit mono (0x1101) / stereo (0x1103) at the track's rate. Judge: tools/hp3/bink_audio_judge.py
         // (its port side, HeadlessHp3Bink, reads every shipped BIK sound through this method).
-        public static UEPcm LoadPcm(string objectPath, string package = null, int export = 0) => PcmDecoder(objectPath, package, export)();
+        public static UEPcm LoadPcm(string objectPath, string package = null, int export = 0) => PcmDecoder(objectPath, package, export).Whole();
 
         // LoadPcm in two parts: the export's data is read now (the package file, the class registry), the decode is returned; it
         // reads nothing shared, so a host may run several at once on other threads (the frontend's batch of a tick's new sounds).
-        public static Func<UEPcm> PcmDecoder(string objectPath, string package = null, int export = 0)
+        public sealed class PcmDecode
+        {
+            public string FileType;
+            public Func<UEPcm> Whole;   // the PCM in one call
+            public BinkFill Bink;       // a BIK sound (size field >= -1): the same PCM filled a frame at a time; null otherwise
+        }
+        public static PcmDecode PcmDecoder(string objectPath, string package = null, int export = 0)
         {
             var (fileType, data, size, _) = ReadAll(objectPath, package, export);
-            return () => DecodePcm(objectPath, fileType, data, size);
+            var bink = string.Equals(fileType, "BIK", StringComparison.OrdinalIgnoreCase) && size >= -1 ? new BinkFill(objectPath, data, size) : null;
+            return new PcmDecode { FileType = fileType, Bink = bink, Whole = () => DecodePcm(objectPath, fileType, data, size, bink) };
         }
 
-        static UEPcm DecodePcm(string objectPath, string fileType, byte[] data, int size)
+        // A BIK sound's PCM (DecodePcm's: Decompress cut or zero-padded to the size field, -1 the decoded length, as int16 samples) written into a
+        // host's array a frame at a time, `decoded(n)` after each frame with the samples [0, n) final: the frontend plays the
+        // sound while a pool thread decodes it (NOT ORIGINAL scheduling: RegisterSound decodes the whole sound before
+        // alBufferData; the samples are the same, DecodePcm's own path for these sounds is this one). The header is read and
+        // checked at construction (BinkOpen, BinkOpenTrack(0), RegisterSound's buffer formats): a refusal comes from here.
+        public sealed class BinkFill
         {
+            readonly byte[] _data;
+            readonly string _what;
+            readonly bool _keepLength;   // size field -1: Decompress keeps the decoded length
+            public readonly int SampleRate, Channels, Samples;
+            public BinkFill(string objectPath, byte[] data, int size)
+            {
+                _data = data; _what = "HP3 USound " + objectPath;
+                var f = new UEBinkAudio.Frames(data, _what);
+                if (f.Bits != 16 || f.Channels is not (1 or 2))
+                    throw new NotSupportedException($"HP3 USound {objectPath}: a {f.Bits}-bit {f.Channels}-channel Bink track (RegisterSound's other buffer formats are not ported; no shipped sound has one)");
+                _keepLength = size == -1;
+                SampleRate = f.Rate; Channels = f.Channels; Samples = (int)((size == -1 ? f.Bytes16() : size) / 2);
+            }
+            // dst: Samples long, zeroed (the padding past the decoded bytes). Every frame is decoded, as Decompress does.
+            public void Run(short[] dst, Action<int> decoded)
+            {
+                if (dst.Length != Samples) throw new ArgumentException($"{_what}: {dst.Length} samples for {Samples}");
+                var f = new UEBinkAudio.Frames(_data, _what);
+                byte[] frame = new byte[f.MaxBytes];
+                int bytes = 0, cap = Samples * 2;
+                for (int i = 0; i < f.Count; i++)
+                {
+                    int n = Math.Min(f.Next(frame), cap - bytes);
+                    if (n <= 0) continue;
+                    Buffer.BlockCopy(frame, 0, dst, bytes, n);
+                    bytes += n;
+                    decoded?.Invoke(bytes / 2);
+                }
+                if (_keepLength && bytes != cap) throw new InvalidDataException($"{_what}: decoded {bytes} bytes, the packet headers said {cap}");
+                decoded?.Invoke(Samples);
+            }
+        }
+
+        static UEPcm DecodePcm(string objectPath, string fileType, byte[] data, int size, BinkFill bink)
+        {
+            if (bink is not null)
+            {
+                var s = new short[bink.Samples];
+                bink.Run(s, null);
+                return new UEPcm { SampleRate = bink.SampleRate, Channels = bink.Channels, Samples = s };
+            }
             if (string.Equals(fileType, "BIK", StringComparison.OrdinalIgnoreCase))
             {
                 var pcm = UEBinkAudio.Decompress(data, size, "HP3 USound " + objectPath);

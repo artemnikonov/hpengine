@@ -27,6 +27,7 @@ namespace HP1.UEScript
         // FStateFrame.LatentAction (+0x28) of an object: the level tick owns the latent ids (UEHp3LevelTick.LatentId)
         public Func<UEObject, int> LatentActionOf = o => throw new NotSupportedException("HP3: no level tick gives LatentAction");
         public UEHp3World World;
+        internal readonly Dictionary<UClass, HashSet<string>> SaveTransients = new(UERefComparer<UClass>.Instance);   // UEHp3Save: the transient property names per class
         public string SaveDir;                               // the port's own HP3 save directory (host-given): GSys SavePath (+0x88) and its copy +0x94
         public Dictionary<int, UEObject> MapObjects;         // the map's exports as loaded (export index -> object; the save names them so)
         public Action<UEObject, int> RestoreHp3Latent;       // a loaded save's LatentAction of a state frame (the level tick takes it)
@@ -236,17 +237,25 @@ namespace HP1.UEScript
 
         // Original: Engine.dll ?SetVolumes@AActor@@UAEXXZ [HP3 0x10433860]
         // (ALevelInfo::SetVolumes [HP3 0x1042ddd0] and AVolume::SetVolumes [HP3 0x1042ddb0] are empty.)
-        public void SetVolumes(UEObject a)
+        // volumes: the level's Volume actors in the array's order, when the caller asks for many actors at once (BeginPlay's
+        // pass: nothing in it spawns or destroys); null: found here.
+        public void SetVolumes(UEObject a, List<UEObject> volumes = null)
         {
             if (IsA(a, "LevelInfo") || IsA(a, "Volume")) return;
-            for (int i = 0; i < Actors.Count; i++)
+            foreach (UEObject v in volumes ?? Volumes())
             {
-                UEObject v = Actors[i];
-                if (!IsA(v, "Volume") || !Encompasses(v, Loc(a))) continue;
+                if (!Encompasses(v, Loc(a))) continue;
                 if (B(a, "bCollideActors") && B(v, "bCollideActors")) { Arr(v, "Touching").Add(a); Arr(a, "Touching").Add(v); }
                 if (IsA(v, "PhysicsVolume") && I(v, "Priority") > I((UEObject)a.GetProp("PhysicsVolume"), "Priority"))
                     a.Props["PhysicsVolume"] = v;
             }
+        }
+
+        List<UEObject> Volumes()
+        {
+            var l = new List<UEObject>();
+            for (int i = 0; i < Actors.Count; i++) if (IsA(Actors[i], "Volume")) l.Add(Actors[i]);
+            return l;
         }
 
         // Original: Engine.dll ?Encompasses@AVolume@@QAEHVFVector@@@Z [HP3 0x1047cc50]: Brush (+0x264) null -> 0; else
@@ -585,7 +594,8 @@ namespace HP1.UEScript
                 for (int i = 0; i < Actors.Count; i++) if (Uninit(Actors[i])) Ev(Actors[i], "PreBeginPlay");
                 for (int i = 0; i < Actors.Count; i++) if (Uninit(Actors[i])) Ev(Actors[i], "BeginPlay");
                 for (int i = 0; i < Actors.Count; i++) if (Uninit(Actors[i])) SetZone(Actors[i], true, true);
-                for (int i = 0; i < Actors.Count; i++) if (Uninit(Actors[i])) SetVolumes(Actors[i]);
+                List<UEObject> volumes = Volumes();
+                for (int i = 0; i < Actors.Count; i++) if (Uninit(Actors[i])) SetVolumes(Actors[i], volumes);
                 for (int i = 0; i < Actors.Count; i++)
                     if (Uninit(Actors[i]))
                     {
