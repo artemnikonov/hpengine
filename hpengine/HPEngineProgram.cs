@@ -51,6 +51,7 @@ namespace HPEngine
             // anyway. The SDL_VIDEO_DRIVER environment variable still wins (the hint yields to it).
             if (OperatingSystem.IsLinux()) SDL_SetHint("SDL_VIDEO_DRIVER", "x11,wayland");
             string root = null, map = null, shot = null, video = null, selftest = null, visual = null, hp2CmdLine = null, hp2SaveDir = null, hp3Data = null, hp3SaveDir = null;
+            bool touchControls = false;
             int videoFrames = 300;
             string lookAt = null;
             int warm = 50, bench = 300, w = 1280, h = 720, post = 0, probeSettle = 0, kill = -1; bool sizeFromArgs = false, warmFromArgs = false;
@@ -67,6 +68,7 @@ namespace HPEngine
                 switch (args[i])
                 {
                     case "--root": root = args[++i]; break;
+                    case "--touch-controls": touchControls = true; break;
                     case "--map": map = args[++i]; break;
                     case "--hp2-cmdline": hp2CmdLine = args[++i]; break;
                     case "--hp3-data": hp3Data = args[++i]; break;   // the launcher's HP3 tab: <HP1 data dir's parent>/HP3Data, the port's HP3 settings and logs (HPEngineData under it); the HP3 install is never written
@@ -297,6 +299,13 @@ namespace HPEngine
                 Console.Error.WriteLine("[Map] " + noMap);
                 if (dialog) FatalBox(noMap);
                 return NoMapExitCode;
+            }
+            if (touchControls && OperatingSystem.IsLinux() && windowedGame && Script is null && !OffscreenWindow)
+            {
+                // NOT ORIGINAL: the explicit Linux touch mode owns touch gestures, even if the environment requests emulation.
+                HPEngine.Input.TouchControls.LinuxEnabled = SDL_SetHintWithPriority("SDL_TOUCH_MOUSE_EVENTS", "0", SDL_HintPriority.SDL_HINT_OVERRIDE);
+                if (!HPEngine.Input.TouchControls.LinuxEnabled)
+                    Console.Error.WriteLine("[Input] could not disable SDL touch-to-mouse synthesis: " + SDL_GetError());
             }
             // Startup splash (HP.exe WinMain): before the engine comes up, closed once the first map is loaded.
             if (!OperatingSystem.IsIOS() && windowedGame && UELevelRuntime.ShowsSplash(string.Join(" ", args)))
@@ -1083,12 +1092,12 @@ namespace HPEngine
                     v0.R, v0.G, v0.B, cd.Texture, cd.NoSmooth));
             }
             HPEngine.Hud.ScreenEffects.Overlay(_hud2, _coronaQuads, HPEngine.Hud.ScreenEffects.FlashQuad(f.ViewFlash, pw, ph), quads);
-            if (HPEngine.Input.TouchControls.Enabled && f.PlayerControl != _loggedControl)   // iOS run log: when the touch controls switch (WorldFrame.PlayerControl)
+            if (HPEngine.Input.TouchControls.Enabled && f.PlayerControl != _loggedControl)   // when the touch controls switch (WorldFrame.PlayerControl)
             {
                 _loggedControl = f.PlayerControl;
                 Console.WriteLine($"[Control] {(f.PlayerControl ? "player controls Harry" : "no direct control")}{(f.PointerTracing ? " (spell lesson)" : "")}");
             }
-            HPEngine.Input.TouchControls.AppendOverlay(_hud2, pw, ph, f.PointerTracing, f.PlayerControl);   // NOT ORIGINAL: iOS touch controls (none elsewhere)
+            HPEngine.Input.TouchControls.AppendOverlay(_hud2, pw, ph, f.PointerTracing, f.PlayerControl);   // NOT ORIGINAL: touch controls
             r.SetHud(_hud2);
             r.SetCanvasActors(f.Hud, f.CanvasFovAngle, f.CanvasFrameSize.X * f.CanvasScale, f.CanvasFrameSize.Y * f.CanvasScale);
             // Menu brightness (UClient.Brightness, FEOptionsPage.BrightnessChanged): D3DDrv gamma ramp over the whole frame.
@@ -1441,8 +1450,8 @@ namespace HPEngine
             // Input: hpengine/Input: SDL events -> InputStage -> CoreInputSink before the Core tick. Escape is a game key.
             // Free camera (F) only with --debug-cam.
             var input = new HPEngine.Input.InputStage { Warn = Console.Error.WriteLine };
-            HPEngine.Input.TouchControls.MouseMotion = input.OnMouseMotion;   // a drawing finger moves like the mouse (iOS)
-            HPEngine.Input.TouchControls.MenuPointer = input.OnMenuTouch;   // a finger on a menu taps there (iOS)
+            HPEngine.Input.TouchControls.MouseMotion = input.OnMouseMotion;   // a drawing finger moves like the mouse
+            HPEngine.Input.TouchControls.MenuPointer = input.OnMenuTouch;   // a finger on a menu taps there
             input.ToCanvas = ScaleCursor;
             var sink = new HPEngine.Input.CoreInputSink(host.Interp, host.Runtime) { Warn = Console.Error.WriteLine, Viewport = device };
             // iOS: UIKit shows its on-screen keyboard while text input is on, whatever SDL_ENABLE_SCREEN_KEYBOARD says, and it
@@ -1457,6 +1466,13 @@ namespace HPEngine
             (float X, float Y) cursorRaw = default;
             // A judge/bench window (hidden or scripted) never grabs the OS mouse and reads no OS input.
             bool isolated = Script is not null || OffscreenWindow;
+            void UpdateLinuxTouch()
+            {
+                if (!HPEngine.Input.TouchControls.LinuxEnabled) return;
+                var (width, height) = r.PixelSize();
+                var frame = host.Runtime.LatestFrame;
+                HPEngine.Input.TouchControls.UpdateContext(width, height, frame.PointerTracing, frame.PlayerControl);
+            }
             bool stress = WindowStress && Script is not null;
             if (stress) Script.OsEvents = true;
             int stressFed = 0, stressForced = 0; long busyLoops = 0, lateWaits = 0;
@@ -1678,6 +1694,7 @@ namespace HPEngine
                         while (SDL_PollEvent(&ev))
                         {
                             DisplayEvent((SDL_EventType)ev.type, r);
+                            UpdateLinuxTouch();
                             if (!isolated) HPEngine.Input.TouchControls.Feed(ev);   // a finger lifted during the load is released
                             if (!isolated && !input.PumpLoadHold(ev, sink, audio.Focus)) running = false;
                         }
@@ -1809,6 +1826,7 @@ namespace HPEngine
                 WindowViewport?.Settle();   // a resize the window finishes after Resize returned (macOS fullscreen animation)
                 if (coreIdle)
                 {
+                    UpdateLinuxTouch();
                     SDL_Event e;
                     while (SDL_PollEvent(&e))
                     {

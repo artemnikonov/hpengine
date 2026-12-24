@@ -92,7 +92,7 @@ namespace HPEngine
             si.address_mode_u = si.address_mode_v = si.address_mode_w = SDL_GPUSamplerAddressMode.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE; _hudLinearClamp = SDL_CreateGPUSampler(_dev, &si);
             _hudWhite = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER);
             UploadLevels(_hudWhite, new[] { (1, 1, new byte[] { 255, 255, 255, 255 }) });
-            // NOT ORIGINAL: the touch controls' disc (Input/TouchControls.cs), white with an anti-aliased edge in alpha; only with touch controls (iOS).
+            // NOT ORIGINAL: the touch controls' disc (Input/TouchControls.cs), white with an anti-aliased edge in alpha.
             if (HPEngine.Input.TouchControls.Enabled)
             {
                 const int cs = 128;

@@ -72,6 +72,10 @@ HPEngine/HPEngine                                        # plays
 files, or InstallShield `data1.cab`) is unpacked, never run. HP1Setup prints the edition it found and refuses to write
 into a folder that holds a game it did not install.
 
+On Linux, add `--touch-controls` to use the touchscreen in menus and to trace spell patterns in Harry Potter 1.
+With a physical gamepad connected, it handles regular gameplay and the virtual controls stay hidden. Without a
+gamepad, the on-screen controls appear after the first touch. No SDL environment variable is needed.
+
 ## Without the launcher: Harry Potter 2
 
 ```sh

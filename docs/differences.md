@@ -104,6 +104,8 @@ not have.
   along it (the finger is the mouse with Cast held). The screen keyboard is not shown (typing needs a hardware keyboard);
   there is no start-up splash window; the window is always full screen at the device's resolution. The iOS target starts
   HP1 only.
+- Linux (not original): `--touch-controls` enables touchscreen menus and HP1 spell tracing. The virtual gamepad
+  and its overlay are available after the first touch when there is no physical gamepad.
 - HP1: any key skips the start-up splash screens, and Space turns a story-book page, the first page and one-page
   stories included, once it has been shown for 2 seconds; the original allows both only in its hidden debug mode.
 - Alt+Enter does not toggle again on key repeat. In a window the mouse is captured without an

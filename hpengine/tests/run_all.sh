@@ -6,7 +6,7 @@
 # SELF = port against itself or against a previous port (pacing, packaging, settings, ...): catches change, not correctness.
 # Every project must be in exactly one list; an unlisted project fails the run.
 ORIG="ActorFxTests AudioTests AuditAiTests AuditCanvasTests AuditPhysicsTests AuditWorldTests CoreFixesTests CoreNativesTests DebtWave1Tests DebtWave1WorldTests InputTests MeshLodTests RenderAuditTests TextureDetailTests VisibleFixesTests WaveA6Tests WaveBTests"
-SELF="BoundaryTests HudTests InterpAuditTests Mode3Tests PacingTests PackagingTests ProcTexTests SettingsTests ShadowPacingTests SpritesTests TravelTests ViewportTests"
+SELF="BoundaryTests HudTests InterpAuditTests Mode3Tests PacingTests PackagingTests ProcTexTests SettingsTests ShadowPacingTests SpritesTests TouchTests TravelTests ViewportTests"
 cd "$(dirname "$0")" || exit 2
 case "${1:-all}" in orig) want="$ORIG";; self) want="$SELF";; all) want="$ORIG $SELF";; *) echo "usage: run_all.sh [orig|self|all]"; exit 2;; esac
 for p in */; do t=${p%/}; [ -f "$t/$t.csproj" ] || continue
