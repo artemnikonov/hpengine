@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.5.0 — 2026-12-25
+
+New:
+
+- Launcher: the folder with the installed games, saves and settings can be chosen (Settings → Data Folder), for example
+  on another drive. The launcher moves what is there, checks the copy and only then removes the old one.
+- Launcher: portable mode — everything is kept in a folder next to the launcher, so the whole thing can live on a USB
+  drive.
+
+Smoother play:
+
+- All three games: the picture is always built between two logic steps, on 60 Hz displays too, so a late logic step no
+  longer holds a frame back. On a 60 Hz display the picture answers the controls about 20 ms later than before;
+  `SmoothMotion=False` under `[HPEngine]` in the game's settings file gives the old behaviour (see settings.md).
+- All three games: much less is created for the first time while playing (textures, sounds, shader states, compiled
+  code): a level prepares what it can need while it loads. Levels take a little longer to load and the games use more
+  memory.
+- Prisoner of Azkaban on the Steam Deck: no more stalls in the middle of play (about one a minute before), no wait at
+  the start of a cutscene, and a character's line heard for the first time no longer waits for a drive that had gone
+  idle (35 ms each time).
+- Philosopher's Stone and Chamber of Secrets: fewer and shorter pauses of the memory collector.
+
+Fixed:
+
+- Philosopher's Stone and Chamber of Secrets, displays faster than 60 Hz: turning the camera next to a wall or a pillar
+  could show a wall from behind for a single frame.
+- Prisoner of Azkaban: a save made in the Hogwarts grounds could stop loading ("runaway loop") after a student that the
+  game itself removes (#27). Such saves load again.
+- Prisoner of Azkaban: memory kept growing through a long session because levels that had been left stayed in memory
+  (about 110 MB each; 5.4 GB after 33 levels, now 2.6 GB).
+- Philosopher's Stone: movement bound to the d-pad of a gamepad (#24).
+- Windows: the game did not start from a folder whose path is longer than 260 characters.
+
+Logs (for bug reports):
+
+- The run log names the graphics driver's answer to the first frame, the window's focus and display changes, memory at
+  each level load, what a save's time was spent on, and every item that was made for the first time during play.
+
 ## 1.4.5 — 2026-12-22
 
 Smoother play, mostly on the Steam Deck and other handhelds; nothing in the games' logic changes.

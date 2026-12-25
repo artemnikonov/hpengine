@@ -197,6 +197,46 @@ namespace HP1.UEScript
             _ => ("General", "Product", AppPackage),
         };
 
+        // NOT ORIGINAL (rule 3, DECISIONS 2026-12-24): the text files a lookup opens only when a script first needs them
+        // are read and parsed once on a pool thread, by the same ParseIni(LoadFileToString): System's own "<package>.int"
+        // and "<package>.<language>" files (a first dialogue line opens HPdialog, scripttimes, GameData) and every file of
+        // System/Cutscenes (a cutscene's script, "Cutscenes\<name>": the original opens it at the cutscene's start,
+        // through Localize). LoadFile takes the parsed file instead of opening it inside the tick (35-55 ms off the
+        // processor on the Steam Deck's sleeping SSD). A file not there yet, a file of a language chosen later, or two
+        // names of a folder that differ only by case (null), is read as before and counted ("text files").
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<string, Dictionary<string, string>>> s_ahead = new(StringComparer.OrdinalIgnoreCase);
+        static int s_aheadStarted;
+        static string s_aheadDir;   // the System folder the parsed files are of
+        public static void ReadAhead()
+        {
+            if (SystemDir == null || System.Threading.Interlocked.Exchange(ref s_aheadStarted, 1) != 0) return;
+            s_aheadDir = SystemDir;
+            var files = new List<(string Key, string Path)>();
+            string lang = "." + Language;
+            try
+            {
+                foreach (string f in Directory.GetFiles(SystemDir))
+                    if (Path.GetExtension(f) is string x && (x.Equals(".int", StringComparison.OrdinalIgnoreCase) || x.Equals(lang, StringComparison.OrdinalIgnoreCase)))
+                        files.Add((Path.GetFileName(f), f));
+                if (UEInstallPath.Dir(Path.Combine(SystemDir, "Cutscenes")) is string dir)
+                    foreach (string f in Directory.GetFiles(dir)) files.Add(("Cutscenes\\" + Path.GetFileName(f), f));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp(); int n = 0; long chars = 0;
+                foreach (var (key, file) in files)
+                    try
+                    {
+                        string text = LoadFileToString(file);
+                        var parsed = ParseIni(text);
+                        if (s_ahead.TryAdd(key, parsed)) { n++; chars += text.Length; } else s_ahead[key] = null;
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }   // the lookup that needs the file reports it
+                Console.WriteLine(FormattableString.Invariant($"[Prepare] text files of System and System/Cutscenes: {n} of {files.Count} parsed ahead, {chars / 1024} k characters, {System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds:F0} ms on a pool thread"));
+            });
+        }
+
         static Dictionary<string, Dictionary<string, string>> LoadFile(string name)
         {
             if (_files.TryGetValue(name, out var cached)) return cached;
@@ -206,8 +246,13 @@ namespace HP1.UEScript
             // reader, HP2 Game.exe decompile Game_crack.exe.c:11035-11047), relative to System, and in Windows '\'
             // separates directories (System\CUTSCENES\00001PrivetIntro.int; names case-insensitive).
             string rel = name.Replace('\\', Path.DirectorySeparatorChar);
-            if (UEInstallPath.File(Path.Combine(SystemDir, rel)) is { } path)   // case-insensitive, like Windows
+            if (s_aheadDir == SystemDir && s_ahead.TryGetValue(name.Replace('/', '\\'), out var ahead) && ahead is not null) parsed = ahead;
+            else if (UEInstallPath.File(Path.Combine(SystemDir, rel)) is { } path)   // case-insensitive, like Windows
+            {
+                long read0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 parsed = ParseIni(LoadFileToString(path));
+                UESlow.Note("text files", name, read0);
+            }
             _files[name] = parsed;   // cache misses (null) too
             return parsed;
         }

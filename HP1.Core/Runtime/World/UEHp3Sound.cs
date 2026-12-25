@@ -209,10 +209,28 @@ namespace HP1.UEScript
                     throw new InvalidDataException($"HP3 USound {objectPath}: no single Sound export at this path");
                 (package, export) = (at.PackagePath, at.ExportIndex);
             }
-            var pkg = Header(package);
+            if (s_ready.TryGetValue(objectPath, out var ready) && ready.Export == export && string.Equals(Path.GetFileName(ready.File), Path.GetFileName(package), StringComparison.OrdinalIgnoreCase))
+                return ready.Data;
+            // a sound outside the list (a line script loads by its name in play): read once, not once per asker (RegisterInfo,
+            // GetDuration, the frontend's decode); counted and named for the log
+            string missKey = objectPath + "|" + package + "|" + export.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (!s_preloading && s_missed.TryGetValue(missKey, out var again)) return again;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            var read = ReadExport(objectPath, package, export);
+            if (!s_preloading) { s_missed[missKey] = read; UESlow.Note("sound reads", objectPath, t0); }
+            return read;
+        }
+        static readonly ConcurrentDictionary<string, (string FileType, byte[] Data, int Size, (int F1c, int Fps, int First, int Last, float[] Weights)? LipGen)> s_missed = new(StringComparer.OrdinalIgnoreCase);
+        [ThreadStatic] static bool s_preloading;
+        internal static (string FileType, byte[] Data, int Size, (int F1c, int Fps, int First, int Last, float[] Weights)? LipGen) ReadExportForTest(string objectPath, string package, int export) => ReadExport(objectPath, package, export);
+        static (string FileType, byte[] Data, int Size, (int F1c, int Fps, int First, int Last, float[] Weights)? LipGen) ReadExport(string objectPath, string package, int export)
+        {
+            var pkg = Header(package, out long length);
             var e = pkg.Exports[export - 1];
             byte[] b = new byte[e.SerialSize];
-            using (var f = File.OpenRead(package)) { f.Position = e.SerialOffset; f.ReadExactly(b); }
+            // from the package held in memory (UEHeldFiles: no disk in the tick of a line loaded by name), else the file
+            if (UEHeldFiles.Get(package, length) is { } held && held.Has(e.SerialOffset, b.Length)) held.CopyTo(e.SerialOffset, b, 0, b.Length);
+            else using (var f = File.OpenRead(package)) { f.Position = e.SerialOffset; f.ReadExactly(b); }
             int p = 0;
             if (pkg.Names[Compact(b, ref p)].Name != "None") throw new InvalidDataException($"HP3 USound {objectPath}: tagged properties (not ported)");
             string fileType = pkg.Names[Compact(b, ref p)].Name;
@@ -249,6 +267,40 @@ namespace HP1.UEScript
             return (fileType, data, BitConverter.ToInt32(b, b.Length - 4), lip);
         }
 
+        // THE LEVEL'S SOUNDS READ WITH THE LEVEL (rule 3, DECISIONS 2026-12-24). The original reads every loaded USound's data
+        // while the level loads: the game exe clears GLazyLoad on a client [HP3 hppoa.exe 0x109137de] and USound::Serialize
+        // does not set it back, so the lazy array is read in Serialize; RegisterSound at the first PlaySound then only
+        // converts. The port read the export at the first play (three reads, on the Core thread and the window thread). The
+        // list is the Sound objects the loads reference (UELinkerSim.ReachExports); ReadAll answers for them from memory.
+        // The same bytes either way; a sound outside the list is read at its first play as before. The set of one level
+        // replaces the previous one (entries of both are kept, not read again).
+        static volatile Dictionary<string, (string File, int Export, (string FileType, byte[] Data, int Size, (int F1c, int Fps, int First, int Last, float[] Weights)? LipGen) Data)> s_ready = new(StringComparer.OrdinalIgnoreCase);
+        public static (int Read, long Bytes, int Failed) Preload(IEnumerable<(string Path, string File, int Export)> sounds)
+        {
+            var old = s_ready;
+            var next = new Dictionary<string, (string, int, (string, byte[], int, (int, int, int, int, float[])?))>(StringComparer.OrdinalIgnoreCase);
+            var twice = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int read = 0, failed = 0; long bytes = 0;
+            s_preloading = true;
+            try
+            {
+                foreach (var (path, file, export) in sounds)
+                {
+                    // two exports under one path: neither is kept (a load by that path stops as before)
+                    if (twice.Contains(path)) continue;
+                    if (next.ContainsKey(path)) { next.Remove(path); twice.Add(path); continue; }
+                    if (old.TryGetValue(path, out var have) && have.Export == export && have.File == file) { next[path] = have; continue; }
+                    // a sound that does not read is left to the play that asks for it (it stops there as before)
+                    try { var r = ReadExport(path, file, export); next[path] = (file, export, r); read++; bytes += r.Data.Length; }
+                    catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException or ArgumentException or IndexOutOfRangeException) { failed++; }
+                }
+            }
+            finally { s_preloading = false; }
+            s_ready = next;
+            s_missed.Clear();
+            return (read, bytes, failed);
+        }
+
         // NOT ORIGINAL (port-internal cache, perf 2026-12-21): the package's header tables (names, imports, exports) parsed once
         // per file and kept for the process. Every first play of a sound read its package three times (RegisterInfo,
         // GetDuration, the frontend's PcmDecoder), each a full UELib LoadPackage of a sound package: ~38 ms and ~1.2 MB on the
@@ -256,9 +308,10 @@ namespace HP1.UEScript
         // Names, Exports and Version of the header and the export's bytes through its own stream, so threads share it. The
         // key carries the file's size and write time (a rewritten file is parsed again). A failed open is not kept.
         static readonly ConcurrentDictionary<string, Lazy<UELib.UnrealPackage>> _headers = new(StringComparer.Ordinal);
-        static UELib.UnrealPackage Header(string package)
+        static UELib.UnrealPackage Header(string package, out long length)
         {
             var info = new FileInfo(HP1.Core.UEClassRegistry.PhysicalPath(package));
+            length = info.Length;
             string key = $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
             var lazy = _headers.GetOrAdd(key, _ => new Lazy<UELib.UnrealPackage>(() => UEPackageOpen.Load(package, FileAccess.Read)));
             try { return lazy.Value; }
@@ -270,8 +323,9 @@ namespace HP1.UEScript
         // reader that needs it (its own, loud failure).
         public static void WarmHeaders(string root)
         {
-            var files = UEInstallPath.PackageFiles(root, "Sounds").Where(f => f.EndsWith(".uax", StringComparison.OrdinalIgnoreCase)).ToList();
-            System.Threading.Tasks.Task.Run(() => { foreach (string f in files) try { Header(f); } catch (Exception e) when (e is IOException or InvalidDataException or NotSupportedException or UnauthorizedAccessException) { } });
+            // every sound package the game can open: also a language's own (alldialog.rus_uax), which a ".uax" test left out
+            var files = UEInstallPath.PackageFiles(root, "Sounds");
+            System.Threading.Tasks.Task.Run(() => { foreach (string f in files) try { Header(f, out _); } catch (Exception e) when (e is IOException or InvalidDataException or NotSupportedException or UnauthorizedAccessException) { } });
         }
 
         static int Compact(byte[] b, ref int p)

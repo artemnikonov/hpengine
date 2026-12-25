@@ -68,12 +68,25 @@ namespace HP1.UEScript
         private static (UnrealPackage Package, byte[] Bytes) PackageOf(string mapPath)
         {
             string key = HP1.Core.UEClassRegistry.PhysicalPath(mapPath);   // a symlinked spelling is the same file
-            if (_packageCache.TryGetValue(key, out var cached)) return cached;
-            UnrealPackage package = HP1.UEScript.UEPackageOpen.Load(mapPath, FileAccess.Read);
-            package.InitializePackage(UnrealPackage.InitFlags.All);
-            byte[] bytes = File.ReadAllBytes(mapPath);
-            return _packageCache[key] = (package, bytes);
+            lock (_packageCache)
+            {
+                // The map asked for last and the one before it stay (a level and the hub it returns to); a map left earlier
+                // goes, with its file's bytes and every object UELib made of it: kept, each map visited stayed in memory for
+                // the process (measured 2026-12-24, HP1 campaign: DECISIONS "Memory over a session"). A map asked for again
+                // is read again, as its first time. HPENGINE_TEST_PACKAGE_CACHE=all: nothing goes (the measurement's mutant).
+                _packageRecent.Remove(key); _packageRecent.Add(key);
+                while (_packageRecent.Count > PackagesKept && !KeepAllPackages) { _packageCache.Remove(_packageRecent[0]); _packageRecent.RemoveAt(0); }
+                if (_packageCache.TryGetValue(key, out var cached)) return cached;
+                UnrealPackage package = HP1.UEScript.UEPackageOpen.Load(mapPath, FileAccess.Read);
+                package.InitializePackage(UnrealPackage.InitFlags.All);
+                byte[] bytes = File.ReadAllBytes(mapPath);
+                return _packageCache[key] = (package, bytes);
+            }
         }
+        const int PackagesKept = 2;
+        static readonly List<string> _packageRecent = new();   // the cache's keys, the one asked for last at the end
+        static readonly bool KeepAllPackages = Environment.GetEnvironmentVariable("HPENGINE_TEST_PACKAGE_CACHE") == "all";
+        public static int PackagesCached { get { lock (_packageCache) return _packageCache.Count; } }
 
         public static Dictionary<int, BrushBounds> LoadModelBounds(string mapPath)
         {

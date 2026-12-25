@@ -152,7 +152,7 @@ namespace HP1.UEScript
             var (b, mapPath, pa) = Hp2PaPaths(slotDir, mapsDir, mapArg);
             var f = new PaFile { Base = b };
             foreach (UEObject a in actors)
-                if (a is not null && !a.Destroyed && UEInterpreter.ToBool(a.GetProp("bPersistent")))
+                if (a is not null && !a.Destroyed && a.GetZ("bPersistent"))
                 {
                     var rec = new PaRecord { Name = a.GetProp(PK.Name)?.ToString(), Class = a.Class?.Name?.ToString() };
                     serialize(a, rec);
@@ -250,7 +250,7 @@ namespace HP1.UEScript
                     continue;
                 }
                 // An absent struct value is the zero struct (ApplyStructDelta; the port keeps Props sparse, the original's memory is there).
-                a.Props[name] = kv.Value is TravelStructDelta sd ? ApplyStructDelta(a.GetProp(name), sd, StructOf(p, name), name, out _) : kv.Value;
+                a.Props.Put(name, kv.Value is TravelStructDelta sd ? ApplyStructDelta(a.GetProp(name), sd, StructOf(p, name), name, out _) : kv.Value);
             }
         }
 
@@ -286,7 +286,7 @@ namespace HP1.UEScript
             if (file is null || new FileInfo(file).Length == 0) { log($"load_persistent_actors file={Path.GetFileName(paFile)} missing"); return; }
             var map = new List<UEObject>();
             foreach (UEObject a in actors)
-                if (a is not null && !a.Destroyed && UEInterpreter.ToBool(a.GetProp("bPersistent"))) map.Add(a);
+                if (a is not null && !a.Destroyed && a.GetZ("bPersistent")) map.Add(a);
             if (map.Count == 0) { log($"load_persistent_actors file={Path.GetFileName(paFile)} no_persistent_actors"); return; }
             using var r = new BinaryReader(File.OpenRead(file), Encoding.UTF8);
             try
@@ -315,7 +315,7 @@ namespace HP1.UEScript
                     map.Remove(a);
                     foreach (var kv in ReadPaFields(r, rec.Name)) rec.Fields[kv.Key] = kv.Value;
                     apply(a, rec);
-                    a.Props["bScriptInitialized"] = false;
+                    a.Props.Put("bScriptInitialized", false);
                 }
                 if (r.ReadString() != "EOF") { log($"load_persistent_actors file={Path.GetFileName(paFile)} corrupt"); return; }
             }

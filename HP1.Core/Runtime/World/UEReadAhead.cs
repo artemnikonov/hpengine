@@ -42,18 +42,41 @@ namespace HP1.UEScript
         public static void StartHp3(string root) => Start(FilesHp3, root);
         public static void Start(string root) => Start(Files, root);
 
+        // THE PROGRAM'S OWN FILES. Its code is mapped from the .dll files and paged in at the first call of each function: a
+        // first cutscene shot, spell or menu ran code never run before, and with the files not in the OS cache (a first start
+        // after the machine's, or after another game took the memory) the Core or window thread waited for the disk inside a
+        // tick or a frame: 60-188 kB per place on the Steam Deck (hidden runs 2026-12-22, /proc/thread-self/io of the two
+        // threads: HP3_Adv1Express ticks 10, 30, 1182, 1911, 1990 with every game file already cached). Read first: 126 MB.
+        static List<string> Program()
+        {
+            var files = new List<string>();
+            try { files.AddRange(Directory.GetFiles(AppContext.BaseDirectory, "*", SearchOption.TopDirectoryOnly)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            return files;
+        }
         // Once per process. The list is made on the caller's thread (UEInstallPath belongs to it), only the reads run on the new one.
         static void Start(Func<string, List<string>> list, string root)
         {
             if (Interlocked.Exchange(ref _started, 1) != 0) return;
-            List<string> files = list(root);
+            List<string> files = Program();
+            var hold = new List<string>();
+            // A folder that cannot be listed (no rights, a broken link) loses only its own read-ahead, never the game's start.
+            try { files.AddRange(list(root)); if (UEHeldFiles.Enabled) hold = UEInstallPath.PackageFiles(root, "Sounds"); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"[ReadAhead] game folder not listed: {e.GetType().Name}: {e.Message}"); }
             new Thread(() =>
             {
                 var buffer = new byte[1 << 18];
                 long bytes = 0, t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                // The sound packages first, and kept (UEHeldFiles: the OS drops what is read once; a line loaded by name
+                // in play is then copied from memory, not read from a sleeping disk).
+                var (heldFiles, heldBytes) = UEHeldFiles.Hold(hold);
+                if (hold.Count > 0)
+                    Console.WriteLine(FormattableString.Invariant($"[ReadAhead] sound packages held in memory: {heldFiles} of {hold.Count} files, {heldBytes >> 20} MB in {System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds:F0} ms"));
+                bytes += heldBytes;
                 foreach (string file in files)
                     try
                     {
+                        if (UEHeldFiles.Get(file) is not null) continue;
                         using var h = File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                         long pos = 0;
                         for (int n; (n = RandomAccess.Read(h, buffer, pos)) > 0; pos += n) { }

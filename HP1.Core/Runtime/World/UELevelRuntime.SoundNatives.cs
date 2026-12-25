@@ -96,14 +96,14 @@ namespace HP1.UEScript
             int slot = args.Length > 1 && args[1] is not null ? UEInterpreter.ToInt(args[1]) & 0xff : 1;
             float volume = args.Length > 2 && args[2] is not null
                 ? UEInterpreter.AsFloat(args[2])
-                : UEInterpreter.AsFloat(self.GetProp(PK.TransientSoundVolume));
+                : self.GetF(PK.TransientSoundVolume);
             bool noOverride = args.Length > 3 && args[3] is not null && UEInterpreter.ToBool(args[3]);
             float radius = args.Length > 4 && args[4] is not null
                 ? UEInterpreter.AsFloat(args[4])
-                : UEInterpreter.AsFloat(self.GetProp(PK.TransientSoundRadius));
+                : self.GetF(PK.TransientSoundRadius);
             float pitch = args.Length > 5 && args[5] is not null
                 ? UEInterpreter.AsFloat(args[5])
-                : UEInterpreter.AsFloat(self.GetProp(PK.TransientSoundPitch)) * 0.015625f;
+                : self.GetF(PK.TransientSoundPitch) * 0.015625f;
             // HP2 adds `optional bool Disable3D, optional bool Loop` (default 0, P_GET_UBOOL_OPTX
             // [HP2 0x10419467..0x10419503]); the Pitch default is TransientSoundPitch / 64.0f [HP2 0x1041941c..0x10419422] (HP1's
             // * 0.015625f: the same value). Disable3D and Loop pass unread to CheckHearSound (PlayOwnedSound
@@ -127,7 +127,7 @@ namespace HP1.UEScript
             var parameters = new Vector3(volume * 100f, radius, pitch * 100f);
 
             UEObject level = interp.GetLevelInfo();
-            int netMode = UEInterpreter.ToInt(level?.GetProp(PK.NetMode));
+            int netMode = UEP.I(level, PK.NetMode);
 
             // WHOM TO ASK. PlaySound (0x1040b43b-0x1040b588): NetMode ==
             // NM_Client OR the calling function is simulated (FFrame.Node — UFunction

@@ -115,7 +115,7 @@ namespace HP1.UEScript
         public static int Pass(UEObject actor)
         {
             if (actor is null) return 1;
-            int style = UEValue.ToInt(actor.GetProp(PK.Style));
+            int style = actor.GetI(PK.Style);
             float opacity = actor.GetProp(PK.Opacity) is { } op ? UEValue.AsFloat(op) : 1f;
             return style != 3 && opacity >= 1f ? 1 : 2;
         }

@@ -212,6 +212,27 @@ namespace HPEngine
 
         // Frame between logic ticks (FramePacing.cs): visibility, light and culling come from the tick (Build), here only
         // vertices from the interpolated pose. Light and normals from the tick (the difference over a tick fraction is invisible).
+        // FlashLog (a check aid): the meshes this display frame interpolates, by the largest step of a point between the
+        // two ticks: name, class, mesh, that step and the anchor's step.
+        public string FlashReport(float alpha)
+        {
+            var rows = new List<(float V, string S)>();
+            foreach (Job j in _jobs)
+            {
+                if (j.Own is not null || _poses.Pair(j.A.ObjectId, alpha) is not { } p) continue;
+                float vmax = 0;
+                for (int i = 0; i < p.Cur.Length; i++)
+                {
+                    float dx = p.Cur[i].x - p.Prev[i].x, dy = p.Cur[i].y - p.Prev[i].y, dz = p.Cur[i].z - p.Prev[i].z;
+                    vmax = MathF.Max(vmax, dx * dx + dy * dy + dz * dz);
+                }
+                float ax = p.CurAt.x - p.PrevAt.x, ay = p.CurAt.y - p.PrevAt.y, az = p.CurAt.z - p.PrevAt.z;
+                rows.Add((MathF.Sqrt(vmax), FormattableString.Invariant($"{j.A.Name}({j.A.Class},{j.Raw.name},#{j.A.ObjectId}) point {MathF.Sqrt(vmax):F1} anchor {MathF.Sqrt(ax * ax + ay * ay + az * az):F1}")));
+            }
+            rows.Sort((x, y) => y.V.CompareTo(x.V));
+            return $"meshes lerped {rows.Count} of {_jobs.Count}: " + string.Join("; ", rows.Take(5).Select(r => r.S));
+        }
+
         public void Reemit(float alpha)
         {
             Alpha = alpha;
@@ -222,9 +243,11 @@ namespace HPEngine
         (UERawSkeletalMesh raw, string[] slots)? Skeletal(string path)
         {
             if (_skel.TryGetValue(path, out var hit)) return hit.raw is null ? null : hit;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             UERawSkeletalMesh raw = _meshes.Skeletal(path);
             var e = (raw, raw is null ? null : _meshes.SlotTextures(path));
             _skel[path] = e;
+            if (raw is not null) UESlow.Note("meshes", path, t0);   // rule 3's counter: a mesh first taken in play
             return raw is null ? null : e;
         }
 
@@ -236,6 +259,8 @@ namespace HPEngine
         (UERawSkeletalMesh raw, string[] slots)? Vertex(string path)
         {
             if (_vert.TryGetValue(path, out var hit)) return hit.raw is null ? null : hit;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            using var note = new MeshNote(path, t0);
             UERawVertexMesh v = _meshes.Vertex(path);
             UERawSkeletalMesh raw = null;
             if (v != null)
@@ -388,18 +413,60 @@ namespace HPEngine
             }
         }
 
+        readonly struct MeshNote : IDisposable
+        {
+            readonly string _path; readonly long _t0;
+            public MeshNote(string path, long t0) { _path = path; _t0 = t0; }
+            public void Dispose() => UESlow.Note("meshes", _path, _t0);
+        }
+
+        // A mesh of the level's reach list (DECISIONS 2026-12-24): the caches a first draw of it would fill. true: taken now.
+        public bool PrepareMeshData(string path)
+        {
+            if (string.IsNullOrEmpty(path) || path == "None" || _skel.ContainsKey(path) && _skel[path].raw is not null || _vert.ContainsKey(path)) return false;
+            if ((Skeletal(path) ?? Vertex(path)) is not { } m) return false;
+            Layout(m.raw);
+            return true;
+        }
+
+        // THE LEVEL'S PREPARE LIST (DECISIONS 2026-12-23, rule 3: nothing is made for the first time in play). The textures
+        // an actor's mesh is drawn with, named from the same snapshot by the rules of MaterialDraw below and for every
+        // material of the mesh: use(texture, alpha test, blend, masked palette) per slot texture - every frame of an
+        // AnimNext chain it heads (chain) - and for the empty-slot texture. Reads only; fills the mesh caches (Skeletal,
+        // Vertex, Layout) a first draw would fill. An actor without a mesh the frontend draws names nothing.
+        public void PrepareMesh(in ActorSnapshot a, Func<string, IEnumerable<string>> chain, Action<string, bool, ActorBlend, bool> use)
+        {
+            if (a.DrawType != DT_Mesh || string.IsNullOrEmpty(a.MeshPath) || a.MeshPath == "None") return;
+            if ((Skeletal(a.MeshPath) ?? Vertex(a.MeshPath)) is not { } m) return;
+            foreach (MatPart part in Layout(m.raw))
+            {
+                string slot = MaterialSlot(a, m.slots, part.TexIdx);
+                string tex = slot ?? UEWorldFrameProducer.MeshFallbackTexture(a, m.slots, static p => p);
+                if (tex is null) continue;
+                var fx = HPEngine.ActorFx.ActorOpacity.Resolve(a.Style, part.Flags, a.Opacity);
+                foreach (string frame in chain(tex))
+                    use(frame, fx.AlphaTest, BlendOf(fx.Mode), fx.Mode == HPEngine.ActorFx.ActorFxBlendMode.AlphaBlend && fx.MaskedPalette);
+            }
+        }
+
+        // The slot texture of a mesh material before its AnimNext frame; null: an empty slot or bMeshEnviroMap (the
+        // empty-slot texture is drawn).
+        static string MaterialSlot(in ActorSnapshot a, string[] slotTable, int texIdx)
+        {
+            string meshTex = slotTable != null && texIdx >= 0 && texIdx < slotTable.Length && !string.IsNullOrEmpty(slotTable[texIdx]) ? slotTable[texIdx] : null;
+            return a.MeshEnviroMap ? null : UEWorldFrameProducer.MeshSlotTexture(a, meshTex, texIdx);
+        }
+
         // The draw of one mesh material: texture (slot, PF_Environment fallback), blend state; shared — the scene batch of
         // the same key (DrawFor), otherwise a new draw appended in order. null: an empty slot.
         ActorDraw MaterialDraw(Job j, ViewOut o, int matIdx, int texIdx, int flags, bool shared)
         {
             ActorSnapshot a = j.A; string[] slotTable = j.Slots;
-            string meshTex = slotTable != null && texIdx >= 0 && texIdx < slotTable.Length && !string.IsNullOrEmpty(slotTable[texIdx]) ? slotTable[texIdx] : null;
             // bMeshEnviroMap -> PF_Environment (FUN_10b338f0, Render.dll.c:39793) on all triangles: the texture is the
             // same 0x10b65980 as for an empty slot (Render.dll.c:14933-14935), UV and light via EnviroMapping.Of.
             // A slot texture is drawn as its AnimCur (DrawMesh's slot loop, Render.dll.c:9241-9262); the empty-slot texture as
             // Core's MeshFallbackTexture gives it (an override is drawn as is).
-            bool env = a.MeshEnviroMap;
-            string slot = env ? null : UEWorldFrameProducer.MeshSlotTexture(a, meshTex, texIdx);
+            string slot = MaterialSlot(a, slotTable, texIdx);
             string tex = slot is not null ? FrameOf(slot) : UEWorldFrameProducer.MeshFallbackTexture(a, slotTable, FrameOf);
             if (tex is null) { Stats.EmptySlot++; return null; }
             var fx = HPEngine.ActorFx.ActorOpacity.Resolve(a.Style, flags, a.Opacity);

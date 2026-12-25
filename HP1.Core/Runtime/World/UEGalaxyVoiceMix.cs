@@ -183,7 +183,7 @@ namespace HP1.UEScript
         {
             if (viewportActor is null) return default;
             UEObject viewer = viewportActor.GetProp(PK.ViewTarget) as UEObject ?? viewportActor;
-            Vector3 at = UEValue.AsVector3(viewer.GetProp(PK.Location));
+            Vector3 at = viewer.GetV(PK.Location);
             if (!camera.Valid) return new UEAudioListener(at);
             return new UEAudioListener(UESceneNode.MasterCoords(camera.Location, camera.Rotation), at);
         }

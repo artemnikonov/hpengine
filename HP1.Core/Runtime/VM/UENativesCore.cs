@@ -193,16 +193,17 @@ namespace HP1.UEScript
         protected void SeedRandom(uint seed) => _random.Seed(seed);
 
         protected static string Str(object v) => v?.ToString();
+        protected static string Str(in UEVal v) => v.TextOrNull();
 
         // HP3 Object.Quat struct value <-> its four floats.
         internal static (float X, float Y, float Z, float W) QuatOf(object v) => v is UEObject o
-            ? (UEInterpreter.AsFloat(o.GetProp("X")), UEInterpreter.AsFloat(o.GetProp("Y")), UEInterpreter.AsFloat(o.GetProp("Z")),
-                UEInterpreter.AsFloat(o.GetProp("W")))
+            ? (o.GetF("X"), o.GetF("Y"), o.GetF("Z"),
+                o.GetF("W"))
             : throw new InvalidOperationException($"Quat argument is {v?.GetType().Name ?? "null"}, not a struct value");
         internal static UEObject QuatValue((float X, float Y, float Z, float W) q)
         {
             var o = new UEObject(UEPropLayout.ForStructName("Quat")) { IsStruct = true };
-            o.Props["X"] = q.X; o.Props["Y"] = q.Y; o.Props["Z"] = q.Z; o.Props["W"] = q.W;
+            o.Props.Put("X", q.X); o.Props.Put("Y", q.Y); o.Props.Put("Z", q.Z); o.Props.Put("W", q.W);
             return o;
         }
 
@@ -250,35 +251,35 @@ namespace HP1.UEScript
         protected void RegisterBoolOps()
         {
             // execNot_PreBool (Core.dll.c:11557 / 0x101360e0) — `!A`
-            Pair(129, "Not_PreBool", (interp, frame, args) =>
-                UEInterpreter.Box(!UEInterpreter.ToBool(args.Length > 0 ? args[0] : null)));
+            PairV(129, "Not_PreBool", (interp, frame, args) =>
+                UEVal.Of(!UEInterpreter.ToBool(args.Length > 0 ? args[0] : default(UEVal))));
 
             // execAndAnd_BoolBool (Core.dll.c:67281 / 0x10136350) — `A && B`
             // (the registration is not called by the dispatcher — see above)
-            Pair(130, "AndAnd_BoolBool", (interp, frame, args) =>
-                UEInterpreter.ToBool(args.Length > 0 ? args[0] : null)
-                && UEInterpreter.ToBool(args.Length > 1 ? args[1] : null));
+            PairV(130, "AndAnd_BoolBool", (interp, frame, args) =>
+                UEInterpreter.ToBool(args.Length > 0 ? args[0] : default(UEVal))
+                && UEInterpreter.ToBool(args.Length > 1 ? args[1] : default(UEVal)));
 
             // execXorXor_BoolBool (Core.dll.c:45976 / 0x10136450) — `A ^^ B`
-            Pair(131, "XorXor_BoolBool", (interp, frame, args) =>
-                UEInterpreter.ToBool(args.Length > 0 ? args[0] : null)
-                ^ UEInterpreter.ToBool(args.Length > 1 ? args[1] : null));
+            PairV(131, "XorXor_BoolBool", (interp, frame, args) =>
+                UEInterpreter.ToBool(args.Length > 0 ? args[0] : default(UEVal))
+                ^ UEInterpreter.ToBool(args.Length > 1 ? args[1] : default(UEVal)));
 
             // execOrOr_BoolBool (Core.dll.c:34421 / 0x10136530) — `A || B`
             // (the registration is not called by the dispatcher — see above)
-            Pair(132, "OrOr_BoolBool", (interp, frame, args) =>
-                UEInterpreter.ToBool(args.Length > 0 ? args[0] : null)
-                || UEInterpreter.ToBool(args.Length > 1 ? args[1] : null));
+            PairV(132, "OrOr_BoolBool", (interp, frame, args) =>
+                UEInterpreter.ToBool(args.Length > 0 ? args[0] : default(UEVal))
+                || UEInterpreter.ToBool(args.Length > 1 ? args[1] : default(UEVal)));
 
             // execEqualEqual_BoolBool (Core.dll.c:64018 / 0x10136190) — `A == B`
-            Pair(242, "EqualEqual_BoolBool", (interp, frame, args) =>
-                UEInterpreter.ToBool(args.Length > 0 ? args[0] : null)
-                == UEInterpreter.ToBool(args.Length > 1 ? args[1] : null));
+            PairV(242, "EqualEqual_BoolBool", (interp, frame, args) =>
+                UEInterpreter.ToBool(args.Length > 0 ? args[0] : default(UEVal))
+                == UEInterpreter.ToBool(args.Length > 1 ? args[1] : default(UEVal)));
 
             // execNotEqual_BoolBool (Core.dll.c:9212 / 0x10136270) — `A != B`
-            Pair(243, "NotEqual_BoolBool", (interp, frame, args) =>
-                UEInterpreter.ToBool(args.Length > 0 ? args[0] : null)
-                != UEInterpreter.ToBool(args.Length > 1 ? args[1] : null));
+            PairV(243, "NotEqual_BoolBool", (interp, frame, args) =>
+                UEInterpreter.ToBool(args.Length > 0 ? args[0] : default(UEVal))
+                != UEInterpreter.ToBool(args.Length > 1 ? args[1] : default(UEVal)));
         }
 
         // Integer operators — bodies of UObject::exec*_Int* in Core.dll: int arithmetic, bitwise,
@@ -292,132 +293,126 @@ namespace HP1.UEScript
         {
             // ── Arithmetic ─────────────────────────────────────────────────
             // execAdd_IntInt (Core.dll.c:60616 / 0x101370b0) — `A + B`
-            Pair(146, "Add_IntInt", (interp, frame, args) =>
+            PairV(146, "Add_IntInt", (interp, frame, args) =>
                 UEInterpreter.ToInt(args[0]) + UEInterpreter.ToInt(args[1]));
             // execSubtract_IntInt (Core.dll.c:64908 / 0x10137180) — `A - B`
-            Pair(147, "Subtract_IntInt", (interp, frame, args) =>
+            PairV(147, "Subtract_IntInt", (interp, frame, args) =>
                 UEInterpreter.ToInt(args[0]) - UEInterpreter.ToInt(args[1]));
             // execMultiply_IntInt (Core.dll.c:59611) — `A * B`
-            Pair(144, "Multiply_IntInt", (interp, frame, args) =>
+            PairV(144, "Multiply_IntInt", (interp, frame, args) =>
                 UEInterpreter.ToInt(args[0]) * UEInterpreter.ToInt(args[1]));
             // Core.dll 0x10137022: `cmp B,0; je` — for B == 0 the result is 0, no
             // exception; otherwise idiv.
-            Pair(145, "Divide_IntInt", (interp, frame, args) =>
+            PairV(145, "Divide_IntInt", (interp, frame, args) =>
             {
                 int b = UEInterpreter.ToInt(args[1]);
                 return b == 0 ? 0 : UEInterpreter.ToInt(args[0]) / b;
             });
             // execSubtract_PreInt (Core.dll.c:65723 / 0x10136e50) — `-A` (unary minus)
-            Pair(143, "Subtract_PreInt", (interp, frame, args) =>
+            PairV(143, "Subtract_PreInt", (interp, frame, args) =>
                 -UEInterpreter.ToInt(args[0]));
             // execComplement_PreInt (Core.dll.c:48758 / 0x10136cd0) — `~A` (bitwise NOT)
-            Pair(141, "Complement_PreInt", (interp, frame, args) =>
+            PairV(141, "Complement_PreInt", (interp, frame, args) =>
                 ~UEInterpreter.ToInt(args[0]));
 
             // ── Bitwise ────────────────────────────────────────────────────
             // execAnd_IntInt (Core.dll.c:64580 / 0x101378d0) — `A & B`
-            Pair(156, "And_IntInt", (interp, frame, args) =>
+            PairV(156, "And_IntInt", (interp, frame, args) =>
                 UEInterpreter.ToInt(args[0]) & UEInterpreter.ToInt(args[1]));
             // execOr_IntInt (Core.dll.c:38796 / 0x10137a70) — `A | B`
-            Pair(158, "Or_IntInt", (interp, frame, args) =>
+            PairV(158, "Or_IntInt", (interp, frame, args) =>
                 UEInterpreter.ToInt(args[0]) | UEInterpreter.ToInt(args[1]));
             // execXor_IntInt (Core.dll.c:38423 / 0x101379a0) — `A ^ B`
-            Pair(157, "Xor_IntInt", (interp, frame, args) =>
-                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) ^ UEInterpreter.ToInt(args[1])));
+            PairV(157, "Xor_IntInt", (interp, frame, args) =>
+                UEVal.Of(UEInterpreter.ToInt(args[0]) ^ UEInterpreter.ToInt(args[1])));
             // execLessLess_IntInt (Core.dll.c:32474 / 0x10137250) — `A << B`
-            Pair(148, "LessLess_IntInt", (interp, frame, args) =>
+            PairV(148, "LessLess_IntInt", (interp, frame, args) =>
                 UEInterpreter.ToInt(args[0]) << UEInterpreter.ToInt(args[1]));
             // execGreaterGreater_IntInt (Core.dll.c:61521 / 0x10137320) — `A >> B` (arithmetic shift)
-            Pair(149, "GreaterGreater_IntInt", (interp, frame, args) =>
+            PairV(149, "GreaterGreater_IntInt", (interp, frame, args) =>
                 UEInterpreter.ToInt(args[0]) >> UEInterpreter.ToInt(args[1]));
             // execGreaterGreaterGreater_IntInt (Core.dll.c:33902 / 0x10136d80) — `A >>> B` (logical
             // shift); C# integer right-shift is arithmetic for int, so cast
             // through uint to get unsigned-shift behavior.
-            Pair(196, "GreaterGreaterGreater_IntInt", (interp, frame, args) =>
+            PairV(196, "GreaterGreaterGreater_IntInt", (interp, frame, args) =>
                 (int)((uint)UEInterpreter.ToInt(args[0]) >> UEInterpreter.ToInt(args[1])));
 
             // ── Comparison (return bool) ───────────────────────────────────
             // execLess_IntInt (Core.dll.c:12381 / 0x101373f0) — `A < B`
-            Pair(150, "Less_IntInt", (interp, frame, args) =>
-                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) < UEInterpreter.ToInt(args[1])));
+            PairV(150, "Less_IntInt", (interp, frame, args) =>
+                UEVal.Of(UEInterpreter.ToInt(args[0]) < UEInterpreter.ToInt(args[1])));
             // execGreater_IntInt (Core.dll.c:9189 / 0x101374c0) — `A > B`
-            Pair(151, "Greater_IntInt", (interp, frame, args) =>
-                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) > UEInterpreter.ToInt(args[1])));
+            PairV(151, "Greater_IntInt", (interp, frame, args) =>
+                UEVal.Of(UEInterpreter.ToInt(args[0]) > UEInterpreter.ToInt(args[1])));
             // execLessEqual_IntInt (Core.dll.c:57543 / 0x10137590) — `A <= B`
-            Pair(152, "LessEqual_IntInt", (interp, frame, args) =>
-                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) <= UEInterpreter.ToInt(args[1])));
+            PairV(152, "LessEqual_IntInt", (interp, frame, args) =>
+                UEVal.Of(UEInterpreter.ToInt(args[0]) <= UEInterpreter.ToInt(args[1])));
             // execGreaterEqual_IntInt (Core.dll.c:53449 / 0x10137660) — `A >= B`
-            Pair(153, "GreaterEqual_IntInt", (interp, frame, args) =>
-                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) >= UEInterpreter.ToInt(args[1])));
+            PairV(153, "GreaterEqual_IntInt", (interp, frame, args) =>
+                UEVal.Of(UEInterpreter.ToInt(args[0]) >= UEInterpreter.ToInt(args[1])));
             // execEqualEqual_IntInt (Core.dll.c:51351 / 0x10137730) — `A == B`
-            Pair(154, "EqualEqual_IntInt", (interp, frame, args) =>
-                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) == UEInterpreter.ToInt(args[1])));
+            PairV(154, "EqualEqual_IntInt", (interp, frame, args) =>
+                UEVal.Of(UEInterpreter.ToInt(args[0]) == UEInterpreter.ToInt(args[1])));
             // execNotEqual_IntInt (Core.dll.c:25788 / 0x10137800) — `A != B`
-            Pair(155, "NotEqual_IntInt", (interp, frame, args) =>
-                UEInterpreter.Box(UEInterpreter.ToInt(args[0]) != UEInterpreter.ToInt(args[1])));
+            PairV(155, "NotEqual_IntInt", (interp, frame, args) =>
+                UEVal.Of(UEInterpreter.ToInt(args[0]) != UEInterpreter.ToInt(args[1])));
 
             // ── In-place (arg 0 is OutParm; mutate args[0]) ───────────────
             // execAddAdd_PreInt (Core.dll.c:5914 / 0x10137f20) — `++A`
-            Pair(163, "AddAdd_PreInt", (interp, frame, args) =>
+            PairV(163, "AddAdd_PreInt", (interp, frame, args) =>
             {
                 int v = UEInterpreter.ToInt(args[0]) + 1;
-                args[0] = v;
-                return v;
+                return Both(args, v);
             });
             // execSubtractSubtract_PreInt (Core.dll.c:10013 / 0x10137fe0) — `--A`
-            Pair(164, "SubtractSubtract_PreInt", (interp, frame, args) =>
+            PairV(164, "SubtractSubtract_PreInt", (interp, frame, args) =>
             {
                 int v = UEInterpreter.ToInt(args[0]) - 1;
-                args[0] = v;
-                return v;
+                return Both(args, v);
             });
             // execAddAdd_Int (Core.dll.c:55279 / 0x101380a0) — `A++` (post, returns old)
-            Pair(165, "AddAdd_Int", (interp, frame, args) =>
+            PairV(165, "AddAdd_Int", (interp, frame, args) =>
             {
                 int v = UEInterpreter.ToInt(args[0]);
                 args[0] = v + 1;
                 return v;
             });
             // execSubtractSubtract_Int (Core.dll.c:47504 / 0x10138160) — `A--` (post)
-            Pair(166, "SubtractSubtract_Int", (interp, frame, args) =>
+            PairV(166, "SubtractSubtract_Int", (interp, frame, args) =>
             {
                 int v = UEInterpreter.ToInt(args[0]);
                 args[0] = v - 1;
                 return v;
             });
             // execAddEqual_IntInt (Core.dll.c:16217 / 0x10137d40) — `A += B`
-            Pair(161, "AddEqual_IntInt", (interp, frame, args) =>
+            PairV(161, "AddEqual_IntInt", (interp, frame, args) =>
             {
                 int v = UEInterpreter.ToInt(args[0]) + UEInterpreter.ToInt(args[1]);
-                args[0] = v;
-                return v;
+                return Both(args, v);
             });
             // execSubtractEqual_IntInt (Core.dll.c:1384) — `A -= B`
-            Pair(162, "SubtractEqual_IntInt", (interp, frame, args) =>
+            PairV(162, "SubtractEqual_IntInt", (interp, frame, args) =>
             {
                 int v = UEInterpreter.ToInt(args[0]) - UEInterpreter.ToInt(args[1]);
-                args[0] = v;
-                return v;
+                return Both(args, v);
             });
             // Core.dll 0x10137ba5: `fild A; fmul B; _ftol` — product in a
             // 64-bit mantissa (exact for int32×float), _ftol truncation
             // (outside int64 and NaN — 0, otherwise the low dword). Rounding A and the
             // product to float would make `100 *= 0.01` give 1
             // instead of shipped 0 (0.01f < 0.01).
-            Pair(159, "MultiplyEqual_IntFloat", (interp, frame, args) =>
+            PairV(159, "MultiplyEqual_IntFloat", (interp, frame, args) =>
             {
                 int v = X87.MulIntFloatFtol(UEInterpreter.ToInt(args[0]), UEInterpreter.AsFloat(args[1]));
-                args[0] = v;
-                return v;
+                return Both(args, v);
             });
             // Core.dll 0x10137c97: B == 0.0 → A = _ftol(0.0) = 0; otherwise
             // `fild A; fdiv B; _ftol` (MSVCRT, truncation, outside int64 — 0) — the dividend
             // never passes through float. The quotient here is double (x87 — extended).
-            Pair(160, "DivideEqual_IntFloat", (interp, frame, args) =>
+            PairV(160, "DivideEqual_IntFloat", (interp, frame, args) =>
             {
                 int v = X87.DivIntFloatFtol(UEInterpreter.ToInt(args[0]), UEInterpreter.AsFloat(args[1]));
-                args[0] = v;
-                return v;
+                return Both(args, v);
             });
         }
 
@@ -433,43 +428,43 @@ namespace HP1.UEScript
             // post: ReturnValue = A++ / A-- ; pre: ++A / --A — execAddAdd_Byte /
             // execSubtractSubtract_Byte / execAddAdd_PreByte / execSubtractSubtract_PreByte
             // (Core.dll.c:16726 / 64143 / 47830 / 13124)
-            Pair(139, "AddAdd_Byte", (interp, frame, args) =>
+            PairV(139, "AddAdd_Byte", (interp, frame, args) =>
             {
                 byte v = (byte)UEInterpreter.ToInt(args[0]); args[0] = (byte)(v + 1); return v;
             });
-            Pair(140, "SubtractSubtract_Byte", (interp, frame, args) =>
+            PairV(140, "SubtractSubtract_Byte", (interp, frame, args) =>
             {
                 byte v = (byte)UEInterpreter.ToInt(args[0]); args[0] = (byte)(v - 1); return v;
             });
-            Pair(137, "AddAdd_PreByte", (interp, frame, args) =>
+            PairV(137, "AddAdd_PreByte", (interp, frame, args) =>
             {
-                byte v = (byte)(UEInterpreter.ToInt(args[0]) + 1); args[0] = v; return v;
+                byte v = (byte)(UEInterpreter.ToInt(args[0]) + 1); return Both(args, v);
             });
-            Pair(138, "SubtractSubtract_PreByte", (interp, frame, args) =>
+            PairV(138, "SubtractSubtract_PreByte", (interp, frame, args) =>
             {
-                byte v = (byte)(UEInterpreter.ToInt(args[0]) - 1); args[0] = v; return v;
+                byte v = (byte)(UEInterpreter.ToInt(args[0]) - 1); return Both(args, v);
             });
             // in-place A op= B — execAddEqual_ByteByte / execSubtractEqual_ByteByte /
             // execMultiplyEqual_ByteByte / execDivideEqual_ByteByte (Core.dll.c:3616 /
             // 12145 / 13157 / 19521)
-            Pair(135, "AddEqual_ByteByte", (interp, frame, args) =>
+            PairV(135, "AddEqual_ByteByte", (interp, frame, args) =>
             {
-                byte v = (byte)(UEInterpreter.ToInt(args[0]) + UEInterpreter.ToInt(args[1])); args[0] = v; return v;
+                byte v = (byte)(UEInterpreter.ToInt(args[0]) + UEInterpreter.ToInt(args[1])); return Both(args, v);
             });
-            Pair(136, "SubtractEqual_ByteByte", (interp, frame, args) =>
+            PairV(136, "SubtractEqual_ByteByte", (interp, frame, args) =>
             {
-                byte v = (byte)(UEInterpreter.ToInt(args[0]) - UEInterpreter.ToInt(args[1])); args[0] = v; return v;
+                byte v = (byte)(UEInterpreter.ToInt(args[0]) - UEInterpreter.ToInt(args[1])); return Both(args, v);
             });
-            Pair(133, "MultiplyEqual_ByteByte", (interp, frame, args) =>
+            PairV(133, "MultiplyEqual_ByteByte", (interp, frame, args) =>
             {
-                byte v = (byte)(UEInterpreter.ToInt(args[0]) * UEInterpreter.ToInt(args[1])); args[0] = v; return v;
+                byte v = (byte)(UEInterpreter.ToInt(args[0]) * UEInterpreter.ToInt(args[1])); return Both(args, v);
             });
             // Core.dll 0x10136779: for B == 0 A is NOT changed, the result is 0.
-            Pair(134, "DivideEqual_ByteByte", (interp, frame, args) =>
+            PairV(134, "DivideEqual_ByteByte", (interp, frame, args) =>
             {
                 int b = UEInterpreter.ToInt(args[1]);
                 if (b == 0) return (byte)0;
-                byte v = (byte)(UEInterpreter.ToInt(args[0]) / b); args[0] = v; return v;
+                byte v = (byte)(UEInterpreter.ToInt(args[0]) / b); return Both(args, v);
             });
         }
 
@@ -477,99 +472,102 @@ namespace HP1.UEScript
         // and in-place operator family. Same out-param contract as int ops
         // for the *Equal variants (arg 0 mutated, writes back via
         // CollectArgsWithOuts/WriteLValue).
+        // `A op= B`: the result goes to the out argument and is the call's value.
+        static UEVal Both(UEVal[] args, int v) { args[0] = v; return v; }
+        static UEVal Both(UEVal[] args, byte v) { args[0] = v; return v; }
+        static UEVal Both(UEVal[] args, float v) { args[0] = v; return v; }
+        static UEVal Both(UEVal[] args, UEVector v) { args[0] = v; return v; }
+        static UEVal Both(UEVal[] args, UERotator v) { args[0] = v; return v; }
+
         protected void RegisterFloatOps()
         {
             // ── Unary / power / arithmetic ────────────────────────────────
             // execSubtract_PreFloat (Core.dll.c:9304 / 0x101385b0) — `-A`
-            Pair(169, "Subtract_PreFloat", (interp, frame, args) =>
+            PairV(169, "Subtract_PreFloat", (interp, frame, args) =>
                 -UEInterpreter.AsFloat(args[0]));
             // execMultiplyMultiply_FloatFloat (Core.dll.c:21912 / 0x10138660) — `A ** B`
             // (power): (float)appPow(double, double) → MSVCRT _CIpow; bit-exactness is not
             // established
             // Original: Core.dll ?execMultiplyMultiply_FloatFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10123d70]
             // HP3: (float)appPow(qword A, qword B) = msvcr70 _CIpow, its SSE2 body (Msvcr70PowSse2; D-93).
-            Pair(170, "MultiplyMultiply_FloatFloat", (interp, frame, args) => Hp3
+            PairV(170, "MultiplyMultiply_FloatFloat", (interp, frame, args) => Hp3
                 ? (float)Msvcr70PowSse2.Pow(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))
                 : (float)System.Math.Pow(
                     UEInterpreter.AsFloat(args[0]),
                     UEInterpreter.AsFloat(args[1])));
             // execMultiply_FloatFloat (Core.dll.c:28351 / 0x10138740) — `A * B`
-            Pair(171, "Multiply_FloatFloat", (interp, frame, args) =>
+            PairV(171, "Multiply_FloatFloat", (interp, frame, args) =>
                 X87.Mul(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
             // execDivide_FloatFloat (Core.dll.c:51871 / 0x10138810) — `A / B`
-            Pair(172, "Divide_FloatFloat", (interp, frame, args) =>
+            PairV(172, "Divide_FloatFloat", (interp, frame, args) =>
                 X87.Div(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
             // execPercent_FloatFloat (Core.dll.c:63768 / 0x101388e0) — `A % B`
             // HP3: (float)appFmod(qword A, qword B) = msvcr70 _CIfmod (UEX87Transcendental.CIfmod).
             // Original: Core.dll ?execPercent_FloatFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10123f00]
-            Pair(173, "Percent_FloatFloat", (interp, frame, args) => Hp3
+            PairV(173, "Percent_FloatFloat", (interp, frame, args) => Hp3
                 ? (float)UEX87Transcendental.CIfmod(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))
                 : UEInterpreter.AsFloat(args[0]) % UEInterpreter.AsFloat(args[1]));
             if (Hp3)
             {
                 // fld dword A; fstp qword; call appAsin / appAcos (fld qword; jmp msvcr70 _CIasin / _CIacos); fstp dword.
                 // Original: Core.dll ?execAsin@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x101248b0]
-                Pair(0, "Asin", (interp, frame, args) => UEX87Transcendental.CIasin(
+                PairV(0, "Asin", (interp, frame, args) => UEX87Transcendental.CIasin(
                     X87Ext.From(UEInterpreter.AsFloat(args[0])), UEWorldFrameProducer.FastMathWindow, toFloat: true).ToFloat());
                 // Original: Core.dll ?execAcos@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124990]
-                Pair(0, "Acos", (interp, frame, args) => UEX87Transcendental.CIacos(
+                PairV(0, "Acos", (interp, frame, args) => UEX87Transcendental.CIacos(
                     X87Ext.From(UEInterpreter.AsFloat(args[0])), UEWorldFrameProducer.FastMathWindow, toFloat: true).ToFloat());
             }
             // execAdd_FloatFloat (Core.dll.c:32180 / 0x101389c0) — `A + B`
-            Pair(174, "Add_FloatFloat", (interp, frame, args) =>
+            PairV(174, "Add_FloatFloat", (interp, frame, args) =>
                 X87.Add(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
             // execSubtract_FloatFloat (Core.dll.c:41677 / 0x10138a90) — `A - B`
-            Pair(175, "Subtract_FloatFloat", (interp, frame, args) =>
+            PairV(175, "Subtract_FloatFloat", (interp, frame, args) =>
                 X87.Sub(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
 
             // ── Comparison (return bool) ───────────────────────────────────
             // Less_FloatFloat — x87 fcomp (X87Less above): `A < B` or a NaN operand -> true.
-            Pair(176, "Less_FloatFloat", (interp, frame, args) =>
-                UEInterpreter.Box(X87Less(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
+            PairV(176, "Less_FloatFloat", (interp, frame, args) =>
+                UEVal.Of(X87Less(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
             // execGreater_FloatFloat (Core.dll.c:67258 / 0x10138c40) — `A > B`
-            Pair(177, "Greater_FloatFloat", (interp, frame, args) =>
-                UEInterpreter.Box(UEInterpreter.AsFloat(args[0]) > UEInterpreter.AsFloat(args[1])));
+            PairV(177, "Greater_FloatFloat", (interp, frame, args) =>
+                UEVal.Of(UEInterpreter.AsFloat(args[0]) > UEInterpreter.AsFloat(args[1])));
             // LessEqual_FloatFloat — x87 fcomp (X87LessEqual): `A <= B` or a NaN operand -> true.
-            Pair(178, "LessEqual_FloatFloat", (interp, frame, args) =>
-                UEInterpreter.Box(X87LessEqual(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
+            PairV(178, "LessEqual_FloatFloat", (interp, frame, args) =>
+                UEVal.Of(X87LessEqual(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
             // execGreaterEqual_FloatFloat (Core.dll.c:58163 / 0x10138e00) — `A >= B`
-            Pair(179, "GreaterEqual_FloatFloat", (interp, frame, args) =>
-                UEInterpreter.Box(UEInterpreter.AsFloat(args[0]) >= UEInterpreter.AsFloat(args[1])));
+            PairV(179, "GreaterEqual_FloatFloat", (interp, frame, args) =>
+                UEVal.Of(UEInterpreter.AsFloat(args[0]) >= UEInterpreter.AsFloat(args[1])));
             // EqualEqual_FloatFloat — x87 fcomp (X87Equal): `A == B` or a NaN operand -> true.
-            Pair(180, "EqualEqual_FloatFloat", (interp, frame, args) =>
-                UEInterpreter.Box(X87Equal(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
+            PairV(180, "EqualEqual_FloatFloat", (interp, frame, args) =>
+                UEVal.Of(X87Equal(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
             // NotEqual_FloatFloat — negation of X87Equal: false with a NaN operand.
-            Pair(181, "NotEqual_FloatFloat", (interp, frame, args) =>
-                UEInterpreter.Box(!X87Equal(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
+            PairV(181, "NotEqual_FloatFloat", (interp, frame, args) =>
+                UEVal.Of(!X87Equal(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
 
             // ── In-place (arg 0 OutParm) ──────────────────────────────────
             // execMultiplyEqual_FloatFloat (Core.dll.c:33946 / 0x101391a0) — `A *= B`
-            Pair(182, "MultiplyEqual_FloatFloat", (interp, frame, args) =>
+            PairV(182, "MultiplyEqual_FloatFloat", (interp, frame, args) =>
             {
                 float v = X87.Mul(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]));
-                args[0] = v;
-                return v;
+                return Both(args, v);
             });
             // execDivideEqual_FloatFloat (Core.dll.c:1298 / 0x10139280) — `A /= B`
-            Pair(183, "DivideEqual_FloatFloat", (interp, frame, args) =>
+            PairV(183, "DivideEqual_FloatFloat", (interp, frame, args) =>
             {
                 float v = X87.Div(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]));
-                args[0] = v;
-                return v;
+                return Both(args, v);
             });
             // execAddEqual_FloatFloat (Core.dll.c:39089 / 0x10139360) — `A += B`
-            Pair(184, "AddEqual_FloatFloat", (interp, frame, args) =>
+            PairV(184, "AddEqual_FloatFloat", (interp, frame, args) =>
             {
                 float v = X87.Add(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]));
-                args[0] = v;
-                return v;
+                return Both(args, v);
             });
             // execSubtractEqual_FloatFloat (Core.dll.c:12081 / 0x10139440) — `A -= B`
-            Pair(185, "SubtractEqual_FloatFloat", (interp, frame, args) =>
+            PairV(185, "SubtractEqual_FloatFloat", (interp, frame, args) =>
             {
                 float v = X87.Sub(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]));
-                args[0] = v;
-                return v;
+                return Both(args, v);
             });
         }
 
@@ -582,17 +580,17 @@ namespace HP1.UEScript
         {
             // ── Constructors / accessors ──────────────────────────────────
             // execConcat_StringString (Core.dll.c:16447 / 0x1013e5b0) — `A $ B` (string concatenation)
-            Pair(112, "Concat_StrStr", (interp, frame, args) =>
-                (Str(args[0]) ?? "") + (Str(args[1]) ?? ""));
+            PairV(112, "Concat_StrStr", (interp, frame, args) =>
+                UEVal.FromObject((Str(args[0]) ?? "") + (Str(args[1]) ?? "")));
             // execAt_StringString (Core.dll.c:26971 / 0x1013e7a0) — `A @ B` (concat with single space)
-            Pair(168, "At_StrStr", (interp, frame, args) =>
-                (Str(args[0]) ?? "") + " " + (Str(args[1]) ?? ""));
+            PairV(168, "At_StrStr", (interp, frame, args) =>
+                UEVal.FromObject((Str(args[0]) ?? "") + " " + (Str(args[1]) ?? "")));
             // execLen (Core.dll.c:16821) — string length
-            Pair(125, "Len", (interp, frame, args) =>
+            PairV(125, "Len", (interp, frame, args) =>
                 (Str(args[0]) ?? "").Length);
             // FString::Caps (Core.dll.c:64283): only 'a'..'z' (0x60 < c < 0x7b)
             // are reduced by 0x20; other characters (incl. non-ASCII) stay as-is.
-            Pair(235, "Caps", (interp, frame, args) => ShippedCaps(Str(args[0]) ?? ""));
+            PairV(235, "Caps", (interp, frame, args) => UEVal.FromObject(ShippedCaps(Str(args[0]) ?? "")));
             // Original: Core.dll ?execSetPropertyText@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10142320] [HP2 0x10143850] [HP3 0x1012c130]
             // UObject::execSetPropertyText (Core.dll.c:4734): the same field walk; RF_Public (+0x1c & 4) and not
             // CPF_Const (PropertyFlags +0x3c & 2), then ImportText(Value, this + Offset, PortFlags 1) via slot +0x88:
@@ -603,16 +601,16 @@ namespace HP1.UEScript
             // ReadToken; appStricmp "1" / "True" / GTrue sets BitMask +0x70, "0" / "False" / GFalse clears it, anything
             // else refuses) — ReadToken judged by tools/hp3/propertytext_judge.py. Any other property class stops loudly
             // until its HP3 ImportText is matched.
-            Pair(0, "SetPropertyText", (interp, frame, args) =>
+            PairV(0, "SetPropertyText", (interp, frame, args) =>
             {
                 UEObject self = frame.Context ?? frame.Object;
-                UProperty prop = FindPropertyText(self, Str(args.Length > 0 ? args[0] : null) ?? "");
+                UProperty prop = FindPropertyText(self, Str(args.Length > 0 ? args[0] : default(UEVal)) ?? "");
                 if (prop is null || !prop.HasObjectFlag(UELib.Flags.ObjectFlagsLO.Public)
-                    || prop.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.Const)) return null;
+                    || prop.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.Const)) return default;
                 if (Hp3 && prop.Type is not (UELib.Types.PropertyType.NameProperty or UELib.Types.PropertyType.BoolProperty))
                 {
                     OnUnknownNative(0, "SetPropertyText", $"{self.Class?.Name}.{prop.Name} ({prop.Type}: its HP3 ImportText is not matched)");
-                    return null;
+                    return default;
                 }
                 string key = prop.Name.ToString();
                 object cur = self.GetProp(key);
@@ -625,111 +623,111 @@ namespace HP1.UEScript
                             + " not preallocated on " + self.Class?.Name);
                     if (list.Count == 0) list.Add(null);
                     object e = list[0];
-                    if (UEObjectConfig.ImportText(prop, Str(args.Length > 1 ? args[1] : null) ?? "", ref e)) list[0] = e;
-                    return null;
+                    if (UEObjectConfig.ImportText(prop, Str(args.Length > 1 ? args[1] : default(UEVal)) ?? "", ref e)) list[0] = e;
+                    return default;
                 }
-                if (UEObjectConfig.ImportText(prop, Str(args.Length > 1 ? args[1] : null) ?? "", ref cur)) self.Props[key] = cur;
-                return null;
+                if (UEObjectConfig.ImportText(prop, Str(args.Length > 1 ? args[1] : default(UEVal)) ?? "", ref cur)) self.Props.Put(key, cur);
+                return default;
             });
             // Original: Core.dll ?execGetPropertyText@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10142050] [HP2 0x101435c0]
             // UObject::execGetPropertyText (Core.dll.c:27996): FUN_10147c30 = UProperty walk of the class chain (own
             // fields, then super, vtable +0x6c), appStricmp on the name; no field or not RF_Public (ObjectFlags +0x1c & 4)
             // -> ""; otherwise ExportText(0, buf, this, this, PortFlags 1) via slot +0x8c: element 0, PPF_Localized.
-            Pair(0, "GetPropertyText", (interp, frame, args) =>
+            PairV(0, "GetPropertyText", (interp, frame, args) =>
             {
                 UEObject self = frame.Context ?? frame.Object;
-                string name = Str(args.Length > 0 ? args[0] : null) ?? "";
+                string name = Str(args.Length > 0 ? args[0] : default(UEVal)) ?? "";
                 UProperty prop = FindPropertyText(self, name);
-                if (prop is null || !prop.HasObjectFlag(UELib.Flags.ObjectFlagsLO.Public)) return "";
+                if (prop is null || !prop.HasObjectFlag(UELib.Flags.ObjectFlagsLO.Public)) return UEVal.FromObject("");
                 object v = self.GetProp(prop.Name.ToString());
                 if (v is System.Collections.IList list && prop.ArrayDim > 1) v = list.Count > 0 ? list[0] : null;
                 if (prop.Type == UELib.Types.PropertyType.BoolProperty)
                 {
                     // UBoolProperty::ExportTextItem (Core.dll.c:18767): PortFlags & 1 -> GTrue/GFalse (D03).
-                    return UEValue.ToBool(v) ? UELocalization.GTrue : UELocalization.GFalse;
+                    return UEVal.FromObject(UEValue.ToBool(v) ? UELocalization.GTrue : UELocalization.GFalse);
                 }
-                return UEObjectConfig.ExportTextItem(prop, v);
+                return UEVal.FromObject(UEObjectConfig.ExportTextItem(prop, v));
             });
             // UObject::execGetEnum (Core.dll.c:33418, export 0x22b6): result NAME_None unless E IsA UEnum and
             // i < Names.Num (+0x38) — then Names(i) (+0x34). No native index in HP1 (iNative 0).
-            Pair(0, "GetEnum", (interp, frame, args) =>
+            PairV(0, "GetEnum", (interp, frame, args) =>
             {
-                IReadOnlyList<string> names = EnumNamesOf(args.Length > 0 ? args[0] : null);
+                IReadOnlyList<string> names = EnumNamesOf(args.Length > 0 ? args[0].ToObject() : null);
                 int i = args.Length > 1 ? UEInterpreter.ToInt(args[1]) : 0;
-                if (names is null || i >= names.Count) return new UEName("None");
+                if (names is null || i >= names.Count) return UEVal.FromObject(new UEName("None"));
                 // 0x101428bf `cmp; jge`: signed, no lower bound — a negative i reads before the Names data (not emulable).
                 if (i < 0) throw new InvalidOperationException($"GetEnum: negative index {i} reads outside Names in the original");
-                return new UEName(names[i]);
+                return UEVal.FromObject(new UEName(names[i]));
             });
             // Locs (238) is NOT registered: HP1 has no such native — no execLocs
             // in Core.dll, no Locs name in Core.u (only FString::Locs,
             // Core.dll.c:7393). A call to native 238 goes loudly to OnUnknownNative.
             // ── Substring family ──────────────────────────────────────────
             // execLeft (Core.dll.c:22754 / 0x1013fdb0) — substring(0, clamp(i, 0, len))
-            Pair(128, "Left", (interp, frame, args) =>
+            PairV(128, "Left", (interp, frame, args) =>
             {
                 var s = Str(args[0]) ?? "";
                 int i = System.Math.Max(0, System.Math.Min(UEInterpreter.ToInt(args[1]), s.Length));
-                return s.Substring(0, i);
+                return UEVal.FromObject(s.Substring(0, i));
             });
             // execRight (Core.dll.c:28435) — last `count` chars
-            Pair(234, "Right", (interp, frame, args) =>
+            PairV(234, "Right", (interp, frame, args) =>
             {
                 var s = Str(args[0]) ?? "";
                 int count = System.Math.Max(0, System.Math.Min(UEInterpreter.ToInt(args[1]), s.Length));
-                return s.Substring(s.Length - count, count);
+                return UEVal.FromObject(s.Substring(s.Length - count, count));
             });
             // execMid -> FString::Mid (Core.dll.c:35057): Count defaults to 0xffff;
             // Start and End = Start + Count are compared UNSIGNED:
             //   Start' = (uint)Start < Len ? Start : Len;
             //   End'   = (uint)End >= Start' ? min((uint)End, Len) : Start'.
             // A negative Start gives an empty string.
-            Pair(127, "Mid", (interp, frame, args) =>
+            PairV(127, "Mid", (interp, frame, args) =>
             {
                 var s = Str(args[0]) ?? "";
                 int start = UEInterpreter.ToInt(args[1]);
-                int count = (args.Length > 2 && args[2] != null) ? UEInterpreter.ToInt(args[2]) : 0xffff;
-                return ShippedMid(s, start, count);
+                int count = (args.Length > 2 && !args[2].IsNull) ? UEInterpreter.ToInt(args[2]) : 0xffff;
+                return UEVal.FromObject(ShippedMid(s, start, count));
             });
 
             // ── Search / character ─────────────────────────────────────────
             // execInStr (Core.dll.c:65471) — index of substring, -1 if not found.
-            Pair(126, "InStr", (interp, frame, args) =>
+            PairV(126, "InStr", (interp, frame, args) =>
                 (Str(args[0]) ?? "").IndexOf(Str(args[1]) ?? "", StringComparison.Ordinal));
             // execAsc (Core.dll.c:24245): `(ushort)*Str` — the whole first character
             // (16 bits), 0 for an empty string.
-            Pair(237, "Asc", (interp, frame, args) =>
+            PairV(237, "Asc", (interp, frame, args) =>
             {
                 var s = Str(args[0]) ?? "";
                 return s.Length > 0 ? (int)s[0] : 0;
             });
             // execChr (Core.dll.c:43715): character `A & 0xffff`; for a zero
             // character the string is EMPTY (length by appStrlen), not "\0".
-            Pair(236, "Chr", (interp, frame, args) =>
+            PairV(236, "Chr", (interp, frame, args) =>
             {
                 int c = UEInterpreter.ToInt(args[0]) & 0xffff;
-                return c == 0 ? "" : new string((char)c, 1);
+                return UEVal.FromObject(c == 0 ? "" : new string((char)c, 1));
             });
 
             // ── Comparison (return bool) ───────────────────────────────────
             // execLess_StringString (Core.dll.c:10051 / 0x1013e990) — lexicographic `A < B`
-            Pair(115, "Less_StrStr", (interp, frame, args) =>
-                UEInterpreter.Box(string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") < 0));
+            PairV(115, "Less_StrStr", (interp, frame, args) =>
+                UEVal.Of(string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") < 0));
             // execGreater_StringString (Core.dll.c:42173 / 0x1013eba0) — `A > B`
-            Pair(116, "Greater_StrStr", (interp, frame, args) =>
-                UEInterpreter.Box(string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") > 0));
+            PairV(116, "Greater_StrStr", (interp, frame, args) =>
+                UEVal.Of(string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") > 0));
             // execLessEqual_StringString (Core.dll.c:51122 / 0x1013edb0) — `A <= B`
-            Pair(120, "LessEqual_StrStr", (interp, frame, args) =>
-                UEInterpreter.Box(string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") <= 0));
+            PairV(120, "LessEqual_StrStr", (interp, frame, args) =>
+                UEVal.Of(string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") <= 0));
             // execGreaterEqual_StringString (Core.dll.c:61185 / 0x1013efc0) — `A >= B`
-            Pair(121, "GreaterEqual_StrStr", (interp, frame, args) =>
-                UEInterpreter.Box(string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") >= 0));
+            PairV(121, "GreaterEqual_StrStr", (interp, frame, args) =>
+                UEVal.Of(string.CompareOrdinal(Str(args[0]) ?? "", Str(args[1]) ?? "") >= 0));
             // execEqualEqual_StringString (Core.dll.c:22595 / 0x1013f1d0) — `A == B`
-            Pair(122, "EqualEqual_StrStr", (interp, frame, args) =>
-                UEInterpreter.Box((Str(args[0]) ?? "") == (Str(args[1]) ?? "")));
+            PairV(122, "EqualEqual_StrStr", (interp, frame, args) =>
+                UEVal.Of((Str(args[0]) ?? "") == (Str(args[1]) ?? "")));
             // execNotEqual_StringString (Core.dll.c:60642) — `A != B`
-            Pair(123, "NotEqual_StrStr", (interp, frame, args) =>
-                UEInterpreter.Box((Str(args[0]) ?? "") != (Str(args[1]) ?? "")));
+            PairV(123, "NotEqual_StrStr", (interp, frame, args) =>
+                UEVal.Of((Str(args[0]) ?? "") != (Str(args[1]) ?? "")));
             // execComplementEqual_StringString (Core.dll.c:28895) — `A ~= B`, case-insensitive
             // equality. CutScene.handleCast
             // uses it to match command keywords (Command ~= "MOVETO" etc.).
@@ -737,8 +735,8 @@ namespace HP1.UEScript
             // msvcrt _wcsicmp. No shipped module imports setlocale
             // (import tables of Core/Engine/.../HP.exe), so the CRT stays in the
             // "C" locale: case folds only for 'A'..'Z'.
-            Pair(124, "ComplementEqual_StrStr", (interp, frame, args) =>
-                UEInterpreter.Box(AsciiStricmpEquals(Str(args[0]) ?? "", Str(args[1]) ?? "")));
+            PairV(124, "ComplementEqual_StrStr", (interp, frame, args) =>
+                UEVal.Of(AsciiStricmpEquals(Str(args[0]) ?? "", Str(args[1]) ?? "")));
         }
 
         // Math functions — bodies of UObject::exec* in Core.dll. All pure (no
@@ -748,7 +746,7 @@ namespace HP1.UEScript
         {
             // Core.dll execAbs (0x10139549): `fcomp 0.0; test ah,1; jne -> fchs`
             // — the sign flips only when A < 0 (and for NaN); Abs(-0.0) = -0.0.
-            Pair(186, "Abs", (interp, frame, args) =>
+            PairV(186, "Abs", (interp, frame, args) =>
             {
                 float a = UEInterpreter.AsFloat(args[0]);
                 return a < 0f || float.IsNaN(a) ? -a : a;
@@ -758,22 +756,22 @@ namespace HP1.UEScript
             // the result goes out by fstp dword. UEX87Transcendental: correctly rounded 64-bit results; finite
             // |x| >= 2^63: fsin/fcos leave x (C2), appTan reads the popped register (NaN); ±inf -> the indefinite NaN.
             // ±0 gives ±0 for sin, tan, atan (X87Ext keeps the sign of zero).
-            Pair(187, "Sin", (interp, frame, args) =>
+            PairV(187, "Sin", (interp, frame, args) =>
                 UEX87Transcendental.Fsin(X87Ext.From(UEInterpreter.AsFloat(args[0]))).ToFloat());
-            Pair(188, "Cos", (interp, frame, args) =>
+            PairV(188, "Cos", (interp, frame, args) =>
                 UEX87Transcendental.Fcos(X87Ext.From(UEInterpreter.AsFloat(args[0]))).ToFloat());
-            Pair(189, "Tan", (interp, frame, args) =>
+            PairV(189, "Tan", (interp, frame, args) =>
                 UEX87Transcendental.AppTan(X87Ext.From(UEInterpreter.AsFloat(args[0]))).ToFloat());
             // HP3: Atan(A, B) = appAtan2(A, B) [HP3 0x10118bd0] (fld A; fld B; fpatan), each argument stored as a qword.
             // Original: Core.dll ?execAtan@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124a70]
-            Pair(190, "Atan", (interp, frame, args) => Hp3
+            PairV(190, "Atan", (interp, frame, args) => Hp3
                 ? UEX87Transcendental.Fpatan(X87Ext.From(UEInterpreter.AsFloat(args[0])), X87Ext.From(UEInterpreter.AsFloat(args[1]))).ToFloat()
                 : UEX87Transcendental.AppAtan(X87Ext.From(UEInterpreter.AsFloat(args[0]))).ToFloat());
             if (Hp3)
             {
                 // A' = A & 0xffff, B' = B & 0xffff; |A' − B'| > 0x8000 ? A' < B' : A' > B'.
                 // Original: Core.dll ?execClockwiseFrom_IntInt@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127120]
-                Pair(0, "ClockwiseFrom_IntInt", (interp, frame, args) =>
+                PairV(0, "ClockwiseFrom_IntInt", (interp, frame, args) =>
                 {
                     int a = UEInterpreter.ToInt(args[0]) & 0xffff, b = UEInterpreter.ToInt(args[1]) & 0xffff;
                     return Math.Abs(a - b) > 0x8000 ? a < b : a > b;
@@ -784,27 +782,27 @@ namespace HP1.UEScript
             // render window); appLoge has no PC-dependent step. Models: UEX87Transcendental.AppExp / AppLoge (judge:
             // validate_core_math_natives.py, real bodies, f2xm1 / fyl2x correctly rounded by x87_cr).
             // Original: Core.dll ?execExp@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x101398a0] (thunk 0x10102824)
-            Pair(191, "Exp", (interp, frame, args) => UEX87Transcendental.AppExp(
+            PairV(191, "Exp", (interp, frame, args) => UEX87Transcendental.AppExp(
                 X87Ext.From(UEInterpreter.AsFloat(args[0])).ToDouble(), UEWorldFrameProducer.FastMathWindow).ToFloat());
             // Original: Core.dll ?execLoge@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10139950] (thunk 0x10102144)
-            Pair(192, "Loge", (interp, frame, args) =>
+            PairV(192, "Loge", (interp, frame, args) =>
                 UEX87Transcendental.AppLoge(X87Ext.From(UEInterpreter.AsFloat(args[0])).ToDouble()).ToFloat());
             // execSqrt (Core.dll.c:43915 / 0x10139a00) / execSquare (:7049 / 0x10139ab0)
-            Pair(193, "Sqrt", (interp, frame, args) =>
+            PairV(193, "Sqrt", (interp, frame, args) =>
                 X87.Sqrt(UEInterpreter.AsFloat(args[0])));
-            Pair(194, "Square", (interp, frame, args) =>
+            PairV(194, "Square", (interp, frame, args) =>
             {
                 float a = UEInterpreter.AsFloat(args[0]);
                 return a * a;
             });
             // execMin (Core.dll.c:17627 / 0x101382e0) / execMax (:11531 / 0x101383c0) /
             // execClamp — int
-            Pair(249, "Min", (interp, frame, args) =>
+            PairV(249, "Min", (interp, frame, args) =>
                 System.Math.Min(UEInterpreter.ToInt(args[0]), UEInterpreter.ToInt(args[1])));
-            Pair(250, "Max", (interp, frame, args) =>
+            PairV(250, "Max", (interp, frame, args) =>
                 System.Math.Max(UEInterpreter.ToInt(args[0]), UEInterpreter.ToInt(args[1])));
             // execClamp (Core.dll.c:24065) — `clamp(V, A, B)`
-            Pair(251, "Clamp", (interp, frame, args) =>
+            PairV(251, "Clamp", (interp, frame, args) =>
             {
                 int v = UEInterpreter.ToInt(args[0]);
                 int lo = UEInterpreter.ToInt(args[1]);
@@ -814,7 +812,7 @@ namespace HP1.UEScript
             // Core.dll execFMax (0x10139d13): `fcomp; test ah,1; jne` — A when
             // A >= B (including equal ±0), otherwise and for NaN — B.
             // System.Math.Max would pick +0 and NaN.
-            Pair(245, "FMax", (interp, frame, args) =>
+            PairV(245, "FMax", (interp, frame, args) =>
             {
                 float a = UEInterpreter.AsFloat(args[0]), b = UEInterpreter.AsFloat(args[1]);
                 return a >= b ? a : b;
@@ -822,7 +820,7 @@ namespace HP1.UEScript
             // Core.dll execFMin (0x10139c33): `test ah,0x41; je` — B only when
             // A > B; when equal or unordered — A.
             // Original: Core.dll ?execFMin@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124ce0]
-            Pair(244, "FMin", (interp, frame, args) =>
+            PairV(244, "FMin", (interp, frame, args) =>
             {
                 float a = UEInterpreter.AsFloat(args[0]), b = UEInterpreter.AsFloat(args[1]);
                 // HP3 [0x10124ce0]: `fld A; fcomp B; test ah, 0x41; jp` -> A only when A <= B (ordered), else B.
@@ -831,7 +829,7 @@ namespace HP1.UEScript
             // execFClamp (Core.dll.c:46203; disasm 0x10139e11..0x10139e5f) — float `clamp(V, A, B)`: `fld V; fcomp A;
             // test ah, 1` (V < A or unordered) -> A; else `fld V; fcomp B; test ah, 1` (V < B or unordered) -> V; else B.
             // Original: Core.dll ?execFClamp@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124e20]
-            Pair(246, "FClamp", (interp, frame, args) =>
+            PairV(246, "FClamp", (interp, frame, args) =>
             {
                 float v = UEInterpreter.AsFloat(args[0]);
                 float lo = UEInterpreter.AsFloat(args[1]);
@@ -843,23 +841,23 @@ namespace HP1.UEScript
             // Core.dll execLerp (0x10139f41): `fld B; fsub A; fmul Alpha; fadd A;
             // fstp dword` — the whole chain in a 64-bit mantissa, one rounding
             // to float at the end.
-            Pair(247, "Lerp", (interp, frame, args) =>
+            PairV(247, "Lerp", (interp, frame, args) =>
                 X87.Lerp(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]),
                          UEInterpreter.AsFloat(args[2])));
             // Core.dll execRand (0x10138255): `A > 0 ? appRand() % A : 0` (idiv,
             // A unbounded; for A <= 0 rand() is not called). Clamping to
             // Min(A, 32767) would give 0 instead of 32767 when A > 32767 and rand() = 32767.
-            Pair(167, "Rand", (interp, frame, args) =>
+            PairV(167, "Rand", (interp, frame, args) =>
             {
                 int max = UEInterpreter.ToInt(args[0]);
                 return max > 0 ? NextRandomInt15() % max : 0;
             });
             // execFRand (Core.dll.c:66816) — random float in [0, 1)
-            Pair(195, "FRand", (interp, frame, args) =>
+            PairV(195, "FRand", (interp, frame, args) =>
                 NextRandomFloat01());
             // execRandRange (Core.dll.c:6905) -> appRandRange(float,float)
             // (0x101261a0) at the caller's precision (PC64 game tick, PC24 render window).
-            Pair(1033, "RandRange", (interp, frame, args) =>
+            PairV(1033, "RandRange", (interp, frame, args) =>
                 NextRandomRange(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1])));
         }
 
@@ -873,67 +871,67 @@ namespace HP1.UEScript
         protected void RegisterVectorOps()
         {
             // ── Vector arithmetic ─────────────────────────────────────────
-            Pair(211, "Subtract_PreVector", (interp, frame, args) =>      // -A
+            PairV(211, "Subtract_PreVector", (interp, frame, args) =>      // -A
                 -UEInterpreter.AsVector3(args[0]));
-            Pair(212, "Multiply_VectorFloat", (interp, frame, args) =>    // A*B
+            PairV(212, "Multiply_VectorFloat", (interp, frame, args) =>    // A*B
                 X87.Mul(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsFloat(args[1])));
-            Pair(213, "Multiply_FloatVector", (interp, frame, args) =>    // A*B
+            PairV(213, "Multiply_FloatVector", (interp, frame, args) =>    // A*B
                 X87.Mul(UEInterpreter.AsVector3(args[1]), UEInterpreter.AsFloat(args[0])));
-            Pair(214, "Divide_VectorFloat", (interp, frame, args) =>      // A/B, see X87.DivVectorFloat
+            PairV(214, "Divide_VectorFloat", (interp, frame, args) =>      // A/B, see X87.DivVectorFloat
                 X87.DivVectorFloat(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsFloat(args[1])));
-            Pair(215, "Add_VectorVector", (interp, frame, args) =>        // A+B
+            PairV(215, "Add_VectorVector", (interp, frame, args) =>        // A+B
                 X87.Add(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1])));
-            Pair(216, "Subtract_VectorVector", (interp, frame, args) =>   // A-B
+            PairV(216, "Subtract_VectorVector", (interp, frame, args) =>   // A-B
                 X87.Sub(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1])));
             // execEqualEqual_VectorVector / execNotEqual_VectorVector (Core.dll.c:12350 /
             // 36660) — component-wise EXACT float comparison via x87 fcomp
             // (X87Equal: a NaN component compares equal; 0x1013be60). An approximate
             // (~1e-5 epsilon) comparison would turn sub-milliunit residuals (Harry.uc:910 `Acceleration ==
             // vect(0,0,0)`) into false equality. Same fix as VectorToBool above.
-            Pair(217, "EqualEqual_VectorVector", (interp, frame, args) =>
+            PairV(217, "EqualEqual_VectorVector", (interp, frame, args) =>
             { // A==B
                 var a = UEInterpreter.AsVector3(args[0]); var b = UEInterpreter.AsVector3(args[1]);
                 return X87Equal(a.x, b.x) && X87Equal(a.y, b.y) && X87Equal(a.z, b.z);
             });
-            Pair(218, "NotEqual_VectorVector", (interp, frame, args) =>
+            PairV(218, "NotEqual_VectorVector", (interp, frame, args) =>
             {   // A!=B
                 var a = UEInterpreter.AsVector3(args[0]); var b = UEInterpreter.AsVector3(args[1]);
                 return !(X87Equal(a.x, b.x) && X87Equal(a.y, b.y) && X87Equal(a.z, b.z));
             });
             // Core.dll execDot_VectorVector (0x1013c09e): (Az·Bz + Ay·By) + Ax·Bx
             // in a 64-bit mantissa, fstp dword.
-            Pair(219, "Dot_VectorVector", (interp, frame, args) =>        // dot
+            PairV(219, "Dot_VectorVector", (interp, frame, args) =>        // dot
                 X87.Dot(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1])));
             // execGreaterGreater_VectorRotator / execLessLess_VectorRotator
             // (Core.dll.c:24784 / 18270) — pure vector⊗rotator transforms (moved here
             // UEValue.Rotate/UnRotate is a 1:1 Coords::Rotation port).
             // `V >> R` transforms V from R's local frame to world; `V << R` the
             // inverse (world → local). Used by camera-target placement.
-            Pair(276, "GreaterGreater_VectorRotator", (interp, frame, args) =>  // V >> R
+            PairV(276, "GreaterGreater_VectorRotator", (interp, frame, args) =>  // V >> R
                 UEValue.RotateVector(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsRotator(args[1])));
-            Pair(275, "LessLess_VectorRotator", (interp, frame, args) =>        // V << R
+            PairV(275, "LessLess_VectorRotator", (interp, frame, args) =>        // V << R
                 UEValue.UnRotateVector(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsRotator(args[1])));
             // Core.dll execCross_VectorVector (0x1013c16e): each component is the
             // difference of two exact products in a 64-bit mantissa, fstp dword.
-            Pair(220, "Cross_VectorVector", (interp, frame, args) =>      // cross
+            PairV(220, "Cross_VectorVector", (interp, frame, args) =>      // cross
                 X87.Cross(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1])));
             // execMultiply_VectorVector (Core.dll.c:59951) — COMPONENT-WISE A*B (vec3*vec3
             // is component-wise, NOT the dot product).
-            Pair(296, "Multiply_VectorVector", (interp, frame, args) =>   // A*B (per-component)
+            PairV(296, "Multiply_VectorVector", (interp, frame, args) =>   // A*B (per-component)
                 X87.Mul(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1])));
             // Core.dll execVSize (0x1013c763): (Z²+Y²)+X² in a 64-bit mantissa,
             // fstp qword, appSqrt (fsqrt, PC64), fstp dword.
-            Pair(225, "VSize", (interp, frame, args) =>
+            PairV(225, "VSize", (interp, frame, args) =>
                 X87.VSize(UEInterpreter.AsVector3(args[0])));
             // Normal (226, execNormal 0x1013c810: one call of FVector::SafeNormal) — X87.SafeNormal, PC64 or PC24 by
             // the render window; checked against the original in both precisions.
             // Original: Core.dll ?execNormal@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10125ff0]
-            Pair(226, "Normal", (interp, frame, args) => X87.SafeNormal(UEInterpreter.AsVector3(args[0])));
+            PairV(226, "Normal", (interp, frame, args) => X87.SafeNormal(UEInterpreter.AsVector3(args[0])));
             // UObject::execNormalize (Core.dll 0x1013e320, from disasm): each
             // rotator component (Pitch, Yaw, Roll) is `& 0xffff`, and values above 0x7fff
             // are reduced by 0x10000, i.e. wrapped into [−32768, 32767]. Called
             // by name (HPBase.spellVoldemortTracking.Tick, the Hub5 final fight).
-            Pair(0, "Normalize", (interp, frame, args) =>
+            PairV(0, "Normalize", (interp, frame, args) =>
             {
                 UERotator r = UEInterpreter.AsRotator(args[0]);
                 static int Wrap(int c) { int w = c & 0xffff; return w > 0x7fff ? w - 0x10000 : w; }
@@ -942,11 +940,11 @@ namespace HP1.UEScript
             // Core.dll.c:63839 UObject::execVRand — reject-sample a cube, `while (1.0 <
             // x²+y²+z²)` keeps points INSIDE the unit ball, then normalize → uniform on the
             // sphere. Components are raw UE space (just a direction).
-            Pair(252, "VRand", (interp, frame, args) => VRandBody(_random));
+            PairV(252, "VRand", (interp, frame, args) => VRandBody(_random));
             // VSize2D (native 271) — no execVSize2D body found by name in the Core/Engine
             // decompiles; not verified. Length of the horizontal (XY) components.
             // Our Vector3 holds raw UE (X,Y,Z); UE's 2D plane is XY (Z is up).
-            Pair(271, "VSize2D", (interp, frame, args) =>
+            PairV(271, "VSize2D", (interp, frame, args) =>
             {
                 var v = UEInterpreter.AsVector3(args[0]);
                 return (float)Math.Sqrt(v.x * v.x + v.y * v.y);
@@ -954,44 +952,44 @@ namespace HP1.UEScript
             // Core.dll execMirrorVectorByNormal (0x1013cd2e): N = SafeNormal(Normal)
             // (not assumed to be unit length), see X87.Mirror.
             // Original: Core.dll ?execMirrorVectorByNormal@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10126340]
-            Pair(300, "MirrorVectorByNormal", (interp, frame, args) =>
+            PairV(300, "MirrorVectorByNormal", (interp, frame, args) =>
                 X87.Mirror(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1])));
 
             // execGetAxes (Core.dll.c:53242 / 0x1013d940): GetAxes(Rotation, out X, out Y, out Z) — the rotation
             // frame's 3 world-space axis vectors (Coords::Rotation(R).GetAxes); X is
             // forward. UEValue.GetAxes is the 1:1 Coords::Rotation port. X/Y/Z are
             // `out` params (Object.uc) → flow back via the native out-arg writeback.
-            Pair(229, "GetAxes", (interp, frame, args) =>
+            PairV(229, "GetAxes", (interp, frame, args) =>
             {
                 var (X, Y, Z) = UEValue.GetAxes(UEInterpreter.AsRotator(args[0]));
                 if (args.Length > 1) args[1] = X;
                 if (args.Length > 2) args[2] = Y;
                 if (args.Length > 3) args[3] = Z;
-                return null;
+                return default;
             });
             // v030 area B — Core math natives no shipped script calls (bodies: X87 / UEValue, addresses there).
             // Original: Core.dll ?execComplementEqual_FloatFloat@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10124450]
-            Pair(210, "ComplementEqual_FloatFloat", (interp, frame, args) =>
-                UEInterpreter.Box(X87.ComplementEqual(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
-            Pair(248, "Smerp", (interp, frame, args) =>
+            PairV(210, "ComplementEqual_FloatFloat", (interp, frame, args) =>
+                UEVal.Of(X87.ComplementEqual(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]))));
+            PairV(248, "Smerp", (interp, frame, args) =>
                 X87.Smerp(UEInterpreter.AsFloat(args[0]), UEInterpreter.AsFloat(args[1]), UEInterpreter.AsFloat(args[2])));
-            Pair(230, "GetUnAxes", (interp, frame, args) =>
+            PairV(230, "GetUnAxes", (interp, frame, args) =>
             {
                 var (X, Y, Z) = UEValue.GetUnAxes(UEInterpreter.AsRotator(args[0]));
                 if (args.Length > 1) args[1] = X;
                 if (args.Length > 2) args[2] = Y;
                 if (args.Length > 3) args[3] = Z;
-                return null;
+                return default;
             });
             // Original: Core.dll ?execInvert@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10126060]
-            Pair(227, "Invert", (interp, frame, args) =>
+            PairV(227, "Invert", (interp, frame, args) =>
             {
                 var (X, Y, Z) = X87.Invert(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1]),
                     UEInterpreter.AsVector3(args[2]));
                 args[0] = X; args[1] = Y; args[2] = Z;
-                return null;
+                return default;
             });
-            Pair(0, "OrthoRotation", (interp, frame, args) =>
+            PairV(0, "OrthoRotation", (interp, frame, args) =>
                 X87.OrthoRotation(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1]),
                     UEInterpreter.AsVector3(args[2])));
 
@@ -999,100 +997,100 @@ namespace HP1.UEScript
             {
                 // HP3 Object.Quat (X, Y, Z, W floats) natives, bound by name.
                 // Original: Core.dll ?execQuatProduct@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x101271d0]
-                Pair(0, "QuatProduct", (interp, frame, args) => QuatValue(X87.QuatProduct(QuatOf(args[0]), QuatOf(args[1]))));
+                PairV(0, "QuatProduct", (interp, frame, args) => UEVal.FromObject(QuatValue(X87.QuatProduct(QuatOf(args[0].ToObject()), QuatOf(args[1].ToObject())))));
                 // (−X, −Y, −Z, W): fchs, fstp dword.
                 // Original: Core.dll ?execQuatInvert@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127260]
-                Pair(0, "QuatInvert", (interp, frame, args) =>
+                PairV(0, "QuatInvert", (interp, frame, args) =>
                 {
-                    var q = QuatOf(args[0]);
-                    return QuatValue((-q.X, -q.Y, -q.Z, q.W));
+                    var q = QuatOf(args[0].ToObject());
+                    return UEVal.FromObject(QuatValue((-q.X, -q.Y, -q.Z, q.W)));
                 });
                 // Original: Core.dll ?execQuatRotateVector@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x101272f0]
-                Pair(0, "QuatRotateVector", (interp, frame, args) =>
-                    X87.QuatRotateVector(QuatOf(args[0]), UEInterpreter.AsVector3(args[1])));
+                PairV(0, "QuatRotateVector", (interp, frame, args) =>
+                    X87.QuatRotateVector(QuatOf(args[0].ToObject()), UEInterpreter.AsVector3(args[1])));
                 // N = SafeNormal(Axis); s = dword(appSin(qword(Angle·0.5f))), c = dword(appCos(...)) (bare fsin / fcos
                 // [HP3 0x10118b70 / 0x10118b90]); Q = (N.x·s, N.y·s, N.z·s, c).
                 // Original: Core.dll ?execQuatFromAxisAndAngle@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127580]
-                Pair(0, "QuatFromAxisAndAngle", (interp, frame, args) =>
+                PairV(0, "QuatFromAxisAndAngle", (interp, frame, args) =>
                 {
                     Vector3 n = X87.SafeNormal(UEInterpreter.AsVector3(args[0]));
                     X87Ext half = X87Ext.From(X87Ext.Round64(X87Ext.From(UEInterpreter.AsFloat(args[1])) * X87Ext.From(0.5f)).ToDouble());
                     float s = UEX87Transcendental.Fsin(half).ToFloat(), c = UEX87Transcendental.Fcos(half).ToFloat();
-                    return QuatValue((X87.Mul(n.x, s), X87.Mul(n.y, s), X87.Mul(n.z, s), c));
+                    return UEVal.FromObject(QuatValue((X87.Mul(n.x, s), X87.Mul(n.y, s), X87.Mul(n.z, s), c)));
                 });
                 // Original: Core.dll ?execQuatFindBetween@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127390]
-                Pair(0, "QuatFindBetween", (interp, frame, args) =>
-                    QuatValue(X87.QuatFindBetween(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1]))));
+                PairV(0, "QuatFindBetween", (interp, frame, args) =>
+                    UEVal.FromObject(QuatValue(X87.QuatFindBetween(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1])))));
                 // FQuat(GMath.UnitCoords / R) (X87.QuatFromCoords).
                 // Original: Core.dll ?execQuatFromRotator@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127680]
-                Pair(0, "QuatFromRotator", (interp, frame, args) =>
+                PairV(0, "QuatFromRotator", (interp, frame, args) =>
                 {
                     var (x, y, z) = UEValue.GetAxes(UEInterpreter.AsRotator(args[0]));
-                    return QuatValue(X87.QuatFromCoords(x, y, z));
+                    return UEVal.FromObject(QuatValue(X87.QuatFromCoords(x, y, z)));
                 });
                 // FCoords(Q).OrthoRotation() (X87.CoordsFromQuat, X87.OrthoRotation).
                 // Original: Core.dll ?execQuatToRotator@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10127720]
-                Pair(0, "QuatToRotator", (interp, frame, args) =>
+                PairV(0, "QuatToRotator", (interp, frame, args) =>
                 {
-                    var (x, y, z) = X87.CoordsFromQuat(QuatOf(args[0]));
+                    var (x, y, z) = X87.CoordsFromQuat(QuatOf(args[0].ToObject()));
                     return X87.OrthoRotation(x, y, z);
                 });
             }
 
             // ── Vector in-place (arg 0 OutParm) ───────────────────────────
-            Pair(221, "MultiplyEqual_VectorFloat", (interp, frame, args) =>
+            PairV(221, "MultiplyEqual_VectorFloat", (interp, frame, args) =>
             {
                 var v = X87.Mul(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsFloat(args[1]));
-                args[0] = v; return v;
+                return Both(args, v);
             });
-            Pair(222, "DivideEqual_VectorFloat", (interp, frame, args) =>
+            PairV(222, "DivideEqual_VectorFloat", (interp, frame, args) =>
             {
                 var v = X87.DivVectorFloat(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsFloat(args[1]));
-                args[0] = v; return v;
+                return Both(args, v);
             });
             // HP3: per component `fld B; fadd A` / `fld A; fsub B` / `fld B; fmul A`, fstp dword A (a NaN as the FPU picks).
             // Original: Core.dll ?execAddEqual_VectorVector@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10125df0]
-            Pair(223, "AddEqual_VectorVector", (interp, frame, args) =>
+            PairV(223, "AddEqual_VectorVector", (interp, frame, args) =>
             {
                 var v = Hp3 ? X87.Add(UEInterpreter.AsVector3(args[1]), UEInterpreter.AsVector3(args[0]))
                     : UEInterpreter.AsVector3(args[0]) + UEInterpreter.AsVector3(args[1]);
-                args[0] = v; return v;
+                return Both(args, v);
             });
             // Original: Core.dll ?execSubtractEqual_VectorVector@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10125eb0]
-            Pair(224, "SubtractEqual_VectorVector", (interp, frame, args) =>
+            PairV(224, "SubtractEqual_VectorVector", (interp, frame, args) =>
             {
                 var v = Hp3 ? X87.Sub(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1]))
                     : UEInterpreter.AsVector3(args[0]) - UEInterpreter.AsVector3(args[1]);
-                args[0] = v; return v;
+                return Both(args, v);
             });
             // execMultiplyEqual_VectorVector (Core.dll.c:38213 / 0x1013c340) — COMPONENT-WISE `A *= B`
             // (Hadamard, in-place). Tut1: Harry.uc:1555 `Acceleration *= vect(0,0,1)`
             // in state Hit.Begin zeroes the knockback X/Y accel, keeps Z (live on a
             // Peeves hit). Was native idx=297 unimplemented → Accel X/Y not cleared.
             // Original: Core.dll ?execMultiplyEqual_VectorVector@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10125c60]
-            Pair(297, "MultiplyEqual_VectorVector", (interp, frame, args) =>
+            PairV(297, "MultiplyEqual_VectorVector", (interp, frame, args) =>
             {
                 var v = Hp3 ? X87.Mul(UEInterpreter.AsVector3(args[1]), UEInterpreter.AsVector3(args[0]))
                     : Vector3.Scale(UEInterpreter.AsVector3(args[0]), UEInterpreter.AsVector3(args[1]));
-                args[0] = v; return v;
+                return Both(args, v);
             });
 
             // ── Rotator arithmetic (component-wise int math) ──────────────
-            Pair(316, "Add_RotatorRotator", (interp, frame, args) =>
+            PairV(316, "Add_RotatorRotator", (interp, frame, args) =>
                 RotAdd(UEInterpreter.AsRotator(args[0]), UEInterpreter.AsRotator(args[1]), 1));
-            Pair(317, "Subtract_RotatorRotator", (interp, frame, args) =>
+            PairV(317, "Subtract_RotatorRotator", (interp, frame, args) =>
                 RotAdd(UEInterpreter.AsRotator(args[0]), UEInterpreter.AsRotator(args[1]), -1));
             // execMultiply_RotatorFloat (Core.dll.c:29004 / 0x1013d020) /
             // execMultiply_FloatRotator (:23487)
             // / :289 Divide_RotatorFloat — scale each component.
-            Pair(287, "Multiply_RotatorFloat", (interp, frame, args) =>
+            PairV(287, "Multiply_RotatorFloat", (interp, frame, args) =>
                 RotScale(UEInterpreter.AsRotator(args[0]), UEInterpreter.AsFloat(args[1])));
-            Pair(288, "Multiply_FloatRotator", (interp, frame, args) =>
+            PairV(288, "Multiply_FloatRotator", (interp, frame, args) =>
                 RotScale(UEInterpreter.AsRotator(args[1]), UEInterpreter.AsFloat(args[0])));
             // Shipped 0x1013d220 — multiplication by the float reciprocal with fistp to nearest
             // (see RotDiv); direct division with truncation (as in SurrealEngine's rotator.h) differs from
             // shipped. B==0 → ±inf/NaN → 0x80000000.
-            Pair(289, "Divide_RotatorFloat", (interp, frame, args) =>
+            PairV(289, "Divide_RotatorFloat", (interp, frame, args) =>
                 RotDiv(UEInterpreter.AsRotator(args[0]), UEInterpreter.AsFloat(args[1])));
             // Shipped Core.dll compares rotator components as RAW 32-bit ints — disasm of
             // execEqualEqual_RotatorRotator (body 0x1013ce40, export thunk RVA 0x2ced):
@@ -1100,43 +1098,43 @@ namespace HP1.UEScript
             // execNotEqual (0x1013cf30) identical inverted. Same as UT-public FRotator.
             // SurrealEngine's rotator.h:88-89 uint16 casts (0 == 65536) are its own deviation —
             // native wins by source priority (the shipped engine says 0 != 65536).
-            Pair(142, "EqualEqual_RotatorRotator", (interp, frame, args) =>
+            PairV(142, "EqualEqual_RotatorRotator", (interp, frame, args) =>
             {
                 var a = UEInterpreter.AsRotator(args[0]); var b = UEInterpreter.AsRotator(args[1]);
                 return a.Pitch == b.Pitch && a.Yaw == b.Yaw && a.Roll == b.Roll;
             });
-            Pair(203, "NotEqual_RotatorRotator", (interp, frame, args) =>
+            PairV(203, "NotEqual_RotatorRotator", (interp, frame, args) =>
             {
                 var a = UEInterpreter.AsRotator(args[0]); var b = UEInterpreter.AsRotator(args[1]);
                 return a.Pitch != b.Pitch || a.Yaw != b.Yaw || a.Roll != b.Roll;
             });
             // ── Rotator in-place (arg 0 OutParm) ──────────────────────────
-            Pair(318, "AddEqual_RotatorRotator", (interp, frame, args) =>
+            PairV(318, "AddEqual_RotatorRotator", (interp, frame, args) =>
             {
                 var v = RotAdd(UEInterpreter.AsRotator(args[0]), UEInterpreter.AsRotator(args[1]), 1);
-                args[0] = v; return v;
+                return Both(args, v);
             });
-            Pair(319, "SubtractEqual_RotatorRotator", (interp, frame, args) =>
+            PairV(319, "SubtractEqual_RotatorRotator", (interp, frame, args) =>
             {
                 var v = RotAdd(UEInterpreter.AsRotator(args[0]), UEInterpreter.AsRotator(args[1]), -1);
-                args[0] = v; return v;
+                return Both(args, v);
             });
-            Pair(290, "MultiplyEqual_RotatorFloat", (interp, frame, args) =>
+            PairV(290, "MultiplyEqual_RotatorFloat", (interp, frame, args) =>
             {
                 var v = RotScale(UEInterpreter.AsRotator(args[0]), UEInterpreter.AsFloat(args[1]));
-                args[0] = v; return v;
+                return Both(args, v);
             });
-            Pair(291, "DivideEqual_RotatorFloat", (interp, frame, args) =>
+            PairV(291, "DivideEqual_RotatorFloat", (interp, frame, args) =>
             {
                 var v = RotDiv(UEInterpreter.AsRotator(args[0]), UEInterpreter.AsFloat(args[1]));
-                args[0] = v; return v;
+                return Both(args, v);
             });
             // Shipped Core.dll.c:57626-57634 — yaw consumes the first appRand,
             // pitch the second, and roll the optional third. Each component is
             // `(rand()<<1) % 0xffff`, hence the exact even range [0,65534].
-            Pair(320, "RotRand", (interp, frame, args) =>
+            PairV(320, "RotRand", (interp, frame, args) =>
             {
-                bool bRoll = args.Length > 0 && args[0] != null && UEInterpreter.ToBool(args[0]);
+                bool bRoll = args.Length > 0 && !args[0].IsNull && UEInterpreter.ToBool(args[0]);
                 int yaw = (NextRandomInt15() << 1) % 0xffff;
                 int pitch = (NextRandomInt15() << 1) % 0xffff;
                 int roll = bRoll ? (NextRandomInt15() << 1) % 0xffff : 0;
@@ -1154,24 +1152,24 @@ namespace HP1.UEScript
         protected void RegisterTypeOpsPure()
         {
             // execEqualEqual_ObjectObject (Core.dll.c:36331 / 0x101407a0) — `A == B` (reference)
-            Pair(114, "EqualEqual_ObjectObject", (interp, frame, args) =>
-                UEInterpreter.Box(ObjectRefEquals(args[0], args[1])));
+            PairV(114, "EqualEqual_ObjectObject", (interp, frame, args) =>
+                UEVal.Of(ObjectRefEquals(args[0], args[1])));
             // execNotEqual_ObjectObject (Core.dll.c:36516 / 0x10140870) — `A != B`
-            Pair(119, "NotEqual_ObjectObject", (interp, frame, args) =>
-                UEInterpreter.Box(!ObjectRefEquals(args[0], args[1])));
+            PairV(119, "NotEqual_ObjectObject", (interp, frame, args) =>
+                UEVal.Of(!ObjectRefEquals(args[0], args[1])));
 
             // execEqualEqual_NameName (Core.dll.c:9281 / 0x10140600) — `A == B`. UEName wraps
             // UELib's UName; compare by Value (case-insensitive per UE1).
-            Pair(254, "EqualEqual_NameName", (interp, frame, args) =>
-                UEInterpreter.Box(NameEquals(args[0], args[1])));
+            PairV(254, "EqualEqual_NameName", (interp, frame, args) =>
+                UEVal.Of(NameEquals(args[0], args[1])));
             // execNotEqual_NameName (Core.dll.c:26831 / 0x101406d0) — `A != B`
-            Pair(255, "NotEqual_NameName", (interp, frame, args) =>
-                UEInterpreter.Box(!NameEquals(args[0], args[1])));
+            PairV(255, "NotEqual_NameName", (interp, frame, args) =>
+                UEVal.Of(!NameEquals(args[0], args[1])));
 
             // execIsA (Core.dll.c:44651) — `Self->IsA(ClassName)`. Delegates to the
             // shared name-based walk (which stitches cross-package import
             // stubs via CanonicalSuper).
-            Pair(303, "IsA", (interp, frame, args) =>
+            PairV(303, "IsA", (interp, frame, args) =>
             {
                 string nm = NameOf(args[0]);
                 if (string.IsNullOrEmpty(nm)) return false;
@@ -1198,7 +1196,7 @@ namespace HP1.UEScript
             // Win9x/ME/NT4, and no such system runs this port; on every host where the
             // port runs at all (including Windows 10/11 — platformId=2, major=10)
             // shipped would return true.
-            Pair(327, "IsOSVer2kOrXP", (interp, frame, args) =>
+            PairV(327, "IsOSVer2kOrXP", (interp, frame, args) =>
                 IsOSVer2kOrXPFor(Environment.OSVersion.Platform,
                                  Environment.OSVersion.Version.Major));
 
@@ -1208,7 +1206,7 @@ namespace HP1.UEScript
             // TEXT("SoftDrv.SoftwareRenderDevice")) == 0 into the result's low byte (0x10422ae6 sete cl; mov [edx], cl;
             // every UBOOL result buffer of the VM is zeroed first). A missing key leaves Device empty: false.
             if (UEGameProfile.Current.Game == UEEdition.Game.HP2)
-                Pair(329, "IsSoftwareRendering", (interp, frame, args) =>
+                PairV(329, "IsSoftwareRendering", (interp, frame, args) =>
                     AsciiStricmpEquals(UEConfig.Global.TryGetIni(UEConfig.ScopeSystem, "Engine.Engine", "GameRenderDevice",
                         out string device) ? device : "", "SoftDrv.SoftwareRenderDevice"));
 
@@ -1217,7 +1215,7 @@ namespace HP1.UEScript
             // (0x10141bb4 cmp). Import stubs resolve to the real class of
             // THE SAME package (the linker binds them before the call); matching by
             // name would confuse same-named classes of different packages (HPModels/HProps).
-            Pair(258, "ClassIsChildOf", (interp, frame, args) =>
+            PairV(258, "ClassIsChildOf", (interp, frame, args) =>
             {
                 return UEClassRegistry.Shared.IsChildOfClass(AsClass(args[0]), AsClass(args[1]));
             });
@@ -1228,7 +1226,7 @@ namespace HP1.UEScript
             // Class when not found/None), so the chain walks class
             // names; a state node walks ancestor states (`extends` and
             // same-named states of parent classes).
-            Pair(281, "IsInState", (interp, frame, args) =>
+            PairV(281, "IsInState", (interp, frame, args) =>
             {
                 var self = frame.Context ?? frame.Object;
                 string target = NameOf(args[0]);
@@ -1241,12 +1239,12 @@ namespace HP1.UEScript
             // execGetStateName (Core.dll 0x10142da0..0x10142de3): name of the frame's
             // state node; for an object without a state the node is the class, so
             // the answer is the CLASS NAME (not 'None').
-            Pair(284, "GetStateName", (interp, frame, args) =>
+            PairV(284, "GetStateName", (interp, frame, args) =>
             {
                 var self = frame.Context ?? frame.Object;
-                if (self?.Class is null) return new UEName("None");
+                if (self?.Class is null) return UEVal.FromObject(new UEName("None"));
                 string s = self.CurrentStateName;
-                return new UEName(string.IsNullOrEmpty(s) ? self.Class.Name.ToString() : s);
+                return UEVal.FromObject(new UEName(string.IsNullOrEmpty(s) ? self.Class.Name.ToString() : s));
             });
 
         }
@@ -1380,8 +1378,8 @@ namespace HP1.UEScript
             {
                 UEObject self = frame.Context ?? frame.Object;
                 if (self is null) return null;
-                self.Props["bStatic"] = args.Length > 0 && UEInterpreter.ToBool(args[0]);
-                self.Props["bNoDelete"] = args.Length > 1 && UEInterpreter.ToBool(args[1]);
+                self.Props.Put("bStatic", args.Length > 0 && UEInterpreter.ToBool(args[0]));
+                self.Props.Put("bNoDelete", args.Length > 1 && UEInterpreter.ToBool(args[1]));
                 return null;
             });
         }
@@ -1391,13 +1389,13 @@ namespace HP1.UEScript
         {
             if (ReferenceEquals(level.GetProp("PawnList") as UEObject, self))
             {
-                level.Props["PawnList"] = self.GetProp("nextPawn");
+                level.Props.Put("PawnList", self.GetProp("nextPawn"));
                 return;
             }
             for (UEObject p = level.GetProp("PawnList") as UEObject; p is not null; p = p.GetProp("nextPawn") as UEObject)
                 if (ReferenceEquals(p.GetProp("nextPawn") as UEObject, self))
                 {
-                    p.Props["nextPawn"] = self.GetProp("nextPawn");
+                    p.Props.Put("nextPawn", self.GetProp("nextPawn"));
                     return;
                 }
         }
@@ -1405,11 +1403,11 @@ namespace HP1.UEScript
         protected void RegisterActorTimerAndPawnListOps()
         {
             // Sleep (256, latent): the counter is TickStateFrame (LatentRunState.Sleep).
-            Pair(256, "Sleep", (interp, frame, args) =>
+            PairV(256, "Sleep", (interp, frame, args) =>
             {
                 frame.LatentState = LatentRunState.Sleep;
-                frame.SleepTimeLeft = UEInterpreter.AsFloat(args.Length > 0 ? args[0] : null);
-                return null;
+                frame.SleepTimeLeft = UEInterpreter.AsFloat(args.Length > 0 ? args[0] : default(UEVal));
+                return default;
             });
             // Original: Engine.dll ?execSetTimer@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d1770]
             // HP3: the same body at other offsets — TimerRate (+0xb4) = the argument, TimerCounter (+0xd8) = 0,
@@ -1437,8 +1435,8 @@ namespace HP1.UEScript
                 UEObject pawn = frame.Context ?? frame.Object;
                 if (pawn is null) return null;
                 UEObject level = interp.GetLevelInfo();
-                pawn.Props["nextPawn"] = level.GetProp("PawnList");
-                level.Props["PawnList"] = pawn;
+                pawn.Props.Put("nextPawn", level.GetProp("PawnList"));
+                level.Props.Put("PawnList", pawn);
                 return null;
             });
             // RemovePawn (530): execRemovePawn (Engine.dll.c:40035) — unlink Self
@@ -1636,6 +1634,12 @@ namespace HP1.UEScript
             return null;
         }
 
+        protected static bool NameEquals(in UEVal a, in UEVal b)
+            => a.T <= UEValTag.Ref && b.T <= UEValTag.Ref ? NameEquals(a.O, b.O) : NameEquals(a.ToObject(), b.ToObject());
+        protected static string NameOf(in UEVal v) => v.T == UEValTag.Ref && v.O is UEName n ? n.Value : v.TextOrNull();
+        protected static UClass AsClass(in UEVal v) => v.T <= UEValTag.Ref ? AsClass(v.O) : AsClass(v.ToObject());
+        protected static bool ObjectRefEquals(in UEVal a, in UEVal b)
+            => a.T <= UEValTag.Ref && b.T <= UEValTag.Ref ? ObjectRefEquals(a.O, b.O) : ObjectRefEquals(a.ToObject(), b.ToObject());
         protected static bool NameEquals(object a, object b)
         {
             // UE1 names: the empty/unset name IS 'None' (name table index 0) — there
@@ -1759,11 +1763,53 @@ namespace HP1.UEScript
             // A game whose natives are re-matched one by one (HP2, stage 4): an HP1 body is registered only once its
             // HP2 body is matched (UEGameProfile.Natives); a call to any other is OnUnknownNative's loud STOP.
             if (UEGameProfile.Current.Natives is { } matched && !matched.Contains(name ?? "")) return;
-            if (idx > 0) _byIndex[idx] = handler;
-            if (!string.IsNullOrEmpty(name)) _byName[name] = handler;
+            Store(idx, name, handler, Legacy(handler));
+        }
+        // A native written over the VM's tagged values (no box for a scalar argument or result). Same registration as
+        // Pair; the object view of it (GetByIndex / GetByName: engine code and fixtures calling a native) is ObjectView.
+        protected virtual void PairV(int idx, string name, UENativeFn fn)
+        {
+            if (UEGameProfile.Current.Natives is { } matched && !matched.Contains(name ?? "")) return;
+            Store(idx, name, ObjectView(fn), fn);
+        }
+        void Store(int idx, string name, UENativeHandler handler, UENativeFn fn)
+        {
+            _fnOf[handler] = fn;
+            if (idx > 0) { _byIndex[idx] = handler; _fnByIndex[idx] = fn; }
+            if (!string.IsNullOrEmpty(name)) { _byName[name] = handler; _fnByName[name] = fn; }
             if (idx > 0 && !string.IsNullOrEmpty(name)) _nameByIndex[idx] = name;
             RegistrationVersion++;
         }
+        // The two views of one registration: _byIndex / _byName hold the object form, _fnByIndex / _fnByName the form the
+        // VM calls; _fnOf is the VM form of every object form ever stored (RestoreRegistration puts back both).
+        readonly Dictionary<int, UENativeFn> _fnByIndex = new();
+        readonly Dictionary<string, UENativeFn> _fnByName = new(UEPropNameComparer.Instance);
+        readonly Dictionary<UENativeHandler, UENativeFn> _fnOf = new(ReferenceEqualityComparer.Instance);
+
+        // An object-form native as the VM calls it: the arguments boxed into a pooled array, the call, every argument
+        // read back (a native writes its out arguments into the array), the result unboxed. An iterator native parks
+        // its iterator (PendingIterator) and may keep the array: it is then not returned to the pool.
+        static UENativeFn Legacy(UENativeHandler handler) => (interp, frame, args) =>
+        {
+            int n = args.Length;
+            object[] oa = interp.Pool.RentArgs(n);
+            for (int i = 0; i < n; i++) oa[i] = args[i].ToObject();
+            object ret = handler(interp, frame, oa);
+            for (int i = 0; i < n; i++) args[i] = UEVal.FromObject(oa[i]);
+            if (interp.PendingIterator is null) interp.Pool.ReleaseArgs(oa);
+            return UEVal.FromObject(ret);
+        };
+        // A tagged-value native as an object-form one.
+        static UENativeHandler ObjectView(UENativeFn fn) => (interp, frame, args) =>
+        {
+            args ??= Array.Empty<object>();
+            var vals = new UEVal[args.Length];
+            for (int i = 0; i < vals.Length; i++) vals[i] = UEVal.FromObject(args[i]);
+            UEVal ret = fn(interp, frame, vals);
+            for (int i = 0; i < vals.Length; i++)
+                if (!vals[i].Same(UEVal.FromObject(args[i]))) args[i] = vals[i].ToObject();
+            return ret.ToObject();
+        };
         // Moved by every write to the handler tables (Pair, RestoreRegistration): the VM's native call sites keep a
         // handler only while it is unchanged (UEInterpreter.NativeSite).
         internal int RegistrationVersion { get; private set; }
@@ -1809,22 +1855,31 @@ namespace HP1.UEScript
         {
             if (idx > 0)
             {
-                if (snap.HadIndex) _byIndex[idx] = snap.ByIndex; else _byIndex.Remove(idx);
+                if (snap.HadIndex) { _byIndex[idx] = snap.ByIndex; _fnByIndex[idx] = _fnOf[snap.ByIndex]; } else { _byIndex.Remove(idx); _fnByIndex.Remove(idx); }
                 if (snap.HadNameOfIndex) _nameByIndex[idx] = snap.NameOfIndex;
                 else _nameByIndex.Remove(idx);
             }
             if (!string.IsNullOrEmpty(name))
             {
-                if (snap.HadName) _byName[name] = snap.ByName; else _byName.Remove(name);
+                if (snap.HadName) { _byName[name] = snap.ByName; _fnByName[name] = _fnOf[snap.ByName]; } else { _byName.Remove(name); _fnByName.Remove(name); }
             }
             RegistrationVersion++;
         }
 
+        // HP3: the level these natives are bound to was left (UEHp3Map.Release); a lookup after it is reported (UELevelRelease).
+        internal string ReleasedLevel;
+        void Poisoned(string what) { if (HP1.Core.UELevelRelease.Poison && ReleasedLevel is not null) HP1.Core.UELevelRelease.Used(ReleasedLevel, what); }
+
         public UENativeHandler GetByIndex(int idx)
-            => _byIndex.TryGetValue(idx, out var h) ? h : null;
+        { Poisoned("native by index"); return _byIndex.TryGetValue(idx, out var h) ? h : null; }
 
         public UENativeHandler GetByName(string name)
-            => !string.IsNullOrEmpty(name) && _byName.TryGetValue(name, out var h) ? h : null;
+        { Poisoned("native by name"); return !string.IsNullOrEmpty(name) && _byName.TryGetValue(name, out var h) ? h : null; }
+
+        public UENativeFn FnByIndex(int idx)
+        { Poisoned("native by index"); return _fnByIndex.TryGetValue(idx, out var h) ? h : null; }
+        public UENativeFn FnByName(string name)
+        { Poisoned("native by name"); return !string.IsNullOrEmpty(name) && _fnByName.TryGetValue(name, out var h) ? h : null; }
 
         // ── UNKNOWN NATIVE IS FATAL, FOR EVERY FRONTEND ──
         //
@@ -1915,17 +1970,17 @@ namespace HP1.UEScript
                 FrameProducer.DrawTextClipped(canvas, text, hotkey);
                 return null;
             });
-            Pair(470, "TextSize", (interp, frame, args) =>
+            PairV(470, "TextSize", (interp, frame, args) =>
             {
                 UEObject canvas = frame.Context ?? frame.Object;
-                string text = args is { Length: > 0 } ? args[0]?.ToString() ?? "" : "";
+                string text = args is { Length: > 0 } ? args[0].TextOrNull() ?? "" : "";
                 // execTextSize 0x1038a640: ClipX=32767.0 for the duration of WrappedPrint.
                 // Without a font the out parameters are NOT written (0x1038a6f5-0x1038a730):
                 // the VM write-back restores their previous values.
-                if (!FrameProducer.TextSize(canvas, text, out float xl, out float yl)) return null;
+                if (!FrameProducer.TextSize(canvas, text, out float xl, out float yl)) return default;
                 if (args.Length > 1) args[1] = xl;
                 if (args.Length > 2) args[2] = yl;
-                return null;
+                return default;
             });
             // ScriptedTexture.TextSize(string Text, out float XL, out float YL, Font Font): no texture state is read.
             // DrawText (472) / DrawColoredText (474): into the receiver's texels, which Core owns

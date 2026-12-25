@@ -99,7 +99,7 @@ namespace HP1.UEScript
         UEOctreeActor _base; public UEOctreeActor Base { get => Obj is null ? _base : (UEOctreeActor)Views.Octree(UEHp3View.Get(Obj, K_Base) as UEObject); set { if (Obj is null) _base = value; else UEHp3View.Set(Obj, K_Base, UEHp3View.Obj(value)); } }   // 0x4c
         UEOctreeActor _level; public UEOctreeActor Level { get => Obj is null ? _level : DenseActor(18, K_Level); set { if (Obj is null) _level = value; else UEHp3View.Set(Obj, K_Level, UEHp3View.Obj(value)); } }   // 0x9c (the LevelInfo)
         int _joinedTag; public int JoinedTag { get => Obj is null ? _joinedTag : UEHp3View.I(Obj, K_JoinedTag); set { if (Obj is null) _joinedTag = value; else UEHp3View.Set(Obj, K_JoinedTag, value); } }   // 0x148
-        int _collisionTag; public int CollisionTag { get => Obj is null ? _collisionTag : UEHp3View.I(Obj, K_CollisionTag); set { if (Obj is null) _collisionTag = value; else Obj.Props.SetUnversioned(K_CollisionTag, TagBox(value)); } }   // 0x144
+        int _collisionTag; public int CollisionTag { get => Obj is null ? _collisionTag : UEHp3View.I(Obj, K_CollisionTag); set { if (Obj is null) _collisionTag = value; else Obj.Props.PutUnversioned(K_CollisionTag, value); } }   // 0x144
         bool _bDeleteMe; public bool bDeleteMe { get => Obj is null ? _bDeleteMe : UEHp3View.Z(Obj, K_bDeleteMe); set { if (Obj is null) _bDeleteMe = value; else UEHp3View.Set(Obj, K_bDeleteMe, value); } }   // 0x70
         bool _bPendingDelete; public bool bPendingDelete { get => Obj is null ? _bPendingDelete : UEHp3View.Z(Obj, K_bPendingDelete); set { if (Obj is null) _bPendingDelete = value; else UEHp3View.Set(Obj, K_bPendingDelete, value); } }   // 0x2c0
         bool _bWorldGeometry; public bool bWorldGeometry { get => Obj is null ? _bWorldGeometry : DenseZ(3, K_bWorldGeometry); set { if (Obj is null) _bWorldGeometry = value; else UEHp3View.Set(Obj, K_bWorldGeometry, value); } }   // 0x70
@@ -230,15 +230,7 @@ namespace HP1.UEScript
         // CollisionTag is the octree's first-sight mark: a native int (saved with the actor, as the original's), no script
         // reads it (HP3 shipped packages: the name is only in Engine.u, at its declaration), and no Version-keyed cache reads
         // it, so its writes do not move the bag's Version (they would make every candidate's dense fields stale at each
-        // query). One box per tag value.
-        sealed class BoxedTag { public readonly int Value; public readonly object Box; public BoxedTag(int v) { Value = v; Box = v; } }
-        static BoxedTag s_tagBox = new(0);
-        static object TagBox(int value)
-        {
-            BoxedTag b = s_tagBox;
-            if (b.Value != value) s_tagBox = b = new BoxedTag(value);
-            return b.Box;
-        }
+        // query). The tag is kept unboxed in the bag (UEProps.PutUnversioned).
 
         static readonly int K_Base = UEHp3View.Key("Base");
         static readonly int K_ColLocation = UEHp3View.Key("ColLocation");

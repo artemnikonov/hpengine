@@ -145,6 +145,8 @@ namespace HP1.UEScript
             ("QuidScoreManager", "DrawQuidScore", Hp2QuidScore),
             ("StatusGroupStars", "GetGroupFinalXY_2", Hp2StatusGroupRight),
             ("StatusGroupWizardCards", "GetGroupFinalXY_2", Hp2StatusGroupRight),
+            // DECISIONS 2026-12-22 "HP2 original bug: Harry's first fall has no fall pose" (NOT ORIGINAL)
+            ("harry", "PlayInAir", Hp2FirstFallPose),
         };
 
         // The overrides of HP3's scripts (HGame.u), DECISIONS 2026-12-12 "HP3 Interface Size" (NOT ORIGINAL; D-44 as HP1/HP2): the
@@ -242,7 +244,7 @@ namespace HP1.UEScript
         // controller - not the last step of a timed change (CurTime >= FOVTime > 0). Read before the shipped body runs.
         static object Hp3ViewCutFov(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
-            float time = UEValue.AsFloat(self.GetProp("FOVTime")), cur = UEValue.AsFloat(self.GetProp("CurTime"));
+            float time = self.GetF("FOVTime"), cur = self.GetF("CurTime");
             if (!(time > 0f) || cur < time) HP1.UEScript.Render.UEHp3ViewCut.FovSnapped();
             return original();
         }
@@ -371,7 +373,7 @@ namespace HP1.UEScript
         static object Hp3VideoOnChange(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
             if (args.Length > 0 && args[0] is UEObject sender && ReferenceEquals(sender, self.GetProp("cbColorDepth"))
-                && self.GetProp("Controller") is UEObject gc && UEInterpreter.ToBool(gc.GetProp("bCurMenuInitialized")))
+                && self.GetProp("Controller") is UEObject gc && gc.GetZ("bCurMenuInitialized"))
             {
                 UEConfig cfg = UEConfig.Global ?? throw new InvalidOperationException("Tab_OptionsSoundVid: config not initialized");
                 string text = Call(interp, sender, "GetText") as string;
@@ -415,17 +417,17 @@ namespace HP1.UEScript
         {
             object r = original();
             UEObject above = self.GetProp("AutoDrinkPotionCheck") as UEObject ?? throw new InvalidOperationException("FEInputPage: no AutoDrinkPotionCheck");
-            float x = UEInterpreter.AsFloat(above.GetProp("WinLeft")), y = UEInterpreter.AsFloat(above.GetProp("WinTop")) + 24f;
+            float x = above.GetF("WinLeft"), y = above.GetF("WinTop") + 24f;
             foreach (string name in Hp2InputRowsBelowMisc)
                 foreach (object o in self.GetProp(name) is System.Collections.IList list ? list : new[] { self.GetProp(name) })
-                    if (o is UEObject w) w.Props["WinTop"] = UEInterpreter.AsFloat(w.GetProp("WinTop")) + 24f;
+                    if (o is UEObject w) w.Props.Put("WinTop", w.GetF("WinTop") + 24f);
             UEObject box = Call(interp, self, "CreateControl", above.Class, x, y, 160f, 1f) as UEObject
                 ?? throw new InvalidOperationException("FEInputPage: CreateControl returned none");
-            self.Props["MoveWhileCastingCheck"] = box;
-            box.Props["bChecked"] = UEConfig.Global?.MoveWhileCasting ?? true;
+            self.Props.Put("MoveWhileCastingCheck", box);
+            box.Props.Put("bChecked", UEConfig.Global?.MoveWhileCasting ?? true);
             Call(interp, box, "SetText", self.GetProp("MoveWhileCastingText"));
             Call(interp, box, "SetFont", 0);
-            box.Props["TextColor"] = self.GetProp("LabelTextColor");
+            box.Props.Put("TextColor", self.GetProp("LabelTextColor"));
             return r;
         }
         // The box's pick (shipped Notify): the setting is saved; the shipped body (bMoveWhileCasting = bChecked, a `set ini:`
@@ -435,16 +437,44 @@ namespace HP1.UEScript
             UEConfig cfg = UEConfig.Global ?? throw new InvalidOperationException("FEInputPage: config not initialized");
             bool on = UEInterpreter.ToBool((self.GetProp("MoveWhileCastingCheck") as UEObject)?.GetProp("bChecked"));
             cfg.Set(UEConfig.ScopeSystem, UEConfig.HPEngineSection, UEConfig.MoveWhileCastingKey, on ? "True" : "False");
-            if (on && Call(interp, self, "GetPlayerOwner") is UEObject p) p.Props["bMoveWhileCasting"] = true;
+            if (on && Call(interp, self, "GetPlayerOwner") is UEObject p) p.Props.Put("bMoveWhileCasting", true);
             return null;
         }
         static object Hp2MoveWhileCastingInput(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
             if (UEConfig.Global?.MoveWhileCasting == false) return original();
-            self.Props["bMoveWhileCasting"] = true;   // read by super.PlayerInput (harry.MoveWhileCasting)
+            self.Props.Put("bMoveWhileCasting", true);   // read by super.PlayerInput (harry.MoveWhileCasting)
             object r = original();
-            self.Props["bMoveWhileCasting"] = true;   // the cast-button rewrite after it
+            self.Props.Put("bMoveWhileCasting", true);   // the cast-button rewrite after it
             return r;
+        }
+
+        // HP2 harry.PlayInAir (author 2026-12-22, NOT ORIGINAL: a fix of an original bug). The shipped body is
+        // LoopAnim(AnimFalling,, 0.4,, HarryAnimType), and harry's default AnimFalling names no sequence of his mesh:
+        // AnimFalling = HarryAnims[HarryAnimSet].Fall is assigned only at the end of harry.Landed, so a fall before the
+        // first landing on a level loops nothing and the previous animation goes on in the air. Here, only while AnimFalling
+        // is not a sequence of the mesh and Landed's value is one, the shipped body runs with Landed's value; AnimFalling
+        // itself is left as it was (Landed and the Spongify states compare it).
+        public static Action<string> Hp2FirstFallBranch;
+        static object Hp2FirstFallPose(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
+        {
+            object was = self.GetProp("AnimFalling");
+            if (self.GetProp("Mesh") is null || UEInterpreter.ToBool(Call(interp, self, "HasAnim", was)))
+            {
+                Hp2FirstFallBranch?.Invoke("shipped");
+                return original();
+            }
+            int set = (int)self.GetI("HarryAnimSet");
+            object fall = (self.GetProp("HarryAnims") as List<object>)?[set] is UEObject anims ? anims.GetProp("Fall") : null;
+            if (fall is null || !UEInterpreter.ToBool(Call(interp, self, "HasAnim", fall)))
+            {
+                Hp2FirstFallBranch?.Invoke("no_fall_sequence");
+                return original();
+            }
+            Hp2FirstFallBranch?.Invoke("landed_value");
+            self.Props.Put("AnimFalling", fall);
+            try { return original(); }
+            finally { self.Props.Put("AnimFalling", was); }
         }
 
         // The replaced functions by name (owner class or state, function), for the binding census of a mod's scripts
@@ -499,8 +529,8 @@ namespace HP1.UEScript
         static void Quiet(UEObject page, Action body)
         {
             object init = page.GetProp("bInitialized");
-            page.Props["bInitialized"] = false;
-            try { body(); } finally { page.Props["bInitialized"] = init; }
+            page.Props.Put("bInitialized", false);
+            try { body(); } finally { page.Props.Put("bInitialized", init); }
         }
 
         static void Fill(UEInterpreter interp, UEObject combo, string text, params (string Show, string Value)[] items)
@@ -939,6 +969,21 @@ namespace HP1.UEScript
             ("HP2_MODIFIED", "FEInputPage.MoveWhileCastingChanged", "3df3ce7fcc116f2b"),
             ("HP2_MODIFIED", "harry.PlayerInput", "1559fc5be371927c"),
             ("HP2_MODIFIED", "FESoundVideoPage.Notify", "99ef00c842901ff5"),
+            // harry.PlayInAir (DECISIONS 2026-12-22 "HP2 original bug: Harry's first fall has no fall pose"): HP2_EN, HP2_RU_EA and
+            // HP2_MODIFIED by --hp2-improvements (HP2IMPR_OTHER_SYSTEM); the retail discs' hgame.u is HP2_EN's but for the SKU field.
+            ("HP2_EN", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
+            ("HP2_RU_EA", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
+            ("HP2_EN_RE", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
+            ("HP2_EN_FR_DE_NL", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
+            ("HP2_EN_JA", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
+            ("HP2_EN_KO", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
+            ("HP2_EN_FI_DA", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
+            ("HP2_EN_SV_NO", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
+            ("HP2_EN_ES_IT_PT", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
+            ("HP2_EN_PL", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
+            ("HP2_EN_ZH_CN", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
+            ("HP2_EN_ZH_TW", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
+            ("HP2_MODIFIED", "harry.PlayInAir", "0e75da5c3aa7bf3a"),
             // The HP2 HUD scale targets (DECISIONS 2026-12-18 "HP2 HUD scale"): HP2_EN and HP2_RU_EA by --hp2-improvements
             // (HP2IMPR_OTHER_SYSTEM); the retail discs' hgame.u differ from HP2_EN's only in the SKU field and their Engine.u is
             // HP2_EN's (launcher/hp2_*.sha1): HP2_EN's rows. HP2_MODIFIED's own scripts already scale the HUD by the height
@@ -1349,14 +1394,14 @@ namespace HP1.UEScript
             UEObject texture = Combo(page, "TextureDetailCombo");
             foreach (string name in new[] { "ObjectDetailSlider", "ObjectDetailLoText", "ObjectDetailHiText" })
                 Call(interp, page.GetProp(name) as UEObject ?? throw new InvalidOperationException("FESoundVideoPage: no " + name), "HideWindow");
-            float w = UEInterpreter.AsFloat(texture.GetProp("WinWidth")), h = UEInterpreter.AsFloat(texture.GetProp("WinHeight"));
-            combo = Call(interp, page, "CreateControl", texture.Class, UEInterpreter.AsFloat(slider.GetProp("WinLeft")),
-                UEInterpreter.AsFloat(slider.GetProp("WinTop")), w, h) as UEObject
+            float w = texture.GetF("WinWidth"), h = texture.GetF("WinHeight");
+            combo = Call(interp, page, "CreateControl", texture.Class, slider.GetF("WinLeft"),
+                slider.GetF("WinTop"), w, h) as UEObject
                 ?? throw new InvalidOperationException("FESoundVideoPage: CreateControl gave no combo");
             Call(interp, combo, "SetFont", 1);
             Call(interp, combo, "SetEditable", false);
-            combo.Props["EditBoxWidth"] = UEInterpreter.AsFloat(texture.GetProp("EditBoxWidth"));
-            combo.Props["TextColor"] = UEValue.CopyValue(page.GetProp("LabelTextColor"));
+            combo.Props.Put("EditBoxWidth", texture.GetF("EditBoxWidth"));
+            combo.Props.Put("TextColor", UEValue.CopyValue(page.GetProp("LabelTextColor")));
             Call(interp, combo, "SetEditTextColor", UEValue.CopyValue(page.GetProp("ButtonTextColor")));
             Call(interp, page.GetProp("ObjectDetailLabel") as UEObject ?? throw new InvalidOperationException("FESoundVideoPage: no ObjectDetailLabel"),
                 "SetText", EnhancedText);
@@ -1377,18 +1422,18 @@ namespace HP1.UEScript
             if (_hp2InterfaceSize.TryGetValue(page, out UEObject combo)) return combo;
             UEObject resLabel = page.GetProp("ResolutionLabel") as UEObject ?? throw new InvalidOperationException("FESoundVideoPage: no ResolutionLabel");
             UEObject res = Combo(page, "ResolutionCombo");
-            float x = UEInterpreter.AsFloat(page.GetProp("fRightMargin"));
+            float x = page.GetF("fRightMargin");
             UEObject label = Call(interp, page, "CreateControl", resLabel.Class, x, 312f, 150f, 24f) as UEObject
                 ?? throw new InvalidOperationException("FESoundVideoPage: CreateControl gave no label");
             Call(interp, label, "SetText", Tr(InterfaceSizeText));
             Call(interp, label, "SetFont", 1);   // F_Bold, as the page's labels
-            label.Props["TextColor"] = UEValue.CopyValue(page.GetProp("LabelTextColor"));
+            label.Props.Put("TextColor", UEValue.CopyValue(page.GetProp("LabelTextColor")));
             combo = Call(interp, page, "CreateControl", res.Class, x, 342f, 180f, 24f) as UEObject
                 ?? throw new InvalidOperationException("FESoundVideoPage: CreateControl gave no combo");
             Call(interp, combo, "SetFont", 1);
             Call(interp, combo, "SetEditable", false);
-            combo.Props["EditBoxWidth"] = 180f;
-            combo.Props["TextColor"] = UEValue.CopyValue(page.GetProp("LabelTextColor"));
+            combo.Props.Put("EditBoxWidth", 180f);
+            combo.Props.Put("TextColor", UEValue.CopyValue(page.GetProp("LabelTextColor")));
             Call(interp, combo, "SetEditTextColor", UEValue.CopyValue(page.GetProp("ButtonTextColor")));
             _hp2InterfaceSize.Add(page, combo);
             return combo;
@@ -1399,7 +1444,7 @@ namespace HP1.UEScript
         static object Hp2VideoNotify(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
             object r = original();
-            if (args is not { Length: > 1 } || UEInterpreter.ToInt(args[1]) != 1 /* DE_Change */ || !UEInterpreter.ToBool(self.GetProp("bInitialized"))) return r;
+            if (args is not { Length: > 1 } || UEInterpreter.ToInt(args[1]) != 1 /* DE_Change */ || !self.GetZ("bInitialized")) return r;
             if (_hp2InterfaceSize.TryGetValue(self, out UEObject size) && ReferenceEquals(args[0], size)) SaveInterfaceSize(interp, size);
             if (_hp2Enhanced.TryGetValue(self, out UEObject enhanced) && ReferenceEquals(args[0], enhanced)) SaveEnhanced(interp, enhanced);
             return r;
@@ -1454,7 +1499,7 @@ namespace HP1.UEScript
         // refills run Quiet) saves the step; the frontend's next frame reads the new scale. The shipped body is not run.
         static object OptionsInterfaceSizeChanged(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
-            if (!UEInterpreter.ToBool(self.GetProp("bInitialized"))) return null;
+            if (!self.GetZ("bInitialized")) return null;
             SaveInterfaceSize(interp, Combo(self, "ObjectDetailCombo"));
             return null;
         }
@@ -1463,7 +1508,7 @@ namespace HP1.UEScript
         // [HPEngine] VisualMode. The shipped body (TextureDetail ini write) is not run.
         static object OptionsEnhancedChanged(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
-            if (!UEInterpreter.ToBool(self.GetProp("bInitialized"))) return null;
+            if (!self.GetZ("bInitialized")) return null;
             SaveEnhanced(interp, Combo(self, "TextureDetailCombo"));
             return null;
         }
@@ -1472,7 +1517,7 @@ namespace HP1.UEScript
         // plus StartupFullscreen for the next launch, as Alt+Enter); resolution change — original body (SetRes, confirm dialog, revert on WindowDone).
         static object OptionsSettingsChanged(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
-            if (!UEInterpreter.ToBool(self.GetProp("bInitialized"))) return original();
+            if (!self.GetZ("bInitialized")) return original();
             IViewportDevice vp = ViewportOf(interp);
             UEConfig cfg = UEConfig.Global ?? throw new InvalidOperationException("FEOptionsPage: config not initialized");
             bool wantFull = Call(interp, Combo(self, "ColorDepthCombo"), "GetValue2") as string == Fullscreen;
@@ -1507,12 +1552,12 @@ namespace HP1.UEScript
         {
             if (!UEInterpreter.ClassIsA(self.Class, "Jellybean") || args is not { Length: > 0 }) return original();
             float delta = UEInterpreter.AsFloat(args[0]);
-            float fly = UEInterpreter.AsFloat(self.GetProp("fPickupFlyTime"));
+            float fly = self.GetF("fPickupFlyTime");
             float after = fly - delta;
             if (!(delta > 0f) || Math.Abs(after / delta) >= 1f) return original();
-            self.Props["fPickupFlyTime"] = 2f * delta;
+            self.Props.Put("fPickupFlyTime", 2f * delta);
             object r = original();
-            self.Props["fPickupFlyTime"] = after;
+            self.Props.Put("fPickupFlyTime", after);
             return r;
         }
 
@@ -1545,13 +1590,13 @@ namespace HP1.UEScript
             UEObject owner = self.GetProp(PK.ParentWindow) as UEObject;
             if (owner is null || !UEInterpreter.ClassIsA(owner.Class, "HPMenuOptionComboList")) return original();
             object canvas = args[0];
-            float w = UEInterpreter.AsFloat(self.GetProp(PK.WinWidth)), h = UEInterpreter.AsFloat(self.GetProp(PK.WinHeight));
+            float w = self.GetF(PK.WinWidth), h = self.GetF(PK.WinHeight);
             float bh = UEInterpreter.AsFloat((self.GetProp(PK.LookAndFeel) as UEObject)?.GetProp(PK.Size_ScrollbarButtonHeight));
             // The menu textures' package: HP1 HPMenu.Icons, HP2 hgame.Icons (HP2's ComboList_DrawItem / HSlider.Created).
             string icons = UEGameProfile.Current.Game == UEEdition.Game.HP2 ? "hgame.Icons." : "HPMenu.Icons.";
             Call(interp, self, "DrawStretchedTexture", canvas, w / 2f - 1f, bh, 2f, h - 2f * bh, Tex(icons + "FEComboListBox"));
-            if (UEInterpreter.ToBool(self.GetProp(PK.bDisabled))) return null;
-            float ts = UEInterpreter.AsFloat(self.GetProp(PK.ThumbStart)), th = UEInterpreter.AsFloat(self.GetProp(PK.ThumbHeight));
+            if (self.GetZ(PK.bDisabled)) return null;
+            float ts = self.GetF(PK.ThumbStart), th = self.GetF(PK.ThumbHeight);
             // The knob at native size, centred in the thumb area: stretched
             // brass looks distorted.
             float ky = ts + (th - 25f) / 2f;
@@ -1573,7 +1618,7 @@ namespace HP1.UEScript
         {
             if ((self.GetProp(PK.Root) as UEObject)?.GetProp("Fonts") is not List<object> fonts)
                 throw new InvalidOperationException("UEPortScriptOverrides: Root has no Fonts");
-            ((UEObject)args[0]).Props["Font"] = fonts[UEInterpreter.ToInt(self.GetProp(PK.Font))];
+            ((UEObject)args[0]).Props.Put("Font", fonts[self.GetI(PK.Font)]);
             return original();
         }
 
@@ -1585,10 +1630,10 @@ namespace HP1.UEScript
         static object SensitivitySaved(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
             UEObject player = Call(interp, self, "GetPlayerOwner") as UEObject ?? throw new InvalidOperationException("FEOptionsPage: no player owner");
-            float before = UEInterpreter.AsFloat(player.GetProp("MouseSensitivity"));
+            float before = player.GetF("MouseSensitivity");
             object r = original();
             // Only a real change: the page's own refill (LoadAvailableSettings -> Notify) sets the value it just read.
-            if (UEInterpreter.AsFloat(player.GetProp("MouseSensitivity")) != before) Call(interp, player, "SaveConfig");
+            if (player.GetF("MouseSensitivity") != before) Call(interp, player, "SaveConfig");
             return r;
         }
 
@@ -1599,32 +1644,32 @@ namespace HP1.UEScript
         static object ComboListBeforePaint(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
             UEObject sb = self.GetProp(PK.VertSB) as UEObject;
-            float pos = sb is null ? 0f : UEInterpreter.AsFloat(sb.GetProp(PK.Pos));
+            float pos = sb is null ? 0f : sb.GetF(PK.Pos);
             object result = original();
             if (sb is null) return result;
             int count = UEInterpreter.ToInt(Call(interp, self.GetProp(PK.Items) as UEObject, "Count"));
-            self.Props["MaxVisible"] = ComboVisible;
+            self.Props.Put("MaxVisible", ComboVisible);
             if (count <= ComboVisible) return result;   // original behavior
-            float winH = UEInterpreter.AsFloat(self.GetProp(PK.WinHeight));
+            float winH = self.GetF(PK.WinHeight);
             // Item height chosen so the fifth item does not peek out below (HP window 89,
             // VBorder 3): ceil((89-3)/4) = 22, the fourth is tightened by 2 pixels.
-            int vbi = UEInterpreter.ToInt(self.GetProp(PK.VBorder));
-            self.Props["ItemHeight"] = (int)Math.Ceiling((winH - vbi) / ComboVisible);
+            int vbi = self.GetI(PK.VBorder);
+            self.Props.Put("ItemHeight", (int)Math.Ceiling((winH - vbi) / ComboVisible));
             float sbw = UEInterpreter.AsFloat((self.GetProp(PK.LookAndFeel) as UEObject)?.GetProp(PK.Size_ScrollbarWidth));
-            float hb = UEInterpreter.ToInt(self.GetProp(PK.HBorder)), vb = UEInterpreter.ToInt(self.GetProp(PK.VBorder));
-            float winW = UEInterpreter.AsFloat(self.GetProp(PK.WinWidth)) + sbw;
-            self.Props["WinWidth"] = winW;
+            float hb = self.GetI(PK.HBorder), vb = self.GetI(PK.VBorder);
+            float winW = self.GetF(PK.WinWidth) + sbw;
+            self.Props.Put("WinWidth", winW);
             Call(interp, sb, "ShowWindow");
             // Win95 arrows do not suit the parchment: scrolling is by knob, track
             // click and wheel.
             if (sb.GetProp(PK.UpButton) is UEObject up) Call(interp, up, "HideWindow");
             if (sb.GetProp(PK.DownButton) is UEObject down) Call(interp, down, "HideWindow");
-            sb.Props["Pos"] = pos;
+            sb.Props.Put("Pos", pos);
             Call(interp, sb, "SetRange", 0f, (float)count, (float)ComboVisible, 0f);
-            sb.Props["WinLeft"] = winW - sbw - hb;
-            sb.Props["WinTop"] = hb;
-            sb.Props["WinWidth"] = sbw;
-            sb.Props["WinHeight"] = winH - 2f * vb;
+            sb.Props.Put("WinLeft", winW - sbw - hb);
+            sb.Props.Put("WinTop", hb);
+            sb.Props.Put("WinWidth", sbw);
+            sb.Props.Put("WinHeight", winH - 2f * vb);
             return result;
         }
 
@@ -1635,8 +1680,8 @@ namespace HP1.UEScript
             UEObject root = console?.GetProp(PK.Root) as UEObject;
             for (UEObject w = root?.GetProp(PK.FirstChildWindow) as UEObject; w is not null; w = w.GetProp(PK.NextSiblingWindow) as UEObject)
             {
-                if (!UEInterpreter.ClassIsA(w.Class, "UWindowComboList") || !UEInterpreter.ToBool(w.GetProp(PK.bWindowVisible))) continue;
-                if (w.GetProp(PK.VertSB) is not UEObject sb || !UEInterpreter.ToBool(sb.GetProp(PK.bWindowVisible))) continue;
+                if (!UEInterpreter.ClassIsA(w.Class, "UWindowComboList") || !w.GetZ(PK.bWindowVisible)) continue;
+                if (w.GetProp(PK.VertSB) is not UEObject sb || !sb.GetZ(PK.bWindowVisible)) continue;
                 Call(interp, sb, "Scroll", (float)delta);
                 return true;
             }
@@ -1657,7 +1702,7 @@ namespace HP1.UEScript
             while (w is not null)
             {
                 UEObject next = w.GetProp(PK.NextSiblingWindow) as UEObject;   // CloseUp unlinks w from the sibling list
-                if (UEInterpreter.ClassIsA(w.Class, "UWindowComboList") && UEInterpreter.ToBool(w.GetProp(PK.bWindowVisible))
+                if (UEInterpreter.ClassIsA(w.Class, "UWindowComboList") && w.GetZ(PK.bWindowVisible)
                     && UEInterpreter.ToBool((w.GetProp(PK.Owner) as UEObject)?.GetProp("bListVisible")))
                     Call(interp, w, "CloseUp");
                 w = next;
@@ -1671,9 +1716,9 @@ namespace HP1.UEScript
         static object KeySkipsSplash(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
             if ((self.GetProp(PK.Root) as UEObject)?.GetProp("ModalWindow") is null
-                && UEInterpreter.ToBool(self.GetProp("bShowSplash")) && UEInterpreter.ToInt(args[1]) == 1)
+                && self.GetZ("bShowSplash") && UEInterpreter.ToInt(args[1]) == 1)
             {
-                self.Props["fShowSplashTime"] = -1f;
+                self.Props.Put("fShowSplashTime", -1f);
                 return true;
             }
             return original();
@@ -1689,7 +1734,7 @@ namespace HP1.UEScript
         {
             if (UEInterpreter.ToInt(args[1]) != 1 || UEInterpreter.ToInt(args[0]) != 32) return original();
             float now = UEInterpreter.AsFloat((Call(interp, self, "GetLevel") as UEObject)?.GetProp("TimeSeconds"));
-            if (now - UEInterpreter.AsFloat(self.GetProp("_TimeSecondsSave")) > UEInterpreter.AsFloat(self.GetProp("_MinTimeOnPage")))
+            if (now - self.GetF("_TimeSecondsSave") > self.GetF("_MinTimeOnPage"))
                 Call(interp, self, "GotoNextPage");
             return true;
         }

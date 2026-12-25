@@ -22,6 +22,9 @@ namespace HP1.UEScript
     {
         public readonly List<UEObject> Actors = new();       // ULevel::Actors (+0x30); null = a destroyed actor's slot
         public readonly UEInterpreter Interp;
+        // The level was left (UEHp3Map.Release; its name): the poison check's mark (HP1.Core.UELevelRelease), read by nothing else.
+        internal string ReleasedLevel;
+        void Poisoned(string what) { if (HP1.Core.UELevelRelease.Poison && ReleasedLevel is not null) HP1.Core.UELevelRelease.Used(ReleasedLevel, what); }
         public UEInput Input;   // the viewport's UInput (UViewport +0x70): the level tick's, its bindings from the user ini
         public readonly UEHp3ActorViews Views = new();       // the octree and tick views of the actors (one owner: the object)
         // FStateFrame.LatentAction (+0x28) of an object: the level tick owns the latent ids (UEHp3LevelTick.LatentId)
@@ -39,7 +42,7 @@ namespace HP1.UEScript
         // The level's outer, a UPackage: Outer of the map's objects and of spawned actors (ULevel::SpawnActor constructs into
         // Level->GetOuter()), what script reads as `Level.Outer`. Its objects' names are ObjectNames.
         public readonly UEObject Package;
-        public string PackageName { get => Package.GetProp("Name")?.ToString(); set => Package.Props["Name"] = new UEName(value); }
+        public string PackageName { get => Package.GetProp("Name")?.ToString(); set => Package.Props.Put("Name", new UEName(value)); }
         public readonly HashSet<string> ObjectNames = new(StringComparer.OrdinalIgnoreCase);   // names taken in that outer
         // The objects of that outer the skin natives look up by name (StaticFindObject(class, ANY_PACKAGE, name) in
         // AActor::CheckColorModifier / SetOpacity): what they constructed, and after a load the save's objects made in play.
@@ -120,11 +123,11 @@ namespace HP1.UEScript
         public bool LightLineClear(UEObject source, Vector3 end, Vector3 start)
             => UEHp3LineCheck.SingleLineCheck(W, new UEOctreeCheckResult { Time = 1f, Item = -1 }, View(source), end, start, 0x304, default);
 
-        static bool B(UEObject a, string prop) => UEInterpreter.ToBool(a.GetProp(prop));
-        static int I(UEObject a, string prop) => UEInterpreter.ToInt(a.GetProp(prop));
-        static bool B(UEObject a, int key) => UEInterpreter.ToBool(a.GetProp(key));   // by key id (PK), for the per-tick paths
-        static int I(UEObject a, int key) => UEInterpreter.ToInt(a.GetProp(key));
-        static Vector3 Loc(UEObject a) => UEInterpreter.AsVector3(a.GetProp(PK.Location));
+        static bool B(UEObject a, string prop) => a.GetZ(prop);
+        static int I(UEObject a, string prop) => a.GetI(prop);
+        static bool B(UEObject a, int key) => a.GetZ(key);   // by key id (PK), for the per-tick paths
+        static int I(UEObject a, int key) => a.GetI(key);
+        static Vector3 Loc(UEObject a) => a.GetV(PK.Location);
         static bool IsA(UEObject a, string cls) => a is not null && UEInterpreter.ClassIsA(a.Class, cls);
         internal static bool NameIsNone(object v)
         {
@@ -139,7 +142,7 @@ namespace HP1.UEScript
         {
             if (a.GetProp(prop) is List<object> l) return l;
             l = new List<object>();
-            a.Props[prop] = l;
+            a.Props.Put(prop, l);
             return l;
         }
         object Ev(UEObject a, string name, params object[] args) => UELifecycle.CallEventResult(Interp, a, name, args);
@@ -155,9 +158,9 @@ namespace HP1.UEScript
             UClass cls = HP1.Core.UEClassRegistry.Shared.Find("Engine", "DefaultPhysicsVolume");
             UEObject v = SpawnActor(cls, default, default, null, null, false);
             if (!IsA(v, "PhysicsVolume")) throw new InvalidOperationException("PhysicsVolume (UnLevAct.cpp 0x8cf)");
-            Info.Props["PhysicsVolume"] = v;
-            v.Props["Priority"] = -1000000;
-            v.Props["bNoDelete"] = true;
+            Info.Props.Put("PhysicsVolume", v);
+            v.Props.Put("Priority", -1000000);
+            v.Props.Put("bNoDelete", true);
             return v;
         }
 
@@ -187,30 +190,30 @@ namespace HP1.UEScript
         // Original: Engine.dll ?SetZone@ALevelInfo@@UAEXHH@Z [HP3 0x1042ed80]
         public void SetZone(UEObject a, bool test, bool forceRefresh)
         {
-            if (IsA(a, "LevelInfo")) { a.Props["Region"] = UEObject.MakeRegion(Info, -1, 0); return; }
+            if (IsA(a, "LevelInfo")) { a.StoreRegion("Region", Info, -1, 0); return; }
             bool pawn = IsA(a, "Pawn");
             if (!pawn && B(a, PK.bDeleteMe)) return;
-            if (forceRefresh) a.Props["Region"] = UEObject.MakeRegion(Info, -1, 0);
+            if (forceRefresh) a.StoreRegion("Region", Info, -1, 0);
             var (zone, leaf, number) = W.PointRegion(Loc(a));
             UEObject old = (a.GetProp(PK.Region) as UEObject)?.GetProp(PK.Zone) as UEObject;
             if (!ReferenceEquals(zone, old))
             {
                 if (!test) { Ev(old, "ActorLeaving", a); Ev(a, "ZoneChange", zone); }
-                a.Props["Region"] = UEObject.MakeRegion(zone, leaf, number);
+                a.StoreRegion("Region", zone, leaf, number);
                 if (!test) Ev(zone, "ActorEntered", a);
             }
-            else a.Props["Region"] = UEObject.MakeRegion(zone, leaf, number);
-            if (IsA(a, "PhysicsVolume")) { a.Props["PhysicsVolume"] = a; return; }
+            else a.StoreRegion("Region", zone, leaf, number);
+            if (IsA(a, "PhysicsVolume")) { a.Props.Put("PhysicsVolume", a); return; }
 
             bool useTouch = B(a, PK.bCollideActors) && !test && !forceRefresh;
             UEObject nv = GetPhysicsVolume(Loc(a), a, useTouch);
             UEObject ov = a.GetProp(PK.PhysicsVolume) as UEObject;
             if (!pawn)
             {
-                if (test) { a.Props["PhysicsVolume"] = nv; return; }
+                if (test) { a.Props.Put("PhysicsVolume", nv); return; }
                 if (ReferenceEquals(nv, ov)) return;
                 if (ov is not null) { Ev(ov, "ActorLeavingVolume", a); Ev(a, "PhysicsVolumeChange", nv); }
-                a.Props["PhysicsVolume"] = nv;
+                a.Props.Put("PhysicsVolume", nv);
                 Ev(nv, "ActorEnteredVolume", a);
                 return;
             }
@@ -225,13 +228,13 @@ namespace HP1.UEScript
                     Ev(a, "PhysicsVolumeChange", nv);
                     if (c is not null) Ev(c, "NotifyPhysicsVolumeChange", nv);
                 }
-                a.Props["PhysicsVolume"] = nv;
+                a.Props.Put("PhysicsVolume", nv);
                 if (!test) Ev(nv, "PawnEnteredVolume", a);
             }
             if (!ReferenceEquals(nh, a.GetProp(PK.HeadVolume)))
             {
                 if (!test && (c is null || !UEInterpreter.ToBool(Ev(c, "NotifyHeadVolumeChange", nh)))) Ev(a, "HeadVolumeChange", nh);
-                a.Props["HeadVolume"] = nh;
+                a.Props.Put("HeadVolume", nh);
             }
         }
 
@@ -247,7 +250,7 @@ namespace HP1.UEScript
                 if (!Encompasses(v, Loc(a))) continue;
                 if (B(a, "bCollideActors") && B(v, "bCollideActors")) { Arr(v, "Touching").Add(a); Arr(a, "Touching").Add(v); }
                 if (IsA(v, "PhysicsVolume") && I(v, "Priority") > I((UEObject)a.GetProp("PhysicsVolume"), "Priority"))
-                    a.Props["PhysicsVolume"] = v;
+                    a.Props.Put("PhysicsVolume", v);
             }
         }
 
@@ -273,9 +276,9 @@ namespace HP1.UEScript
         public void SetOwner(UEObject a, UEObject owner)
         {
             if (a.GetProp("Owner") is UEObject old) Ev(old, "LostChild", a);
-            a.Props["Owner"] = owner;
+            a.Props.Put("Owner", owner);
             if (owner is not null) Ev(owner, "GainedChild", a);
-            a.Props["bNetDirty"] = true;
+            a.Props.Put("bNetDirty", true);
         }
 
         // Original: Engine.dll ?SetBase@AActor@@UAEXPAV1@VFVector@@H@Z [HP3 0x103e5540]
@@ -284,21 +287,21 @@ namespace HP1.UEScript
         // AActor::FindBase passes the hit normal.
         public void SetBase(UEObject a, UEObject newBase, bool notifyActor, Vector3? floor = null)
         {
-            if (IsA(a, "Pawn")) a.Props["Floor"] = floor ?? new Vector3(0f, 0f, 1f);
+            if (IsA(a, "Pawn")) a.Props.Put("Floor", floor ?? new Vector3(0f, 0f, 1f));
             for (UEObject b = newBase; b is not null; b = b.GetProp(PK.Base) as UEObject)
                 if (ReferenceEquals(b, a)) return;                       // a base loop: nothing
             UEObject old = a.GetProp(PK.Base) as UEObject;
             if (!ReferenceEquals(newBase, old))
             {
                 if (old is not null && !B(old, PK.bWorldGeometry)) { Arr(old, "Attached").Remove(a); Ev(old, "Detach", a); }
-                a.Props["Base"] = newBase;
+                a.Props.Put("Base", newBase);
                 if (newBase is not null && !B(newBase, PK.bWorldGeometry) && NameIsNone(a.GetProp(PK.AttachmentBone)) && !B(a, PK.bOnlyDrawIfAttached))
                 {
                     bool hard = B(a, PK.bHardAttach);
                     if (!hard || I(a, PK.Role) == 4)
                     {
                         Vector3 l = Loc(a), bl = Loc(newBase);
-                        a.Props["RelativeLocation"] = new Vector3(l.x - bl.x, l.y - bl.y, l.z - bl.z);
+                        a.Props.Put("RelativeLocation", new Vector3(l.x - bl.x, l.y - bl.y, l.z - bl.z));
                         UEHp3MoveActor.UpdateRelativeRotation(View(a));
                     }
                     if (hard) View(a).HardRelMatrix = UEHp3MoveActor.HardAttachMatrix(View(a), View(newBase));
@@ -307,7 +310,7 @@ namespace HP1.UEScript
                 if (notifyActor) Ev(a, "BaseChange");
             }
             if ((a.GetProp(PK.Base) is not UEObject cur || B(cur, PK.bWorldGeometry)) && I(Info, PK.NetMode) != 3)
-                a.Props["AttachmentBone"] = new UEName("None");
+                a.Props.Put("AttachmentBone", new UEName("None"));
         }
 
         // Original: Engine.dll ?setPhysics@AActor@@UAEXEPAV1@VFVector@@@Z [HP3 0x1047f6e0] (execSetPhysics [HP3 0x1047ab80]
@@ -322,7 +325,7 @@ namespace HP1.UEScript
             if (old == newPhysics) return;
             if ((old == 12 || newPhysics == 12) && a.GetProp("Mesh") is not null)
                 throw new NotSupportedException("HP3 setPhysics into or out of PHYS_RootMotion with a mesh: USkeletalMeshInstance::LockRootMotion is not ported");
-            a.Props["Physics"] = newPhysics;
+            a.Props.Put("Physics", newPhysics);
             if (old is 13 or 14 || newPhysics is 13 or 14) throw new NotSupportedException($"HP3 setPhysics {old} -> {newPhysics}: Karma bodies (KInitActorKarma FUN_103d5e10 and the term FUN_103d4010 / FUN_103d4d70) are not ported");
             if (newPhysics is 1 or 0 or 12 or 5 or 9)
             {
@@ -330,7 +333,7 @@ namespace HP1.UEScript
                 else if (!ReferenceEquals(a.GetProp("Base"), newFloor)) SetBase(a, newFloor, true, newFloorV);
             }
             else if (a.GetProp("Base") is not null) SetBase(a, null, true);
-            if (newPhysics is 0 or 5) { a.Props["Velocity"] = default(Vector3); a.Props["Acceleration"] = default(Vector3); }
+            if (newPhysics is 0 or 5) { a.Props.Put("Velocity", default(Vector3)); a.Props.Put("Acceleration", default(Vector3)); }
             if (a.GetProp("PhysicsVolume") is UEObject v) Ev(v, "PhysicsChangedFor", a);
         }
 
@@ -345,7 +348,7 @@ namespace HP1.UEScript
                 for (int i = 0; i < touching.Count;)
                     if (touching[i] is UEObject t) EndTouch(t, a, false); else i++;
             }
-            a.Props["bCollideActors"] = collide; a.Props["bBlockActors"] = blockActors; a.Props["bBlockPlayers"] = blockPlayers;
+            a.Props.Put("bCollideActors", collide); a.Props.Put("bBlockActors", blockActors); a.Props.Put("bBlockPlayers", blockPlayers);
             if (collide && HasHash) W.HashAddActor(View(a));
             // 0x103e5ee0..: Hash->ActorEncroachmentCheck(Mem, this, Location, Rotation, 0x9f, 0) and BeginTouch of every result
             // that is not the actor, not joined to it (result->IsJoinedTo(this)), not the actor's Level and does not block it
@@ -355,7 +358,7 @@ namespace HP1.UEScript
                 for (UEOctreeCheckResult c = W.EncroachingCheck(v, v.Location, v.Rotation, 0x9f); c != null; c = c.Next)
                     if (c.Actor != v && !c.Actor.IsJoinedTo(v) && c.Actor != v.Level && !v.IsBlockedBy(c.Actor)) UEHp3MoveActor.BeginTouch(W, v, c.Actor);
             }
-            a.Props["bNetDirty"] = true;
+            a.Props.Put("bNetDirty", true);
             // [0x103e5f9a..0x103e6000] bBlockKarma (+0x2ec 0x800), not GIsEditor: switched on under PHYS_Karma / KarmaRagDoll,
             // FUN_103d3e60(this, 1) adds the actor to XLevel's Karma actor list (+0x1188); switched off, FUN_103d3e60(this, 0)
             // removes it and FUN_103bf730 (KFarfield.cpp) drops the contact pairs of its models (KGetActorModels FUN_103bdee0:
@@ -373,9 +376,9 @@ namespace HP1.UEScript
         {
             bool hashed = B(a, "bCollideActors") && HasHash;
             if (hashed) W.HashRemoveActor(View(a));
-            a.Props["CollisionRadius"] = radius; a.Props["CollisionHeight"] = height;
+            a.Props.Put("CollisionRadius", radius); a.Props.Put("CollisionHeight", height);
             if (hashed) W.HashAddActor(View(a));
-            a.Props["bNetDirty"] = true;
+            a.Props.Put("bNetDirty", true);
         }
 
         // The writes of USkeletalMesh::SetAttachmentLocation [HP3 0x104eaac7..0x104eaba0] (the render's, for an actor attached
@@ -384,8 +387,8 @@ namespace HP1.UEScript
         public void SetAttachmentLocation(UEObject a, Vector3 location, UERotator rotation)
         {
             if (B(a, "bCollideActors") && HasHash) W.HashRemoveActor(View(a));
-            a.Props["Location"] = location;
-            a.Props["Rotation"] = rotation;
+            a.Props.Put("Location", location);
+            a.Props.Put("Rotation", rotation);
             if (B(a, "bCollideActors") && HasHash) W.HashAddActor(View(a));
         }
 
@@ -411,9 +414,9 @@ namespace HP1.UEScript
         // Original: Engine.dll ?Spawned@ANavigationPoint@@UAEXXZ [HP3 0x1045a8d0]
         void NativeSpawned(UEObject a)
         {
-            if (IsA(a, "Emitter")) a.Props["DeleteParticleEmitters"] = true;
-            else if (IsA(a, "Mover")) { a.Props["BasePos"] = a.GetProp("Location"); a.Props["BaseRot"] = a.GetProp("Rotation"); }
-            else if (IsA(a, "NavigationPoint")) { Info.Props["bPathsRebuilt"] = false; a.Props["bPathsChanged"] = true; }
+            if (IsA(a, "Emitter")) a.Props.Put("DeleteParticleEmitters", true);
+            else if (IsA(a, "Mover")) { a.Props.Put("BasePos", a.GetProp("Location")); a.Props.Put("BaseRot", a.GetProp("Rotation")); }
+            else if (IsA(a, "NavigationPoint")) { Info.Props.Put("bPathsRebuilt", false); a.Props.Put("bPathsChanged", true); }
             else if (IsA(a, "FluidSurfaceInfo")) FluidInit(a);
             else if (IsA(a, "KActor")) Seam($"native Spawned of {a.Class.Name}");
         }
@@ -438,8 +441,8 @@ namespace HP1.UEScript
             if (!Fluids.TryGetValue(a, out var f)) Fluids[a] = f = new UE2FluidSurface();
             FluidIn(f, a);
             UE2FluidSurface.Init(f);
-            a.Props["FluidXSize"] = f.FluidXSize; a.Props["FluidYSize"] = f.FluidYSize;
-            a.Props["ClampBitmap"] = new List<object>(Array.ConvertAll(f.ClampBitmap, x => (object)x));
+            a.Props.Put("FluidXSize", f.FluidXSize); a.Props.Put("FluidYSize", f.FluidYSize);
+            a.Props.Put("ClampBitmap", new List<object>(Array.ConvertAll(f.ClampBitmap, x => (object)x)));
         }
 
         static void FluidIn(UE2FluidSurface f, UEObject a)
@@ -506,7 +509,7 @@ namespace HP1.UEScript
                 TimeSeconds = UEInterpreter.AsFloat((a.GetProp("Level") as UEObject)?.GetProp("TimeSeconds") ?? 0f)
             };
             UE2FluidSurface.Tick(f, dt, tickType, lv);
-            a.Props["TimeRollover"] = f.TimeRollover; a.Props["bHasWarmedUp"] = f.bHasWarmedUp;
+            a.Props.Put("TimeRollover", f.TimeRollover); a.Props.Put("bHasWarmedUp", f.bHasWarmedUp);
         }
 
         // The native PostBeginPlay() bodies (vtbl+0x118).
@@ -526,18 +529,18 @@ namespace HP1.UEScript
         // The editor's SetSceneStartTime (GIsEditor) is not reached in the game.
         static void PreparePath(UEObject sm)
         {
-            sm.Props["SampleLocations"] = new List<object>();
+            sm.Props.Put("SampleLocations", new List<object>());
             var actions = sm.GetProp("Actions") as List<object> ?? new List<object>();
             for (int i = 0; i < actions.Count; i++)
             {
                 UEObject act = (UEObject)actions[i] ?? throw new InvalidOperationException("PreparePath: a None action (the original faults)");
-                act.Props["SampleLocations"] = new List<object>();
+                act.Props.Put("SampleLocations", new List<object>());
                 GetSamples(actions, GetPrevAction(actions, act));
                 GetSamples(actions, GetPrevAction(actions, act));
                 if (B(act, "bConstantPathVelocity"))
                 {
-                    float v = UEValue.AsFloat(act.GetProp("PathVelocity"));
-                    if (v != 0f || float.IsNaN(v)) act.Props["Duration"] = (float)((double)UEValue.AsFloat(act.GetProp("PathLength")) / v);
+                    float v = act.GetF("PathVelocity");
+                    if (v != 0f || float.IsNaN(v)) act.Props.Put("Duration", (float)((double)act.GetF("PathLength") / v));
                 }
             }
         }
@@ -572,23 +575,23 @@ namespace HP1.UEScript
         public void BeginPlay(UClass gameClass, string options, byte detailMode, bool entry, Action login)
         {
             if (Info.GetProp("Game") is null)                                             // 0x10420920..0x104209f7
-                Info.Props["Game"] = SpawnActor(gameClass, default, default, null, null, false);
-            Info.Props["DetailMode"] = detailMode;
+                Info.Props.Put("Game", SpawnActor(gameClass, default, default, null, null, false));
+            Info.Props.Put("DetailMode", detailMode);
             bool wasBegun = B(Info, "bBegunPlay");
             if (!wasBegun)
             {
-                Info.Props["TimeSeconds"] = 0f;
-                GetDefaultPhysicsVolume().Props["bNoDelete"] = true;
+                Info.Props.Put("TimeSeconds", 0f);
+                GetDefaultPhysicsVolume().Props.Put("bNoDelete", true);
                 for (int i = 0; i < Actors.Count; i++)
                     if (Actors[i] is { } a)
                     {
-                        a.Props["LastRenderTime"] = 0f;
+                        a.Props.Put("LastRenderTime", 0f);
                         Arr(a, "Touching").Clear();
-                        a.Props["PhysicsVolume"] = GetDefaultPhysicsVolume();
+                        a.Props.Put("PhysicsVolume", GetDefaultPhysicsVolume());
                     }
                 for (int i = 0; i < Actors.Count; i++) if (Actors[i] is { } a) InitExecution(a);
-                Info.Props["bBegunPlay"] = true;
-                Info.Props["bStartup"] = true;
+                Info.Props.Put("bBegunPlay", true);
+                Info.Props.Put("bStartup", true);
                 Ev((UEObject)Info.GetProp("Game"), "InitGame", options ?? "", "");        // 0x10420e56
                 // seven whole-array passes over the live array, each skipping empty slots and bScriptInitialized actors
                 for (int i = 0; i < Actors.Count; i++) if (Uninit(Actors[i])) Ev(Actors[i], "PreBeginPlay");
@@ -618,11 +621,11 @@ namespace HP1.UEScript
                 }
                 for (int i = 0; i < Actors.Count; i++)
                     if (Actors[i] is { } a && I(a, "Physics") == 13) throw new NotSupportedException("HP3 LoadMap: Karma init of a PHYS_Karma actor is not ported");
-                Info.Props["bStartup"] = false;
+                Info.Props.Put("bStartup", false);
             }
             // A level that has begun play (a ?load save) skips the begin-play passes and takes the level clock from the
             // LevelInfo [0x10420c56 -> 0x104212f2..0x10421303]: TimeSeconds (+0xd4, a double) = Level.TimeSeconds (+0x488)
-            else TimeSeconds = UEInterpreter.AsFloat(Info.GetProp("TimeSeconds"));
+            else TimeSeconds = Info.GetF("TimeSeconds");
             SortActors();
             login?.Invoke();
             if (!entry) ScreenActorsByGameState();
@@ -654,7 +657,7 @@ namespace HP1.UEScript
             if (viewportActor is null) return false;
             if (first) Ev(viewportActor, "OnEnginePreFirstTick", PostLoadGameArg);
             if (!B(viewportActor, "bQueuedToSaveGame")) return false;
-            viewportActor.Props["bQueuedToSaveGame"] = false;
+            viewportActor.Props.Put("bQueuedToSaveGame", false);
             SaveGame(I(viewportActor, "iSaveSlotID"));
             if (viewportActor.GetProp("AdditionalSaveGameCommand") is string cmd && cmd.Length > 0)
             {
@@ -662,7 +665,7 @@ namespace HP1.UEScript
                 if (!UEConsoleCommand.ParseCommand(cmd, "COPYSAVEDGAME", out string rest))
                     throw new NotSupportedException($"HP3 UGameEngine::Tick: Exec of AdditionalSaveGameCommand \"{cmd}\" is not ported");
                 CopySavedGame(rest);
-                viewportActor.Props["AdditionalSaveGameCommand"] = "";
+                viewportActor.Props.Put("AdditionalSaveGameCommand", "");
             }
             // Exec(L"RestartSounds" [0x10741564], GLog) through the FExec at +0x2c [0x10423510]: UGameEngine::Exec's chain; no HP3
             // executor parses the word (the string is in no other HP3 module and no script package names it), so nothing runs
@@ -685,14 +688,28 @@ namespace HP1.UEScript
         {
             string dir = SaveDir ?? throw new InvalidOperationException("HP3 SaveGame: no port save directory was given (UEHp3Level.SaveDir)");
             System.IO.Directory.CreateDirectory(dir);
-            Info.Props["LevelAction"] = (byte)2;
+            Info.Props.Put("LevelAction", (byte)2);
+            // the run log only (the save line and the slow-tick line): what each part of the save took
+            long t = System.Diagnostics.Stopwatch.GetTimestamp();
+            var parts = new System.Text.StringBuilder();
+            void Phase(string name)
+            {
+                UESlow.Note("save", name, t);
+                parts.Append(parts.Length > 0 ? ", " : "").Append(name).Append(' ').Append(System.Diagnostics.Stopwatch.GetElapsedTime(t).TotalMilliseconds.ToString("F1", System.Globalization.CultureInfo.InvariantCulture));
+                t = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
             for (int i = 0; i < Actors.Count; i++) if (Actors[i] is { } a) Ev(a, "PreSaveGame");
             for (int i = 0; i < Actors.Count; i++) if (Actors[i] is { } a) Ev(a, "SavePersistentData");
+            Phase("events");
             CleanupDestroyed(true);
+            Phase("cleanup");
             byte[] body = UEHp3Save.Serialize(this);
+            Phase("encode");
             System.IO.File.WriteAllBytes(UEHp3Save.BodyPath(dir, "Save" + slot), body);
+            Phase("file");
             Saved?.Invoke(slot, body);
-            HP1.Core.UEGapJournal.Mark($"save slot {slot} ({body.Length} bytes)");
+            HP1.Core.UEGapJournal.Mark($"save slot {slot} ({body.Length} bytes; ms: {parts})");
+            t = System.Diagnostics.Stopwatch.GetTimestamp();
             int hub = 0;
             for (; hub < I(Info, "HubStackLevel"); hub++)
                 CopyFile(UEHp3Save.BodyPath(dir, $"Game{hub}"), UEHp3Save.BodyPath(dir, $"Save{slot}{hub}"));
@@ -703,9 +720,11 @@ namespace HP1.UEScript
                 stale.Delete();
             }
             for (int i = 0; i < Actors.Count; i++)
-                if (Actors[i] is { } a && IsA(a, "Mover")) a.Props["SavedPos"] = new UEVector(-1f, -1f, -1f);
-            Info.Props["LevelAction"] = (byte)0;
+                if (Actors[i] is { } a && IsA(a, "Mover")) a.Props.Put("SavedPos", new UEVector(-1f, -1f, -1f));
+            Info.Props.Put("LevelAction", (byte)0);
+            Phase("hub copies");
             for (int i = 0; i < Actors.Count; i++) if (Actors[i] is { } a) Ev(a, "PostSaveGame");
+            Phase("events after");
         }
 
         // Observation: a save's slot and body as written (the save round trip judge, --hp3-boot HP3_SAVE_ROUNDTRIP).
@@ -738,9 +757,9 @@ namespace HP1.UEScript
         // mode 2 when the render device's SuperHighDetailActors (+0x40) is set, else 1 when HighDetailActors (+0x3c) is, else 0.
         public void DetailChange(byte mode)
         {
-            Info.Props["DetailMode"] = mode;
+            Info.Props.Put("DetailMode", mode);
             if (Info.GetProp("Game") is UEObject game) Ev(game, "DetailChange");
-            for (int i = 0; i < Actors.Count; i++) if (Actors[i] is { } a) a.Props["StaticFilterState"] = (byte)0;
+            for (int i = 0; i < Actors.Count; i++) if (Actors[i] is { } a) a.Props.Put("StaticFilterState", (byte)0);
         }
 
         // LoadMap's re-sort [HP3 0x104212c0..]: [0], [1], static and not bAlwaysRelevant, static and bAlwaysRelevant,
@@ -789,6 +808,7 @@ namespace HP1.UEScript
         // Original: Engine.dll ?SpawnActor@ULevel@@QAEPAVAActor@@PAVUClass@@VFName@@VFVector@@VFRotator@@PAV2@HH22@Z [HP3 0x1042f000]
         public UEObject SpawnActor(UClass cls, Vector3 location, UERotator rotation, UEObject owner, UEObject instigator, bool noCollisionFail)
         {
+            Poisoned($"SpawnActor {cls?.Name}");
             Journal?.Invoke($"S+ {cls?.Name}");
             UEObject r = SpawnActorBody(cls, location, rotation, owner, instigator, noCollisionFail);
             Journal?.Invoke($"S- {r?.GetProp("Name") ?? "None"}");
@@ -818,24 +838,24 @@ namespace HP1.UEScript
                 return n;
             }, ObjectNames));
             a.OuterPath = PackageName;
-            a.Props["Outer"] = Package;
+            a.Props.Put("Outer", Package);
             // Original: Core.dll ?InitProperties@UObject@@SAXPAEHPAVUClass@@0HPAV1@2@Z [HP3 0x10141200] (the ConstructorLink pass, SubobjectRoot = the actor)
             Interp.InstanceSubobjects(a, r => Render.UE2EmitterViews.LoadSubobject(r.ObjectPath));
             // the class's C++ constructor (StaticConstructObject runs it after InitProperties): AHUD's makes the HUD's movies
             if (UEInterpreter.ClassIsA(cls, "HUD")) UEHp3Movie.ConstructHud(a, Interp);
-            a.Props["Tag"] = new UEName(cls.Name);
-            a.Props["Region"] = UEObject.MakeRegion(Info ?? a, -1, 0);
-            a.Props["Level"] = Info ?? a;
+            a.Props.Put("Tag", new UEName(cls.Name));
+            a.Props.Put("Region", UEObject.MakeRegion(Info ?? a, -1, 0));
+            a.Props.Put("Level", Info ?? a);
             BindSpawned?.Invoke(a);
-            a.Props["bTicked"] = !Ticked;
+            a.Props.Put("bTicked", !Ticked);
             if (I(a, "Role") != 4) throw new InvalidOperationException("Actor->Role==ROLE_Authority");
-            a.Props["Brush"] = null;
-            a.Props["Location"] = location;
-            a.Props["Rotation"] = rotation;
+            a.Props.Put("Brush", null);
+            a.Props.Put("Location", location);
+            a.Props.Put("Rotation", rotation);
             if (B(a, "bCollideActors") && HasHash) W.HashAddActor(View(a));
-            a.Props["PhysicsVolume"] = Info.GetProp("PhysicsVolume");
+            a.Props.Put("PhysicsVolume", Info.GetProp("PhysicsVolume"));
             SetOwner(a, owner);
-            a.Props["Instigator"] = instigator;
+            a.Props.Put("Instigator", instigator);
             if (I(a, "Physics") == 13) throw new NotSupportedException("HP3 SpawnActor: Karma init is not ported");
             InitExecution(a);
             NativeSpawned(a);
@@ -850,7 +870,7 @@ namespace HP1.UEScript
                 bool hashed = B(a, "bCollideActors") && HasHash;
                 if (hashed) W.HashRemoveActor(View(a));
                 // ULevel::CheckEncroachment (vtbl+0xc8) at the actor's Location and Rotation, bTouchNotify 1 [0x1042f2b1..]
-                if (W.CheckEncroachment(View(a), Loc(a), UEInterpreter.AsRotator(a.GetProp("Rotation")), true)) { DestroyActor(a, false); return null; }
+                if (W.CheckEncroachment(View(a), Loc(a), a.GetR("Rotation"), true)) { DestroyActor(a, false); return null; }
                 if (B(a, "bCollideActors") && HasHash) W.HashAddActor(View(a));
             }
             Ev(a, "PostBeginPlay");
@@ -872,6 +892,7 @@ namespace HP1.UEScript
         // Original: Engine.dll ?DestroyActor@ULevel@@QAEHPAVAActor@@H@Z [HP3 0x1042f7e0]
         public bool DestroyActor(UEObject a, bool netForce)
         {
+            Poisoned($"DestroyActor {a.Class?.Name}");
             Journal?.Invoke($"D+ {a.GetProp("Name")}");
             bool r = DestroyActorBody(a);
             Journal?.Invoke($"D- {(r ? 1 : 0)}");
@@ -884,7 +905,7 @@ namespace HP1.UEScript
             if (B(a, "bDeleteMe")) return true;
             if (I(a, "Role") != 4) throw new NotSupportedException("HP3 DestroyActor: the non-authority branches are not ported");
             int slot = Actors.IndexOf(a);
-            a.Props["bPendingDelete"] = true;
+            a.Props.Put("bPendingDelete", true);
             // [HP3 0x1042f94d..0x1042f96a] GetStateFrame() && StateFrame->StateNode (+0x1c) -> eventEndState. Every object
             // gets a StateFrame in UObject::InitExecution [HP3 Core 0x10140cfd] and FStateFrame::FStateFrame [HP3 Core
             // 0x10103788] sets StateNode = the class, so StateNode is never null: the gate is the probe mask alone (CallEvent).
@@ -911,7 +932,7 @@ namespace HP1.UEScript
             if (B(a, "bCollideActors") && HasHash) W.HashRemoveActor(View(a));
             if (slot < 0 || !ReferenceEquals(Actors[slot], a)) throw new InvalidOperationException("Actors(iActor)==ThisActor");
             Actors[slot] = null;
-            a.Props["bDeleteMe"] = true;
+            a.Props.Put("bDeleteMe", true);
             Audio?.NoteDestroy(a);   // [0x1042fc71..0x1042fc81] Engine->Audio->NoteDestroy (vtable +0xac)
             // [0x1042fc8a] ConditionalDestroy -> the virtual Destroy (UObject vtable +0x28 [HP3 Core 0x10140364]): of the class
             // overrides only AProjector's is ported here (its Detach(1): the projector's render info leaves the surfaces)
@@ -979,7 +1000,7 @@ namespace HP1.UEScript
             UEObject view = Actors.Find(a => IsA(a, "LevelLoadingView"));
             return SpawnActor(HP1.Core.UEClassRegistry.Shared.Find("Engine", "PlayerController"),
                               view is null ? default : Loc(view),
-                              view is null ? default : UEInterpreter.AsRotator(view.GetProp("Rotation")), null, null, false);
+                              view is null ? default : view.GetR("Rotation"), null, null, false);
         }
 
         // Original: Engine.dll ?Init@UGameEngine@@UAEXXZ [HP3 thunk 0x10306037, body not exported: FUN_1041b6f0], the part
@@ -992,8 +1013,8 @@ namespace HP1.UEScript
         {
             var wi = new UEObject { Class = worldInfoClass ?? throw new System.IO.InvalidDataException("GWorldInfo: no Engine.Engine WorldInfo class"), Interp = interp };
             wi.LoadDefaults();
-            if ((cmdGameState ?? iniDefaultGameState) is { } gs) wi.Props["strDefaultGameState"] = gs.ToUpperInvariant();
-            if (entryInfo is not null) entryInfo.Props["WorldInfo"] = wi;
+            if ((cmdGameState ?? iniDefaultGameState) is { } gs) wi.Props.Put("strDefaultGameState", gs.ToUpperInvariant());
+            if (entryInfo is not null) entryInfo.Props.Put("WorldInfo", wi);
             return wi;
         }
 
@@ -1001,7 +1022,7 @@ namespace HP1.UEScript
         // LevelInfo.LevelEnterText (+0x4e8) becomes URL.Map (not done here: the caller has no URL), and LevelInfo.WorldInfo
         // (+0x670) = GWorldInfo — Entry included (None there while Init has not made it yet).
         // Original: Engine.dll ?LoadMap@UGameEngine@@UAEPAVULevel@@ABVFURL@@PAVUPendingLevel@@PBV?$TMap@VFString@@V1@@@AAVFString@@@Z [HP3 0x1041c7f0]
-        public void SetWorldInfo(UEObject worldInfo) => Info.Props["WorldInfo"] = worldInfo;
+        public void SetWorldInfo(UEObject worldInfo) => Info.Props.Put("WorldInfo", worldInfo);
 
         public UEObject SpawnPlayActor(UEObject player, bool viewport, byte remoteRole, string portal, string options, string nameOption = null)
         {
@@ -1009,10 +1030,10 @@ namespace HP1.UEScript
             int before = Actors.Count;
             if (Ev(game, "Login", portal ?? "", options ?? "", "") is not UEObject pc) return null;
             SetPlayer(pc, player, viewport);
-            pc.Props["Role"] = (byte)4;
-            pc.Props["RemoteRole"] = remoteRole;
-            pc.Props["ShowFlags"] = 0x334cc80c;
-            pc.Props["RendMap"] = 5;
+            pc.Props.Put("Role", (byte)4);
+            pc.Props.Put("RemoteRole", remoteRole);
+            pc.Props.Put("ShowFlags", 0x334cc80c);
+            pc.Props.Put("RendMap", 5);
             Ev(game, "PostLogin", pc);
             UEObject pawn = pc.GetProp("Pawn") as UEObject;
             if (pawn is not null) { Ev(pc, "TravelPreAccept"); Ev(pawn, "TravelPreAccept"); }
@@ -1026,7 +1047,7 @@ namespace HP1.UEScript
                 if (records is null && I(Info, "NetMode") == 0) foreach (var kv in ti) { records = kv.Value; break; }
                 if (records is not null)
                     accepted = UELevelRuntime.AcceptTravelRecords(records, pawn, "Pawn",
-                        rec => SpawnActor(rec.Class, Loc(pawn), UEInterpreter.AsRotator(pawn.GetProp("Rotation")), pawn, null, true),
+                        rec => SpawnActor(rec.Class, Loc(pawn), pawn.GetR("Rotation"), pawn, null, true),
                         l => Log?.Invoke(l));
             }
             for (int i = accepted.Count - 1; i >= 0; i--) Ev(accepted[i], "TravelPreAccept");
@@ -1047,9 +1068,9 @@ namespace HP1.UEScript
         void SetPlayer(UEObject pc, UEObject player, bool viewport)
         {
             if (player is null) throw new InvalidOperationException("InPlayer!=NULL (UnActor.cpp 0x4d7)");
-            if (player.GetProp("Actor") is UEObject prev) prev.Props["Player"] = null;
-            pc.Props["Player"] = player;
-            player.Props["Actor"] = pc;
+            if (player.GetProp("Actor") is UEObject prev) prev.Props.Put("Player", null);
+            pc.Props.Put("Player", player);
+            player.Props.Put("Actor", pc);
             if (viewport) Ev(pc, "InitInputSystem");
         }
 
@@ -1175,18 +1196,18 @@ namespace HP1.UEScript
         {
             var im = new UEObject { Class = masterClass ?? throw new System.IO.InvalidDataException("UGameEngine::Init: no engine.InteractionMaster class"), Interp = Interp };
             im.LoadDefaults();
-            im.Props["Client"] = client ?? throw new ArgumentNullException(nameof(client), "UGameEngine::Init: no Client (0x1041c061 reads Engine->Client)");
+            im.Props.Put("Client", client ?? throw new ArgumentNullException(nameof(client), "UGameEngine::Init: no Client (0x1041c061 reads Engine->Client)"));
             object gc = Ev(im, "AddInteraction", "ini:Engine.Engine.GUIController", null);
             if (gc is UEObject g && IsA(g, "BaseGUIController"))
             {
                 Ev(g, "InitializeController");
-                viewport.Props["GUIController"] = g;
+                viewport.Props.Put("GUIController", g);
             }
             object con = Ev(im, "AddInteraction", "ini:Engine.Engine.Console", null);
-            if (con is UEObject c) im.Props["Console"] = c;
-            ((gc as UEObject) ?? throw new NullReferenceException("UGameEngine::Init: no GUIController interaction (0x1041c170 writes through it)")).Props["ViewportOwner"] = viewport;
-            ((con as UEObject) ?? throw new NullReferenceException("UGameEngine::Init: no Console interaction (0x1041c176 writes through it)")).Props["ViewportOwner"] = viewport;
-            viewport.Props["Console"] = Arr(im, "GlobalInteractions") is { Count: > 0 } gi ? gi[0] : throw new InvalidOperationException("UGameEngine::Init: GlobalInteractions is empty (0x1041c182 reads its first element)");
+            if (con is UEObject c) im.Props.Put("Console", c);
+            ((gc as UEObject) ?? throw new NullReferenceException("UGameEngine::Init: no GUIController interaction (0x1041c170 writes through it)")).Props.Put("ViewportOwner", viewport);
+            ((con as UEObject) ?? throw new NullReferenceException("UGameEngine::Init: no Console interaction (0x1041c176 writes through it)")).Props.Put("ViewportOwner", viewport);
+            viewport.Props.Put("Console", Arr(im, "GlobalInteractions") is { Count: > 0 } gi ? gi[0] : throw new InvalidOperationException("UGameEngine::Init: GlobalInteractions is empty (0x1041c182 reads its first element)"));
             return im;
         }
 
@@ -1200,7 +1221,8 @@ namespace HP1.UEScript
             "FastTrace", "LineOfSightTo", "ReachedDestination", "Pling", "KWDeleteSaveGame", "AddSpecialPawn", "RemoveSpecialPawn", "DetailChange",
         };
 
-        public void Register(Action<int, string, UENativeHandler> pair)
+        // pairV: the registration of a native written over the VM's tagged values (UENativesCore.PairV).
+        public void Register(Action<int, string, UENativeHandler> pair, Action<int, string, UENativeFn> pairV)
         {
             static UEObject Self(UEFrame f) => f.Context ?? f.Object;
             static UClass Cls(object[] args) => args.Length > 0 ? args[0] as UClass : null;
@@ -1229,10 +1251,10 @@ namespace HP1.UEScript
                 UEObject self = Self(frame);
                 UClass cls = Cls(args);
                 Vector3 loc = args.Length > 3 && args[3] is not null ? UEInterpreter.AsVector3(args[3]) : Loc(self);
-                UERotator rot = args.Length > 4 && args[4] is not null ? UEInterpreter.AsRotator(args[4]) : UEInterpreter.AsRotator(self.GetProp("Rotation"));
+                UERotator rot = args.Length > 4 && args[4] is not null ? UEInterpreter.AsRotator(args[4]) : self.GetR("Rotation");
                 if (cls is null) return null;
                 UEObject a = SpawnActor(cls, loc, rot, args.Length > 1 ? args[1] as UEObject : null, self.GetProp("Instigator") as UEObject, false);
-                if (a is not null && args.Length > 2 && !NameIsNone(args[2])) a.Props["Tag"] = args[2] is UEName n ? n : new UEName(args[2].ToString());
+                if (a is not null && args.Length > 2 && !NameIsNone(args[2])) a.Props.Put("Tag", args[2] is UEName n ? n : new UEName(args[2].ToString()));
                 return a;
             });
             // Original: Engine.dll ?execSetPhysics@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x1047ab80]
@@ -1252,30 +1274,30 @@ namespace HP1.UEScript
             pair(283, "SetCollisionSize", (interp, frame, args) =>
             {
                 UEObject self = Self(frame);
-                if (args.Length > 2 && args[2] is not null) self.Props["CollisionWidth"] = UEValue.AsFloat(args[2]);
+                if (args.Length > 2 && args[2] is not null) self.Props.Put("CollisionWidth", UEValue.AsFloat(args[2]));
                 SetCollisionSize(self, UEValue.AsFloat(args[0]), UEValue.AsFloat(args[1]));
                 return UEInterpreter.Box(true);
             });
             // The movement natives: the ported ULevel bodies on the actor's view (UEHp3MoveActor, UEHp3Physics).
             UEOctreeCheckResult Fresh() => new UEOctreeCheckResult { Time = 1f, Item = -1 };
             // Original: Engine.dll ?execMove@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d6190]: MoveActor(this, Delta, Rotation, Hit, 0, 0, 0, 0)
-            pair(266, "Move", (interp, frame, args) =>
+            pairV(266, "Move", (interp, frame, args) =>
             {
                 UEOctreeActor v = View(Self(frame));
-                return UEInterpreter.Box(UEHp3MoveActor.MoveActor(W, v, UEInterpreter.AsVector3(args[0]), v.Rotation, Fresh(), false, false, false, false));
+                return UEHp3MoveActor.MoveActor(W, v, UEInterpreter.AsVector3(args[0]), v.Rotation, Fresh(), false, false, false, false);
             });
             // Original: Engine.dll ?execSetLocation@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d62d0]: FarMoveActor(this, NewLocation, 0, 0, 0)
-            pair(267, "SetLocation", (interp, frame, args) =>
-                UEInterpreter.Box(UEHp3MoveActor.FarMoveActor(W, View(Self(frame)), UEInterpreter.AsVector3(args[0]), false, false, false)));
+            pairV(267, "SetLocation", (interp, frame, args) =>
+                UEHp3MoveActor.FarMoveActor(W, View(Self(frame)), UEInterpreter.AsVector3(args[0]), false, false, false));
             // Original: Engine.dll ?execSetRotation@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d6640]: MoveActor(this, 0, NewRotation, Hit, 0, 0, 0, 0)
-            pair(299, "SetRotation", (interp, frame, args) =>
-                UEInterpreter.Box(UEHp3MoveActor.MoveActor(W, View(Self(frame)), default, UEInterpreter.AsRotator(args[0]), Fresh(), false, false, false, false)));
+            pairV(299, "SetRotation", (interp, frame, args) =>
+                UEHp3MoveActor.MoveActor(W, View(Self(frame)), default, UEInterpreter.AsRotator(args[0]), Fresh(), false, false, false, false));
             // Original: Engine.dll ?execMoveSmooth@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x10486390]: bJustTeleported cleared, moveSmooth
-            pair(3969, "MoveSmooth", (interp, frame, args) =>
+            pairV(3969, "MoveSmooth", (interp, frame, args) =>
             {
                 UEOctreeActor v = View(Self(frame));
                 v.bJustTeleported = false;
-                return UEInterpreter.Box(UEHp3Physics.MoveSmooth(W, v, UEInterpreter.AsVector3(args[0])));
+                return UEHp3Physics.MoveSmooth(W, v, UEInterpreter.AsVector3(args[0]));
             });
             // Original: Engine.dll ?execOnlyAffectPawns@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d0e70]: only with bCollideActors and a
             // changed value: SetCollision(0, ...), bOnlyAffectPawns = B, SetCollision(1, ...); otherwise nothing is written
@@ -1286,7 +1308,7 @@ namespace HP1.UEScript
                 if (B(self, "bCollideActors") && b != B(self, "bOnlyAffectPawns"))
                 {
                     SetCollision(self, false, B(self, "bBlockActors"), B(self, "bBlockPlayers"));
-                    self.Props["bOnlyAffectPawns"] = b;
+                    self.Props.Put("bOnlyAffectPawns", b);
                     SetCollision(self, true, B(self, "bBlockActors"), B(self, "bBlockPlayers"));
                 }
                 return null;
@@ -1299,14 +1321,14 @@ namespace HP1.UEScript
             {
                 UEObject self = Self(frame);
                 Vector3 n = UEInterpreter.AsVector3(args[0]);
-                if (!NameIsNone(self.GetProp("AttachmentBone"))) { self.Props["RelativeLocation"] = n; return UEInterpreter.Box(true); }
+                if (!NameIsNone(self.GetProp("AttachmentBone"))) { self.Props.Put("RelativeLocation", n); return UEInterpreter.Box(true); }
                 if (self.GetProp("Base") is not UEObject b) return UEInterpreter.Box(false);
-                Vector3 target = RelativeLocationTarget(n, Loc(b), UEInterpreter.AsRotator(b.GetProp("Rotation")));
+                Vector3 target = RelativeLocationTarget(n, Loc(b), b.GetR("Rotation"));
                 bool r = UEHp3MoveActor.FarMoveActor(W, View(self), target, false, false, true);
                 if (self.GetProp("Base") is UEObject b2)
                 {
                     Vector3 l = Loc(self), l2 = Loc(b2);
-                    self.Props["RelativeLocation"] = new Vector3(l.x - l2.x, l.y - l2.y, l.z - l2.z);
+                    self.Props.Put("RelativeLocation", new Vector3(l.x - l2.x, l.y - l2.y, l.z - l2.z));
                 }
                 return UEInterpreter.Box(r);
             });
@@ -1318,12 +1340,12 @@ namespace HP1.UEScript
             {
                 UEObject self = Self(frame);
                 UERotator nr = UEInterpreter.AsRotator(args[0]);
-                if (!NameIsNone(self.GetProp("AttachmentBone"))) { self.Props["RelativeRotation"] = nr; return UEInterpreter.Box(true); }
+                if (!NameIsNone(self.GetProp("AttachmentBone"))) { self.Props.Put("RelativeRotation", nr); return UEInterpreter.Box(true); }
                 if (self.GetProp("Base") is UEObject b)
                 {
                     if (B(self, "bHardAttach") && !B(self, "bBlockActors") && !B(self, "bBlockPlayers"))
                         throw new NotSupportedException("HP3 SetRelativeRotation: the bHardAttach matrix branch [0x104d6896..0x104d6b3a] is not ported");
-                    nr = RelativeRotationTarget(nr, UEInterpreter.AsRotator(b.GetProp("Rotation")));
+                    nr = RelativeRotationTarget(nr, b.GetR("Rotation"));
                 }
                 UEOctreeActor v = View(self);
                 return UEInterpreter.Box(UEHp3MoveActor.MoveActor(W, v, default, nr, Fresh(), false, false, false, false));
@@ -1371,19 +1393,19 @@ namespace HP1.UEScript
             // (BaseClass, out Actor, out HitLoc, out HitNorm, End, optional Start = Location, optional Extent = 0, optional
             // 8th dword): BaseClass None -> Actor [0x104d802a]; flags 0x93 when the 8th is non-zero, else 0x9f [0x104d8003..18];
             // XLevel->MultiLineCheck(GMem, End, Start, Extent, Level, flags, this) [0x104d8094]; then the walk below.
-            pair(309, "TraceActors", (interp, frame, args) =>
+            pairV(309, "TraceActors", (interp, frame, args) =>
             {
                 UEObject self = Self(frame);
-                UClass cls = Cls(args) ?? HP1.Core.UEClassRegistry.Shared.Find("Engine", "Actor");
-                Vector3 end = UEInterpreter.AsVector3(args.Length > 4 ? args[4] : null);
-                Vector3 start = args.Length > 5 && args[5] is not null ? UEInterpreter.AsVector3(args[5]) : Loc(self);
-                Vector3 extent = args.Length > 6 && args[6] is not null ? UEInterpreter.AsVector3(args[6]) : default;
-                uint flags = args.Length > 7 && args[7] is not null && UEInterpreter.ToBool(args[7]) ? 0x93u : 0x9fu;
+                UClass cls = (args.Length > 0 ? args[0].O as UClass : null) ?? HP1.Core.UEClassRegistry.Shared.Find("Engine", "Actor");
+                Vector3 end = UEInterpreter.AsVector3(args.Length > 4 ? args[4] : default(UEVal));
+                Vector3 start = args.Length > 5 && !args[5].IsNull ? UEInterpreter.AsVector3(args[5]) : Loc(self);
+                Vector3 extent = args.Length > 6 && !args[6].IsNull ? UEInterpreter.AsVector3(args[6]) : default;
+                uint flags = args.Length > 7 && !args[7].IsNull && UEInterpreter.ToBool(args[7]) ? 0x93u : 0x9fu;
                 var hits = new List<(UEObject Actor, Vector3 Loc, Vector3 Norm)>();
                 for (UEOctreeCheckResult c = W.MultiLineCheck(end, start, extent, View((UEObject)self.GetProp("Level")), flags, View(self)); c != null; c = c.Next)
                     hits.Add((c.Actor?.Obj, c.Location, c.Normal));
                 interp.PendingIterator = new TraceWalk(hits, cls);
-                return null;
+                return default;
             });
             // Original: Engine.dll ?execTrace@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104dba40]
             // (out HitLocation, out HitNormal, End, optional Start = Location, optional bTraceActors = bCollideActors (+0x2ec bit 2),
@@ -1391,14 +1413,14 @@ namespace HP1.UEScript
             // bTraceActors [0x104dbc9e..0x104dbcab]; 0x1000 always (the Material pointer is the out parameter's or a local, never
             // null [0x104dbcb1]). A Controller with a Pawn traces as the Pawn [0x104dbcbd..0x104dbcda]. XLevel->SingleLineCheck
             // (+0xd4) into a FCheckResult(Time 1, Item -1); the outs copied whether hit or not; the result is Hit.Actor.
-            pair(277, "Trace", (interp, frame, args) =>
+            pairV(277, "Trace", (interp, frame, args) =>
             {
                 UEObject self = Self(frame);
-                Vector3 end = UEInterpreter.AsVector3(args.Length > 2 ? args[2] : null);
-                Vector3 start = args.Length > 3 && args[3] is not null ? UEInterpreter.AsVector3(args[3]) : Loc(self);
-                bool traceActors = args.Length > 4 && args[4] is not null ? UEInterpreter.ToBool(args[4]) : View(self).bCollideActors;
-                Vector3 extent = args.Length > 5 && args[5] is not null ? UEInterpreter.AsVector3(args[5]) : default;
-                int iFlags = args.Length > 7 && args[7] is not null ? UEInterpreter.ToInt(args[7]) : 0;
+                Vector3 end = UEInterpreter.AsVector3(args.Length > 2 ? args[2] : default(UEVal));
+                Vector3 start = args.Length > 3 && !args[3].IsNull ? UEInterpreter.AsVector3(args[3]) : Loc(self);
+                bool traceActors = args.Length > 4 && !args[4].IsNull ? UEInterpreter.ToBool(args[4]) : View(self).bCollideActors;
+                Vector3 extent = args.Length > 5 && !args[5].IsNull ? UEInterpreter.AsVector3(args[5]) : default;
+                int iFlags = args.Length > 7 && !args[7].IsNull ? UEInterpreter.ToInt(args[7]) : 0;
                 uint flags = (iFlags != 0 ? (uint)iFlags : traceActors ? 0xbfu : 0x86u) | 0x1000u;
                 UEOctreeActor source = View(self);
                 if (UEInterpreter.ClassIsA(self.Class, "Controller") && ((UEHp3ControllerActor)source).Pawn is { } pawn) source = pawn;
@@ -1408,8 +1430,8 @@ namespace HP1.UEScript
                 if (args.Length > 1) args[1] = hit.Normal;
                 // Hit.Material as script reads it (KWPawn.TraceMaterial: Material.MaterialType): the object itself, whether the hit
                 // gave a BSP surface's, a skin, a static mesh's Materials(i).Material or the Material class's DefaultMaterial
-                if (args.Length > 6) args[6] = hit.Material is null or UEObject ? hit.Material : W.LoadedObject(hit.Material);
-                return hit.Actor?.Obj;
+                if (args.Length > 6) args[6] = UEVal.FromObject(hit.Material is null or UEObject ? hit.Material : W.LoadedObject(hit.Material));
+                return UEVal.FromObject(hit.Actor?.Obj);
             });
             // Original: Engine.dll ?execFastTrace@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d6df0]
             // (End, optional Start = Location (+0x150, copied before the argument is read)): XLevel->SingleLineCheck (+0xd4) from
@@ -1456,8 +1478,8 @@ namespace HP1.UEScript
             pair(529, "AddController", (interp, frame, args) =>
             {
                 UEObject c = Self(frame), info = (UEObject)c.GetProp("Level");
-                c.Props["nextController"] = info.GetProp("ControllerList");
-                info.Props["ControllerList"] = c;
+                c.Props.Put("nextController", info.GetProp("ControllerList"));
+                info.Props.Put("ControllerList", c);
                 return null;
             });
             // Original: Engine.dll ?execRemoveController@AController@@QAEXAAUFFrame@@QAX@Z [HP3 0x103fc200]
@@ -1465,9 +1487,9 @@ namespace HP1.UEScript
             {
                 UEObject c = Self(frame), info = (UEObject)c.GetProp("Level");
                 UEObject n = info.GetProp("ControllerList") as UEObject;
-                if (ReferenceEquals(n, c)) { info.Props["ControllerList"] = c.GetProp("nextController"); return null; }
+                if (ReferenceEquals(n, c)) { info.Props.Put("ControllerList", c.GetProp("nextController")); return null; }
                 for (; n is not null; n = n.GetProp("nextController") as UEObject)
-                    if (ReferenceEquals(n.GetProp("nextController"), c)) { n.Props["nextController"] = c.GetProp("nextController"); break; }
+                    if (ReferenceEquals(n.GetProp("nextController"), c)) { n.Props.Put("nextController", c.GetProp("nextController")); break; }
                 return null;
             });
             // StaticLoadObject(ObjectClass, NULL, Name, NULL, LOAD_NoWarn | (bMayFail ? LOAD_Quiet : 0), NULL)
@@ -1498,13 +1520,13 @@ namespace HP1.UEScript
                 set(a, args);
                 if (hashed) W.HashAddActor(View(a));
                 HP1.UEScript.Render.UE2RenderRevision.Clear(a);
-                a.Props["bNetDirty"] = true;
+                a.Props.Put("bNetDirty", true);
                 return null;
             });
             // Original: Engine.dll ?SetDrawScale@AActor@@QAEXM@Z [HP3 0x103e60f0]
-            DrawSetter(0, "SetDrawScale", (a, args) => a.Props["DrawScale"] = Convert.ToSingle(args[0]));
+            DrawSetter(0, "SetDrawScale", (a, args) => a.Props.Put("DrawScale", Convert.ToSingle(args[0])));
             // Original: Engine.dll ?SetDrawScale3D@AActor@@QAEXVFVector@@@Z [HP3 0x103e6420]
-            DrawSetter(0, "SetDrawScale3D", (a, args) => a.Props["DrawScale3D"] = UEInterpreter.AsVector3(args[0]));
+            DrawSetter(0, "SetDrawScale3D", (a, args) => a.Props.Put("DrawScale3D", UEInterpreter.AsVector3(args[0])));
             // Original: Engine.dll ?SetDrawType@AActor@@QAEXW4EDrawType@@@Z [HP3 0x103e6310]
             pair(0, "SetDrawType", (interp, frame, args) => { W.SetDrawType(View(Self(frame)), (byte)UEInterpreter.ToInt(args[0])); return null; });
             // Original: Engine.dll ?execEncompasses@AVolume@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d1f80]
@@ -1527,8 +1549,8 @@ namespace HP1.UEScript
             pair(0, "AddSpecialPawn", (interp, frame, args) =>
             {
                 UEObject self = Self(frame);
-                self.Props["nextSpecialPawn"] = Info.GetProp("SpecialPawnList");
-                Info.Props["SpecialPawnList"] = self;
+                self.Props.Put("nextSpecialPawn", Info.GetProp("SpecialPawnList"));
+                Info.Props.Put("SpecialPawnList", self);
                 return null;
             });
             // Original: Engine.dll ?execRemoveSpecialPawn@APawn@@QAEXAAUFFrame@@QAX@Z [HP3 0x10474aa0]
@@ -1538,9 +1560,9 @@ namespace HP1.UEScript
             {
                 UEObject self = Self(frame);
                 UEObject n = Info.GetProp("SpecialPawnList") as UEObject;
-                if (ReferenceEquals(n, self)) { Info.Props["SpecialPawnList"] = self.GetProp("nextSpecialPawn"); return null; }
+                if (ReferenceEquals(n, self)) { Info.Props.Put("SpecialPawnList", self.GetProp("nextSpecialPawn")); return null; }
                 for (; n is not null; n = n.GetProp("nextSpecialPawn") as UEObject)
-                    if (ReferenceEquals(n.GetProp("nextSpecialPawn"), self)) { n.Props["nextSpecialPawn"] = self.GetProp("nextSpecialPawn"); break; }
+                    if (ReferenceEquals(n.GetProp("nextSpecialPawn"), self)) { n.Props.Put("nextSpecialPawn", self.GetProp("nextSpecialPawn")); break; }
                 return null;
             });
             // Original: Engine.dll ?execDetailChange@ALevelInfo@@QAEXAAUFFrame@@QAX@Z [HP3 0x104cf460]
@@ -1572,7 +1594,7 @@ namespace HP1.UEScript
             {
                 UEObject self = Self(frame);
                 bool Has(int i) => args.Length > i && args[i] is not null;
-                float Fl(int i, string def) => Has(i) ? UEInterpreter.AsFloat(args[i]) : UEInterpreter.AsFloat(self.GetProp(def));
+                float Fl(int i, string def) => Has(i) ? UEInterpreter.AsFloat(args[i]) : self.GetF(def);
                 bool simulated = frame.Func is UFunction caller && caller.FunctionFlags.HasFlag(UELib.Flags.FunctionFlag.Simulated);   // Cast<UFunction>(Stack.Node) +0x84 & 0x100
                 UEHp3Hearing.PlaySound(W, View(self), owned, simulated, ViewportActor(), self.ObjectId, Has(0) ? args[0] : null,
                     Has(1) ? (byte)UEInterpreter.ToInt(args[1]) : (byte)1, Fl(2, "TransientSoundVolume"), Has(3) && UEInterpreter.ToBool(args[3]),
@@ -1663,7 +1685,7 @@ namespace HP1.UEScript
             RegisterBoolOps(); RegisterIntOps(); RegisterByteOps(); RegisterFloatOps(); RegisterStringOpsPure();
             RegisterMathOps(); RegisterVectorOps(); RegisterTypeOpsPure();
             RegisterStateOpsPure(); RegisterActorTimerAndPawnListOps(); RegisterEngineSelfContainedOps();
-            level.Register(Pair);
+            level.Register(Pair, PairV);
             UEHp3PersistentStore.Register(Pair);
             UEHp3GameNatives.Register(Pair);
             UE2Gui.Register(Pair, GetByName);

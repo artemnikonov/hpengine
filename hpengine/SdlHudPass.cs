@@ -141,6 +141,27 @@ namespace HPEngine
         // NOT ported for HUD/menu: "UI/pictures enhanced everywhere" conflicts with
         // "Texture Detail as the original".
         // pagePixels: screen pixels the quad's texture window spans per whole texture width (quad width / U span).
+        // Rule 3's counter for a canvas texture made at its first tile (UESlow: "[First]" in play).
+        readonly struct HudNote : IDisposable
+        {
+            readonly string _what, _name; readonly long _t0;
+            public HudNote(string what, string name, long t0) { _what = what; _name = name; _t0 = t0; }
+            public void Dispose() => UESlow.Note(_what, _name, _t0);
+        }
+
+        // A canvas texture of the reach list made now, under the key its first tile or glyph asks for. true: made here.
+        public bool PrepareHud(string path, bool glyph)
+        {
+            if (string.IsNullOrEmpty(path) || path == "None" || _src is null || UERuntimeTextures.TryGet(path, out _)) return false;
+            // only a texture the canvas has a picture for (anything else is the draw's own loud case)
+            UETextureSource.TextureData d = _src.Get(path);
+            bool exported = d is { State: "EXPORTED", Levels.Length: > 0 };
+            if (!(exported || !glyph && d is { State: "EXPORTED_RGBA" or "PROCEDURAL_NO_PIXELS" })) return false;
+            int before = _hudTex.Count + _hudProc.Count;
+            HudTexture(path, glyph ? HudQuadSource.Glyph : HudQuadSource.Tile, 0);
+            return _hudTex.Count + _hudProc.Count != before;
+        }
+
         nint HudTexture(string path, HudQuadSource source, float pagePixels)
         {
             if (string.IsNullOrEmpty(path)) return (nint)_hudWhite;
@@ -157,6 +178,7 @@ namespace HPEngine
                 int scale = nf is null ? 1 : Math.Max(1, (int)MathF.Round(pagePixels / rt.USize));
                 string rkey = (glyph ? "rtfont|" : "rt|") + path + "|" + rt.Version + "|" + scale;
                 if (_hudTex.TryGetValue(rkey, out nint rtex)) return rtex;
+                long rt0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (nf is not null)
                 {
                     byte[] cov = nf.Coverage(scale);
@@ -173,6 +195,7 @@ namespace HPEngine
                         if (_hudTex.Remove(keys[0], out nint old)) SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)old);
                         keys.RemoveAt(0);
                     }
+                    UESlow.Note("font pages", rkey, rt0);
                     return _hudTex[rkey] = (nint)ct;
                 }
                 var px = new byte[rt.USize * rt.VSize * 4];
@@ -194,10 +217,14 @@ namespace HPEngine
                 var gt = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, rt.USize, rt.VSize, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER);
                 UploadLevels(gt, new[] { (rt.USize, rt.VSize, px) });
                 _hudTex[rkey] = (nint)gt;
+                // a picture the script made (CreateTextureFromBMP, a native font's page): new by its nature, counted apart
+                UESlow.Note(glyph ? "font pages" : "runtime textures", rkey, rt0);
                 return (nint)gt;
             }
             string key = (source == HudQuadSource.Glyph ? "font|" : "hud|") + path;
             if (_hudTex.TryGetValue(key, out nint t)) return t;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            using var note = new HudNote(source == HudQuadSource.Glyph ? "font pages" : "hud textures", key, t0);
             UETextureSource.TextureData d = _src.Get(path);
             if (d is not null && d.State == "EXPORTED_RGBA" && source != HudQuadSource.Glyph)
             {
@@ -250,7 +277,7 @@ namespace HPEngine
                     px[i * 4] = zero && masked ? (byte)0 : pal[c]; px[i * 4 + 1] = zero && masked ? (byte)0 : pal[c + 1];
                     px[i * 4 + 2] = zero && masked ? (byte)0 : pal[c + 2]; px[i * 4 + 3] = zero ? (byte)0 : (byte)255;
                 }
-                UploadLevels((SDL_GPUTexture*)p.tex, new[] { (e.Width, e.Height, px) });
+                UploadLevels((SDL_GPUTexture*)p.tex, new[] { (e.Width, e.Height, px) }, perFrame: true);
                 p.version = e.Version;
             }
             _hudProc[path] = p;

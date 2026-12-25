@@ -65,7 +65,7 @@ namespace HP1.UEScript
                 ? UEInterpreter.AsVector3(args[0]) : Vector3.zero;
             Vector3 start = args is { Length: > 1 } && args[1] is not null
                 ? UEInterpreter.AsVector3(args[1])
-                : UEInterpreter.AsVector3(self?.GetProp(PK.Location));
+                : UEP.V(self, PK.Location);
 
             if (args is { Length: > 3 } && UEInterpreter.ToBool(args[3]))
                 throw new NotSupportedException(
@@ -122,8 +122,8 @@ namespace HP1.UEScript
                 Interp = interp,
                 Class = HP1.Core.UEClassRegistry.Shared.Find("Texture"),
             };
-            tex.Props["Name"] = new UEName(material.Name);
-            tex.Props["FootstepSound"] = facts.FootstepSound;
+            tex.Props.Put("Name", new UEName(material.Name));
+            tex.Props.Put("FootstepSound", facts.FootstepSound);
             _traceTextureObjects[key] = tex;
             return tex;
         }
@@ -571,7 +571,7 @@ namespace HP1.UEScript
         // actor on the LevelInfo.
         public void FindBase(UEInterpreter interp, UEObject actor)
         {
-            Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+            Vector3 loc = actor.GetV(PK.Location);
             // Extent — GetCylinderExtent(this) (Engine.dll.c:21141, call 0x103e5064).
             Vector3 extent = GetCylinderExtent(actor);
             var end = new Vector3(loc.x, loc.y, loc.z - 8f);

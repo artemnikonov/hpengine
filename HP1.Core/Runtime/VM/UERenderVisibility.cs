@@ -703,7 +703,7 @@ namespace HP1.UEScript
             Action shadowBoundVisible = null)
         {
             if (viewer is null) return;
-            if ((UEValue.ToInt(viewer.GetProp(PK.ShowFlags)) & 8) == 0) return;
+            if ((viewer.GetI(PK.ShowFlags) & 8) == 0) return;
             var vr = new ViewerReads(viewer);
             var asList = levelActors as List<UEObject>;
             for (int i = 0; i < levelActors.Count; i++)
@@ -714,16 +714,16 @@ namespace HP1.UEScript
                 if (!DynamicsHeadPasses(a, vr, highDetailActors, recursion)) continue;
                 if (DynamicsActorPassesAfterHead(frame, a, viewer, exclude, vr))
                 {
-                    Vector3 loc = UEValue.AsVector3(a.GetProp(PK.Location));
+                    Vector3 loc = a.GetV(PK.Location);
                     if (a.GetProp(PK.Brush) is not null && UEInterpreter.ClassIsA(a.Class, "Brush")
-                        && !UEValue.ToBool(a.GetProp(PK.bStatic)))
+                        && !a.GetZ(PK.bStatic))
                         brushUpdate?.Invoke(a);
                     else
                     {
                         sprite?.Invoke(a);
                         if (a.GetDeclared("Actor", "Shadow") is UEObject shadow && !shadow.Destroyed
                             && rendMap is not (13 or 14 or 15)
-                            && ShadowBoxVisible(frame, loc, UEValue.AsFloat(a.GetProp(PK.CollisionRadius)), shadowBoundVisible))
+                            && ShadowBoxVisible(frame, loc, a.GetF(PK.CollisionRadius), shadowBoundVisible))
                             update(a);
                     }
                 }
@@ -742,7 +742,7 @@ namespace HP1.UEScript
         static bool DynamicsHeadPasses(UEObject a, in ViewerReads vr, bool highDetailActors, int recursion)
         {
             if (a is null || a.Destroyed) return false;
-            if (UEValue.ToBool(a.GetProp(PK.bHighDetail)) && !highDetailActors) return false;
+            if (a.GetZ(PK.bHighDetail) && !highDetailActors) return false;
             return !(recursion == 0 && !vr.Behind && ReferenceEquals(a, vr.ViewTarget));
         }
 
@@ -759,7 +759,7 @@ namespace HP1.UEScript
             void Read()
             {
                 _version = _v.Props.Version; _class = _v.Class; _generation = HP1.Core.UEClassRegistry.Shared.Generation;
-                Behind = UEValue.ToBool(_v.GetProp(PK.bBehindView));
+                Behind = _v.GetZ(PK.bBehindView);
                 ViewTarget = _v.GetProp(PK.ViewTarget);
                 IsPlayerPawn = UEInterpreter.ClassIsA(_v.Class, "PlayerPawn");
             }
@@ -786,12 +786,12 @@ namespace HP1.UEScript
         {
             bool behind = vr.Behind;
             if (ReferenceEquals(a, exclude)) return false;
-            if (UEValue.ToBool(a.GetProp(PK.bHidden)) && !HiddenShownAsPath(a, viewer)) return false;
+            if (a.GetZ(PK.bHidden) && !HiddenShownAsPath(a, viewer)) return false;
             if (!vr.IsPlayerPawn) return false;   // IsA APlayerPawn failed -> 0x10b3051a
             // APlayerPawn::IsActorVisible is always true (0x10379720).
-            Vector3 loc = UEValue.AsVector3(a.GetProp(PK.Location));
+            Vector3 loc = a.GetV(PK.Location);
             Vector3 org = frame.Coords.Origin;
-            float visR = UEValue.AsFloat(a.GetProp(PK.VisibilityRadius));
+            float visR = a.GetF(PK.VisibilityRadius);
             if (visR != 0f)
             {
                 // PC24: sum of squares and fsqrt (appSqrt -> MSVCRT sqrt) in single precision.
@@ -799,10 +799,10 @@ namespace HP1.UEScript
                 float dist = (float)Math.Sqrt(dy * dy + dx * dx);
                 if (!(visR > dist)) return false;
             }
-            float visH = UEValue.AsFloat(a.GetProp(PK.VisibilityHeight));
+            float visH = a.GetF(PK.VisibilityHeight);
             if (visH != 0f && !(Math.Abs(loc.z - org.z) < visH)) return false;
-            if (UEValue.ToBool(a.GetProp(PK.bOnlyOwnerSee)) && (!OwnedBy(a, viewer) || behind)) return false;
-            if (UEValue.ToBool(a.GetProp(PK.bOwnerNoSee)) && OwnedBy(a, viewer) && !behind) return false;
+            if (a.GetZ(PK.bOnlyOwnerSee) && (!OwnedBy(a, viewer) || behind)) return false;
+            if (a.GetZ(PK.bOwnerNoSee) && OwnedBy(a, viewer) && !behind) return false;
             return true;
         }
 
@@ -813,7 +813,7 @@ namespace HP1.UEScript
         // fields (tools/hp2/render_diff.py; bools bHighDetail/bOwnerNoSee/bOnlyOwnerSee/bDynamicLight/bHiddenEd renumbered).
         static bool HiddenShownAsPath(UEObject a, UEObject viewer)
             => UEGameProfile.Current.Game == UEEdition.Game.HP2
-               && (UEValue.ToInt(viewer.GetProp(PK.ShowFlags)) & 0x1000) != 0
+               && (viewer.GetI(PK.ShowFlags) & 0x1000) != 0
                && (UEInterpreter.ClassIsA(a.Class, "Keypoint") || UEInterpreter.ClassIsA(a.Class, "PatrolPoint"));
 
         // Owner chain, starting at the actor itself (0x10b2fd33..44).

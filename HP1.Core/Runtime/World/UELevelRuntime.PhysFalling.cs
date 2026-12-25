@@ -62,18 +62,18 @@ namespace HP1.UEScript
             if (zone is null)
                 throw new InvalidDataException(
                     $"Core PhysFalling missing zone actor={actor.GetProp(PK.Name)}");
-            if (UEInterpreter.ToInt(region.GetProp(PK.ZoneNumber)) == 0)
+            if (region.GetI(PK.ZoneNumber) == 0)
             {
                 FellOutOfWorld(interp, actor, falling: true);
                 return;
             }
 
-            Vector3 originalAcceleration = UEInterpreter.AsVector3(actor.GetProp(PK.Acceleration));
+            Vector3 originalAcceleration = actor.GetV(PK.Acceleration);
             Vector3 acceleration = originalAcceleration;
             bool pawn = UEInterpreter.ClassIsA(actor.Class, "Pawn");
             UEObject level = interp.GetLevelInfo();
 
-            float airControl = UEInterpreter.AsFloat(actor.GetProp(PK.AirControl));
+            float airControl = actor.GetF(PK.AirControl);
             // bBounce is ported (85374-85379).
             //
             // THIS BIT MUST NOT BE CACHED. Shipped reads it LIVE from actor memory at
@@ -91,18 +91,18 @@ namespace HP1.UEScript
             if (pawn)
             {
                 float effectiveAirControl = airControl;
-                float accelRate = UEInterpreter.AsFloat(actor.GetProp(PK.AccelRate));
+                float accelRate = actor.GetF(PK.AccelRate);
                 if (effectiveAirControl > 0.15f)
                 {
-                    Vector3 predictedVelocity = UEInterpreter.AsVector3(actor.GetProp(PK.Velocity));
+                    Vector3 predictedVelocity = actor.GetV(PK.Velocity);
                     if (acceleration.sqrMagnitude > 0f)
                         predictedVelocity += acceleration.normalized
                             * (effectiveAirControl * accelRate);
-                    Vector3 start = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+                    Vector3 start = actor.GetV(PK.Location);
                     Vector3 end = start
                         + new Vector3(predictedVelocity.x * dt, predictedVelocity.y * dt, 0f);
-                    float r = UEInterpreter.AsFloat(actor.GetProp(PK.CollisionRadius));
-                    float h = UEInterpreter.AsFloat(actor.GetProp(PK.CollisionHeight));
+                    float r = actor.GetF(PK.CollisionRadius);
+                    float h = actor.GetF(PK.CollisionHeight);
                     (bool clearanceHit, _, _, _) = LineTrace(interp, actor, start, end,
                         new Vector3(r, r, h), 6);
                     if (clearanceHit) effectiveAirControl = 0.05f;
@@ -110,11 +110,11 @@ namespace HP1.UEScript
 
                 float maxAcceleration = effectiveAirControl * accelRate;
                 acceleration.z = 0f;
-                Vector3 velocity = UEInterpreter.AsVector3(actor.GetProp(PK.Velocity));
+                Vector3 velocity = actor.GetV(PK.Velocity);
                 // Disasm 0x103eed2a..0x103eed72: hs = appSqrt(Vx·Vx + Vy·Vy) stays in the register (PC64) for the
                 // compares and for the budget (10 − hs) / dt + budget, rounded to float once.
                 (float horizontalSpeed, bool below10, bool atGroundSpeed) = FallingHorizontalSpeed(velocity.x, velocity.y,
-                    UEInterpreter.AsFloat(actor.GetProp(PK.GroundSpeed)));
+                    actor.GetF(PK.GroundSpeed));
                 if (below10)
                     maxAcceleration = FallingLowSpeedBudget(velocity.x, velocity.y, maxAcceleration, dt);
                 else if (atGroundSpeed)
@@ -128,7 +128,7 @@ namespace HP1.UEScript
                 // 0x103eed77..0x103eeda2: (X·X + Y·Y) + Z·Z against budget·budget, both in the register.
                 if (RegisterGreater(acceleration, maxAcceleration))
                     acceleration = acceleration.normalized * maxAcceleration;
-                actor.Props["Acceleration"] = acceleration;
+                actor.Props.Put("Acceleration", acceleration);
             }
 
             float remaining = dt;
@@ -168,10 +168,10 @@ namespace HP1.UEScript
                 float timeTick = remaining <= 0.1f ? remaining : Math.Min(remaining * 0.5f, 0.1f);
                 remaining -= timeTick;
 
-                Vector3 location = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-                Vector3 oldVelocity = UEInterpreter.AsVector3(actor.GetProp(PK.Velocity));
-                actor.Props["OldLocation"] = location;
-                actor.Props["bJustTeleported"] = false;
+                Vector3 location = actor.GetV(PK.Location);
+                Vector3 oldVelocity = actor.GetV(PK.Velocity);
+                actor.Props.Put("OldLocation", location);
+                actor.Props.Put("bJustTeleported", false);
 
                 // Zone, gravity and acceleration are read LIVE on every substep
                 // (this+0xa0, +0x13c in each formula 84873-85144): a zone change by the move
@@ -179,8 +179,8 @@ namespace HP1.UEScript
                 zone = (actor.GetProp(PK.Region) as UEObject)?.GetProp(PK.Zone) as UEObject
                     ?? throw new InvalidDataException(
                         $"Core PhysFalling missing zone actor={actor.GetProp(PK.Name)}");
-                Vector3 gravity = UEInterpreter.AsVector3(zone.GetProp(PK.ZoneGravity));
-                Vector3 liveAcceleration = UEInterpreter.AsVector3(actor.GetProp(PK.Acceleration));
+                Vector3 gravity = zone.GetV(PK.ZoneGravity);
+                Vector3 liveAcceleration = actor.GetV(PK.Acceleration);
                 // Velocity formula choice (0x103eef17..0x103ef472; repeated at the apex 0x103ef58e..0x103efc05):
                 // zone water -> buoyancy and fluid friction; else Decoration.bBobbing -> half gravity; else PlayerPawn
                 // with FootRegion.Zone.bWaterZone and oldVz<0 -> foot-zone friction (FallingFluidVelocity); else the
@@ -213,25 +213,25 @@ namespace HP1.UEScript
                 if (horizontalSpeedCap != 0f)
                     (midpointVelocity.x, midpointVelocity.y) = FallingHorizontalCap(midpointVelocity.x, midpointVelocity.y, horizontalSpeedCap);
 
-                actor.Props["Velocity"] = midpointVelocity;
+                actor.Props.Put("Velocity", midpointVelocity);
                 // Move ZoneVelocity (85175-85192, disasm 0x103efcd9-0x103efd92):
                 // taken if the bIsPawn bit (Actor+0x28 & 0x2000000) is clear, or the actor
                 // is a PlayerPawn, or |ZoneVelocity|² > 40000; otherwise zero.
                 // The same vector is subtracted in the tail ([ebp-0x8c], 0x103f05e1).
-                Vector3 zoneVelocity = UEInterpreter.AsVector3(zone.GetProp(PK.ZoneVelocity));
-                if (UEInterpreter.ToBool(actor.GetProp(PK.bIsPawn))
+                Vector3 zoneVelocity = zone.GetV(PK.ZoneVelocity);
+                if (actor.GetZ(PK.bIsPawn)
                     && !UEInterpreter.ClassIsA(actor.Class, "PlayerPawn")
                     && !(zoneVelocity.sqrMagnitude > 40000f))
                     zoneVelocity = Vector3.zero;
                 Vector3 delta = (zoneVelocity + midpointVelocity) * timeTick;
                 (float hitFraction, Vector3 hitNormal, UEObject hitActor) =
                     WalkMove(interp, actor, delta, fallHit);
-                Vector3 moved = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+                Vector3 moved = actor.GetV(PK.Location);
                 Journal?.Invoke($"falling_move actor={actor.GetProp(PK.Name)} from={location} to={moved} velocity={actor.GetProp(PK.Velocity)} gravity={gravity} blocked={(hitFraction < 1f).ToString().ToLowerInvariant()} fraction={hitFraction:R} normal={hitNormal} hit={hitActor?.GetProp(PK.Name) ?? (object)"Level"}");
                 if (actor.Destroyed) return;
                 // 0x103efe9a..0x103efede: a pawn that moved into water (Physics==3) — APawn::startSwimming(OldVelocity,
                 // timeTick, float((1 − Time)·timeTick + remaining), Iterations) before hit handling; return.
-                if (pawn && UEInterpreter.ToInt(actor.GetProp(PK.Physics)) == 3)
+                if (pawn && actor.GetI(PK.Physics) == 3)
                 {
                     remaining = HP1.Core.X87Ext.Round64(HP1.Core.X87Ext.Round64(HP1.Core.X87Ext.Round64(
                         HP1.Core.X87Ext.From(1f) - HP1.Core.X87Ext.From(fallHit.Time)) * HP1.Core.X87Ext.From(timeTick))
@@ -244,7 +244,7 @@ namespace HP1.UEScript
                 if (hitFraction < 1f && hitActor is not null
                     && UEInterpreter.ClassIsA(hitActor.Class, "PlayerPawn")
                     && UEInterpreter.ClassIsA(actor.Class, "Decoration"))
-                    actor.Props["numLandings"] = Math.Max(UEInterpreter.ToInt(actor.GetProp(PK.numLandings)) - 1, 0);
+                    actor.Props.Put("numLandings", Math.Max(actor.GetI(PK.numLandings) - 1, 0));
 
                 // HP2 adds one gate to the bBounce fork (disasm [HP2 0x103FC8BD..0x103FC8E1], physFalling FUN_103fb560): a
                 // hit actor that IsA Mover takes the normal landed / wall path (jz 0x103FC951) — a bouncing pickup lands on
@@ -253,7 +253,7 @@ namespace HP1.UEScript
                 // bBounce and calls HitWall with no class test (disasm [HP1 0x103eff6e..0x103effb2]).
                 bool bounceOffMover = UEGameProfile.Current.Game == UEEdition.Game.HP2 && hitActor is not null
                     && UEInterpreter.ClassIsA(hitActor.Class, "Mover");
-                if (hitFraction < 1f && UEInterpreter.ToBool(actor.GetProp(PK.bBounce)) && !bounceOffMover)
+                if (hitFraction < 1f && actor.GetZ(PK.bBounce) && !bounceOffMover)
                 {
                     // ── bBounce BRANCH (85370-85379) ─────────────────────────
                     //
@@ -271,13 +271,13 @@ namespace HP1.UEScript
                     // All landing and wall handling is skipped under bBounce:
                     // no Mount, processHitWall, slide, TwoWallAdjust or processLanded
                     // (85264 is the fork).
-                    Guard(() => UELifecycle.CallEvent(interp, actor, "HitWall",
-                        hitNormal, hitActor ?? level), "HitWall");
+                    GuardEvent(interp, actor, "HitWall",
+                        hitNormal, hitActor ?? level);
                     // 85373: exit if the script moved physics to PHYS_None. Exactly
                     // PHYS_None (field Actor+0x30 == 0), not "anything but PHYS_Falling":
                     // for other values shipped continues the falling substeps — the loop
                     // head does not check Physics.
-                    if (UEInterpreter.ToInt(actor.GetProp(PK.Physics)) == 0) return;
+                    if (actor.GetI(PK.Physics) == 0) return;
                     // 85375-85378: only the first two hits per call give the unused time
                     // back, but the counter always grows.
                     // `fld 1.0; fsub T; fmul dt; fadd rem; fstp` (0x103effc6-0x103effd5) —
@@ -298,7 +298,7 @@ namespace HP1.UEScript
                         // d·(1/(T·dt)), where T·dt and the reciprocal never leave the register,
                         // d is float (FVector). The register is modelled by double.
                         remaining = (float)((1.0 - hitFraction) * timeTick + remaining);
-                        if (!UEInterpreter.ToBool(actor.GetProp(PK.bJustTeleported))
+                        if (!actor.GetZ(PK.bJustTeleported)
                             && hitFraction > 0.1f && (double)hitFraction * timeTick > 0.003f)
                         {
                             Vector3 d = moved - location;
@@ -369,7 +369,7 @@ namespace HP1.UEScript
                     // 85349-85362: a wall substep replaces the pre-substep
                     // velocity's xy with the ACTUAL travel over the substep
                     // (z untouched) before the tail's midpoint doubling.
-                    Vector3 afterWalls = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+                    Vector3 afterWalls = actor.GetV(PK.Location);
                     oldVelocity = new Vector3((afterWalls.x - location.x) / timeTick,
                         (afterWalls.y - location.y) / timeTick, oldVelocity.z);
                 }
@@ -383,25 +383,25 @@ namespace HP1.UEScript
                 // bJustTeleported (0x10). A bounced actor must NOT get the velocity
                 // recomputed from displacement, otherwise the engine would overwrite the
                 // velocity the script HitWall just set.
-                if (!UEInterpreter.ToBool(actor.GetProp(PK.bBounce))
-                    && !UEInterpreter.ToBool(actor.GetProp(PK.bJustTeleported)))
+                if (!actor.GetZ(PK.bBounce)
+                    && !actor.GetZ(PK.bJustTeleported))
                 {
                     // FVector::operator/(dt) (0x103f05db → Core.dll 0x10119310): RV = 1/dt
                     // in x87, X·RV is rounded to float.
-                    Vector3 derived = DivByFloat(UEInterpreter.AsVector3(actor.GetProp(PK.Location)) - location,
+                    Vector3 derived = DivByFloat(actor.GetV(PK.Location) - location,
                         timeTick) - zoneVelocity;
                     if (derived.z < oldVelocity.z || oldVelocity.z >= 0f)
                         derived = derived * 2f - oldVelocity;
                     // The zone is the CURRENT one, after the move (0x103f0671: [esi+0xa0] is
                     // re-read in the tail; the move may have re-zoned the actor).
                     UEObject tailZone = (actor.GetProp(PK.Region) as UEObject)?.GetProp(PK.Zone) as UEObject ?? zone;
-                    float terminal = UEInterpreter.AsFloat(tailZone.GetProp(PK.ZoneTerminalVelocity));
+                    float terminal = tailZone.GetF(PK.ZoneTerminalVelocity);
                     if (derived.sqrMagnitude > terminal * terminal)
                         derived = derived.normalized * terminal;
-                    actor.Props["Velocity"] = derived;
+                    actor.Props.Put("Velocity", derived);
                 }
             }
-            actor.Props["Acceleration"] = originalAcceleration;
+            actor.Props.Put("Acceleration", originalAcceleration);
         }
 
         // PUBLIC: the Cut* legacy half must apply the SAME reset at the SAME
@@ -424,7 +424,7 @@ namespace HP1.UEScript
                             names.Add(p.Name.ToString());
                 _inputFloatProps[actor.Class] = names;
             }
-            foreach (string n in names) actor.Props[n] = 0f;
+            foreach (string n in names) actor.Props.Put(n, 0f);
         }
 
         // ── AActor::setPhysics (Engine.dll.c:134160) — the shipped helper,
@@ -435,8 +435,8 @@ namespace HP1.UEScript
         // The base probe is Core's own FindBase. ──
         public void SetPhysics(UEInterpreter interp, UEObject actor, int newPhysics, UEObject newFloor)
         {
-            if (UEInterpreter.ToInt(actor.GetProp(PK.Physics)) == newPhysics) return;
-            actor.Props["Physics"] = (byte)newPhysics;
+            if (actor.GetI(PK.Physics) == newPhysics) return;
+            actor.Props.Put("Physics", (byte)newPhysics);
             // Based set {None(0), Walking(1), Rotating(5), Rolling(7), Spider(10)}.
             bool based = newPhysics is 0 or 1 or 5 or 7 or 10;
             if (based)
@@ -452,10 +452,10 @@ namespace HP1.UEScript
             // +0x12c and Acceleration +0x13c = 0, else exit at 0x103e522b).
             // A BaseChange event inside SetBase may change Physics from script —
             // then the new value decides, not the argument.
-            if (UEInterpreter.ToInt(actor.GetProp(PK.Physics)) is 0 or 5)
+            if (actor.GetI(PK.Physics) is 0 or 5)
             {
-                actor.Props["Velocity"] = Vector3.zero;
-                actor.Props["Acceleration"] = Vector3.zero;
+                actor.Props.Put("Velocity", Vector3.zero);
+                actor.Props.Put("Acceleration", Vector3.zero);
             }
         }
 
@@ -485,24 +485,24 @@ namespace HP1.UEScript
         {
             bool pawn = UEInterpreter.ClassIsA(actor.Class, "Pawn");
             UEObject zone = (actor.GetProp(PK.Region) as UEObject)?.GetProp(PK.Zone) as UEObject;
-            if (!pawn && zone is not null && UEInterpreter.ToBool(zone.GetProp(PK.bBounceVelocity)))
+            if (!pawn && zone is not null && zone.GetZ(PK.bBounceVelocity))
             {
-                Vector3 zoneVel = UEInterpreter.AsVector3(zone.GetProp(PK.ZoneVelocity));
+                Vector3 zoneVel = zone.GetV(PK.ZoneVelocity);
                 if (zoneVel != Vector3.zero)
                 {
-                    actor.Props["Velocity"] = zoneVel + new Vector3(0f, 0f, 80f);
+                    actor.Props.Put("Velocity", zoneVel + new Vector3(0f, 0f, 80f));
                     return;
                 }
             }
             // Carcass sliding is nested in `numLandings < 5` (34112-34146): with
             // numLandings >= 5 only the counter is reset.
             if (UEInterpreter.ClassIsA(actor.Class, "Decoration")
-                && UEInterpreter.ToInt(actor.GetProp(PK.numLandings)) < 5)
+                && actor.GetI(PK.numLandings) < 5)
             {
                 if (LandedDecorationTumble(interp, actor))
                     return;
                 if (UEInterpreter.ClassIsA(actor.Class, "Carcass") && normal.z < 0.9f
-                    && UEInterpreter.ToBool(actor.GetProp(PK.bSlidingCarcass)))
+                    && actor.GetZ(PK.bSlidingCarcass))
                 {
                     if (FrandHook is null)
                         throw new NotSupportedException(
@@ -510,29 +510,29 @@ namespace HP1.UEScript
                     // 0x103ee1f2: fcomp dword 0.2 on st0 — exact comparison.
                     if (FrandHook().CompareTo(HP1.Core.X87Ext.From(0.2f)) < 0)
                         actor.Props["numLandings"] =
-                            UEInterpreter.ToInt(actor.GetProp(PK.numLandings)) + 1;
-                    actor.Props["Velocity"] = new Vector3(normal.x * 120f, normal.y * 120f, 70f);
+                            actor.GetI(PK.numLandings) + 1;
+                    actor.Props.Put("Velocity", new Vector3(normal.x * 120f, normal.y * 120f, 70f));
                     return;
                 }
-                actor.Props["numLandings"] = 0;
+                actor.Props.Put("numLandings", 0);
             }
             else if (UEInterpreter.ClassIsA(actor.Class, "Decoration"))
-                actor.Props["numLandings"] = 0;
-            Guard(() => UELifecycle.CallEvent(interp, actor, "Landed", normal), "Landed");
-            if (UEInterpreter.ToInt(actor.GetProp(PK.Physics)) == 2)
+                actor.Props.Put("numLandings", 0);
+            GuardEvent(interp, actor, "Landed", normal);
+            if (actor.GetI(PK.Physics) == 2)
             {
                 SetPhysics(interp, actor, pawn ? 1 : 0, floorActor);
-                if (!pawn) actor.Props["Velocity"] = Vector3.zero;
+                if (!pawn) actor.Props.Put("Velocity", Vector3.zero);
             }
             // The falling-body call sites carry the substep bookkeeping; the
             // journal line sits between the physics fallout and the walking
             // continuation, exactly where the pre-lift headless host put it.
             if (remainingTime > 0f || iteration > 0)
                 Journal?.Invoke($"falling_landed actor={actor.GetProp(PK.Name)} physics={actor.GetProp(PK.Physics)}");
-            if (pawn && UEInterpreter.ToInt(actor.GetProp(PK.Physics)) == 1)
+            if (pawn && actor.GetI(PK.Physics) == 1)
             {
-                Vector3 accel = UEInterpreter.AsVector3(actor.GetProp(PK.Acceleration));
-                actor.Props["Acceleration"] = accel.sqrMagnitude > 0f ? accel.normalized : Vector3.zero;
+                Vector3 accel = actor.GetV(PK.Acceleration);
+                actor.Props.Put("Acceleration", accel.sqrMagnitude > 0f ? accel.normalized : Vector3.zero);
                 if (remainingTime > 0.01f)
                     PhysWalking(interp, actor, remainingTime, iteration);
             }
@@ -554,9 +554,9 @@ namespace HP1.UEScript
         {
             // (The corner probes go through LineTrace, which answers from Core's
             // own SingleLineCheck when no frontend override is set.)
-            Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-            float r = UEInterpreter.AsFloat(actor.GetProp(PK.CollisionRadius));
-            float h = UEInterpreter.AsFloat(actor.GetProp(PK.CollisionHeight));
+            Vector3 loc = actor.GetV(PK.Location);
+            float r = actor.GetF(PK.CollisionRadius);
+            float h = actor.GetF(PK.CollisionHeight);
             Vector3 centreStart = new(loc.x, loc.y, loc.z - h * 0.8f);
             Vector3 centreEnd = new(loc.x, loc.y, loc.z - (h + r + 8f));
             (bool centreHit, _, _, _) =
@@ -580,12 +580,12 @@ namespace HP1.UEScript
             int t3 = Probe(-r * 0.5f, -r * 0.5f);
             int t4 = Probe(r * 0.5f, -r * 0.5f);
             if (t1 + t2 + t3 + t4 <= 1 || t1 + t3 == 0 || t2 + t4 == 0) return false;
-            actor.Props["numLandings"] = UEInterpreter.ToInt(actor.GetProp(PK.numLandings)) + 1;
+            actor.Props.Put("numLandings", actor.GetI(PK.numLandings) + 1);
             float imbX = (t1 + t4) - t2 - t3;
             float imbY = (t1 + t2) - t3 - t4;
-            float k = 2f * Math.Clamp(-UEInterpreter.AsVector3(actor.GetProp(PK.Velocity)).z,
+            float k = 2f * Math.Clamp(-actor.GetV(PK.Velocity).z,
                 30f, r + 30f);
-            actor.Props["Velocity"] = new Vector3(imbX * k, imbY * k, k * 0.5f);
+            actor.Props.Put("Velocity", new Vector3(imbX * k, imbY * k, k * 0.5f));
             return true;
         }
 
@@ -611,24 +611,24 @@ namespace HP1.UEScript
             bool probing = UEInterpreter.IsProbing(actor, "HitWall");
             if (UEInterpreter.ClassIsA(actor.Class, "Pawn"))
             {
-                if (UEInterpreter.AsVector3(actor.GetProp(PK.Acceleration)) == Vector3.zero) return;
-                Vector3 dir = (UEInterpreter.AsVector3(actor.GetProp(PK.Destination))
-                    - UEInterpreter.AsVector3(actor.GetProp(PK.Location))).normalized;
-                int physics = UEInterpreter.ToInt(actor.GetProp(PK.Physics));
+                if (actor.GetV(PK.Acceleration) == Vector3.zero) return;
+                Vector3 dir = (actor.GetV(PK.Destination)
+                    - actor.GetV(PK.Location)).normalized;
+                int physics = actor.GetI(PK.Physics);
                 if (physics == 1) { normal = new Vector3(normal.x, normal.y, 0f); dir = new Vector3(dir.x, dir.y, 0f); }
                 double dot = (double)dir.z * normal.z + (double)normal.x * dir.x + (double)dir.y * normal.y;
-                if (UEInterpreter.AsFloat(actor.GetProp(PK.MinHitWall)) < dot) return;
+                if (actor.GetF(PK.MinHitWall) < dot) return;
                 if (!probing && physics != 2)
                 {
                     // HP2 sets bFromWall only [HP2 0x103f9e93]; HP1 also MoveTimer = -1 [HP1 0x103ed0b0].
-                    if (UEGameProfile.Current.Game != UEEdition.Game.HP2) actor.Props["MoveTimer"] = -1f;
-                    actor.Props["bFromWall"] = true;
+                    if (UEGameProfile.Current.Game != UEEdition.Game.HP2) actor.Props.Put("MoveTimer", -1f);
+                    actor.Props.Put("bFromWall", true);
                     return;
                 }
             }
             else if (!probing) return;
             Vector3 eventNormal = normal;
-            Guard(() => UELifecycle.CallEvent(interp, actor, "HitWall", eventNormal, hitActor), "HitWall");
+            GuardEvent(interp, actor, "HitWall", eventNormal, hitActor);
         }
 
         // ── MoveActor's actor-block Bump pair (Engine.dll.c:124148-124166):
@@ -642,8 +642,8 @@ namespace HP1.UEScript
             if (actor is null || blockActor is null) return;
             if (ReferenceEquals(blockActor, interp.GetLevelInfo())) return;
             if (IsBasedOn(actor, blockActor)) return;
-            Guard(() => UELifecycle.CallEvent(interp, blockActor, "Bump", actor), "Bump");
-            Guard(() => UELifecycle.CallEvent(interp, actor, "Bump", blockActor), "Bump");
+            GuardEvent(interp, blockActor, "Bump", actor);
+            GuardEvent(interp, actor, "Bump", blockActor);
         }
 
         // AActor::IsBasedOn: walk the actor's Base chain (self included)
@@ -684,13 +684,13 @@ namespace HP1.UEScript
         // policies stay at their shipped physics call sites.) ──
         public void FellOutOfWorld(UEInterpreter interp, UEObject actor, bool falling)
         {
-            if (UEInterpreter.ToInt(actor.GetProp(PK.Role)) == 4
+            if (actor.GetI(PK.Role) == 4
                 && (!falling
                     || UEInterpreter.ClassIsA(actor.Class, "Inventory")
                     || UEInterpreter.ClassIsA(actor.Class, "Decoration")
                     || UEInterpreter.ClassIsA(actor.Class, "Pawn")))
                 Log($"fell_out_of_world actor={actor.GetProp(PK.Name)} mode={(falling ? "falling" : "walking")}");
-            Guard(() => UELifecycle.CallEvent(interp, actor, "FellOutOfWorld"), "FellOutOfWorld");
+            GuardEvent(interp, actor, "FellOutOfWorld");
         }
     }
 }

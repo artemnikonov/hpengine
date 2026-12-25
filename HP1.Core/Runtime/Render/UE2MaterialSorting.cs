@@ -46,7 +46,7 @@ namespace HP1.UEScript.Render
                             return false;
                         case "texture":
                         case "cubemap":
-                            return UEValue.ToBool(m.GetProp("bAlphaTexture"));
+                            return m.GetZ("bAlphaTexture");
                         case "shader":
                             {
                                 byte ob = Convert.ToByte(m.GetProp("OutputBlending") ?? (byte)0);
@@ -71,7 +71,7 @@ namespace HP1.UEScript.Render
                     }
                 if (pkg.Equals("Fire", StringComparison.OrdinalIgnoreCase) && c.Name.ToString().ToLowerInvariant() is "firetexture" or "fluidtexture"
                     or "fractaltexture" or "icetexture" or "watertexture" or "wavetexture" or "wettexture")
-                    return UEValue.ToBool(m.GetProp("bAlphaTexture"));
+                    return m.GetZ("bAlphaTexture");
                 if (isNative(c)) throw new NotSupportedException($"UMaterial::RequiresSorting: native class {pkg}.{c.Name.ToString()} may override vtable +0x84 (not read)");
             }
             throw new NotSupportedException($"UMaterial::RequiresSorting: {m.Class?.Name} is not a material");

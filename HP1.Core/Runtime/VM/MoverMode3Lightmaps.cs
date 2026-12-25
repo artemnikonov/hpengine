@@ -41,7 +41,7 @@ namespace HP1.UEScript
             int[][] zones = LevelSurfLightmap.ZonesOfLightMaps(g);
             foreach (UEMoverGeometry.Mover m in geo.Movers)
             {
-                if (!UEInterpreter.ToBool(m.Actor.GetProp("bDynamicLightMover"))) continue;
+                if (!m.Actor.GetZ("bDynamicLightMover")) continue;
                 var e = new Entry { Actor = m.Actor };
                 for (int n = m.FirstNode; n < m.FirstNode + m.NodeCount; n++)
                 {

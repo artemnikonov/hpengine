@@ -121,14 +121,14 @@ namespace HP1.UEScript.Render
             {
                 var cls = UEClassRegistry.Shared.Find("Engine", "Movie") ?? throw new InvalidOperationException("UMovieTexture::InitMovie: no Engine.Movie class");
                 movie = (Interp ?? throw new InvalidOperationException("UMovieTexture::InitMovie outside a drawn frame")).NewObject(cls, null, null);
-                t.Obj.Props["Movie"] = movie;
+                t.Obj.Props.Put("Movie", movie);
             }
             // an old FMovie is deleted (vtable +0) and +0x2c cleared; not reached from ConstantTimeTick (it calls InitMovie only without one)
             UEHp3Movie.Set(movie, null);
             string name = t.Obj.GetProp("MovieFilename") as string ?? "";
             string ext = name.Length >= 4 ? name.Substring(name.Length - 4).ToUpperInvariant() : name.ToUpperInvariant();
             int codec = ext == ".BIK" ? 0 : ext == ".ROQ" ? 1 : 2;
-            _events?.Add($"M{codec},..\\Movies\\{name},0,{UEValue.ToInt(t.Obj.GetProp("FrameRate"))}");
+            _events?.Add($"M{codec},..\\Movies\\{name},0,{t.Obj.GetI("FrameRate")}");
             UEHp3Movie fm = UEHp3Movie.GetNewMovie(codec, name, 0, Level);
             UEHp3Movie.Set(movie, fm);
             if (fm is null) return;

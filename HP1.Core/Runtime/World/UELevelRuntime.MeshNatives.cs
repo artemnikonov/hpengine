@@ -75,16 +75,16 @@ namespace HP1.UEScript
             // the rotated box: MirrorInnerBoxObj0 in Lev5_Final, CollideType 2, Yaw 90°, would swap X and Y).
             // Consumer: ActorShadow.Update (shadow size).
             if (self.GetProp(PK.Mesh) is UEResourceRef meshRef)
-                return MeshLocalRenderExtent(MeshHashFieldsOf(meshRef, self), UEInterpreter.AsFloat(self.GetProp(PK.DrawScale)));
+                return MeshLocalRenderExtent(MeshHashFieldsOf(meshRef, self), self.GetF(PK.DrawScale));
             if (self.GetProp(PK.Brush) is UEModelRef)
             {
                 BrushBounds brush = BrushBoundsOf(self);   // UBoxPrim: the model's serialized FBox, no ToWorld
                 return brush.BoxMax - brush.BoxMin;
             }
             return PrimitiveLocalRenderExtent(UEPrimitive.Resolve(self),
-                UEInterpreter.AsFloat(self.GetProp(PK.CollisionRadius)),
-                UEInterpreter.AsFloat(self.GetProp(PK.CollisionWidth)),
-                UEInterpreter.AsFloat(self.GetProp(PK.CollisionHeight)));
+                self.GetF(PK.CollisionRadius),
+                self.GetF(PK.CollisionWidth),
+                self.GetF(PK.CollisionHeight));
         }
 
         // UMesh::GetCollisionBoundingBox with bool = 0 (CylinderExtent.MeshLocalBox); extent = Max − Min, one fsub each

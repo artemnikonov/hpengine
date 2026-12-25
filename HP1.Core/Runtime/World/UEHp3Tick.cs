@@ -248,6 +248,7 @@ namespace HP1.UEScript
         // tickType: 0 LEVELTICK_TimeOnly, 1 LEVELTICK_ViewportsOnly, 2 LEVELTICK_All.
         public static void LevelTick(UEHp3TickLevel l, IUEHp3TickHost h, int tickType, float dt, bool benchmarking = false)
         {
+            if (HP1.Core.UELevelRelease.Poison && l.Level?.ReleasedLevel is { } gone) HP1.Core.UELevelRelease.Used(gone, "ULevel::Tick");
             var perfHead = UEHp3Perf.EnterD(UEHp3Perf.Phase.LtHead);   // HP3_PERF_DETAIL: the part before the actor loop
             UEInterpreter.InitRunaway();   // GInitRunaway, the first call of the body (Engine.dll.c:462054), before InTick
             l.InTick = 1;

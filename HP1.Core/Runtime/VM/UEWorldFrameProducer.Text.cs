@@ -369,18 +369,18 @@ namespace HP1.UEScript
                 if (!string.Equals(UELocalization.Language, "INT", StringComparison.OrdinalIgnoreCase))
                 {
                     font = canvas.GetProp(PK.MedFont);
-                    canvas.Props["Font"] = font;
+                    canvas.Props.Put("Font", font);
                 }
             }
             if (font is null)
                 throw new InvalidOperationException("Assertion failed: Font [UnCanvas.cpp:737] (UCanvas::execDrawTextClipped)");
-            int style = UEValue.ToInt(canvas.GetProp(PK.Style));
+            int style = canvas.GetI(PK.Style);
             int flags = TextPolyFlags(style);
             int x = UELevelRuntime.Ftol(CanvasF(canvas, "CurX"));
             int y = UELevelRuntime.Ftol(CanvasF(canvas, "CurY"));
             float orgX = CanvasF(canvas, "OrgX"), orgY = CanvasF(canvas, "OrgY");
             UEVector color = DrawColorOf(canvas);
-            bool smooth = !UEValue.ToBool(canvas.GetProp(PK.bNoSmooth));
+            bool smooth = !canvas.GetZ(PK.bNoSmooth);
             string fontPath = FontPathOf(font);
             // FUN_10388530 0x10388552-0x103885ac: a native font (+0x54 != 0) goes to Viewport->DrawString(flags, Font,
             // X, Y, Text, Color) — clip and hotkey are not passed; the pen is not touched.
@@ -417,25 +417,25 @@ namespace HP1.UEScript
                 HP1.Core.UETrace.Warn("DrawText: No font");   // shipped log text
                 return;
             }
-            int style = UEValue.ToInt(canvas.GetProp(PK.Style));
+            int style = canvas.GetI(PK.Style);
             int xl = 0, yl = 0;
             if (style != 0)                                      // 0x10389429-0x10389434
             {
-                bool center = UEValue.ToBool(canvas.GetProp(PK.bCenter));
+                bool center = canvas.GetZ(PK.bCenter);
                 WrappedPrint(canvas, style, ref xl, ref yl, font, center, text, emit: true, numChars);
             }
             // 0x10389465-0x10389498
-            canvas.Props["CurX"] = (float)((double)xl + CanvasF(canvas, "CurX"));
+            canvas.Props.Put("CurX", (float)((double)xl + CanvasF(canvas, "CurX")));
             float curYL = CanvasF(canvas, "CurYL");
             // fld CurYL; fcomp st(1)=YL; test ah, 1 (0x10389471-0x1038947e): YL is taken
             // when CurYL < YL and on NaN ("unordered" sets C0).
             if (!(curYL >= yl)) curYL = yl;
-            canvas.Props["CurYL"] = curYL;
+            canvas.Props.Put("CurYL", curYL);
             if (cr)
             {
-                canvas.Props["CurY"] = curYL + CanvasF(canvas, "CurY");
-                canvas.Props["CurX"] = 0f;
-                canvas.Props["CurYL"] = 0f;
+                canvas.Props.Put("CurY", curYL + CanvasF(canvas, "CurY"));
+                canvas.Props.Put("CurX", 0f);
+                canvas.Props.Put("CurYL", 0f);
             }
         }
 
@@ -460,14 +460,14 @@ namespace HP1.UEScript
             int clipX = UELevelRuntime.Ftol(CanvasF(canvas, "ClipX"));
             int curX = UELevelRuntime.Ftol(CanvasF(canvas, "CurX"));
             int curY = UELevelRuntime.Ftol(CanvasF(canvas, "CurY"));
-            canvas.Props["CurX"] = 0f;
-            canvas.Props["CurY"] = 0f;
-            canvas.Props["ClipX"] = 32767f;
+            canvas.Props.Put("CurX", 0f);
+            canvas.Props.Put("CurY", 0f);
+            canvas.Props.Put("ClipX", 32767f);
             int xl = 0, yl = 0;
             WrappedPrint(canvas, 0, ref xl, ref yl, font, false, text, emit: false);
-            canvas.Props["CurY"] = (float)curY;
-            canvas.Props["CurX"] = (float)curX;
-            canvas.Props["ClipX"] = (float)clipX;
+            canvas.Props.Put("CurY", (float)curY);
+            canvas.Props.Put("CurX", (float)curX);
+            canvas.Props.Put("ClipX", (float)clipX);
             outXL = xl; outYL = yl;
             return true;
         }
@@ -502,12 +502,12 @@ namespace HP1.UEScript
         {
             int curX = UELevelRuntime.Ftol(CanvasF(canvas, "CurX"));
             int curY = UELevelRuntime.Ftol(CanvasF(canvas, "CurY"));
-            canvas.Props["CurX"] = 0f;
-            canvas.Props["CurY"] = 0f;
+            canvas.Props.Put("CurX", 0f);
+            canvas.Props.Put("CurY", 0f);
             int xl = 0, yl = 0;
             WrappedPrint(canvas, 0, ref xl, ref yl, canvas.GetProp(PK.Font), false, text, emit: false);
-            canvas.Props["CurY"] = (float)curY;
-            canvas.Props["CurX"] = (float)curX;
+            canvas.Props.Put("CurY", (float)curY);
+            canvas.Props.Put("CurX", (float)curX);
             return (xl, yl);
         }
 
@@ -583,7 +583,7 @@ namespace HP1.UEScript
                 }
             }
             _hud.Add(new HudCommand(HudKind.Text, left, top, right - left, bottom - top, 0f, 0f, 0f, 0f, null, text,
-                nf.Name, DrawColorOf(canvas), style, !UEValue.ToBool(canvas.GetProp(PK.bNoSmooth)), false,
+                nf.Name, DrawColorOf(canvas), style, !canvas.GetZ(PK.bNoSmooth), false,
                 glyphs.ToArray(), polyFlags: 0x1000802));
         }
 
@@ -636,14 +636,14 @@ namespace HP1.UEScript
                 NativeDrawString(canvas, TextPolyFlags(style) | (center ? 0x100 : 0), style, nf, ref x, ref y, text);
                 xl = UELevelRuntime.Ftol((float)((double)(float)x - curX));
                 yl = UELevelRuntime.Ftol((float)((double)(float)y - curY));
-                canvas.Props["CurX"] = (float)x;
-                canvas.Props["CurY"] = (float)y;
+                canvas.Props.Put("CurX", (float)x);
+                canvas.Props.Put("CurY", (float)y);
                 return;
             }
 
             float orgX = CanvasF(canvas, "OrgX"), orgY = CanvasF(canvas, "OrgY");
             UEVector color = DrawColorOf(canvas);
-            bool smooth = !UEValue.ToBool(canvas.GetProp(PK.bNoSmooth));
+            bool smooth = !canvas.GetZ(PK.bNoSmooth);
             string fontPath = FontPathOf(font);
             int flags = TextPolyFlags(style);                        // 0x10387d54-0x10387d85
             Hp1FontMetrics m = _fonts.Get(fontPath);
@@ -715,7 +715,7 @@ namespace HP1.UEScript
                             clip: false, hotkey: false, glyphs);
                         // 0x103881a7-0x103881b3: CurX = X + width of the output
                         // (overwritten below at 0x10388291 — kept for ordering).
-                        canvas.Props["CurX"] = (float)(drawX + drawn);
+                        canvas.Props.Put("CurX", (float)(drawX + drawn));
                         if (glyphs.Count > 0) NoteCanvasZ(canvas);
                         _hud.Add(new HudCommand(HudKind.Text, drawX + orgX, drawY + orgY,
                             cutX - x0, cutH, 0f, 0f, 0f, 0f, null, line, fontPath,
@@ -724,8 +724,8 @@ namespace HP1.UEScript
                 }
                 // 0x10388291-0x103882ca: after EVERY line, including the last. HP2 [HP2 0x1039048e..0x10390497]: CurX =
                 // the saved CurX whether centred or not (HP1: 0 unless centred).
-                canvas.Props["CurX"] = center || hp2 ? savedCurX : 0f;
-                canvas.Props["CurY"] = (float)((double)cutH + CanvasF(canvas, "CurY"));
+                canvas.Props.Put("CurX", center || hp2 ? savedCurX : 0f);
+                canvas.Props.Put("CurY", (float)((double)cutH + CanvasF(canvas, "CurY")));
                 yl += cutH;
                 if (xl < cutX) xl = cutX;
                 // 0x103882cc-0x103882e3: skip ALL spaces; continue until NUL. HP2 [HP2 0x103904bc..0x103904d1]: before the

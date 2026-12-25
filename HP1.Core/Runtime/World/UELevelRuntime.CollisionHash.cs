@@ -87,9 +87,9 @@ namespace HP1.UEScript
         {
             if (self is null) return;
             HashRemoveActor(self);
-            self.Props["bCollideActors"] = collideActors ?? UEInterpreter.ToBool(self.GetProp(PK.bCollideActors));
-            self.Props["bBlockActors"] = blockActors ?? UEInterpreter.ToBool(self.GetProp(PK.bBlockActors));
-            self.Props["bBlockPlayers"] = blockPlayers ?? UEInterpreter.ToBool(self.GetProp(PK.bBlockPlayers));
+            self.Props.Put("bCollideActors", collideActors ?? self.GetZ(PK.bCollideActors));
+            self.Props.Put("bBlockActors", blockActors ?? self.GetZ(PK.bBlockActors));
+            self.Props.Put("bBlockPlayers", blockPlayers ?? self.GetZ(PK.bBlockPlayers));
             HashAddActor(self);
         }
 
@@ -135,10 +135,10 @@ namespace HP1.UEScript
             // buffer is seeded with it (0x1040a8c3). A write without the argument writes
             // the same number, as in shipped.
             self.Props["CollisionWidth"] =
-                width ?? UEInterpreter.AsFloat(self.GetProp(PK.CollisionWidth));
+                width ?? self.GetF(PK.CollisionWidth);
             HashRemoveActor(self);
-            self.Props["CollisionRadius"] = radius;
-            self.Props["CollisionHeight"] = height;
+            self.Props.Put("CollisionRadius", radius);
+            self.Props.Put("CollisionHeight", height);
             HashAddActor(self);
         }
 
@@ -256,12 +256,12 @@ namespace HP1.UEScript
         static void ReadBase(UEObject a, out bool collideActors, out Vector3 loc, out float r, out float w, out float h,
             out UERotator rot)
         {
-            collideActors = UEInterpreter.ToBool(a.GetProp(PK.bCollideActors));
-            loc = UEInterpreter.AsVector3(a.GetProp(PK.Location));
-            r = UEInterpreter.AsFloat(a.GetProp(PK.CollisionRadius));
-            w = UEInterpreter.AsFloat(a.GetProp(PK.CollisionWidth));
-            h = UEInterpreter.AsFloat(a.GetProp(PK.CollisionHeight));
-            rot = UEInterpreter.AsRotator(a.GetProp(PK.Rotation));
+            collideActors = a.GetZ(PK.bCollideActors);
+            loc = a.GetV(PK.Location);
+            r = a.GetF(PK.CollisionRadius);
+            w = a.GetF(PK.CollisionWidth);
+            h = a.GetF(PK.CollisionHeight);
+            rot = a.GetR(PK.Rotation);
         }
 
         static bool SameBits(float a, float b) => BitConverter.SingleToInt32Bits(a) == BitConverter.SingleToInt32Bits(b);
@@ -390,7 +390,7 @@ namespace HP1.UEScript
             {
                 foreach (UEObject actor in Actors)
                     if (actor is not null && !actor.Destroyed
-                        && UEInterpreter.ToBool(actor.GetProp(PK.bCollideActors)))
+                        && actor.GetZ(PK.bCollideActors))
                         HashAddActor(actor);
             }
             catch
@@ -422,11 +422,11 @@ namespace HP1.UEScript
         //                   +0x1d0 (CollisionWidth) acts as the Z-center offset.
         public (Vector3 Min, Vector3 Max) HashBoxOf(UEObject actor)
         {
-            Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-            float r = UEInterpreter.AsFloat(actor.GetProp(PK.CollisionRadius));
-            float h = UEInterpreter.AsFloat(actor.GetProp(PK.CollisionHeight));
-            float w = UEInterpreter.AsFloat(actor.GetProp(PK.CollisionWidth));
-            UERotator rot = UEInterpreter.AsRotator(actor.GetProp(PK.Rotation));
+            Vector3 loc = actor.GetV(PK.Location);
+            float r = actor.GetF(PK.CollisionRadius);
+            float h = actor.GetF(PK.CollisionHeight);
+            float w = actor.GetF(PK.CollisionWidth);
+            UERotator rot = actor.GetR(PK.Rotation);
             switch (UEPrimitive.Resolve(actor))
             {
                 case UEPrimitiveKind.Mesh when actor.GetProp(PK.Mesh) is UEResourceRef meshRef:
@@ -447,7 +447,7 @@ namespace HP1.UEScript
         // UEBspCollision.cs). Every shipped site that calls it takes the extent FROM HERE
         // rather than building (R, R, H) itself: for CollideType 2/3 these differ.
         public Vector3 GetCylinderExtent(UEObject actor)
-            => CylinderExtentOf(actor.GetProp, actor, actor.GetProp(PK.Name));
+            => CylinderExtentOf(null, actor, actor.GetProp(PK.Name));
 
         // The same answer for a class TEMPLATE (ULevel::SpawnActor calls
         // GetCylinderExtent(param_12) — the class default object, 0x103a67d8) —
@@ -457,8 +457,10 @@ namespace HP1.UEScript
                     ? UEObject.ClassDefaultResource(cls, n)
                     : UEObject.ClassDefaultScalar(cls, n), null, $"default {cls?.Name}");
 
-        Vector3 CylinderExtentOf(Func<string, object> get, UEObject actor, object who)
+        // template: the property source of a class template; null reads the actor's own properties (no delegate per call).
+        Vector3 CylinderExtentOf(Func<string, object> template, UEObject actor, object who)
         {
+            object get(string n) => template is null ? actor.GetProp(n) : template(n);
             float r = UEInterpreter.AsFloat(get("CollisionRadius"));
             float h = UEInterpreter.AsFloat(get("CollisionHeight"));
             int collideType = UEInterpreter.ToInt(get("CollideType"));
@@ -514,7 +516,7 @@ namespace HP1.UEScript
         // (--extentcensus).
         public void ValidateActorCollision(UEObject actor, bool postLoad)
         {
-            if (UEInterpreter.ToInt(actor.GetProp(PK.CollideType)) != 3) return;
+            if (actor.GetI(PK.CollideType) != 3) return;
             if (postLoad && actor.GetProp(PK.Brush) is null && actor.GetProp(PK.Mesh) is null) return;
             Vector3 e;
             switch (UEPrimitive.Resolve(actor))
@@ -523,7 +525,7 @@ namespace HP1.UEScript
                 {
                     Hp1MeshHashFields m = MeshHashFieldsOf(meshRef, actor);
                     (Vector3 min, Vector3 max) = CylinderExtent.MeshLocalBox(m.BoundMin, m.BoundMax,
-                        m.Scale, m.Origin, UEInterpreter.AsFloat(actor.GetProp(PK.DrawScale)));
+                        m.Scale, m.Origin, actor.GetF(PK.DrawScale));
                     e = CylinderExtent.FromLocalBox(min, max);
                     break;
                 }
@@ -537,9 +539,9 @@ namespace HP1.UEScript
                     return;                          // UPrimitive::ValidateActor — ret 4
             }
             float rw = e.y <= e.x ? e.x : e.y;
-            actor.Props["CollisionWidth"] = rw;
-            actor.Props["CollisionRadius"] = rw;
-            actor.Props["CollisionHeight"] = e.z;
+            actor.Props.Put("CollisionWidth", rw);
+            actor.Props.Put("CollisionRadius", rw);
+            actor.Props.Put("CollisionHeight", e.z);
         }
 
         // Both visual formulas are separate because they have TWO callers: HashBoxOf
@@ -560,12 +562,12 @@ namespace HP1.UEScript
                 && !meshRef.Class.Equals("Mesh", StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException(
                     $"GetCollisionBoundingBox: Mesh of class {meshRef.Class} actor={actor.GetProp(PK.Name)} mesh={meshRef.Name}");
-            UERotator rot = UEInterpreter.AsRotator(actor.GetProp(PK.Rotation));
+            UERotator rot = actor.GetR(PK.Rotation);
             return HashBoxes.Mesh(m.BoundMin, m.BoundMax, m.Scale, m.Origin,
                 m.RotPitch, m.RotYaw, m.RotRoll,
-                UEInterpreter.AsFloat(actor.GetProp(PK.DrawScale)),
-                UEInterpreter.AsVector3(actor.GetProp(PK.Location)),
-                UEInterpreter.AsVector3(actor.GetProp(PK.PrePivot)),
+                actor.GetF(PK.DrawScale),
+                actor.GetV(PK.Location),
+                actor.GetV(PK.PrePivot),
                 rot.Pitch, rot.Yaw, rot.Roll);
         }
 
@@ -617,7 +619,7 @@ namespace HP1.UEScript
             // FCollisionHash::AddActor: the body is under `if (!bDeleteMe)` (disasm
             // 0x10364b9f-0x10364ba5) — MoveActor/FarMove of the carcass do NOT return it to the hash.
             if (CollisionHash is null || actor is null || actor.Destroyed) return;
-            if (!UEInterpreter.ToBool(actor.GetProp(PK.bCollideActors))) return;
+            if (!actor.GetZ(PK.bCollideActors)) return;
             if (!_hashHandle.TryGetValue(actor, out int handle))
             {
                 handle = ++_nextHashHandle;
@@ -626,7 +628,7 @@ namespace HP1.UEScript
             }
             (Vector3 min, Vector3 max) = HashBoxOf(actor);
             CollisionHash.Add(handle, min, max);
-            actor.Props["ColLocation"] = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+            actor.Props.Put("ColLocation", actor.GetV(PK.Location));
         }
 
         // FCollisionHash::RemoveActor(actor, false) (Engine.dll.c:7832): unlink
@@ -640,9 +642,9 @@ namespace HP1.UEScript
             // (disasm 0x10364e8d-0x10364e93: `test ah,2` on +0x28 -> exit) — a corpse gets neither
             // removal, nor the warning "moved without proper hashing".
             if (CollisionHash is null || actor is null || actor.Destroyed) return;
-            if (!UEInterpreter.ToBool(actor.GetProp(PK.bCollideActors))) return;
+            if (!actor.GetZ(PK.bCollideActors)) return;
             if (!_hashHandle.TryGetValue(actor, out int handle)) return;
-            Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+            Vector3 loc = actor.GetV(PK.Location);
             if (actor.GetProp(PK.ColLocation) is { } cl && UEInterpreter.AsVector3(cl) is var colLoc && loc != colLoc)
                 Log($"collision_hash_warn moved_without_proper_hashing "
                     + $"actor={actor.GetProp(PK.Name)} loc={loc} colLoc={colLoc}");
@@ -673,11 +675,11 @@ namespace HP1.UEScript
         public void HashRemoveForDestroy(UEObject actor)
         {
             if (CollisionHash is null || actor is null) return;
-            if (!UEInterpreter.ToBool(actor.GetProp(PK.bCollideActors))) return;
+            if (!actor.GetZ(PK.bCollideActors)) return;
             if (!_hashHandle.TryGetValue(actor, out int handle)) return;
             // Shipped emits this BEFORE branching on bSweepAll, so the destroy
             // path warns exactly like the extent path does.
-            Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+            Vector3 loc = actor.GetV(PK.Location);
             if (actor.GetProp(PK.ColLocation) is { } cl && UEInterpreter.AsVector3(cl) is var colLoc && loc != colLoc)
                 Log($"collision_hash_warn moved_without_proper_hashing "
                     + $"actor={actor.GetProp(PK.Name)} loc={loc} colLoc={colLoc}");

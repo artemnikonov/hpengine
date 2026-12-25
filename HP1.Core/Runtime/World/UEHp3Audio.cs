@@ -50,7 +50,7 @@ namespace HP1.UEScript
             foreach (var kv in old._sounds)
             {
                 a._sounds[kv.Key] = kv.Value;
-                if (kv.Value.Hp3Lip is { } lip) lip.ActorOf = a.LipActor;   // else a line heard before the travel moves no mouth after it
+                if (kv.Value.Hp3Lip is { } lip) { lip.ActorOf = a.LipActor; lip.LevelLeft(); }   // else a line heard before the travel moves no mouth after it
             }
             foreach (var kv in old._where) a._where[kv.Key] = kv.Value;
             return a;
@@ -175,6 +175,9 @@ namespace HP1.UEScript
                 ? new UEHp3Sound.PcmDecode { FileType = "WAV", Whole = () => UESoundPcm.Decode(wav, "WAV", "HP3 movie sound " + path) }
             : _where.TryGetValue(path, out var w) ? UEHp3Sound.PcmDecoder(path, w.Package, w.Export) : null;
 
+        // ... of a Sound of the level's reach list, by its place (no device sound yet: registering is the play's)
+        public UEHp3Sound.PcmDecode PcmDecoderAt(string path, string package, int export) => UEHp3Sound.PcmDecoder(path, package, export);
+
         // A movie's soundtrack (FBinkMovie's constructor, UEHp3Movie): a new USound of the transient package, NAME_None, FileType
         // "WAV", the GetWavSoundTrack bytes; one per constructed movie. Registered as RegisterSound's WAV branch takes it
         // [HP3 ALAudio 0x100077e0, the format at ALAudio.dll.c:7918..7923]: 8 bits -> AL_FORMAT_MONO8 / STEREO8 (0x1100 / 0x1102:
@@ -215,7 +218,7 @@ namespace HP1.UEScript
         // flags, 0, 0) [0x104d3a28].
         public void ClientHearSound(UEObject actor, int id, object sound, UEVector location, UEVector parameters, bool attenuate, bool no3D)
         {
-            if (actor is not null && UEValue.ToBool(actor.GetProp("bDeleteMe"))) actor = null;
+            if (actor is not null && actor.GetZ("bDeleteMe")) actor = null;
             float vol = (float)((double)parameters.x * Milli), pitch = (float)((double)parameters.z * Milli);
             uint flags = 0;
             if (!attenuate && actor is not null)
@@ -243,9 +246,9 @@ namespace HP1.UEScript
         {
             object snd = notify.GetProp("Sound");
             if (snd is null || actor is null) return;
-            int r = UEValue.ToInt(notify.GetProp("Radius"));
+            int r = notify.GetI("Radius");
             Known(actor);
-            Device.PlaySound3(actor.ObjectId, 0, SoundOf(snd), UEValue.AsVector3(A(actor, "Location")), UEValue.AsFloat(notify.GetProp("Volume")),
+            Device.PlaySound3(actor.ObjectId, 0, SoundOf(snd), UEValue.AsVector3(A(actor, "Location")), notify.GetF("Volume"),
                 r != 0 ? r : UEHp3Hearing.GAudioDefaultRadius, 1f, 0, 0f, 0f);
         }
 
@@ -267,7 +270,7 @@ namespace HP1.UEScript
         public int PlayMusic(string song, float fade, bool flag1, bool flag2)
         {
             UEObject level = Pc?.GetProp("Level") as UEObject ?? throw new InvalidOperationException("HP3 PlayMusic: Viewport->Actor has no Level");
-            return Device.PlayMusic3(song ?? "", fade, (flag1 ? 1 : 0) | (flag2 ? 2 : 0), UEValue.AsFloat(level.GetProp("MusicVolumeOverride")), out _);
+            return Device.PlayMusic3(song ?? "", fade, (flag1 ? 1 : 0) | (flag2 ? 2 : 0), level.GetF("MusicVolumeOverride"), out _);
         }
 
         // Original: Engine.dll ?SetViewport@UALAudioSubsystem@@UAEXPAVUViewport@@@Z [HP3 0x10009600] (UGameEngine::Init's two

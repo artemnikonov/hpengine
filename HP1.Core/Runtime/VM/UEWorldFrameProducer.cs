@@ -319,8 +319,8 @@ namespace HP1.UEScript
                 location = default; velocity = default;
                 UEObject a = actorId != 0 ? Rt?.FindActorById(actorId) : null;
                 if (a is null || a.Destroyed) return false;
-                location = UEValue.AsVector3(a.GetProp(PK.Location));
-                velocity = UEValue.AsVector3(a.GetProp(PK.Velocity));
+                location = a.GetV(PK.Location);
+                velocity = a.GetV(PK.Velocity);
                 return true;
             }
             // Core config state; until it is loaded — the shipped ini default (Default.ini:159).
@@ -415,18 +415,18 @@ namespace HP1.UEScript
             // ACTOR has ShowFlags & 0x4800 (`test ch,0x48`) and its Level.Pauser
             // is empty; otherwise there is no start, and the update loop silences playing
             // ambients (local_38 = 0 -> StopSound, 0x1060867f).
-            int showFlags = UEValue.ToInt(player.GetProp(PK.ShowFlags));
+            int showFlags = player.GetI(PK.ShowFlags);
             string pauser = (player.GetProp(PK.Level) as UEObject)?.GetProp(PK.Pauser)?.ToString();
             if ((showFlags & 0x4800) == 0 || !string.IsNullOrEmpty(pauser))
             {
                 foreach (var kv in _ambientPlaying)
                     Ambient(new AudioCommand(AudioKind.AmbientStop, kv.Key.ObjectId,
                         kv.Key.GetProp(PK.Name)?.ToString(), kv.Value, 4, 0f, 0f, 0f, false,
-                        UEValue.AsVector3(kv.Key.GetProp(PK.Location))));
+                        kv.Key.GetV(PK.Location)));
                 _ambientPlaying.Clear();
                 return;
             }
-            UEVector at = UEValue.AsVector3(view.GetProp(PK.Location));
+            UEVector at = view.GetV(PK.Location);
             // ShowFlags bit 11 of the viewport actor — the realtime flag in GlobalLighting
             // (0x10608620-0x10608632).
             bool realtime = ((showFlags >> 11) & 1) != 0;
@@ -438,7 +438,7 @@ namespace HP1.UEScript
                     ? (rr.ObjectPath ?? rr.Name) : null;
                 if (path is null) continue;
                 float radius = UEGalaxyVoiceMix.AmbientRadius(a);
-                UEVector loc = UEValue.AsVector3(a.GetProp(PK.Location));
+                UEVector loc = a.GetV(PK.Location);
                 bool inRange = UEGalaxyVoiceMix.AmbientInRange(loc, at, radius);   // 0x106083a0-0x106083fa
                 float pitch = UEGalaxyVoiceMix.AmbientPitch(a);
                 bool playing = _ambientPlaying.TryGetValue(a, out string playingPath);
@@ -483,7 +483,7 @@ namespace HP1.UEScript
             {
                 Ambient(new AudioCommand(AudioKind.AmbientStop, dead.ObjectId,
                     dead.GetProp(PK.Name)?.ToString(), _ambientPlaying[dead], 4, 0f, 0f, 0f, false,
-                    UEValue.AsVector3(dead.GetProp(PK.Location))));
+                    dead.GetV(PK.Location)));
                 _ambientPlaying.Remove(dead);
             }
         }
@@ -669,6 +669,8 @@ namespace HP1.UEScript
         // would otherwise be drained by the first read and silently lost to a
         // consumer that reads twice. The buffer drains only on a tick change.
         int _lastViewActorId = int.MinValue;
+        // NOT ORIGINAL, render only: the frames whose view is a cut, for the frontend's display interpolation
+        public readonly HP1.UEScript.Render.UEViewCut ViewCut = new();
 
         // Original: Render.dll ?Init@URender@@UAEXPAVUEngine@@@Z [HP1 0x10b1d6b0] [HP2 0x10b1cd60] (HP2's tail 0x10b1ce64..0x10b1d090)
         // HP2's Init sets GlobalShapeLOD (URender+0x4c) = 0.1 / 0.2 / 0.5 / 0.8 for GConfig->GetStr("Engine.Engine.
@@ -695,7 +697,7 @@ namespace HP1.UEScript
         // port is never the editor (GIsEditor = 0, the other gate of the radii).
         static void Hp2DebugDrawCheck(UEObject viewer)
         {
-            int showFlags = UEValue.ToInt(viewer?.GetProp(PK.ShowFlags));
+            int showFlags = UEP.I(viewer, PK.ShowFlags);
             if ((showFlags & 0x19000) != 0)
                 throw new NotSupportedException($"HP2 URender::DrawActorSprite: ShowFlags 0x{showFlags:x} has debug bits "
                     + "(0x1000 paths, 0x8000 boxes, 0x10000 radii; HP2 0x10b33380 / 0x10b33db0 / 0x10b33f08), not ported");
@@ -707,21 +709,26 @@ namespace HP1.UEScript
             IEnumerable<UEObject> actors, UEInterpreter interp, UEObject player)
         {
             try { return BuildFrame(tick, label, actors, interp, player); }
-            finally { FastMathWindow = false; }
+            finally { FastMathWindow = false; Sets.Built(); }
         }
 
         // Original: Engine.dll ?Draw@UGameEngine@@UAEXPAVUViewport@@HPAEPAH@Z [HP1 0x1039fa40]
         // Original: Render.dll ?DrawWorld@URender@@UAEXPAUFSceneNode@@@Z [HP1 0x10b27ba0]
+        // The sets this producer's frames take their arrays from (UEFrameSets): off until a reader calls Hold.
+        public readonly UEFrameSets Sets = new();
+
         WorldFrame BuildFrame(int tick, string label,
             IEnumerable<UEObject> actors, UEInterpreter interp, UEObject player)
         {
             if (_cacheValid && tick == _cacheTick)
                 return _frameCache;
+            UEFrameSet set = Sets.Begin();
             AllocNote("frame.before");
             long secT = System.Diagnostics.Stopwatch.GetTimestamp();
             DirectChildFrames = ChildShadowUpdates = 0;
             EnhancedVisuals = UEConfig.Global?.VisualModeIsOriginal != true;   // before the particle step of this frame (AdvanceNewborn)
-            _cameraCache = WorldFrameProjector.ProjectCamera(interp, player);
+            _cameraCache = WorldFrameProjector.ProjectCamera(interp, player, out UEObject viewActor);
+            int viewCut = ViewCut.Resolve(viewActor, player, tick);   // NOT ORIGINAL, render only: this frame's view against the last frame's
             DrawPrecache?.Invoke(interp);   // UGameEngine::Draw: the precache branch right after PlayerCalcView
             // Probe (not the game): the render camera is overridden, like the original's hp1drawlog probe (CAMERA
             // override=1) — the frame, occlusion and its child frames are built for it; world logic never reads the camera.
@@ -731,7 +738,7 @@ namespace HP1.UEScript
             // URender::CreateMasterFrame -> ComputeRenderSize reads the viewport actor's
             // FovAngle RIGHT AFTER PlayerCalcView and before Actor.PreRender
             // (Engine.dll.c:117900-117920).
-            float frameFov = player is null ? 0f : UEValue.AsFloat(player.GetProp(PK.FovAngle));
+            float frameFov = player is null ? 0f : player.GetF(PK.FovAngle);
             float viewFov = HorPlusFov(frameFov);
             _canvasFov = viewFov != frameFov ? frameFov : 0f;   // Hor+ widened the master frame: the canvas keeps FovAngle
             if (viewFov != frameFov)
@@ -740,6 +747,7 @@ namespace HP1.UEScript
                 _cameraCache = new CameraSnapshot(_cameraCache.Valid, _cameraCache.ViewActorId, _cameraCache.Location,
                     _cameraCache.Rotation, viewFov, _cameraCache.BehindView);
             }
+            _cameraCache = _cameraCache.WithCut(viewCut);
             secT = Section(ref LastCameraMs, secT);
             AllocNote("frame.camera");
             // A CHANGE OF VIEW OWNER IS A ROUTE EVENT. A cutscene taking the camera
@@ -789,7 +797,7 @@ namespace HP1.UEScript
             Array.Copy(GRandoms.Base, _audioRandomBase, _audioRandomBase.Length);
             if (frameLevel is not null)
             {
-                float frameTime = UEValue.AsFloat(frameLevel.GetProp(PK.TimeSeconds));
+                float frameTime = frameLevel.GetF(PK.TimeSeconds);
                 GRandoms.Tick(frameTime,
                     Frand ?? throw new InvalidOperationException("frame: render appFrand stream not assigned"));
                 // Frame state read by SetupForSurf when building
@@ -803,7 +811,7 @@ namespace HP1.UEScript
                     RandomBase = (float[])GRandoms.Base.Clone(),
                     RandomRand = (float[])GRandoms.Rand.Clone(),
                     TimeSeconds = frameTime,
-                    LevelBrightness = UEValue.AsFloat(frameLevel.GetProp(PK.Brightness)),
+                    LevelBrightness = frameLevel.GetF(PK.Brightness),
                     NoDynamicLights = UEViewportStartup.ClientNoDynamicLights(AudioRuntime?.Config),
                 };
             }
@@ -820,7 +828,7 @@ namespace HP1.UEScript
             if (UseTranslatedRenderPass && player is not null && _cameraCache.Valid && pass is null) AnnounceNoRenderPass();
             LastRenderPass = pass;
             if (UseTranslatedRenderPass) pass?.BeginFrame(player, _cameraCache.Location, _cameraCache.Rotation, _viewportX, _viewportY,
-                viewFov != UEValue.AsFloat(player?.GetProp(PK.FovAngle)) ? viewFov : float.NaN);
+                viewFov != UEP.F(player, PK.FovAngle) ? viewFov : float.NaN);
             int frameX = _viewportX, frameY = _viewportY;
             // Viewport->Lock (UGameEngine::Draw, before PreRender): the frame's viewport time — the UECoronas clock (shipped: wall
             // time at each run of the block) and the CurrentTime of every UTexture::Update of the frame, the HUD's included.
@@ -834,9 +842,9 @@ namespace HP1.UEScript
             // Shipped gate (Engine.dll.c:117935-117939): a non-empty frame and
             // Console->GetDrawWorld() = !bNoDrawWorld (0x1038ba90).
             bool drawWorld = frameX > 0 && frameY > 0
-                && (Console is null || !UEValue.ToBool(Console.GetProp(PK.bNoDrawWorld)));
+                && (Console is null || !Console.GetZ(PK.bNoDrawWorld));
             LastDrawWorld = drawWorld;
-            LastDrawWorldGate = (frameX, frameY, Console is not null && UEValue.ToBool(Console.GetProp(PK.bNoDrawWorld)));
+            LastDrawWorldGate = (frameX, frameY, Console is not null && Console.GetZ(PK.bNoDrawWorld));
             // HP2: URender::DrawWorld [HP2 0x10b27930] and OccludeFrame are HP1's bodies by fields; their HP2 callees are
             // judged against HP1's or HP2's bodies (audit/hp2_render_judge.sh, audit/hp2_render_actors_judge.sh,
             // audit/hp2_skeletal_judge.sh; DECISIONS "the DrawWorld gate lifted for HP2"): SetupDynamics [HP2 0x10b30190],
@@ -885,7 +893,7 @@ namespace HP1.UEScript
                     + "on the surface side too, the port only in Decal.SurfList");
             ShadowsBlockedByNative = _shadowBlockers.Count == 0 ? 0 : 257;
             ShadowRouteBlockers = _shadowBlockers.ToArray();
-            var particles = new List<ParticleInstance>();
+            List<ParticleInstance> particles = set?.Particles() ?? new List<ParticleInstance>();
             bool directDynamics = false;   // SetupDynamics (brushes, shadows) already run by the direct frame path
             _meshPoses = new List<MeshPose>();   // a frame without the direct path has no poses (not stale ones)
             _spriteActors = new List<int>();      // and no sprites
@@ -912,7 +920,7 @@ namespace HP1.UEScript
                     foreach (UEObject a in actors)
                         if (a is not null && a.Props.TryGetValue("SavedPos", out object sp)) saved.Add((a, sp, a.Props.TryGetValue("SavedRot", out object sr) ? sr : null));
                     pass.DrawWorld(player); drawn = pass.DrawnParticles;
-                    foreach (var (a, sp, sr) in saved) { a.Props["SavedPos"] = sp; a.Props["SavedRot"] = sr; }
+                    foreach (var (a, sp, sr) in saved) { a.Props.Put("SavedPos", sp); a.Props.Put("SavedRot", sr); }
                 }
                 else { var (wx, wy) = WorldFrameSize(frameX, frameY); drawn = DirectRenderStep(player, interp, wx, wy, frameFov, actors, _shadowBlockers.Count == 0); directDynamics = true; }
                 // Direct path: one entry per DrawParticleSystem call, the particles its billboard pass kept with their Alpha
@@ -1023,9 +1031,9 @@ namespace HP1.UEScript
             // frames (mirror, warp, sky) its DrawFrame drew.
             if (DriveHudEnabled && drawWorld && player is not null && _cameraCache.Valid)
             {
-                UEObject overlay = UEValue.ToBool(player.GetProp(PK.bBehindView)) ? null
+                UEObject overlay = player.GetZ(PK.bBehindView) ? null
                     : (player.GetProp(PK.ViewTarget) as UEObject ?? player);
-                if (overlay is not null && (UEValue.ToInt(player.GetProp(PK.ShowFlags)) & 8) != 0)
+                if (overlay is not null && (player.GetI(PK.ShowFlags) & 8) != 0)
                 {
                     RenderOverlaysCount++;
                     UELifecycle.CallEvent(interp, overlay, "RenderOverlays", _canvas);
@@ -1081,6 +1089,7 @@ namespace HP1.UEScript
                 Audio?.LastCallStops, mixDt, UseTranslatedRenderPass ? null : _drawOrder, _canvasScale, _textureFrames,
                 _canvasCorpses.Count > 0 ? _canvasCorpses.ToArray() : null);
             _frameCache.ALCommands = alCalls;
+            _frameCache.Arrays = set;
             _frameCache.ScriptedTexels = TakeScriptedFrame();
             if (PrecacheBits is not null) _frameCache.PrecacheBits = PrecacheBits();   // after this frame's DrawPrecache
             _frameCache.CanvasFovAngle = _canvasFov;

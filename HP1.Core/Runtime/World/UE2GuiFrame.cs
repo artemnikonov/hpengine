@@ -22,7 +22,7 @@ namespace HP1.UEScript
             string prop = "__" + name + "__Delegate";
             var d = self.Props.Get(prop) as UEDelegate;
             var target = d?.Object as UEObject;
-            if (target is not null && target.Destroyed) { self.Props[prop] = null; target = null; }
+            if (target is not null && target.Destroyed) { self.Props.Put(prop, null); target = null; }
             return target is not null ? Call(target, d.FunctionName, args) : Call(self, name, args);
         }
 

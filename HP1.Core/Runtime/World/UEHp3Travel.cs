@@ -28,8 +28,8 @@ namespace HP1.UEScript
             UEObject info = m.Info;
             if (info.GetProp("NextURL") is string next && next.Length > 0)
             {
-                float c = UEValue.AsFloat(info.GetProp("NextSwitchCountdown")) - dt;
-                info.Props["NextSwitchCountdown"] = c;
+                float c = info.GetF("NextSwitchCountdown") - dt;
+                info.Props.Put("NextSwitchCountdown", c);
                 if (!float.IsNaN(c) && c <= 0f)
                 {
                     // GIsLoadingLevel = 1; TravelInfo: "?RESTART" (FString ==, case-insensitive) the level's own; else with bNextItems
@@ -38,7 +38,7 @@ namespace HP1.UEScript
                     // keyed by PlayerReplicationInfo (+0x508) PlayerName (+0x414); the viewport's TravelURL is emptied.
                     var travel = NewInfo();
                     bool restart = string.Equals(next, "?RESTART", StringComparison.OrdinalIgnoreCase);
-                    if (restart || UEInterpreter.ToBool(info.GetProp("bNextItems")))
+                    if (restart || info.GetZ("bNextItems"))
                     {
                         foreach (var kv in m.Level.TravelInfo ?? NewInfo()) travel[kv.Key] = kv.Value;
                         if (!restart)
@@ -46,9 +46,9 @@ namespace HP1.UEScript
                             {
                                 if (a is null || a.Destroyed || !UEHp3View.IsA(a, "PlayerController") || a.GetProp("Player") is null || a.GetProp("Pawn") is not UEObject pawn) continue;
                                 UEObject saved = null;
-                                if (info.GetProp("InventoryCarrierPawn") is UEObject carrier) { saved = pawn; a.Props["Pawn"] = carrier; }
+                                if (info.GetProp("InventoryCarrierPawn") is UEObject carrier) { saved = pawn; a.Props.Put("Pawn", carrier); }
                                 Export(m, a, travel);
-                                if (saved is not null) a.Props["Pawn"] = saved;
+                                if (saved is not null) a.Props.Put("Pawn", saved);
                                 g.ViewportTravelUrl = "";
                             }
                     }
@@ -56,7 +56,7 @@ namespace HP1.UEScript
                     // Browse(FURL(&LastURL, NextURL, TRAVEL_Relative), &TravelInfo, Error); then GLevel (re-read: the new level when it
                     // loaded) NextURL = ""
                     Browse(g, UEUrl.Parse(g.LastUrl, next, UEUrl.Relative), travel);
-                    g.Map.Info.Props["NextURL"] = "";
+                    g.Map.Info.Props.Put("NextURL", "");
                     return true;
                 }
             }
@@ -122,7 +122,7 @@ namespace HP1.UEScript
                 throw new NotSupportedException($"HP3 Browse {url.String()}: ?failed / ?entry (abort to Entry) is not ported");
             if (url.HasOption("pop"))
             {
-                if (UEValue.ToInt(g.Map.Info.GetProp("HubStackLevel")) < 1) return false;
+                if (g.Map.Info.GetI("HubStackLevel") < 1) return false;
                 throw new NotSupportedException($"HP3 Browse {url.String()}: ?pop of a hub stack (Game<i>.usa) is not ported");
             }
             if (url.HasOption("restart")) url = g.LastUrl.Copy();
@@ -133,7 +133,7 @@ namespace HP1.UEScript
                 int n = AppAtoi(slot);
                 string file = Path.Combine(g.Boot.SaveDirOrScratch(), $"Save{n}.hp1sav");
                 if (!LoadMap(g, UEUrl.Parse(g.LastUrl, $"Save{n}.usa?load", UEUrl.Partial), null, file)) return false;
-                if (UEValue.ToInt(g.Map.Info.GetProp("HubStackLevel")) > 0)
+                if (g.Map.Info.GetI("HubStackLevel") > 0)
                     throw new NotSupportedException("HP3 Browse ?load: the hub stack copies Save<n><i>.usa -> Game<i>.usa are not ported");
                 if (Directory.GetFiles(g.Boot.SaveDirOrScratch(), "Game*.usa").Length > 0)
                     throw new NotSupportedException("HP3 Browse ?load: Game<i>.usa files to delete (the hub stack is not ported)");
@@ -188,17 +188,17 @@ namespace HP1.UEScript
 
             if (!url.HasOption("quiet"))
             {
-                old.Info.Props["LevelAction"] = (byte)1;
-                old.Info.Props["Pauser"] = null;
+                old.Info.Props.Put("LevelAction", (byte)1);
+                old.Info.Props.Put("Pauser", null);
                 g.PresentLoading?.Invoke(g.Frame(old, "loading"));
                 old.Audio?.SetViewport();
                 if (old.Audio is { } oa && g.PresentAudio is { } pa) pa(oa.Drain());   // the host's output, not the game's state
-                old.Info.Props["LevelAction"] = (byte)0;
+                old.Info.Props.Put("LevelAction", (byte)0);
             }
             if (old.Viewport.GetProp("Actor") is UEObject pc)
             {
-                pc.Props["Player"] = null;
-                old.Viewport.Props["Actor"] = null;
+                pc.Props.Put("Player", null);
+                old.Viewport.Props.Put("Actor", null);
                 if (pc.GetProp("Pawn") is UEObject pawn) old.Level.DestroyActor(pawn, false);
                 old.Level.DestroyActor(pc, false);
             }
@@ -222,13 +222,16 @@ namespace HP1.UEScript
                 foreach (Action a in order) a();
                 g.Log?.Invoke($"load: {order.Count} emitter PostLoads ({exports} of the save's exports, {order.Count - exports} of its imports' loads); {m.SaveLoadSkipped} of the map's not run");
             }
-            int hub = UEValue.ToInt(old.Info.GetProp("HubStackLevel"));
-            if (save is null) m.Info.Props["HubStackLevel"] = url.HasOption("pop") ? Math.Max(hub - 1, 0) : 0;
-            if (m.Info.GetProp("LevelEnterText") is not string { Length: > 0 }) m.Info.Props["LevelEnterText"] = url.Map;
+            int hub = old.Info.GetI("HubStackLevel");
+            if (save is null) m.Info.Props.Put("HubStackLevel", url.HasOption("pop") ? Math.Max(hub - 1, 0) : 0);
+            if (m.Info.GetProp("LevelEnterText") is not string { Length: > 0 }) m.Info.Props.Put("LevelEnterText", url.Map);
             if (save is null) m.Level.Url = url.Copy();
             m.Level.TravelInfo = travel ?? NewInfo();
             g.Map = m;
             m.PlayTravel(url, old);
+            if (!HP1.Core.UELevelRelease.Hold("scratch")) { UEHp3ModelPrimitive.LevelGone(); UEHp3LineCheck.LevelGone(); Render.UE2FrameRecycle.LevelGone(); }
+            old.Release();
+            if (HP1.Core.UELevelRelease.Poison) g.Boot.CheckSession(m);
             g.LastUrl = url.Copy();
             g.Log?.Invoke($"travel: {old.Name} -> {m.Name} ({url.String()})");
             return true;

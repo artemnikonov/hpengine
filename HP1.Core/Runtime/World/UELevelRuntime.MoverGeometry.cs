@@ -63,7 +63,7 @@ namespace HP1.UEScript
             var movers = new List<UEObject>();
             foreach (UEObject actor in Actors)
                 if (actor is not null && !actor.Destroyed && UEInterpreter.ClassIsA(actor.Class, "Mover")) movers.Add(actor);
-            int ExportOf(UEObject a) { int e = UEInterpreter.ToInt(a.GetProp(PK.ExportIndex)); return e > 0 ? e : int.MaxValue; }
+            int ExportOf(UEObject a) { int e = a.GetI(PK.ExportIndex); return e > 0 ? e : int.MaxValue; }
             movers = movers.Select((a, i) => (a, i)).OrderBy(t => ExportOf(t.a)).ThenBy(t => t.i).Select(t => t.a).ToList();
             foreach (UEObject actor in movers)
             {
@@ -99,7 +99,7 @@ namespace HP1.UEScript
                 // (FMovingBrushTracker::SetupActorBrush, Engine.dll 0x1038d8a1..0x1038d8c1): FPoly.PolyFlags &
                 // 0x3cffffff, plus PF_SpecialLit when the mover has bSpecialLit (Actor+0x1f0 bit 0) — read by drawing
                 // drawing.
-                bool specialLit = UEInterpreter.ToBool(actor.GetProp(PK.bSpecialLit));
+                bool specialLit = actor.GetZ(PK.bSpecialLit);
                 var m = new UEMoverGeometry.Mover { Actor = actor, FirstNode = nodes.Count, FirstLightMap = lmBase, LightMapCount = bg.LightMaps.Length };
                 int polyIndex = -1;
                 foreach (HeadlessBspModel.PolyRecord fp in polys)

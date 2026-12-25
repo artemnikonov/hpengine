@@ -33,7 +33,7 @@ namespace HP1.UEScript
         // The canvas's extra width / height over the frame (2. above), whole canvas units.
         static int Hp2HudExtra(int canvasSize, int frameSize, float scale) => Math.Max(0, (int)MathF.Round(canvasSize - frameSize * scale));
 
-        static int CanvasInt(UEObject canvas, string prop) => UEInterpreter.ToInt(canvas.GetProp(prop));
+        static int CanvasInt(UEObject canvas, string prop) => canvas.GetI(prop);
 
         // HudItemManager.GetScaleFactor(Canvas Canvas): Canvas.SizeX / 640 in the original.
         static object Hp2HudItemScale(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
@@ -55,7 +55,7 @@ namespace HP1.UEScript
         static object Hp2StatusGroupScale(UEInterpreter interp, UEObject self, object[] args, Func<object> original)
         {
             Hp2HudBranch("status_group_scale");
-            int y = self.GetProp("smParent") is UEObject sm ? UEInterpreter.ToInt(sm.GetProp("nCanvasSizeY")) : 0;
+            int y = self.GetProp("smParent") is UEObject sm ? sm.GetI("nCanvasSizeY") : 0;
             if (y <= 0) y = (interp.Natives as UENativesCore)?.FrameProducer?.ViewportY ?? 0;
             return y > 0 ? Hp2HudScale(interp, y) : original();
         }
@@ -98,9 +98,9 @@ namespace HP1.UEScript
         {
             if (extra <= 0) return original();
             object saved = canvas.GetProp(prop);
-            canvas.Props[prop] = UEInterpreter.AsFloat(saved) + extra;
+            canvas.Props.Put(prop, UEInterpreter.AsFloat(saved) + extra);
             try { return original(); }
-            finally { canvas.Props[prop] = saved; }
+            finally { canvas.Props.Put(prop, saved); }
         }
 
         // The branches the overrides took, counted only while a check asks (runtime_poc HeadlessHp2Improvements, hp2impr hud_scale).

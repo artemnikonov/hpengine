@@ -154,8 +154,8 @@ namespace HP1.UEScript
                  && !UEClassRegistry.Shared.IsChildOfClass(actor.Class, _baseClass)) continue;
                 // Distance test, disasm 0x1040e4a3..0x1040e4ee (PC64, all in st0): dx/dy/dz = Loc − TheLocation,
                 // r = Radius + CollisionRadius, kept iff (dz² + dy²) + dx² < r² (fcompp; test ah,0x41 skips <= and NaN).
-                Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-                if (!RadiusTest(loc, _location, _radius, UEInterpreter.AsFloat(actor.GetProp(PK.CollisionRadius)))) continue;
+                Vector3 loc = actor.GetV(PK.Location);
+                if (!RadiusTest(loc, _location, _radius, actor.GetF(PK.CollisionRadius))) continue;
                 interp.WriteLValue(frame, LoopVar, actor);
                 return true;
             }
@@ -194,7 +194,7 @@ namespace HP1.UEScript
                 if (UEInterpreter.ToBool(actor.GetDeclared("Actor", "bHidden"))) continue;   // AActor::bHidden, not a subclass variable of that name
                 if (_baseClass != null
                  && !UEClassRegistry.Shared.IsChildOfClass(actor.Class, _baseClass)) continue;
-                Vector3 actorLocation = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+                Vector3 actorLocation = actor.GetV(PK.Location);
                 // execVisibleActors 0x1040e76f..0x1040e7be: Radius != 0 -> (dz² + dy²) + dx² < Radius² in st0 (PC64).
                 if (_radius != 0f && !UERadiusActorsIterator.RadiusTest(actorLocation, _location, _radius, 0f)) continue;
                 if (!_lineClear(actorLocation, _location)) continue;

@@ -25,7 +25,7 @@ namespace HP1.UEScript
             // LEVELTICK_ViewportsOnly (1) for the pass, otherwise it stays LEVELTICK_All (2). Every actor still gets
             // AActor::Tick(DeltaSeconds, TickType); the cut-off for everyone but the local player is inside it
             // (TickActorBody).
-            int tickType = UEInterpreter.ToBool(interp.GetLevelInfo()?.GetProp(PK.bPlayersOnly)) ? 1 : 2;
+            int tickType = UEP.Z(interp.GetLevelInfo(), PK.bPlayersOnly) ? 1 : 2;
             // Pass sets are reused: a fresh HashSet per tick regrew to ~2k actors
             // (array garbage on every growth).
             // The game tick is outside the render window (appEnableFastMath(0)); reset in case
@@ -96,7 +96,7 @@ namespace HP1.UEScript
                     }
                     // The full tick is ONLY bAlwaysTick (262743-262745), and for that
                     // same actor it runs AFTER paused-input, as in shipped.
-                    if (!UEInterpreter.ToBool(actor.GetProp(PK.bAlwaysTick))) continue;
+                    if (!actor.GetZ(PK.bAlwaysTick)) continue;
                 }
                 long t0 = ProfileTicks ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 if (exceptionSink is not null)
@@ -239,12 +239,12 @@ namespace HP1.UEScript
         // Original: Engine.dll ?Tick@AActor@@UAEHMW4ELevelTick@@@Z [HP1 0x103b3840] [HP2 0x103c0e10]
         bool TickActorGates(UEInterpreter interp, UEObject actor, float dt)
         {
-            if (UEInterpreter.ToBool(actor.GetProp(PK.bTicked)) == LevelTicked) return false;
+            if (actor.GetZ(PK.bTicked) == LevelTicked) return false;
             if (SpecialPause)
             {
                 var (input, tick, inPause) = SpecialPauseGate(UEGameProfile.Current.Game == UEEdition.Game.HP2, true,
                     UEInterpreter.ClassIsA(actor.Class, "PlayerPawn") && actor.GetProp(PK.Player) is not null,
-                    UEInterpreter.ToBool(actor.GetProp("bCanMoveInSpecialPause")));
+                    actor.GetZ("bCanMoveInSpecialPause"));
                 if (input)
                 {
                     // Player->ReadInput(DeltaTime) (vtable +0x58), eventPlayerInput(DeltaTime), Player->ReadInput(-1.0f): the
@@ -254,13 +254,13 @@ namespace HP1.UEScript
                     ResetPlayerInputAxes(actor);
                 }
                 if (!tick) return false;
-                if (!UEInterpreter.ToBool(actor.GetProp(PK.bInSpecialPause))) actor.Props["bInSpecialPause"] = inPause ? BoxTrue : BoxFalse;
+                if (!actor.GetZ(PK.bInSpecialPause)) actor.Props.Put("bInSpecialPause", inPause ? BoxTrue : BoxFalse);
             }
-            else if (UEInterpreter.ToBool(actor.GetProp(PK.bInSpecialPause))) actor.Props["bInSpecialPause"] = BoxFalse;
-            if (UEInterpreter.ToBool(actor.GetProp(PK.bStasis)))
+            else if (actor.GetZ(PK.bInSpecialPause)) actor.Props.Put("bInSpecialPause", BoxFalse);
+            if (actor.GetZ(PK.bStasis))
             {
-                int physics = UEInterpreter.ToInt(actor.GetProp(PK.Physics)) & 0xff;
-                if (UEInterpreter.ToBool(actor.GetProp(PK.bForceStasis)) || physics == 0 || physics == 5)
+                int physics = actor.GetI(PK.Physics) & 0xff;
+                if (actor.GetZ(PK.bForceStasis) || physics == 0 || physics == 5)
                 {
                     // The zone times are written only by the frame's OccludeBsp: without a frame producer they stay 0.
                     if (FrameProducer is null)
@@ -273,7 +273,7 @@ namespace HP1.UEScript
                     UEObject level = actor.GetProp(PK.Level) as UEObject
                         ?? throw new InvalidOperationException("AActor::Tick stasis: actor without Level");
                     if (_clockFixed - renderFixed > 5L * 4294967296L
-                        && (UEInterpreter.ToInt(level.GetProp(PK.NetMode)) & 0xff) == 0)
+                        && (level.GetI(PK.NetMode) & 0xff) == 0)
                         return false;
                 }
             }
@@ -297,7 +297,7 @@ namespace HP1.UEScript
             if (actor.Destroyed) return;
             AnimationHook?.Invoke(interp, actor, dt);
 
-            int role = UEInterpreter.ToInt(actor.GetProp(PK.Role));
+            int role = actor.GetI(PK.Role);
             // ── ROLE BRANCHES OF AActor::Tick (LAB_103b3d7a, disasm 0x103b3d7a..
             // 0x103b4356) ─────────────────────────────────────────────────────
             // The fork is AFTER animation and BEFORE events/timer/physics:
@@ -315,7 +315,7 @@ namespace HP1.UEScript
             // branches — shipped converges at 0x103b4356.
             if (role == 2 && Is(actor, TickClass.Pawn))
                 WarnSimulatedPawnBranch(actor);
-            else if (UEInterpreter.ToInt(actor.GetProp(PK.RemoteRole)) == 3 || role < 2)
+            else if (actor.GetI(PK.RemoteRole) == 3 || role < 2)
             {
                 TickNonAuthorityRoleBranch(interp, actor, dt, role);
                 goto roleBranchDone;
@@ -330,7 +330,7 @@ namespace HP1.UEScript
                 // 128614-128621): a Camera (the editor view actor) whose ShowFlags (+0x4e4) lacks 0x800 returns 1 here —
                 // after animation, before input, the Tick event, state, Timer, LifeSpan and physics.
                 if (localPlayer && Is(actor, TickClass.Camera)
-                    && (UEInterpreter.ToInt(actor.GetProp(PK.ShowFlags)) & 0x800) == 0)
+                    && (actor.GetI(PK.ShowFlags) & 0x800) == 0)
                     return;
                 if (localPlayer)
                 {
@@ -381,10 +381,10 @@ namespace HP1.UEScript
 
             if (role >= 2 && !actor.Destroyed)
             {
-                float lifeSpan = UEInterpreter.AsFloat(actor.GetProp(PK.LifeSpan));
+                float lifeSpan = actor.GetF(PK.LifeSpan);
                 if (lifeSpan != 0f)
                 {
-                    actor.Props["LifeSpan"] = lifeSpan - dt;
+                    actor.Props.Put("LifeSpan", lifeSpan - dt);
                     if (lifeSpan - dt <= 0.0001f)
                     {
                         // Engine.dll.c:128719-128727: Expired, DestroyActor, return.
@@ -396,7 +396,7 @@ namespace HP1.UEScript
                 }
             }
 
-            int physics = UEInterpreter.ToInt(actor.GetProp(PK.Physics));
+            int physics = actor.GetI(PK.Physics);
             // APawn::performPhysics saves the pre-step velocity and hands it
             // to physicsRotation for the banking dv/dt (Engine.dll.c:68640).
             // Shipped gates performPhysics on Physics!=None AND
@@ -405,7 +405,7 @@ namespace HP1.UEScript
             // owns any further gating (the headless port keeps its
             // tail gate). Standalone never assigns Role 3, so
             // the second gate is latent in Tut1 — carried for the full port.
-            Vector3 preStepVelocity = UEInterpreter.AsVector3(actor.GetProp(PK.Velocity));
+            Vector3 preStepVelocity = actor.GetV(PK.Velocity);
             // The physics slot is Core's, UNCONDITIONALLY: Cut* and SpellLearning rely on the
             // ordinary shipped mechanism (see the comment at ProcessState in
             // UELevelRuntime.StateFrame.cs).
@@ -435,15 +435,15 @@ namespace HP1.UEScript
             // as in ProcessEvent.
             if (Is(actor, TickClass.Pawn))
             {
-                if (UEInterpreter.ToBool(actor.GetProp(PK.bIsPlayer)) && role >= 3)
+                if (actor.GetZ(PK.bIsPlayer) && role >= 3)
                 {
-                    if (UEInterpreter.ToBool(actor.GetProp(PK.bViewTarget)))
+                    if (actor.GetZ(PK.bViewTarget))
                         UELifecycle.CallEvent(interp, actor, "UpdateEyeHeight", dt);
                     else
-                        actor.Props["ViewRotation"] = actor.GetProp(PK.Rotation);
+                        actor.Props.Put("ViewRotation", actor.GetProp(PK.Rotation));
                 }
                 if (actor.GetProp(PK.Weapon) is UEObject weapon)
-                    FarMove(interp, weapon, UEInterpreter.AsVector3(actor.GetProp(PK.Location)), false, false);
+                    FarMove(interp, weapon, actor.GetV(PK.Location), false, false);
             }
 
             // ── PAWN COUNTERS (Engine.dll.c:128770-128808) ──────────────────
@@ -483,7 +483,7 @@ namespace HP1.UEScript
             // Shipped AActor::Tick tail (Engine.dll.c:128808-128855): authority
             // actors with bAnimMove sweep their skeletal root delta.
             if (!actor.Destroyed && role == 4
-                && UEInterpreter.ToBool(actor.GetProp(PK.bAnimMove))
+                && actor.GetZ(PK.bAnimMove)
                 && actor.GetProp(PK.Mesh) is not null)
                 // Root motion is Core's (UELevelRuntime.RootMotion.cs); the pose player never
                 // moves the actor through foreign collision.
@@ -574,7 +574,7 @@ namespace HP1.UEScript
         // shipped has none in these branches.
         void TickNonAuthorityRoleBranch(UEInterpreter interp, UEObject actor, float dt, int role)
         {
-            if (UEInterpreter.ToInt(actor.GetProp("RemoteRole")) == 3)
+            if (actor.GetI("RemoteRole") == 3)
             {
                 // 0x103b3f93: `cmp al, 4; jne 0x103b4356` — not Authority: nothing.
                 if (role != 4) return;
@@ -588,18 +588,18 @@ namespace HP1.UEScript
                     && actor.GetProp(PK.ViewTarget) is UEObject viewTarget
                     && UEInterpreter.ClassIsA(viewTarget.Class, "Pawn"))
                 {
-                    actor.Props["TargetViewRotation"] = viewTarget.GetProp("ViewRotation");
-                    actor.Props["TargetEyeHeight"] = viewTarget.GetProp("EyeHeight");
+                    actor.Props.Put("TargetViewRotation", viewTarget.GetProp("ViewRotation"));
+                    actor.Props.Put("TargetEyeHeight", viewTarget.GetProp("EyeHeight"));
                     if (viewTarget.GetProp(PK.Weapon) is UEObject weapon)
-                        actor.Props["TargetWeaponViewOffset"] = weapon.GetProp("PlayerViewOffset");
+                        actor.Props.Put("TargetWeaponViewOffset", weapon.GetProp("PlayerViewOffset"));
                 }
                 TickActorTimer(interp, actor, dt);   // LAB_103b4054
                 return;
             }
             // Role < 2: 0x103b433e `cmp byte [esi+0x30], 2; jne` -> performPhysics
             // (vtable +0xa8, 0x103b434c) only with PHYS_Falling.
-            if (UEInterpreter.ToInt(actor.GetProp(PK.Physics)) == 2)
-                PerformPhysics(interp, actor, 2, dt, UEInterpreter.AsVector3(actor.GetProp(PK.Velocity)));
+            if (actor.GetI(PK.Physics) == 2)
+                PerformPhysics(interp, actor, 2, dt, actor.GetV(PK.Velocity));
         }
         void WarnSimulatedPawnBranch(UEObject actor)
         {
@@ -628,11 +628,11 @@ namespace HP1.UEScript
         {
             if (ReferenceEquals(_guard, DefaultGuard))
             {
-                // Argument array from the call pool (UEVmPool): Invoke keeps no reference past its return.
-                object[] a = interp.Pool.RentArgs(1);
+                // Argument array from the call pool (UEVmPool): InvokeV keeps no reference past its return.
+                UEVal[] a = interp.Pool.RentVals(1);
                 a[0] = dt;
-                interp.Invoke(actor, fn, a);
-                interp.Pool.ReleaseArgs(a);
+                interp.InvokeV(actor, fn, a);
+                interp.Pool.ReleaseVals(a);
             }
             else GuardInvokeGuarded(interp, actor, fn, dt, what);
         }
@@ -645,6 +645,20 @@ namespace HP1.UEScript
         }
         void GuardEventGuarded(UEInterpreter interp, UEObject actor, string ev)
             => Guard(() => UELifecycle.CallEvent(interp, actor, ev), ev);
+        void GuardEvent(UEInterpreter interp, UEObject actor, string ev, object a)
+        {
+            if (ReferenceEquals(_guard, DefaultGuard)) UELifecycle.CallEvent(interp, actor, ev, a);
+            else GuardEventGuarded(interp, actor, ev, a);
+        }
+        void GuardEventGuarded(UEInterpreter interp, UEObject actor, string ev, object a)
+            => Guard(() => UELifecycle.CallEvent(interp, actor, ev, a), ev);
+        void GuardEvent(UEInterpreter interp, UEObject actor, string ev, object a, object b)
+        {
+            if (ReferenceEquals(_guard, DefaultGuard)) UELifecycle.CallEvent(interp, actor, ev, a, b);
+            else GuardEventGuarded(interp, actor, ev, a, b);
+        }
+        void GuardEventGuarded(UEInterpreter interp, UEObject actor, string ev, object a, object b)
+            => Guard(() => UELifecycle.CallEvent(interp, actor, ev, a, b), ev);
 
         // One form for both pawn counters (Engine.dll.c:128788-128794 for PainTime and
         // 128797-128802 for SpeechTime): while the value is STRICTLY positive, subtract
@@ -662,9 +676,9 @@ namespace HP1.UEScript
             float value = UEInterpreter.AsFloat(fieldId < 0 ? null : actor.GetProp(fieldId));
             if (value <= 0f) return;
             float next = value - dt;
-            actor.Props[field] = next;
+            actor.Props.Put(field, next);
             if (next >= 0.001f) return;
-            actor.Props[field] = 0f;
+            actor.Props.Put(field, 0f);
             UELifecycle.CallEvent(interp, actor, evt);
         }
     }

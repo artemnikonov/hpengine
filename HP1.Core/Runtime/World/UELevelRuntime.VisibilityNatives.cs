@@ -44,7 +44,7 @@ namespace HP1.UEScript
                 : Vector3.zero;
             Vector3 start = args.Length > 1 && args[1] is not null
                 ? UEInterpreter.AsVector3(args[1])
-                : UEInterpreter.AsVector3(self.GetProp(PK.Location));
+                : self.GetV(PK.Location);
             return Bsp.FastLineCheckClear(end, start);
         }
 
@@ -66,7 +66,7 @@ namespace HP1.UEScript
                 : 0f;
             Vector3 location = args.Length > 3 && args[3] is not null
                 ? UEInterpreter.AsVector3(args[3])
-                : UEInterpreter.AsVector3(self.GetProp(PK.Location));
+                : self.GetV(PK.Location);
 
             interp.PendingIterator =
                 new UERadiusActorsIterator(Actors, baseClass, radius, location);
@@ -93,7 +93,7 @@ namespace HP1.UEScript
                 : 0f;
             Vector3 location = args.Length > 3 && args[3] is not null
                 ? UEInterpreter.AsVector3(args[3])
-                : UEInterpreter.AsVector3(self.GetProp(PK.Location));
+                : self.GetV(PK.Location);
 
             interp.PendingIterator = new UEVisibleActorsIterator(
                 Actors, baseClass, radius, location,
@@ -123,7 +123,7 @@ namespace HP1.UEScript
             if (radius == 0f) radius = 1000f;
             Vector3 location = args.Length > 3 && args[3] is not null
                 ? UEInterpreter.AsVector3(args[3])
-                : UEInterpreter.AsVector3(self.GetProp(PK.Location));
+                : self.GetV(PK.Location);
             bool ignoreHidden = args.Length > 4
                 && args[4] is not null
                 && UEInterpreter.ToBool(args[4]);
@@ -137,7 +137,7 @@ namespace HP1.UEScript
                 UEObject actor = HashActor(handle);
                 if (actor is null || actor.Destroyed) continue;
                 Vector3 delta =
-                    UEInterpreter.AsVector3(actor.GetProp(PK.Location)) - location;
+                    actor.GetV(PK.Location) - location;
                 if (Vector3.Dot(delta, delta) >= radiusSquared) continue;
                 snapshot.Add(actor);
             }
@@ -152,9 +152,9 @@ namespace HP1.UEScript
             // HurtRadius) is still returned.
             interp.PendingIterator = new UEVisibleCollidingIterator(snapshot, actor =>
                 (baseClass is null || HP1.Core.UEClassRegistry.Shared.IsChildOfClass(actor.Class, baseClass))
-                && !(ignoreHidden && UEInterpreter.ToBool(actor.GetProp(PK.bHidden)))
+                && !(ignoreHidden && actor.GetZ(PK.bHidden))
                 && Bsp.FastLineCheckClear(
-                    UEInterpreter.AsVector3(actor.GetProp(PK.Location)), location));
+                    actor.GetV(PK.Location), location));
             return null;
         }
 
@@ -262,10 +262,10 @@ namespace HP1.UEScript
             Vector3 end = UEInterpreter.AsVector3(args.Length > 2 ? args[2] : null);
             Vector3 start = args.Length > 3 && args[3] is not null
                 ? UEInterpreter.AsVector3(args[3])
-                : UEInterpreter.AsVector3(self?.GetProp(PK.Location));
+                : UEP.V(self, PK.Location);
             bool traceActors = args.Length > 4 && args[4] is not null
                 ? UEInterpreter.ToBool(args[4])
-                : UEInterpreter.ToBool(self?.GetProp(PK.bCollideActors));
+                : UEP.Z(self, PK.bCollideActors);
             Vector3 extent = args.Length > 5 && args[5] is not null
                 ? UEInterpreter.AsVector3(args[5]) : Vector3.zero;
 
@@ -300,7 +300,7 @@ namespace HP1.UEScript
             Vector3 end = UEInterpreter.AsVector3(args.Length > 4 ? args[4] : null);
             Vector3 start = args.Length > 5 && args[5] is not null
                 ? UEInterpreter.AsVector3(args[5])
-                : UEInterpreter.AsVector3(self?.GetProp(PK.Location));
+                : UEP.V(self, PK.Location);
             Vector3 extent = args.Length > 6 && args[6] is not null
                 ? UEInterpreter.AsVector3(args[6]) : Vector3.zero;
 

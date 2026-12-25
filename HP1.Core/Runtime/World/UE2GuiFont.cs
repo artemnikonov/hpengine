@@ -81,6 +81,12 @@ namespace HP1.UEScript
         // Original: WinDrv.dll ?CreateNativeFont@UWindowsViewport@@UAEPAVUFont@@PBGH@Z [HP3 thunk 0x11101019, body 0x11104030]
         sealed class Counter { public int N; }
         static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UEInterpreter, Counter> FontUnique = new();
+        // A level travel gives the viewport the new level's VM (UEHp3Boot.RehomeSession): UFont's ClassUnique is the process's,
+        // so the count goes on from where it stood.
+        internal static void CarryFontUnique(UEInterpreter from, UEInterpreter to)
+        {
+            lock (FontUnique) if (FontUnique.TryGetValue(from, out var box)) FontUnique.AddOrUpdate(to, new Counter { N = box.N });
+        }
         public static UEObject CreateNativeFont(UEObject viewport, string face, int size)
         {
             UEInterpreter interp = viewport.Interp ?? throw new InvalidOperationException("CreateNativeFont: the viewport has no VM");
@@ -92,11 +98,11 @@ namespace HP1.UEScript
             UEHp3Assets.MadeByNative(f, 4u);   // RF_Public
             int n;
             lock (FontUnique) { n = FontUnique.TryGetValue(interp, out var box) ? box.N : 0; FontUnique.AddOrUpdate(interp, new Counter { N = n + 1 }); }
-            f.Props["Name"] = new UEName("Font" + n);
+            f.Props.Put("Name", new UEName("Font" + n));
             string lang = (UELocalization.Language ?? "").ToUpperInvariant();
             int cs = lang.Contains("JAP") ? 0x80 : lang.Contains("KOR") ? 0x82 : lang.Contains("THA") ? 0xde : lang.Contains("CHI") ? 0x88
                 : lang.Contains("TRA") ? 0x88 : lang.Contains("SIM") ? 0x81 : 1;
-            f.Props[UE2NativeFont.Face] = face; f.Props[UE2NativeFont.Size] = size; f.Props[UE2NativeFont.CharSet] = cs;
+            f.Props.Put(UE2NativeFont.Face, face); f.Props.Put(UE2NativeFont.Size, size); f.Props.Put(UE2NativeFont.CharSet, cs);
             return f;
         }
     }

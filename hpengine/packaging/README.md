@@ -206,7 +206,14 @@ logs (`game/HPEngineData/logs`), reset settings (`Default.ini` and `DefUser.ini`
 `game/HPEngineData/settings-backup/`, there is no trash on Linux), reset gamepad bindings, remove game, check for updates, about. The window icon is the
 Launcher's own shield (`ShieldIcon.cs`, drawn in code; the game's `hp.ico` is on the game window). `<data>` (no admin rights): Windows `%LOCALAPPDATA%\HPEngine`,
 Linux `$XDG_DATA_HOME/HPEngine` (absolute path only; default `~/.local/share/HPEngine`), macOS `~/Library/Application
-Support/HPEngine`. Disc images are not unpacked here: mount them and add the mounted disc. **Mods:** a list of the folders
+Support/HPEngine`. That is the default: `<data>` is resolved once at start by `DataLocation.cs` (the one owner; linked into the
+Windows/Linux Launcher and HP1Setup, whose `--data resolve|check|move|fresh` the macOS Launcher calls; `Launcher.swift` mirrors
+only the resolver, compared in `launcher/test_update.sh`): `portable.txt` next to the Launcher -> `PortableData/` next to it
+(macOS: next to the .app; nothing in the profile, the install pointers inside it are relative); else an absolute path in
+`<default>/data-dir.txt` whose folder carries `.hpengine-data` (missing -> the Launcher shows "Data folder not found" and creates
+nothing); else the default. A move (**Settings -> Data Folder**) copies under a journal (`.hpengine-move`), verifies by SHA-256,
+switches, then removes the old copy file by file from its own list; it never deletes recursively, never follows a link and
+never overwrites; a failure or Cancel undoes only what the journal lists (DECISIONS 2026-12-24, issue #28). Disc images are not unpacked here: mount them and add the mounted disc. **Mods:** a list of the folders
 in `<game>/Mods` with a checkbox and up/down per enabled mod, "Open Mods Folder"; it writes `<game>/HPEngineData/Mods.ini`
 (`[Mods]` + one `Enabled=<name>` per enabled mod, in order, a later mod wins; comments and other sections are kept).
 **Updates (Windows/Linux):** "Check for Updates" (and a check at start) reads the same GitHub feed with the same version rule as the macOS

@@ -42,13 +42,13 @@ namespace HP1.UEScript
         static int CalcMoveFlags(UEObject pawn)
         {
             int flags = 0;
-            if (UEInterpreter.ToBool(pawn.GetProp(PK.bCanWalk))) flags |= 1;
-            if (UEInterpreter.ToBool(pawn.GetProp(PK.bCanFly))) flags |= 2;
-            if (UEInterpreter.ToBool(pawn.GetProp(PK.bCanSwim))) flags |= 4;
-            if (UEInterpreter.ToBool(pawn.GetProp(PK.bCanJump))) flags |= 8;
-            if (UEInterpreter.ToBool(pawn.GetProp(PK.bCanOpenDoors))) flags |= 16;
-            if (UEInterpreter.ToBool(pawn.GetProp(PK.bCanDoSpecial))) flags |= 32;
-            if (UEInterpreter.ToBool(pawn.GetProp(PK.bIsPlayer))) flags |= 64;
+            if (pawn.GetZ(PK.bCanWalk)) flags |= 1;
+            if (pawn.GetZ(PK.bCanFly)) flags |= 2;
+            if (pawn.GetZ(PK.bCanSwim)) flags |= 4;
+            if (pawn.GetZ(PK.bCanJump)) flags |= 8;
+            if (pawn.GetZ(PK.bCanOpenDoors)) flags |= 16;
+            if (pawn.GetZ(PK.bCanDoSpecial)) flags |= 32;
+            if (pawn.GetZ(PK.bIsPlayer)) flags |= 64;
             return flags;
         }
 
@@ -92,14 +92,14 @@ namespace HP1.UEScript
                     + "for an unloaded world");
 
             int radius = (int)System.Math.Round(
-                UEInterpreter.AsFloat(pawn.GetProp(PK.CollisionRadius)),
+                pawn.GetF(PK.CollisionRadius),
                 System.MidpointRounding.ToEven);
             int height = (int)System.Math.Round(
-                UEInterpreter.AsFloat(pawn.GetProp(PK.CollisionHeight)),
+                pawn.GetF(PK.CollisionHeight),
                 System.MidpointRounding.ToEven);
             int moveFlags = CalcMoveFlags(pawn);
-            Vector3 startLoc = UEInterpreter.AsVector3(start.GetProp(PK.Location));
-            Vector3 targetLoc = UEInterpreter.AsVector3(target.GetProp(PK.Location));
+            Vector3 startLoc = start.GetV(PK.Location);
+            Vector3 targetLoc = target.GetV(PK.Location);
 
             foreach (string listName in PathListNames)
             {
@@ -154,10 +154,10 @@ namespace HP1.UEScript
                         startLoc, targetLoc, Vector3.zero, 6).Actor;
                     if (blocker is null) return true;
                     if (!UEInterpreter.ClassIsA(blocker.Class, "Mover")) return true;
-                    if (UEInterpreter.ToBool(pawn.GetProp(PK.bCanOpenDoors)))
+                    if (pawn.GetZ(PK.bCanOpenDoors))
                     {
-                        if (UEInterpreter.ToBool(pawn.GetProp(PK.bIsPlayer))) return true;
-                        if (!UEInterpreter.ToBool(blocker.GetProp(PK.bPlayerOnly))) return true;
+                        if (pawn.GetZ(PK.bIsPlayer)) return true;
+                        if (!blocker.GetZ(PK.bPlayerOnly)) return true;
                     }
                 }
             }
@@ -206,17 +206,17 @@ namespace HP1.UEScript
             // ReachSpecs data, indexed by CanMoveTo 130609; +0x90 is Num).
             if (UEInterpreter.ClassIsA(target.Class, "NavigationPoint")
                 && ReachSpecs.Count != 0
-                && UEInterpreter.AsFloat(self.GetProp(PK.CollisionRadius)) <= 18f)
+                && self.GetF(PK.CollisionRadius) <= 18f)
             {
-                float limit = UEInterpreter.AsFloat(self.GetProp(PK.CollisionRadius));
+                float limit = self.GetF(PK.CollisionRadius);
                 if (limit <= 48f) limit = 48f;
-                float height = UEInterpreter.AsFloat(self.GetProp(PK.CollisionHeight));
-                Vector3 selfLoc = UEInterpreter.AsVector3(self.GetProp(PK.Location));
+                float height = self.GetF(PK.CollisionHeight);
+                Vector3 selfLoc = self.GetV(PK.Location);
                 bool nearOne = false;
 
                 bool Near(UEObject point)
                 {
-                    Vector3 p = UEInterpreter.AsVector3(point.GetProp(PK.Location));
+                    Vector3 p = point.GetV(PK.Location);
                     float dz = p.z - selfLoc.z;
                     if (dz < 0f) dz = -dz;
                     float dx = p.x - selfLoc.x, dy = p.y - selfLoc.y;
@@ -249,7 +249,7 @@ namespace HP1.UEScript
                 }
 
                 // PHYS_Flying (4) is the one physics that keeps asking.
-                if (nearOne && UEInterpreter.ToInt(self.GetProp(PK.Physics)) != 4) return 0;
+                if (nearOne && self.GetI(PK.Physics) != 4) return 0;
             }
 
             return ActorReachable(interp, self, savedInventory ?? target, bKnowVisible: false);
@@ -390,13 +390,13 @@ namespace HP1.UEScript
             for (UEObject nav = interp.GetLevelInfo()?.GetProp(PK.NavigationPointList) as UEObject; nav is not null;
                  nav = nav.GetProp(PK.nextNavigationPoint) as UEObject)
             {
-                nav.Props["visitedWeight"] = 10000000;
-                nav.Props["nextOrdered"] = null;
-                nav.Props["bEndPoint"] = false;
-                nav.Props["prevOrdered"] = null;
-                nav.Props["cost"] = UEInterpreter.ToBool(nav.GetProp("bSpecialCost"))
+                nav.Props.Put("visitedWeight", 10000000);
+                nav.Props.Put("nextOrdered", null);
+                nav.Props.Put("bEndPoint", false);
+                nav.Props.Put("prevOrdered", null);
+                nav.Props["cost"] = nav.GetZ("bSpecialCost")
                     ? UEInterpreter.ToInt(UELifecycle.CallEventResult(interp, nav, "SpecialCost", pawn))
-                    : UEInterpreter.ToInt(nav.GetProp("ExtraCost"));
+                    : nav.GetI("ExtraCost");
             }
         }
 
@@ -419,8 +419,8 @@ namespace HP1.UEScript
         // `if (path == SpecialGoal) SpecialGoal = 0` changes nothing for a null one.
         public static void NoPathTail(UEObject pawn)
         {
-            pawn.Props["SpecialPause"] = 0f;
-            pawn.Props["bShootSpecial"] = false;
+            pawn.Props.Put("SpecialPause", 0f);
+            pawn.Props.Put("bShootSpecial", false);
         }
 
         // ANavigationPoint::execdescribeSpec (disasm 0x103d62f0..0x103d6455): XLevel->ReachSpecs[iSpec] (0x1c-byte

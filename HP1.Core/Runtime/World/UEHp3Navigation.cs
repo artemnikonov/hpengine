@@ -792,8 +792,20 @@ namespace HP1.UEScript
 
         // Original: Engine.dll ?execMoveToward@AController@@QAEXAAUFFrame@@QAX@Z [HP3 0x10402e00]
         // Returns whether the latent poll (503) was set.
+        // NOT ORIGINAL (issue #27, DECISIONS 2026-12-24), the first test below: bShouldWalk's default is Pawn +0x408 bit 3,
+        // read before any Pawn test [HP3 0x10402e8e, 0x10402e94], so the original dies here on a null read when the
+        // controller has no Pawn. Shipped play reaches it: a spawner's student destroyed inside SetLocation still gets a
+        // controller (KWPawn.CreateKWAIController on the deleted pawn), CleanupDestroyed clears its Pawn, and StateRouting
+        // calls MoveToward again. The port destroys such a controller, as Controller.PawnDied does for one that is not a
+        // player; its state code ends with it.
         public static bool ExecMoveToward(IUEHp3PhysHost h, UEHp3ControllerActor c, UEOctreeActor target, UEOctreeActor viewFocus, float destOffset, bool bUseStrafing, bool? bShouldWalk)
         {
+            if (c.Pawn == null && !c.bIsPlayer)
+            {
+                HP1.Core.UETrace.Info($"[HP3] MoveToward by {c.Obj?.GetProp("Name")} without a Pawn: the controller is destroyed (NOT ORIGINAL: the original reads the null Pawn)");
+                h.DestroyActor(c);
+                return false;
+            }
             c.bMoveToSuccess = true;
             if (target == null || c.Pawn is not UEHp3PawnActor p) return false;
             bool walk = bShouldWalk ?? (p.PawnFlags & bIsWalking) != 0;

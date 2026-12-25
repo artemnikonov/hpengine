@@ -22,6 +22,7 @@
     <AvaloniaResource Include="../shots/*.jpg" Link="shots/%(Filename)%(Extension)" />
     <!-- The engine's own rule for "this folder is a game" (Logic.cs DataDir.OwnGame): one recogniser, not two. -->
     <Compile Include="../../hpengine/packaging/InstallRoot.cs" Link="InstallRoot.cs" />
+    <Compile Include="../../hpengine/packaging/DataLocation.cs" Link="DataLocation.cs" />
     <Compile Include="../../HP1.Core/Runtime/World/UEInstallPath.cs" Link="UEInstallPath.cs" />
     <!-- The engine's own mod placement rule (Logic.cs StartMap: the maps the enabled mods add). -->
     <Compile Include="../../hpengine/packaging/ModOverlay.cs" Link="ModOverlay.cs" />

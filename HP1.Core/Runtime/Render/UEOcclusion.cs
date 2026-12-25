@@ -67,7 +67,8 @@ namespace HP1.UEScript
         public void Reset(int y0, int y1, int capacity)
         {
             Y0 = y0; Y1 = y1; capacity = Math.Max(0, capacity);
-            if (R.Length < capacity) R = new (int, int)[capacity]; else Array.Clear(R, 0, capacity);
+            // Grown to a power of two: a pooled entry is handed to a taller sprite or surface a few times, not once per height.
+            if (R.Length < capacity) R = new (int, int)[(int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)capacity)]; else Array.Clear(R, 0, capacity);
         }
         public ref (int X0, int X1) Row(int y) => ref R[y - Y0];
     }
@@ -254,7 +255,7 @@ namespace HP1.UEScript
         {
             int type = UEValue.AsByte(a.GetProp(PK.LightType));
             if (type == 0) return false;
-            if ((UEValue.ToBool(a.GetProp(PK.bStatic)) || UEValue.ToBool(a.GetProp(PK.bNoDelete))) && !UEValue.ToBool(a.GetProp(PK.bDynamicLight)))
+            if ((a.GetZ(PK.bStatic) || a.GetZ(PK.bNoDelete)) && !a.GetZ(PK.bDynamicLight))
                 return false;
             if (UEValue.AsByte(a.GetProp(PK.LightBrightness)) == 0) return false;
             int radius = UEValue.AsByte(a.GetProp(PK.LightRadius));
@@ -263,7 +264,7 @@ namespace HP1.UEScript
             float lr = WorldFrameProjector.WorldLightRadius(drawScale, radius);
             float vr = FogMap.WorldVolumetricRadius(UEValue.AsByte(a.GetProp(PK.VolumeRadius)));   // inlined: fild, fmul 25.0
             float r = lr < vr ? vr : lr;
-            Vector3 l = UEValue.AsVector3(a.GetProp(PK.Location));
+            Vector3 l = a.GetV(PK.Location);
             for (int k = 0; k < 4; k++)
             {
                 (Vector3 n, float pw) = f.ViewPlanes[k];
@@ -275,7 +276,7 @@ namespace HP1.UEScript
             // any side plane by more than (VolumeRadius+1)·25 (fild, fmul −25.0 at 0x10b38fcc; drop when d < −rv).
             UEObject zone = (a.GetDeclared("Actor", "Region") as UEObject)?.GetProp(PK.Zone) as UEObject;
             int vrad = UEValue.AsByte(a.GetProp(PK.VolumeRadius));
-            bool vol = zone is not null && UEValue.ToBool(zone.GetProp(PK.bFogZone)) && vrad != 0
+            bool vol = zone is not null && zone.GetZ(PK.bFogZone) && vrad != 0
                        && UEValue.AsByte(a.GetProp(PK.VolumeBrightness)) != 0;
             if (vol)
             {
@@ -289,7 +290,7 @@ namespace HP1.UEScript
             EnsureCache(nodeCount);
             LightItems++;
             UEDynItem li = NewItem();
-            li.Light = new UEDynLight { ObjectId = a.ObjectId, Pos = l, Radius = lr, SpecialLit = UEValue.ToBool(a.GetProp(PK.bSpecialLit)), VolumeRadius = vrad };
+            li.Light = new UEDynLight { ObjectId = a.ObjectId, Pos = l, Radius = lr, SpecialLit = a.GetZ(PK.bSpecialLit), VolumeRadius = vrad };
             li.Vol = vol;
             Push(0, li);
             return true;
@@ -632,7 +633,7 @@ namespace HP1.UEScript
                 foreach (UESprite sp in f.Sprites)
                 {
                     UEObject region = sp.Actor?.GetDeclared("Actor", "Region") as UEObject;
-                    int leaf = region is null ? -1 : UEValue.ToInt(region.GetProp(PK.iLeaf));
+                    int leaf = region is null ? -1 : region.GetI(PK.iLeaf);
                     sp.LeafLights = leaf != -1 && _leafLights.TryGetValue(leaf, out var list) ? list.Select(x => x.Id).ToArray() : Array.Empty<int>();
                 }
         }
@@ -673,7 +674,7 @@ namespace HP1.UEScript
                 && frameZoneActor.GetProp(PK.OtherSideActor) is UEObject camOsa && OtherSideLevel(frameZoneActor) is not null)
             {
                 WarpCameraFrames++;
-                Tag(CreateChildFrame(f, f.SpanBuffer, f.Level, -1, UEValue.ToInt(camOsa.GetProp(PK.iWarpZone)) & 0xff, f.Mirror,
+                Tag(CreateChildFrame(f, f.SpanBuffer, f.Level, -1, camOsa.GetI(PK.iWarpZone) & 0xff, f.Mirror,
                     f.NearClipN, f.NearClipW, ThroughWarp(f.Coords, frameZoneActor, camOsa), null), UESceneNode.KindWarp, -1);
                 return;
             }
@@ -790,9 +791,9 @@ namespace HP1.UEScript
             UEObject a = w.Viewer;
             if (a is null || !UEInterpreter.ClassIsA(a.Class, "PlayerPawn"))
                 throw new NotSupportedException("HP2 OccludeBsp: the viewport actor is not a PlayerPawn (the original reads +0x950 of NULL)");
-            if (!UEValue.ToBool(a.GetProp("bLumosOn"))) return;
-            float radius = UEValue.AsFloat(a.GetProp("fLumosRadius"));
-            Vector3 loc = UEValue.AsVector3(a.GetProp(PK.Location));
+            if (!a.GetZ("bLumosOn")) return;
+            float radius = a.GetF("fLumosRadius");
+            Vector3 loc = a.GetV(PK.Location);
             ulong mask = Bit(frameZone);
             int nodes = m.LiveNodeCount;
             for (int i = 0; i < nodes; i++)
@@ -1091,9 +1092,9 @@ namespace HP1.UEScript
         {
             BrushCoords c = f.Coords;
             c.Origin = new Vector3(c.Origin.x - f.Coords.Origin.x, c.Origin.y - f.Coords.Origin.y, c.Origin.z - f.Coords.Origin.z);
-            UERotator r = UEValue.AsRotator(sky.GetProp(PK.Rotation));
+            UERotator r = sky.GetR(PK.Rotation);
             c = DivRotator24(c, r.Pitch, r.Yaw, r.Roll);                      // 0x10b236f3..0x10b23969
-            Vector3 l = UEValue.AsVector3(sky.GetProp(PK.Location));
+            Vector3 l = sky.GetV(PK.Location);
             c.Origin = new Vector3(c.Origin.x + l.x, c.Origin.y + l.y, c.Origin.z + l.z);
             return c;
         }
@@ -1172,7 +1173,7 @@ namespace HP1.UEScript
             var nv = new Vector3(cx, cy, cz);
             Vector3 to = VectorBy(c.Origin, c);
             float cw = pw - Dot(to, nv);
-            int zone = UEValue.ToInt(osa.GetProp(PK.iWarpZone)) & 0xff;
+            int zone = osa.GetI(PK.iWarpZone) & 0xff;
             return CreateChildFrame(f, ds, osl, iSurf, zone, f.Mirror, nv, cw, child, null);
         }
 
@@ -1200,8 +1201,8 @@ namespace HP1.UEScript
                 ?? throw new InvalidOperationException($"OccludeBsp: warp zone {wz.GetProp(PK.Name)} has no WarpCoords");
             return new BrushCoords
             {
-                Origin = UEValue.AsVector3(wcs.GetProp(PK.Origin)), X = UEValue.AsVector3(wcs.GetProp(PK.XAxis)),
-                Y = UEValue.AsVector3(wcs.GetProp(PK.YAxis)), Z = UEValue.AsVector3(wcs.GetProp(PK.ZAxis)),
+                Origin = wcs.GetV(PK.Origin), X = wcs.GetV(PK.XAxis),
+                Y = wcs.GetV(PK.YAxis), Z = wcs.GetV(PK.ZAxis),
             };
         }
 
@@ -1266,7 +1267,7 @@ namespace HP1.UEScript
                 var sp = new System.Text.StringBuilder($"S {path}");
                 foreach (UESprite s in f.Sprites)
                 {
-                    int dt = UEValue.ToInt(s.Actor.GetProp(PK.DrawType));
+                    int dt = s.Actor.GetI(PK.DrawType);
                     if (dt is not (1 or 2 or 7 or 8)) continue;
                     sp.Append(' ').Append(s.Actor.ObjectId).Append(':').Append(s.Actor.GetProp(PK.Name))
                         .Append('@').Append(s.X1).Append(',').Append(s.Y1).Append(',').Append(s.X2).Append(',').Append(s.Y2)

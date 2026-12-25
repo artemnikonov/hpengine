@@ -25,7 +25,7 @@ namespace HP1.UEScript
         static string RefSpelling(object refVal) => refVal switch
         {
             string s => "s|" + s,
-            UEResourceRef r => "r|" + r.Class + "|" + r.ObjectPath + "|" + r.Name + "|" + r.IdentityKey,
+            UEResourceRef r => r.Spelling ??= "r|" + r.Class + "|" + r.ObjectPath + "|" + r.Name + "|" + r.IdentityKey,
             _ => null,
         };
 
@@ -221,9 +221,9 @@ namespace HP1.UEScript
                 if (u > 0 && v > 0)
                 {
                     proxy = new UEObject();
-                    proxy.Props["USize"] = u;
-                    proxy.Props["VSize"] = v;
-                    proxy.Props["Name"] = new UEName(name);
+                    proxy.Props.Put("USize", u);
+                    proxy.Props.Put("VSize", v);
+                    proxy.Props.Put("Name", new UEName(name));
                 }
             }
             if (proxy == null || identity is null)
@@ -308,7 +308,7 @@ namespace HP1.UEScript
         {
             if (cls == null) return null;
             var d = ClassDefaultsBag(cls);
-            if (!d.Props.ContainsKey("Name")) d.Props["Name"] = new UEName(cls.Name);
+            if (!d.Props.ContainsKey("Name")) d.Props.Put("Name", new UEName(cls.Name));
             return d;
         }
 
@@ -389,11 +389,11 @@ namespace HP1.UEScript
             var obj = new UEObject { Class = cls, Interp = this };
             if (template is null) obj.LoadDefaults();
             else InitPropertiesFromTemplate(obj, template, subobjectRoot);
-            if (outer != null) obj.Props["Outer"] = outer;
+            if (outer != null) obj.Props.Put("Outer", outer);
             // execNew (Core.dll.c:25126-25131): Outer == None -> package Transient.
             else obj.OuterPath = "Transient";
             if (!string.IsNullOrEmpty(objName) && objName != "None")
-                obj.Props["Name"] = new UEName(objName);
+                obj.Props.Put("Name", new UEName(objName));
             // Name None -> StaticConstructObject -> MakeUniqueObjectName(Outer,
             // Class) (Core.dll.c:41313): class-name base + ClassUnique++,
             // while StaticFindObject(NULL, Outer, name) finds an object in THIS
@@ -441,7 +441,7 @@ namespace HP1.UEScript
         {
             foreach (var kv in template.Props)
                 if (kv.Key is not ("Name" or "Outer" or "Class" or "ObjectFlags" or "ObjectInternal"))
-                    obj.Props[kv.Key] = UEValue.CopyValue(kv.Value);
+                    obj.Props.Put(kv.Key, UEValue.CopyValue(kv.Value));
             UEObject root = subobjectRoot ?? obj;
             for (UClass c = obj.Class; c is not null; c = CanonicalSuper(c))
                 foreach (UProperty p in c.EnumerateFields<UProperty>())
@@ -453,9 +453,9 @@ namespace HP1.UEScript
                     if ((flags & 0x1000) != 0 && p is UArrayProperty or UStructProperty)
                         throw new NotSupportedException($"Copy of {obj.Class.Name}: {p.Name} is a native array/struct (raw byte copy shares its buffers) — STOP, §4");
                     if (subobjectRoot is not null && (flags & 0x2000) != 0 && !NeedCtorLink(p))
-                        obj.Props[key] = UEValue.CopyValue(ClassDefaultsBag(obj.Class).GetProp(key));
+                        obj.Props.Put(key, UEValue.CopyValue(ClassDefaultsBag(obj.Class).GetProp(key)));
                     else if (obj.Props.TryGetValue(key, out object v))
-                        obj.Props[key] = CopyCompleteValue(p, v, root);
+                        obj.Props.Put(key, CopyCompleteValue(p, v, root));
                 }
         }
 
@@ -479,7 +479,7 @@ namespace HP1.UEScript
                         if (v is UEResourceRef r) v = template(r);
                         else if (v is List<object> l) for (int i = 0; i < l.Count; i++) if (l[i] is UEResourceRef ri) l[i] = template(ri);
                     }
-                    obj.Props[key] = CopyCompleteValue(p, v, obj);
+                    obj.Props.Put(key, CopyCompleteValue(p, v, obj));
                 }
         }
 
@@ -533,7 +533,7 @@ namespace HP1.UEScript
                     for (UStruct st = HP1.UEScript.Render.ShippedLayout.ResolveStruct(sp.Struct).Struct; st is not null; st = st.Super as UStruct)
                         foreach (UProperty m in st.EnumerateFields<UProperty>())
                             if (m?.Name is not null && s.Props.TryGetValue(m.Name.ToString(), out object mv))
-                                s.Props[m.Name.ToString()] = CopyCompleteValue(m, mv, root);
+                                s.Props.Put(m.Name.ToString(), CopyCompleteValue(m, mv, root));
                     return s;
                 // Original: Core.dll ?CopyCompleteValue@UDelegateProperty@@UBEXPAX0PAVUObject@@@Z [HP3 0x1014e150]
                 // With a SubobjectRoot: FunctionName copied; Object = SubobjectRoot when the source's Object is a UClass

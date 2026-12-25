@@ -48,7 +48,7 @@ namespace HP1.UEScript
                && UEInterpreter.ClassIsA(actor.Class, "Brush");
 
         static bool Flag(UEObject actor, bool playerish)
-            => UEInterpreter.ToBool(actor.GetProp(playerish ? "bBlockPlayers" : "bBlockActors"));
+            => actor.GetZ(playerish ? "bBlockPlayers" : "bBlockActors");
 
         // `levelInfo` is the world sentinel (shipped compares against
         // this->Level at 0x7c). Pass the interpreter's LevelInfo; null simply
@@ -61,7 +61,7 @@ namespace HP1.UEScript
             // (21460-21462: other == this->Level → return bit1 of 0x1dc).
             UEObject actorLevel = actor.GetProp(PK.Level) as UEObject ?? levelInfo;
             if (ReferenceEquals(other, actorLevel))
-                return UEInterpreter.ToBool(actor.GetProp(PK.bCollideWorld));
+                return actor.GetZ(PK.bCollideWorld);
 
             // Shipped tests BOTH conditions on each side (21462 / 21475:
             // `*(int *)(x + 0x168) != 0` AND a class-chain walk for ABrush).
@@ -77,14 +77,14 @@ namespace HP1.UEScript
             // the cylinder side is a possessed PlayerPawn.
             if (otherBrush)
             {
-                if (!UEInterpreter.ToBool(actor.GetProp(PK.bCollideWorld))) return false;
+                if (!actor.GetZ(PK.bCollideWorld)) return false;
                 return Flag(other, UsesPlayerBlockingVsBrush(actor));
             }
 
             // Self is a brush (21475-21486): the mirrored test.
             if (selfBrush)
             {
-                if (!UEInterpreter.ToBool(other.GetProp(PK.bCollideWorld))) return false;
+                if (!other.GetZ(PK.bCollideWorld)) return false;
                 return Flag(actor, UsesPlayerBlockingVsBrush(other));
             }
 

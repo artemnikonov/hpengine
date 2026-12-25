@@ -772,7 +772,7 @@ namespace HP1.UEScript
         {
             // ABrush::GetPrimitive overrides the whole CollideType dispatch.
             if (UEBlocking.IsBrush(actor)) return UEPrimitiveKind.Brush;
-            int collideType = UEInterpreter.ToInt(actor.GetProp(PK.CollideType));
+            int collideType = actor.GetI(PK.CollideType);
             if (collideType == 3)
             {
                 if (actor.GetProp(PK.Mesh) is UEResourceRef) return UEPrimitiveKind.Mesh;

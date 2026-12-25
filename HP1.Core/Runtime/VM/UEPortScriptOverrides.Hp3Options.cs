@@ -56,7 +56,7 @@ namespace HP1.UEScript
         // A GET's text as a bool (the script's bool(string): "True" or a non-zero number)
         static bool IsTrue(string s) => s.Trim().Equals("True", StringComparison.OrdinalIgnoreCase) || (int.TryParse(s.Trim(), out int n) && n != 0);
         static string Num(float v) => ((double)v).ToString("0.######", System.Globalization.CultureInfo.InvariantCulture);
-        static bool Menuing(UEObject page) => page.GetProp("Controller") is UEObject gc && UEInterpreter.ToBool(gc.GetProp("bCurMenuInitialized"));
+        static bool Menuing(UEObject page) => page.GetProp("Controller") is UEObject gc && gc.GetZ("bCurMenuInitialized");
 
         // A new control in the page's slot: its label captioned, the control under it (the shipped pages' geometry).
         static UEObject AddControl(UEInterpreter interp, UEObject page, int slot, string cls, string caption, string id, string changeFn)
@@ -153,7 +153,7 @@ namespace HP1.UEScript
             if (ExtraId(sender) != "tab:input2") return original();
             Call(interp, self, "PlayClickSound");
             UEObject hero = Owner(interp, self);
-            if (UEInterpreter.ToBool(hero.GetProp("bUnAssigned")))
+            if (hero.GetZ("bUnAssigned"))
             {
                 Call(interp, Prop(self, "Controller"), "OpenMenu", "HGame.HPPageUnAssigned");
                 return true;
@@ -270,7 +270,7 @@ namespace HP1.UEScript
             UEObject page = input?.ControlsPage;
             if (page is null || input.PadView == input.ControlsShowsPad(page)) return;
             if (controller() is not UEObject gc || !ReferenceEquals(gc.GetProp("ActivePage"), page)) return;
-            if (UEInterpreter.ToBool(page.GetProp("bPolling"))) Call(interp, page, "StopPolling");
+            if (page.GetZ("bPolling")) Call(interp, page, "StopPolling");
             if (input.PadView) PadKeyNames(interp, page.GetProp("LocalizedKeyName") as List<object>
                 ?? throw new InvalidOperationException("Tab_OptionsInput: LocalizedKeyName - not a static array"));
             Call(interp, page, "LoadExistingKeys");
@@ -283,7 +283,7 @@ namespace HP1.UEScript
         {
             object r = original();
             var names = self.GetProp("KeyName") as List<object> ?? throw new InvalidOperationException("Tab_OptionsInput: no KeyName");
-            string name = names[UEInterpreter.ToInt(self.GetProp("KeyNo"))] as string ?? "";
+            string name = names[self.GetI("KeyNo")] as string ?? "";
             if (name.Length == 0) return r;
             foreach (string alias in input2 ? Input1Aliases : Input2Aliases)
             {
@@ -456,10 +456,10 @@ namespace HP1.UEScript
         {
             Console(interp, page, "set ini:Engine.Engine.ViewportManager SimpleShadows " + (simple ? "True" : "False"));
             if ((pc.GetProp("Level") as UEObject)?.GetProp("Game") is not UEObject game || !UEInterpreter.ClassIsA(game.Class, "KWGame")) return;
-            if (UEInterpreter.ToBool(game.GetProp("SimpleShadows")) == simple) return;
+            if (game.GetZ("SimpleShadows") == simple) return;
             game.SetProp("SimpleShadows", simple);
             if (pc.GetProp("Pawn") is UEObject pawn && UEInterpreter.ClassIsA(pawn.Class, "KWPawn")
-                && pawn.GetProp("Shadow") is UEObject && !UEInterpreter.ToBool(pawn.GetProp("bUseBlobShadow")))
+                && pawn.GetProp("Shadow") is UEObject && !pawn.GetZ("bUseBlobShadow"))
             {
                 Call(interp, pawn, "KWRemoveShadow");
                 Call(interp, pawn, "KWAddShadow");

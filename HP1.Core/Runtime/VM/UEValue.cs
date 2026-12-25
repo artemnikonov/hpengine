@@ -141,20 +141,21 @@ namespace HP1.UEScript
         {
             switch (v)
             {
-                case int i:    return i == 0;
-                case byte b:   return b == 0;
-                case float f:  return f == 0f;
-                case bool bo:  return !bo;
+                case int i: return i == 0;
+                case byte b: return b == 0;
+                case float f: return f == 0f;
+                case bool bo: return !bo;
                 case string s: return s.Length == 0;
                 case UEName n: return string.Equals(n.Value, "None", StringComparison.OrdinalIgnoreCase);
-                default:       return false; // object/struct: only null equals null
+                default: return false; // object/struct: only null equals null
             }
         }
 
         public static byte AsByte(object v)
         {
             if (v == null) return 0;
-            switch (v) {
+            switch (v)
+            {
                 case byte b: return b;
                 case int i: return (byte)(i & 0xFF);
                 case float f: return (byte)((int)f & 0xFF);
@@ -197,7 +198,8 @@ namespace HP1.UEScript
         public static float AsFloat(object v)
         {
             if (v == null) return 0f;
-            switch (v) {
+            switch (v)
+            {
                 case float f: return f;
                 case int i: return i;
                 case byte b: return b;
@@ -319,10 +321,10 @@ namespace HP1.UEScript
             if (v == null) return 0;
             switch (v)
             {
-                case int i:    return i;
-                case byte b:   return b;
-                case float f:  return (int)f;
-                case bool bo:  return bo ? 1 : 0;
+                case int i: return i;
+                case byte b: return b;
+                case float f: return (int)f;
+                case bool bo: return bo ? 1 : 0;
             }
             if (v is string s && int.TryParse(s, out var parsed)) return parsed;
             return 0;
@@ -336,11 +338,11 @@ namespace HP1.UEScript
             if (v == null) return false;
             switch (v)
             {
-                case bool b:   return b;
-                case int i:    return i != 0;
-                case byte by:  return by != 0;
+                case bool b: return b;
+                case int i: return i != 0;
+                case byte by: return by != 0;
                 // execFloatToBool (Core 0x10135100): fcomp 0.0; test ah,0x40 -> false; unordered sets C3, so NaN is false.
-                case float f:  return !(f == 0f || float.IsNaN(f));
+                case float f: return !(f == 0f || float.IsNaN(f));
                 case string s: return !string.IsNullOrEmpty(s);
             }
             return true;
@@ -496,36 +498,44 @@ namespace HP1.UEScript
             return (c.X, c.Y, c.Z);
         }
 
+        // The object forms (iterators, fixtures): the tagged forms below with the value converted.
         public static void WriteLValue(UEFrame frame, UELValueRef lref, object value)
+        {
+            if (UEVmPool.Verify) UEVmPool.CheckValue(value);
+            WriteLValue(frame, lref, UEVal.FromObject(value));
+        }
+        public static object ReadLValue(UEFrame frame, UELValueRef lref) => ReadLValueV(frame, lref).ToObject();
+
+        public static void WriteLValue(UEFrame frame, in UELValueRef lref, in UEVal value)
         {
             if (UEVmPool.Verify) { if (frame.PoolReleased) UEVmPool.LateRead(frame, "WriteLValue"); UEVmPool.CheckRef(lref); UEVmPool.CheckValue(value); }
             switch (lref.Kind)
             {
                 case UELValueKind.Local:
                     if (lref.SlotLayout != null && ReferenceEquals(lref.SlotLayout, frame.Variables.Layout))
-                        frame.Variables.SetSlot(lref.Slot, value);
+                        frame.Variables.SetSlotVal(lref.Slot, value);
                     else if (!string.IsNullOrEmpty(lref.Name))
-                        frame.Variables[lref.Name] = value;
+                        frame.Variables.SetVal(lref.Name, value);
                     return;
                 case UELValueKind.Instance:
                     if (lref.Target == null) return;
                     if (lref.SlotLayout != null && ReferenceEquals(lref.SlotLayout, lref.Target.Props.Layout))
-                        lref.Target.Props.SetSlot(lref.Slot, value);
+                        lref.Target.Props.SetSlotVal(lref.Slot, value);
                     else if (!string.IsNullOrEmpty(lref.Name))
-                        lref.Target.Props[lref.Name] = value;
+                        lref.Target.Props.SetVal(lref.Name, value);
                     return;
                 case UELValueKind.ArrayIndex:
                     if (lref.ListTarget != null
                      && lref.IntIndex >= 0
                      && lref.IntIndex < lref.ListTarget.Count)
-                        lref.ListTarget[lref.IntIndex] = value;
+                        lref.ListTarget[lref.IntIndex] = value.ToObject();
                     return;
                 case UELValueKind.StructMember:
                     // Read the parent struct, set the member, write the parent back
                     // (UE1 value-struct semantics). Parent is itself an lvalue.
-                    if (lref.ParentRef is UELValueRef pref)
                     {
-                        var parent = ReadLValue(frame, pref);
+                        UELValueRef pref = lref.Parent();
+                        UEVal parent = ReadLValueV(frame, pref);
                         WriteLValue(frame, pref, SetStructMember(parent, lref.Name, value));
                     }
                     return;
@@ -548,31 +558,29 @@ namespace HP1.UEScript
         // capture the current value before the call (since UnrealScript out
         // params are read-modify-write: the callee can read the inbound value
         // before overwriting it).
-        public static object ReadLValue(UEFrame frame, UELValueRef lref)
+        public static UEVal ReadLValueV(UEFrame frame, in UELValueRef lref)
         {
             if (UEVmPool.Verify) { if (frame.PoolReleased) UEVmPool.LateRead(frame, "ReadLValue"); UEVmPool.CheckRef(lref); }
             switch (lref.Kind)
             {
                 case UELValueKind.Local:
                     if (lref.SlotLayout != null && ReferenceEquals(lref.SlotLayout, frame.Variables.Layout))
-                        return frame.Variables.GetSlot(lref.Slot);
-                    return frame.Variables.TryGetValue(lref.Name, out var lv) ? lv : null;
+                        return frame.Variables.GetSlotVal(lref.Slot);
+                    return frame.Variables.GetVal(lref.Name);
                 case UELValueKind.Instance:
-                    if (lref.Target == null) return null;
+                    if (lref.Target == null) return default;
                     if (lref.SlotLayout != null && ReferenceEquals(lref.SlotLayout, lref.Target.Props.Layout))
-                        return lref.Target.Props.GetSlot(lref.Slot);
-                    return lref.Target.Props.TryGetValue(lref.Name, out var iv) ? iv : null;
+                        return lref.Target.Props.GetSlotVal(lref.Slot);
+                    return lref.Target.Props.GetVal(lref.Name);
                 case UELValueKind.ArrayIndex:
                     if (lref.ListTarget == null
                      || lref.IntIndex < 0
-                     || lref.IntIndex >= lref.ListTarget.Count) return null;
-                    return lref.ListTarget[lref.IntIndex];
+                     || lref.IntIndex >= lref.ListTarget.Count) return default;
+                    return UEVal.FromObject(lref.ListTarget[lref.IntIndex]);
                 case UELValueKind.StructMember:
-                    if (lref.ParentRef is UELValueRef pref)
-                        return GetStructMember(ReadLValue(frame, pref), lref.Name);
-                    return null;
+                    return GetStructMember(ReadLValueV(frame, lref.Parent()), lref.Name);
             }
-            return null;
+            return default;
         }
 
         // Read/write a member of a VALUE struct (Vector X/Y/Z, Rotator Pitch/Yaw/Roll
@@ -597,8 +605,8 @@ namespace HP1.UEScript
                      : string.Equals(m, "W", StringComparison.OrdinalIgnoreCase) ? (object)pl.W : null;
             if (s is UERotator r)
                 return string.Equals(m, "Pitch", StringComparison.OrdinalIgnoreCase) ? (object)r.Pitch
-                     : string.Equals(m, "Yaw",   StringComparison.OrdinalIgnoreCase) ? (object)r.Yaw
-                     : string.Equals(m, "Roll",  StringComparison.OrdinalIgnoreCase) ? (object)r.Roll : null;
+                     : string.Equals(m, "Yaw", StringComparison.OrdinalIgnoreCase) ? (object)r.Yaw
+                     : string.Equals(m, "Roll", StringComparison.OrdinalIgnoreCase) ? (object)r.Roll : null;
             return null;
         }
         public static object SetStructMember(object s, string m, object value)
@@ -623,7 +631,7 @@ namespace HP1.UEScript
                 else
                 {
                     var bag = new UEObject { IsStruct = true };
-                    bag.Props[m] = value;
+                    bag.Props.Put(m, value);
                     return bag;
                 }
             }
@@ -655,6 +663,174 @@ namespace HP1.UEScript
                 else if (string.Equals(m, "Yaw", StringComparison.OrdinalIgnoreCase)) r.Yaw = ToInt(value);
                 else if (string.Equals(m, "Roll", StringComparison.OrdinalIgnoreCase)) r.Roll = ToInt(value);
                 return r;
+            }
+            return s;   // unknown struct type — leave unchanged
+        }
+
+        // ── The same functions over a tagged value (UEVal): each is its object form applied to v.ToObject(), written
+        // without the box. A reference goes to the object form itself.
+        public static UEVal CopyValue(in UEVal v)
+        {
+            if (v.T != UEValTag.Ref) return v;
+            object c = CopyValue(v.O);
+            return ReferenceEquals(c, v.O) ? v : UEVal.FromObject(c);
+        }
+
+        public static float AsFloat(in UEVal v)
+        {
+            switch (v.T)
+            {
+                case UEValTag.Float: return v.F;
+                case UEValTag.Int: return v.A;
+                case UEValTag.Byte: return (byte)v.A;
+                case UEValTag.Bool: return v.A != 0 ? 1f : 0f;
+                case UEValTag.Ref: return AsFloat(v.O);
+                default: return 0f;
+            }
+        }
+        public static int ToInt(in UEVal v)
+        {
+            switch (v.T)
+            {
+                case UEValTag.Int: return v.A;
+                case UEValTag.Byte: return (byte)v.A;
+                case UEValTag.Float: return (int)v.F;
+                case UEValTag.Bool: return v.A != 0 ? 1 : 0;
+                case UEValTag.Ref: return ToInt(v.O);
+                default: return 0;
+            }
+        }
+        public static bool ToBool(in UEVal v)
+        {
+            switch (v.T)
+            {
+                case UEValTag.Null: return false;
+                case UEValTag.Bool: return v.A != 0;
+                case UEValTag.Int: return v.A != 0;
+                case UEValTag.Byte: return v.A != 0;
+                case UEValTag.Float: { float f = v.F; return !(f == 0f || float.IsNaN(f)); }
+                case UEValTag.Ref: return ToBool(v.O);
+                default: return true;
+            }
+        }
+        public static byte AsByte(in UEVal v)
+        {
+            switch (v.T)
+            {
+                case UEValTag.Byte: return (byte)v.A;
+                case UEValTag.Int: return (byte)(v.A & 0xFF);
+                case UEValTag.Float: return (byte)((int)v.F & 0xFF);
+                case UEValTag.Bool: return v.A != 0 ? (byte)1 : (byte)0;
+                default: return 0;
+            }
+        }
+        public static Vector3 AsVector3(in UEVal v) => v.T == UEValTag.Vector ? v.Vec : v.T == UEValTag.Ref ? AsVector3(v.O) : Vector3.zero;
+        public static UERotator AsRotator(in UEVal v) => v.T == UEValTag.Rotator ? v.Rot : default;
+        public static UEPlane AsPlane(in UEVal v)
+            => v.T == UEValTag.Vector ? new UEPlane(v.Vec, 0f) : v.T == UEValTag.Ref ? AsPlane(v.O) : new UEPlane(Vector3.zero, 0f);
+
+        // StructEquals / ValueEquals / SwitchCaseMatches of the two values. The object forms answer "equal" for one box
+        // compared with itself before looking at the value; a tagged scalar has no box, so the value decides. The two
+        // agree except for a float NaN (ValueEquals: unequal by value) or a vector with a NaN component outside
+        // StructEquals: reachable only by comparing such a value read once with itself through execSwitch's fallback
+        // or EX_StructCmp on a non-struct, which no compiler output does (execSwitch compares floats and vectors by
+        // their bits before the fallback; EX_StructCmp takes structs, and a vector's Identical counts NaN as equal).
+        public static bool StructEquals(in UEVal a, in UEVal b)
+        {
+            if (a.T == UEValTag.Vector && b.T == UEValTag.Vector)
+            {
+                Vector3 va = a.Vec, vb = b.Vec;
+                return FloatIdentical(va.x, vb.x) && FloatIdentical(va.y, vb.y) && FloatIdentical(va.z, vb.z);
+            }
+            if (a.T == UEValTag.Ref && b.T == UEValTag.Ref) return StructEquals(a.O, b.O);
+            if ((a.T == UEValTag.Ref && a.O is UEObject) || (b.T == UEValTag.Ref && b.O is UEObject) || (a.T == UEValTag.Ref && a.O is UEPlane) || (b.T == UEValTag.Ref && b.O is UEPlane))
+                return StructEquals(a.ToObject(), b.ToObject());
+            return ValueEquals(a, b);
+        }
+        public static bool ValueEquals(in UEVal a, in UEVal b)
+        {
+            if (a.T == UEValTag.Ref && b.T == UEValTag.Ref) return ValueEquals(a.O, b.O);
+            if (a.T == UEValTag.Null && b.T == UEValTag.Null) return true;
+            if (a.T == UEValTag.Int && b.T == UEValTag.Int) return a.A == b.A;
+            bool na = a.T == UEValTag.Int || a.T == UEValTag.Byte || a.T == UEValTag.Float;
+            bool nb = b.T == UEValTag.Int || b.T == UEValTag.Byte || b.T == UEValTag.Float;
+            if (na && nb) return AsFloat(a) == AsFloat(b);
+            if (a.T == UEValTag.Bool && b.T == UEValTag.Bool) return a.A == b.A;
+            if (a.T == UEValTag.Rotator && b.T == UEValTag.Rotator) return a.A == b.A && a.B == b.B && a.C == b.C;   // ValueType.Equals of three ints
+            return ValueEquals(a.ToObject(), b.ToObject());   // mixed kinds, a null side, vectors, rotators: the object form on fresh boxes
+        }
+        public static bool SwitchCaseMatches(in UEVal condVal, in UEVal caseVal)
+        {
+            if (condVal.T == UEValTag.Float && caseVal.T == UEValTag.Float) return condVal.A == caseVal.A;
+            if (condVal.T == UEValTag.Vector && caseVal.T == UEValTag.Vector)
+                return condVal.A == caseVal.A && condVal.B == caseVal.B && condVal.C == caseVal.C;
+            if (condVal.T == UEValTag.Ref && caseVal.T == UEValTag.Ref) return SwitchCaseMatches(condVal.O, caseVal.O);
+            return ValueEquals(condVal, caseVal);
+        }
+
+        public static UEVal GetStructMember(in UEVal s, string m)
+        {
+            if (s.T == UEValTag.Vector)
+            {
+                Vector3 v = s.Vec;
+                return string.Equals(m, "X", StringComparison.OrdinalIgnoreCase) ? v.x
+                     : string.Equals(m, "Y", StringComparison.OrdinalIgnoreCase) ? v.y
+                     : string.Equals(m, "Z", StringComparison.OrdinalIgnoreCase) ? (UEVal)v.z : default;
+            }
+            if (s.T == UEValTag.Rotator)
+                return string.Equals(m, "Pitch", StringComparison.OrdinalIgnoreCase) ? s.A
+                     : string.Equals(m, "Yaw", StringComparison.OrdinalIgnoreCase) ? s.B
+                     : string.Equals(m, "Roll", StringComparison.OrdinalIgnoreCase) ? (UEVal)s.C : default;
+            if (s.T == UEValTag.Ref && s.O is UEPlane) return UEVal.FromObject(GetStructMember(s.O, m));
+            return default;
+        }
+        public static UEVal SetStructMember(in UEVal s0, string m, in UEVal value)
+        {
+            UEVal s = s0;
+            if (s.T == UEValTag.Null)
+            {
+                if (string.Equals(m, "X", StringComparison.OrdinalIgnoreCase)
+                 || string.Equals(m, "Y", StringComparison.OrdinalIgnoreCase)
+                 || string.Equals(m, "Z", StringComparison.OrdinalIgnoreCase))
+                    s = Vector3.zero;
+                else if (string.Equals(m, "W", StringComparison.OrdinalIgnoreCase))
+                    s = UEVal.FromObject(new UEPlane(Vector3.zero, 0f));
+                else if (string.Equals(m, "Pitch", StringComparison.OrdinalIgnoreCase)
+                      || string.Equals(m, "Yaw", StringComparison.OrdinalIgnoreCase)
+                      || string.Equals(m, "Roll", StringComparison.OrdinalIgnoreCase))
+                    s = new UERotator(0, 0, 0);
+                else
+                {
+                    var bag = new UEObject { IsStruct = true };
+                    bag.Props.Put(m, value.ToObject());
+                    return UEVal.FromObject(bag);
+                }
+            }
+            if (s.T == UEValTag.Vector)
+            {
+                Vector3 v = s.Vec;
+                if (string.Equals(m, "X", StringComparison.OrdinalIgnoreCase)) v.x = AsFloat(value);
+                else if (string.Equals(m, "Y", StringComparison.OrdinalIgnoreCase)) v.y = AsFloat(value);
+                else if (string.Equals(m, "Z", StringComparison.OrdinalIgnoreCase)) v.z = AsFloat(value);
+                else if (string.Equals(m, "W", StringComparison.OrdinalIgnoreCase))
+                    return UEVal.FromObject(new UEPlane(v, AsFloat(value)));
+                return v;
+            }
+            if (s.T == UEValTag.Rotator)
+            {
+                UERotator r = s.Rot;
+                if (string.Equals(m, "Pitch", StringComparison.OrdinalIgnoreCase)) r.Pitch = ToInt(value);
+                else if (string.Equals(m, "Yaw", StringComparison.OrdinalIgnoreCase)) r.Yaw = ToInt(value);
+                else if (string.Equals(m, "Roll", StringComparison.OrdinalIgnoreCase)) r.Roll = ToInt(value);
+                return r;
+            }
+            if (s.T == UEValTag.Ref && s.O is UEPlane pl)
+            {
+                if (string.Equals(m, "X", StringComparison.OrdinalIgnoreCase)) pl.X = AsFloat(value);
+                else if (string.Equals(m, "Y", StringComparison.OrdinalIgnoreCase)) pl.Y = AsFloat(value);
+                else if (string.Equals(m, "Z", StringComparison.OrdinalIgnoreCase)) pl.Z = AsFloat(value);
+                else if (string.Equals(m, "W", StringComparison.OrdinalIgnoreCase)) pl.W = AsFloat(value);
+                return UEVal.FromObject(pl);
             }
             return s;   // unknown struct type — leave unchanged
         }

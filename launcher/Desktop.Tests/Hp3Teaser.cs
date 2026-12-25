@@ -36,7 +36,7 @@ static partial class T
                 && !w.GetLogicalDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && b.Classes.Contains("gold")));
             Find<Button>(w, "SettingsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             var items = Find<StackPanel>(w, "SettingsPage").GetLogicalDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible && b.Name != null && b.Name != "SettingsBack").Select(b => b.Name).ToList();
-            Eq("hp3 teaser: Settings has only the Launcher's card", "CheckUpdates" + (OperatingSystem.IsLinux() ? " AddToSteam" : "") + " About", string.Join(" ", items));
+            Eq("hp3 teaser: Settings has only the Launcher's card", "DataFolder CheckUpdates" + (OperatingSystem.IsLinux() ? " AddToSteam" : "") + " About", string.Join(" ", items));
             Find<Button>(w, "SettingsBack").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             w.Add(tmp); Dispatcher.UIThread.RunJobs();
             Check("hp3 teaser: a dropped folder is not taken", !Find<StackPanel>(w, "SetupPanel").IsVisible);

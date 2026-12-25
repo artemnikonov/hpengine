@@ -127,8 +127,8 @@ namespace HP1.UEScript
             float my = JoystickAxis((uint)(g.RightY + 32768), -look, true);
             if (menu && (mx != 0f || my != 0f))
             {
-                float sens = UEValue.AsFloat(ctl.GetProp("MenuMouseSens"));
-                GuiCursorTo(ctl, UEValue.AsFloat(ctl.GetProp("MouseX")) + mx * sens, UEValue.AsFloat(ctl.GetProp("MouseY")) - my * sens, cause);
+                float sens = ctl.GetF("MenuMouseSens");
+                GuiCursorTo(ctl, ctl.GetF("MouseX") + mx * sens, ctl.GetF("MouseY") - my * sens, cause);
             }
             else
             {
@@ -207,7 +207,7 @@ namespace HP1.UEScript
         // The shown pad-view Controls page waits for a key (bPolling, the menu's active page): its selected key button.
         UEObject Hp3ControlsWaiting(UEObject ctl)
             => _controlsPad && _controlsPage is not null && ReferenceEquals(ctl.GetProp("ActivePage"), _controlsPage)
-               && UEInterpreter.ToBool(_controlsPage.GetProp("bPolling")) ? _controlsPage.GetProp("SelectedButton") as UEObject : null;
+               && _controlsPage.GetZ("bPolling") ? _controlsPage.GetProp("SelectedButton") as UEObject : null;
 
         // A d-pad step in a GUI menu. An open combo list is modal: Up / Down move the cursor onto the previous / next item's row
         // (the value is not changed until A: a step through Interface Size would rescale the menu at every item), scrolling the
@@ -221,7 +221,7 @@ namespace HP1.UEScript
             if (open.List is not null)
             {
                 if ((dir != 0 && dir != 2) || !_guiListPlaced) return;
-                int count = UEValue.ToInt(open.List.GetProp("ItemCount"));
+                int count = open.List.GetI("ItemCount");
                 int next = Math.Clamp(_guiListItem + (dir == 0 ? -1 : 1), 0, Math.Max(0, count - 1));
                 if (next == _guiListItem) return;
                 _guiListItem = next;
@@ -242,7 +242,7 @@ namespace HP1.UEScript
         UEObject PadSlider(UEObject ctl, IUE2GuiScript script)
         {
             if (_navTarget is not UEObject t || !UEInterpreter.ClassIsA(t.Class, "GUISlider")) return null;
-            float cx = UEValue.AsFloat(ctl.GetProp("MouseX")), cy = UEValue.AsFloat(ctl.GetProp("MouseY"));
+            float cx = ctl.GetF("MouseX"), cy = ctl.GetF("MouseY");
             return UE2Gui.PadInside(t, cx, cy) && UE2Gui.PadTargets(ctl, script).Exists(c => ReferenceEquals(c.C, t)) ? t : null;
         }
 
@@ -259,7 +259,7 @@ namespace HP1.UEScript
                 if (_guiListOpen && !_guiListPlaced)
                 {
                     _guiListPlaced = true;
-                    int index = UEValue.ToInt(open.List.GetProp("Index"));
+                    int index = open.List.GetI("Index");
                     _guiListItem = index >= 0 ? index : 0;
                     GuiListShow(ctl, script, open.List, cause);
                 }
@@ -281,10 +281,10 @@ namespace HP1.UEScript
         {
             for (int guard = 0; guard < 256 && list.GetProp("MyScrollBar") is UEObject sb; guard++)
             {
-                int top = UEValue.ToInt(list.GetProp("Top")), per = UEValue.ToInt(list.GetProp("ItemsPerPage"));
+                int top = list.GetI("Top"), per = list.GetI("ItemsPerPage");
                 if (per <= 0 || (_guiListItem >= top && _guiListItem < top + per)) break;
                 script.Event(sb, _guiListItem < top ? "WheelUp" : "WheelDown");
-                if (UEValue.ToInt(list.GetProp("Top")) == top) break;
+                if (list.GetI("Top") == top) break;
             }
             if (UE2Gui.PadListRow(list, _guiListItem) is var (x, y)) GuiCursorTo(ctl, x, y, cause);
         }
@@ -296,7 +296,7 @@ namespace HP1.UEScript
         void GuiNavStep(UEObject ctl, IUE2GuiScript script, int dir, Func<int, InputAction, float, bool> cause)
         {
             List<(UEObject C, float X, float Y)> found = UE2Gui.PadTargets(ctl, script);
-            float cx = UEValue.AsFloat(ctl.GetProp("MouseX")), cy = UEValue.AsFloat(ctl.GetProp("MouseY"));
+            float cx = ctl.GetF("MouseX"), cy = ctl.GetF("MouseY");
             int pick = -1;
             int last = _navTarget is null ? -1 : found.FindIndex(c => ReferenceEquals(c.C, _navTarget));
             if (last >= 0 && UE2Gui.PadInside(found[last].C, cx, cy)) (cx, cy) = (found[last].X, found[last].Y);
@@ -322,9 +322,9 @@ namespace HP1.UEScript
         // the next frames read.
         void GuiCursorTo(UEObject ctl, float x, float y, Func<int, InputAction, float, bool> cause)
         {
-            float sens = UEValue.AsFloat(ctl.GetProp("MenuMouseSens"));
+            float sens = ctl.GetF("MenuMouseSens");
             if (sens == 0f) return;
-            float ax = (x - UEValue.AsFloat(ctl.GetProp("MouseX"))) / sens, ay = (UEValue.AsFloat(ctl.GetProp("MouseY")) - y) / sens;
+            float ax = (x - ctl.GetF("MouseX")) / sens, ay = (ctl.GetF("MouseY") - y) / sens;
             if (ax != 0f) cause(0xe4, InputAction.Axis, ax);
             if (ay != 0f) cause(0xe5, InputAction.Axis, ay);
             // ...and the move's end, as a mouse's last small delta: an axis event past JoyDeadZone is the GUI's press of that axis

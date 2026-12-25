@@ -113,7 +113,7 @@ namespace HP1.UEScript
             if (JumpTraceForTest is null) return;
             JumpTraceForTest.Add(JumpTraceStep.Move(kind, request, hit.Time, hit.Normal,
                 UEInterpreter.ToBool(ZoneOf(pawn, "Region")?.GetProp(PK.bWaterZone)),
-                UEInterpreter.AsVector3(pawn.GetProp(PK.Location)),
+                pawn.GetV(PK.Location),
                 UEInterpreter.ToInt((pawn.GetProp(PK.Region) as UEObject)?.GetProp(PK.ZoneNumber))));
         }
 
@@ -137,10 +137,10 @@ namespace HP1.UEScript
 
             // A zone that does not pull DOWN is replaced outright, not clamped
             // to zero: 0x103de2d6 stores 0xc2c80000 = -100.
-            float gravity = UEInterpreter.AsVector3(zone.GetProp(PK.ZoneGravity)).z;
+            float gravity = zone.GetV(PK.ZoneGravity).z;
             if (gravity >= 0f) gravity = -100f;
 
-            Vector3 loc = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+            Vector3 loc = pawn.GetV(PK.Location);
             // Computed ONCE before the loop and kept as float32 (0x103de2dd).
             float targetDz = dest.z - loc.z;
 
@@ -174,7 +174,7 @@ namespace HP1.UEScript
             float outX = dest.x - loc.x;
             float outY = dest.y - loc.y;
             float outZ = 0f;
-            float groundSpeed = UEInterpreter.AsFloat(pawn.GetProp(PK.GroundSpeed));
+            float groundSpeed = pawn.GetF(PK.GroundSpeed);
             double scale;
 
             if (time <= 0f)
@@ -214,7 +214,7 @@ namespace HP1.UEScript
         internal Vector3 JumpLanding(UEInterpreter interp, UEObject pawn, Vector3 velocity,
             bool bRestoreToEntry)
         {
-            Vector3 entry = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+            Vector3 entry = pawn.GetV(PK.Location);
             const float dt = 0.1f;          // 19657 — NOT SuggestJumpVelocity's 0.05
             bool done = false;
             int count = 0;
@@ -226,7 +226,7 @@ namespace HP1.UEScript
                     // Read at the TOP of the iteration, which is why an arc that
                     // died on one of the three emergency exits reports the entry
                     // spot: the restore below already ran last iteration.
-                    Vector3 landing = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+                    Vector3 landing = pawn.GetV(PK.Location);
                     if (bRestoreToEntry) JumpFarMove(interp, pawn, entry);
                     return landing;
                 }
@@ -238,9 +238,9 @@ namespace HP1.UEScript
                         + "unconditionally (19680), so this state cannot be reached in "
                         + $"the original: pawn={pawn?.GetProp(PK.Name)}");
 
-                Vector3 gravity = UEInterpreter.AsVector3(zone.GetProp(PK.ZoneGravity));
-                Vector3 zoneVelocity = UEInterpreter.AsVector3(zone.GetProp(PK.ZoneVelocity));
-                float friction = UEInterpreter.AsFloat(zone.GetProp(PK.ZoneFluidFriction));
+                Vector3 gravity = zone.GetV(PK.ZoneGravity);
+                Vector3 zoneVelocity = zone.GetV(PK.ZoneVelocity);
+                float friction = zone.GetF(PK.ZoneFluidFriction);
                 JumpTraceForTest?.Add(
                     JumpTraceStep.Iteration(gravity, zoneVelocity, friction, zone));
 
@@ -391,8 +391,8 @@ namespace HP1.UEScript
         internal int FindBestJump(UEInterpreter interp, UEObject self, Vector3 dest, Vector3 velocity,
             bool bRestoreToEntry)
         {
-            Vector3 entry = UEInterpreter.AsVector3(self.GetProp(PK.Location));
-            float seed = UEInterpreter.AsFloat(self.GetProp(PK.JumpZ));
+            Vector3 entry = self.GetV(PK.Location);
+            float seed = self.GetF(PK.JumpZ);
 
             Vector3 suggested = SuggestJumpVelocity(self, dest, seed);
             // Flag 1: jumpLanding must NOT restore. The restore below is this
@@ -406,9 +406,9 @@ namespace HP1.UEScript
             // Read eagerly where shipped short-circuits. Every one of the four is
             // a dictionary lookup with no side effect; the recorder needs all four to replay the gate.
             UEObject footZone = ZoneOrStop(self, "FootRegion", "FindBestJump gate");
-            bool pain = UEInterpreter.ToBool(footZone.GetProp(PK.bPainZone));
+            bool pain = footZone.GetZ(PK.bPainZone);
             bool sameDamage = SameDamageType(footZone, self);
-            bool canSwim = UEInterpreter.ToBool(self.GetProp(PK.bCanSwim));
+            bool canSwim = self.GetZ(PK.bCanSwim);
             bool water = UEInterpreter.ToBool(
                 ZoneOrStop(self, "Region", "FindBestJump gate").GetProp(PK.bWaterZone));
             JumpTraceForTest?.Add(JumpTraceStep.Gate(pain, sameDamage, canSwim, water));
@@ -419,7 +419,7 @@ namespace HP1.UEScript
                 // AFTER one stays double; the asymmetry is shipped.
                 float before = (float)Math.Sqrt(Squared3(dest - entry));
                 double after = Math.Sqrt(Squared3(
-                    dest - UEInterpreter.AsVector3(self.GetProp(PK.Location))));
+                    dest - self.GetV(PK.Location)));
                 // Strictly more than 8 units of progress, or the jump is refused.
                 if ((double)before - after > 8.0) result = 1;
             }

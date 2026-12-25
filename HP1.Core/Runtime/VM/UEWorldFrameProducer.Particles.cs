@@ -120,31 +120,31 @@ namespace HP1.UEScript
             // UEObject.LoadDefaults, AFTER the defaults copy (ctor-after-defaults
             // order proven by Core.dll.c:14176-14179). The guards below exist ONLY for
             // raw fixture UEObjects that skipped LoadDefaults; after it both are always non-null.
-            if (fx.GetProp(PK.LOD) is null) fx.Props["LOD"] = 1f;   // ctor 161073
+            if (fx.GetProp(PK.LOD) is null) fx.Props.Put("LOD", 1f);   // ctor 161073
             // ctor 161071: +0x2f8 bit0 (bUpdate) defaults TRUE — without it
             // every ramp (alpha/color/size) freezes (93833).
-            if (fx.GetProp(PK.bUpdate) is null) fx.Props["bUpdate"] = true;
-            int particlesMax = UEValue.ToInt(fx.GetProp(PK.ParticlesMax));
-            int distribution = UEValue.ToInt(fx.GetProp(PK.Distribution));
+            if (fx.GetProp(PK.bUpdate) is null) fx.Props.Put("bUpdate", true);
+            int particlesMax = fx.GetI(PK.ParticlesMax);
+            int distribution = fx.GetI(PK.Distribution);
             bool steady = particlesMax == 0 && distribution != 1;
-            fx.Props["bSteadyState"] = steady;
-            bool prime = UEValue.ToBool(fx.GetProp(PK.bPrime));
+            fx.Props.Put("bSteadyState", steady);
+            bool prime = fx.GetZ(PK.bPrime);
             float timeSeconds = fx.GetProp(PK.Level) is UEObject li
-                ? UEValue.AsFloat(li.GetProp(PK.TimeSeconds)) : 0f;
+                ? li.GetF(PK.TimeSeconds) : 0f;
             if (steady && (prime || timeSeconds == 0f))
             {
                 float lifeMax = RangeBase(fx, "Lifetime") + RangeRandPos(fx, "Lifetime");
-                if (UEValue.AsFloat(fx.GetProp(PK.Age)) < lifeMax)
-                    fx.Props["Age"] = lifeMax;
+                if (fx.GetF(PK.Age) < lifeMax)
+                    fx.Props.Put("Age", lifeMax);
             }
-            fx.Props["ElapsedTime"] = 0f;
+            fx.Props.Put("ElapsedTime", 0f);
         }
 
         static float RangeBase(UEObject o, string p)
-            => o.GetProp(p) is UEObject bag ? UEValue.AsFloat(bag.GetProp(PK.Base)) : 0f;
+            => o.GetProp(p) is UEObject bag ? bag.GetF(PK.Base) : 0f;
         static float RangeRandPos(UEObject o, string p)
         {
-            float r = o.GetProp(p) is UEObject bag ? UEValue.AsFloat(bag.GetProp(PK.Rand)) : 0f;
+            float r = o.GetProp(p) is UEObject bag ? bag.GetF(PK.Rand) : 0f;
             return r < 0f ? 0f : r;
         }
 
@@ -171,9 +171,9 @@ namespace HP1.UEScript
                 active = RangeBase(fx, "ParticlesPerSec") + RangeRandPos(fx, "ParticlesPerSec") > 0f;
             if (!active) return;
             // Age (+0x3a8) is a DECLARED script-visible var — prop bag.
-            float age = UEValue.AsFloat(fx.GetProp(PK.Age)) + dt;
-            fx.Props["Age"] = age;
-            int particlesMax = UEValue.ToInt(fx.GetProp(PK.ParticlesMax));
+            float age = fx.GetF(PK.Age) + dt;
+            fx.Props.Put("Age", age);
+            int particlesMax = fx.GetI(PK.ParticlesMax);
             float ppsBase = RangeBase(fx, "ParticlesPerSec");
             if (particlesMax > 0 && ppsBase > 0f)
             {
@@ -207,7 +207,7 @@ namespace HP1.UEScript
         // culled emitter is not updated, as in shipped. LOD (+0x300) keeps the
         // ctor value 1.0 or a loaded override: Render.dll has no operand at
         // +0x300 at all (disasm scan), so nothing in the renderer writes it.
-        static float PropF(UEObject o, string p) => UEValue.AsFloat(o.GetProp(p));
+        static float PropF(UEObject o, string p) => o.GetF(p);
 
         // The parameter block GetParams reads (AParticleFX +0x264..+0x2f4), from the emitter, its parent class defaults or
         // the blended copy GetSysParams builds: FloatParams {Base, Rand}, ColorParams {Base, Rand} as FColor dwords
@@ -220,7 +220,7 @@ namespace HP1.UEScript
             public uint ColorStartBase, ColorStartRand, ColorEndBase, ColorEndRand;
 
             static FxRange R(UEObject o, string p) => o.GetProp(p) is UEObject bag
-                ? new FxRange { Base = UEValue.AsFloat(bag.GetProp(PK.Base)), Rand = UEValue.AsFloat(bag.GetProp(PK.Rand)) } : default;
+                ? new FxRange { Base = bag.GetF(PK.Base), Rand = bag.GetF(PK.Rand) } : default;
             static uint C(UEObject o, string p, bool rand)
             {
                 if (o.GetProp(p) is not UEObject bag || bag.GetProp(rand ? PK.Rand : PK.Base) is not UEObject c) return 0;
@@ -373,8 +373,8 @@ namespace HP1.UEScript
         void EmitParticles(UEObject fx, FxState s, float dt)
         {
             float emitDelay = PropF(fx, "EmitDelay") + dt;
-            fx.Props["EmitDelay"] = emitDelay;
-            UEVector loc = UEValue.AsVector3(fx.GetProp(PK.Location));
+            fx.Props.Put("EmitDelay", emitDelay);
+            UEVector loc = fx.GetV(PK.Location);
             // pps sample — UNCONDITIONAL appFrand (23245).
             float pps = Frand() * RangeRandRaw(fx, "ParticlesPerSec") + RangeBase(fx, "ParticlesPerSec");
             // ── ParentBlend (23246 + AParticleFX::GetSysParams, 17069) ─────
@@ -402,7 +402,7 @@ namespace HP1.UEScript
             }
             FxSysParams sysParams = GetSysParams<FpuPc24>(fx);
             Func<FpuPc24> frand24 = () => FpuPc24.L(Frand());
-            int distribution = UEValue.ToInt(fx.GetProp(PK.Distribution));
+            int distribution = fx.GetI(PK.Distribution);
             // ── DIST_Pattern / DIST_Path (23252-23281) ────────────────────
             //
             // With Distribution==1 ParticlesPerSec is REINTERPRETED as a STEP, i.e.
@@ -490,7 +490,7 @@ namespace HP1.UEScript
                 if (patternObj is null)
                 {
                     // Without Pattern — the emitter's path length over the frame (23256).
-                    UEVector le = UEValue.AsVector3(fx.GetProp(PK.LastEmitLocation));
+                    UEVector le = fx.GetV(PK.LastEmitLocation);
                     float px = le.x - loc.x, py = le.y - loc.y, pz = le.z - loc.z;
                     count = (float)Math.Sqrt(px * px + py * py + pz * pz);
                 }
@@ -525,15 +525,15 @@ namespace HP1.UEScript
             }
             count += PropF(fx, "EmissionResidue");
             float windowStart = -emitDelay;
-            int emitted = UEValue.ToInt(fx.GetProp(PK.ParticlesEmitted));
-            int particlesMax = UEValue.ToInt(fx.GetProp(PK.ParticlesMax));
+            int emitted = fx.GetI(PK.ParticlesEmitted);
+            int particlesMax = fx.GetI(PK.ParticlesMax);
             if (particlesMax > 0)
             {
                 float remaining = particlesMax - emitted;
                 if (remaining <= count)
                 {
                     emitDelay = (remaining / count) * emitDelay;
-                    fx.Props["EmitDelay"] = emitDelay;
+                    fx.Props.Put("EmitDelay", emitDelay);
                     count = remaining;
                 }
             }
@@ -559,9 +559,9 @@ namespace HP1.UEScript
             // five classes overrides it (the pattern fixture prints the measurement).
             int n = float.IsNaN(count) || count >= 2147483648f || count <= -2147483648f
                 ? 0 : (int)count;
-            fx.Props["EmissionResidue"] = count - n;
+            fx.Props.Put("EmissionResidue", count - n);
             if (n <= 0) return;
-            int aliveLimit = UEValue.ToInt(fx.GetProp(PK.ParticlesAlive));
+            int aliveLimit = fx.GetI(PK.ParticlesAlive);
             if (aliveLimit > 0 && s.Particles.Count + n > aliveLimit)
             {
                 if (aliveLimit < n) n = aliveLimit;
@@ -569,11 +569,11 @@ namespace HP1.UEScript
                 // Shipped evicts the OLDEST via the container virtuals.
                 if (evict > 0) s.Particles.RemoveRange(0, Math.Min(evict, s.Particles.Count));
             }
-            bool velRelative = (UEValue.ToInt(fx.GetProp(PK.bVelocityRelative)) != 0)
-                || UEValue.ToBool(fx.GetProp(PK.bVelocityRelative));
+            bool velRelative = (fx.GetI(PK.bVelocityRelative) != 0)
+                || fx.GetZ(PK.bVelocityRelative);
             UEVector ownerVel = velRelative && fx.GetProp(PK.Owner) is UEObject own
-                ? UEValue.AsVector3(own.GetProp(PK.Velocity)) : default;
-            int renderPrimitive = UEValue.ToInt(fx.GetProp(PK.RenderPrimitive));
+                ? own.GetV(PK.Velocity) : default;
+            int renderPrimitive = fx.GetI(PK.RenderPrimitive);
             // The palette branch (ColorPalette && its Palette, 0x103c3221..0x103c32bb): Color = Palette.Colors[0] / 255, and
             // AlphaDelta (+0x34) and ColorDelta (+0x48..+0x54) are NOT written: every particle of the call carries the
             // stack particle's (ebp-0x17c) residue from before the call — no game value (the D-73 class; an author
@@ -582,7 +582,7 @@ namespace HP1.UEScript
                 throw new NotSupportedException(
                     $"ParticleFX ColorPalette ({fx.Class?.Name}): EmitParticles leaves the born particles' AlphaDelta/ColorDelta "
                     + "to the stack residue (0x103c323a..0x103c32bb skips 0x103c32c0..0x103c33f4) — not a game value, STOP");
-            var rot = UEValue.AsRotator(fx.GetProp(PK.Rotation));
+            var rot = fx.GetR(PK.Rotation);
             // The emitter coords (0x103c249a..0x103c2519: GMath.UnitCoords, Origin -= Location, FCoords::operator*=(Rotation)
             // through the Core import [0x10608cd0], render window PC24; kept at ebp-0x248): the spread direction
             // (0x103c2d6e..0x103c2dc2) and the volume offset (0x103c2e94..) are FVector::TransformVectorBy on THESE axes,
@@ -734,7 +734,7 @@ namespace HP1.UEScript
                 // location, window-old ones back along the emitter's path
                 // (zero on the first update — the 106729 prelude seeds
                 // LastEmitLocation = Location before any emission).
-                UEVector lastEmit = UEValue.AsVector3(fx.GetProp(PK.LastEmitLocation));
+                UEVector lastEmit = fx.GetV(PK.LastEmitLocation);
                 float back = 1f - fraction;
                 // BASE POINT: normally the emitter Location (23472-23474), in the
                 // mesh branch the sampled surface point (23461-23463),
@@ -855,20 +855,20 @@ namespace HP1.UEScript
                 else Hp2SetupSlotChain(p.ChaosTimer, p.SpinPos);
                 // After the catch-up, before AddParticle (0x103c34f8..0x103c3529): CurrentPriorityTag (+0x3c4) += 1, wrapped
                 // to 0 above 9 (`cmp eax, 9; jle`), and the particle takes PriorityTable[CurrentPriorityTag].
-                int tag = UEValue.ToInt(fx.GetProp(PK.CurrentPriorityTag)) + 1;
+                int tag = fx.GetI(PK.CurrentPriorityTag) + 1;
                 if (tag > 9) tag = 0;
-                fx.Props["CurrentPriorityTag"] = tag;
+                fx.Props.Put("CurrentPriorityTag", tag);
                 p.Priority = PriorityTable[tag];
                 s.Particles.Add(p);
             }
             // ParticlesEmitted += n (0x103c3567..0x103c3575) — gated-out particles count too.
-            fx.Props["ParticlesEmitted"] = emitted + n;
-            fx.Props["EmitDelay"] = 0f;
-            fx.Props["LastEmitLocation"] = loc;
+            fx.Props.Put("ParticlesEmitted", emitted + n);
+            fx.Props.Put("EmitDelay", 0f);
+            fx.Props.Put("LastEmitLocation", loc);
         }
 
         static float RangeRandRaw(UEObject o, string p)
-            => o.GetProp(p) is UEObject bag ? UEValue.AsFloat(bag.GetProp(PK.Rand)) : 0f;
+            => o.GetProp(p) is UEObject bag ? bag.GetF(PK.Rand) : 0f;
 
         internal UEObject ParentClassDefaultsForTest(UEObject fx) => ParentClassDefaults(fx);
         // Validation seams (particle judge batch): a synthetic parent default object for a class, GetSysParams by window.

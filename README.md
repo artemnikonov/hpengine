@@ -186,8 +186,9 @@ functions are rewritten from the original PC binaries and checked against them.
 install when the disc has several, and the **Language** row on each game's tab switches between them afterwards. List: [docs/editions.md](docs/editions.md).
 
 **Where is the game installed?** In HPEngine's own folder (on Windows `%LOCALAPPDATA%\HPEngine`), so your original
-install stays untouched. **Install location…** on a game's tab picks another folder before installing; details in
-[docs/install.md](docs/install.md).
+install stays untouched. **Install location…** on a game's tab picks another folder before installing. **Settings → Data Folder** moves everything
+(games, saves, settings) to another folder or drive, and **portable mode** keeps it all next to the Launcher, for a USB
+stick; details in [docs/install.md](docs/install.md).
 
 **Do saves from the original games work?** No: HPEngine has its own save format; its saves stay loadable in later
 versions.

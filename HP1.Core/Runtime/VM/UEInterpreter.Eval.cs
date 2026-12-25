@@ -78,10 +78,26 @@ namespace HP1.UEScript
             return real;
         }
         // The zero of a parameter's type; object references stay null (None).
-        static object ZeroOfParam(UProperty p) => p.Type == UELib.Types.PropertyType.StructProperty
-            ? UEObject.ZeroStructValue(p) : UEObject.ZeroValueForType(p.Type);
+        static UEVal ZeroOfParam(UProperty p)
+        {
+            switch (p.Type)   // UEObject.ZeroValueForType / ZeroStructValue of the type, a scalar without its box
+            {
+                case UELib.Types.PropertyType.BoolProperty: return false;
+                case UELib.Types.PropertyType.IntProperty: return 0;
+                case UELib.Types.PropertyType.ByteProperty: return (byte)0;
+                case UELib.Types.PropertyType.FloatProperty: return 0f;
+                case UELib.Types.PropertyType.StructProperty:
+                    {
+                        string sn = (p as UStructProperty)?.Struct?.Name?.ToString();
+                        if (string.Equals(sn, "Vector", StringComparison.OrdinalIgnoreCase)) return Vector3.zero;
+                        if (string.Equals(sn, "Rotator", StringComparison.OrdinalIgnoreCase)) return new UERotator(0, 0, 0);
+                        return UEVal.FromObject(UEObject.ZeroStructValue(p));
+                    }
+                default: return UEVal.FromObject(UEObject.ZeroValueForType(p.Type));
+            }
+        }
 
-        static (object[] args, List<UELValueRef?> outRefs)
+        static (UEVal[] args, List<UELValueRef?> outRefs)
             CollectArgsWithOuts(UEInterpreter interp, UEFrame frame, UFunction targetFn, string label, ArgPlan plan = null)
         {
             // out flags come from the REAL declaration, not from the import stub.
@@ -91,12 +107,12 @@ namespace HP1.UEScript
         }
 
         // The same with the declaration's parameter descriptor (null: none) and whether the declaration is native.
-        static (object[] args, List<UELValueRef?> outRefs)
+        static (UEVal[] args, List<UELValueRef?> outRefs)
             CollectArgsWithOuts(UEInterpreter interp, UEFrame frame, ParamDesc pd, bool isNative, string label, ArgPlan plan = null)
         {
             bool[] paramOutFlags = pd != null ? pd.IsOut : Array.Empty<bool>();
             int depth = interp._argDepth++;
-            if (depth == interp._argLists.Count) interp._argLists.Add(new List<object>(8));
+            if (depth == interp._argLists.Count) interp._argLists.Add(new List<UEVal>(8));
             var args = interp._argLists[depth];
             args.Clear();
             // Without out-params the ref list would be all nulls, and consumers
@@ -106,7 +122,7 @@ namespace HP1.UEScript
             // straight into a pooled array of the declaration's parameter count. More arguments than parameters move to
             // the staging list; fewer give an array of the count collected, as the list path does.
             // With out-params too: an out argument is stored in the array like any other (its lvalue goes to outRefs).
-            object[] direct = pd != null && paramOutFlags.Length > 0 ? interp.Pool.RentArgs(paramOutFlags.Length) : null;
+            UEVal[] direct = pd != null && paramOutFlags.Length > 0 ? interp.Pool.RentVals(paramOutFlags.Length) : null;
             var outRefs = anyOut ? interp.Pool.RentOutRefs(paramOutFlags.Length) : NoOutRefs;
             int idx = 0;
             // UObject::CallFunction (Core.dll.c:7715): arguments are evaluated by
@@ -132,8 +148,8 @@ namespace HP1.UEScript
                         Node pa = pargs[idx];
                         if (frame.Cursor != pa.Pre || !ReferenceEquals(frame.Tokens, plan.S)) break;
                         frame.Cursor = pa.Index + 1;
-                        object v = pa.Eval(interp, frame);
-                        if (v is null && !pa.Skipped && isNative && idx < pd.Props.Length) v = ZeroOfParam(pd.Props[idx]);
+                        UEVal v = pa.Exec(interp, frame);
+                        if (v.IsNull && !pa.Skipped && isNative && idx < pd.Props.Length) v = ZeroOfParam(pd.Props[idx]);
                         direct[idx] = v;
                     }
                     if (idx == pargs.Length && frame.Cursor == plan.EndPre && ReferenceEquals(frame.Tokens, plan.S))
@@ -187,7 +203,7 @@ namespace HP1.UEScript
                         UELValueRef lref;
                         if (pa is not null && pa.HasL) { frame.Cursor = pa.Index + 1; lref = pa.LEval(interp, frame); }
                         else lref = interp.EvalLValue(frame);
-                        object ov = ReadLValue(frame, lref);
+                        UEVal ov = UEValue.ReadLValueV(frame, lref);
                         outRefs.Add(lref);
                         // isOut implies idx < paramOutFlags.Length = direct.Length
                         if (direct is not null) { direct[idx] = ov; idx++; continue; }
@@ -195,24 +211,24 @@ namespace HP1.UEScript
                     }
                     else
                     {
-                        bool skipped; object v;
-                        if (pa is not null) { skipped = pa.Skipped; frame.Cursor = pa.Index + 1; v = pa.Eval(interp, frame); }
+                        bool skipped; UEVal v;
+                        if (pa is not null) { skipped = pa.Skipped; frame.Cursor = pa.Index + 1; v = pa.Exec(interp, frame); }
                         else
                         {
                             skipped = TokenKindAt(frame, frame.Cursor) is TokenKind.Nothing or TokenKind.EmptyParm;
-                            v = interp.EvalNext(frame).Value;
+                            v = interp.EvalNext(frame);
                         }
                         // A native's optional parameter (P_GET_X_OPTX, e.g. HP1 execSpawn 0x1040ca8f..: the default is
                         // written, then Stack.Step overwrites it) keeps its default only for a skipped argument (EX_Nothing
                         // writes nothing). Any other expression writes its value: a local or skipped script parameter the
                         // port holds as null is the zero of its type in UE1's zeroed Locals (CallFunction), not "omitted".
-                        if (v is null && !skipped && isNative && idx < pd.Props.Length)
+                        if (v.IsNull && !skipped && isNative && idx < pd.Props.Length)
                             v = ZeroOfParam(pd.Props[idx]);
                         if (direct is not null)
                         {
                             if (idx < direct.Length) { direct[idx] = v; if (anyOut) outRefs.Add(null); idx++; continue; }
                             for (int k = 0; k < direct.Length; k++) args.Add(direct[k]);
-                            interp.Pool.ReleaseArgs(direct); direct = null;
+                            interp.Pool.ReleaseVals(direct); direct = null;
                         }
                         args.Add(v);
                         if (anyOut) outRefs.Add(null);
@@ -225,13 +241,13 @@ namespace HP1.UEScript
             if (direct is not null)
             {
                 if (idx == direct.Length) return (direct, outRefs);
-                object[] fewer = interp.Pool.RentArgs(idx);
+                UEVal[] fewer = interp.Pool.RentVals(idx);
                 Array.Copy(direct, fewer, idx);
-                interp.Pool.ReleaseArgs(direct);
+                interp.Pool.ReleaseVals(direct);
                 return (fewer, outRefs);
             }
             // Pooled (UEVmPool): the call site hands the array and the out-ref list back after its writeback.
-            object[] result = interp.Pool.RentArgs(args.Count);
+            UEVal[] result = interp.Pool.RentVals(args.Count);
             args.CopyTo(result);
             args.Clear();
             return (result, outRefs);
@@ -244,8 +260,8 @@ namespace HP1.UEScript
         // (&& on false / || on true) SKIP the EX_Skip-wrapped RHS without evaluating it
         // (so a None-guarding RHS — `X==None || X.foo()` — never derefs None); else eval
         // the RHS. Context pinned to Self while evaluating operands (as CollectArgsWithOuts).
-        public UEEvalResult EvalShortCircuit(UEFrame frame, int idx) => EvalShortCircuit(frame, idx, null, null);
-        UEEvalResult EvalShortCircuit(UEFrame frame, int idx, Node lhsNode, Node rhsNode)
+        public UEVal EvalShortCircuit(UEFrame frame, int idx) => EvalShortCircuit(frame, idx, null, null);
+        UEVal EvalShortCircuit(UEFrame frame, int idx, Node lhsNode, Node rhsNode)
         {
             var savedContext = frame.Context;
             frame.Context = frame.Object;
@@ -253,7 +269,7 @@ namespace HP1.UEScript
             bool skipped = false;
             try
             {
-                bool lhs = ToBool(ChildR(lhsNode, this, frame).Value);
+                bool lhs = ToBool(Child(lhsNode, this, frame));
                 if ((idx == 130) ? !lhs : lhs)   // && decided by false, || by true
                 {
                     result = idx == 132;          // && → false, || → true
@@ -261,7 +277,7 @@ namespace HP1.UEScript
                 }
                 else
                 {
-                    result = ToBool(ChildR(rhsNode, this, frame).Value);   // eval RHS through the SkipToken
+                    result = ToBool(Child(rhsNode, this, frame));   // eval RHS through the SkipToken
                 }
             }
             finally { frame.Context = savedContext; }
@@ -280,7 +296,7 @@ namespace HP1.UEScript
                 if (frame.Cursor < frame.Tokens.Count && TokenKindAt(frame, frame.Cursor) == TokenKind.EndFunctionParms)
                     frame.Cursor++;
             }
-            return new UEEvalResult { Value = Box(result), Result = UEStmtResult.Next };
+            return result;
         }
 
         // Advance past an EX_Skip + its wrapped child WITHOUT evaluating it.
@@ -476,24 +492,24 @@ namespace HP1.UEScript
         // nothing. Index outside [0, Num): the lvalue form (Result NULL) with Index >= 0 grows the array to Index + 1
         // (AddZeroed); otherwise Logf "Accessed array '%s' out of bounds (%i/%i)" (property name, Index, Num), GPropAddr = 0
         // (a write through it is discarded by execLet's None path) and a read gives zero. HP1/HP2 grow on a read too.
-        internal (object Value, UELValueRef Ref) DynArrayElementHp3(UEFrame frame, bool lvalue)
+        internal (UEVal Value, UELValueRef Ref) DynArrayElementHp3(UEFrame frame, bool lvalue)
         {
-            int idx = ToInt(EvalNext(frame).Value);
+            int idx = ToInt(EvalNext(frame));
             var aref = EvalLValue(frame);
-            if (aref.Kind == UELValueKind.Invalid) return (null, default);
-            var list = ReadLValue(frame, aref) as List<object>;
+            if (aref.Kind == UELValueKind.Invalid) return (default, default);
+            var list = UEValue.ReadLValueV(frame, aref).O as List<object>;
             int num = list?.Count ?? 0;
             if (idx < 0 || idx >= num)
             {
                 if (!lvalue || idx < 0)
                 {
                     UEInterpreter.ScriptWarn(frame, $"Accessed array '{aref.Name}' out of bounds ({idx}/{num})");
-                    return (null, default);
+                    return (default, default);
                 }
-                if (list == null) { list = new List<object>(); WriteLValue(frame, aref, list); }
+                if (list == null) { list = new List<object>(); WriteLValue(frame, aref, UEVal.FromObject(list)); }
                 while (list.Count <= idx) list.Add(null);
             }
-            return (list[idx], new UELValueRef { Kind = UELValueKind.ArrayIndex, ListTarget = list, IntIndex = idx });
+            return (UEVal.FromObject(list[idx]), new UELValueRef { Kind = UELValueKind.ArrayIndex, ListTarget = list, IntIndex = idx });
         }
 
         // HP3 `Array.Length = N` (execLet [HP3 0x10121850] after execDynArrayLength [HP3 0x10121420] stepped with
@@ -506,32 +522,32 @@ namespace HP1.UEScript
             return i < frame.Tokens.Count && frame.Tokens[i] is Tok.DynamicArrayLengthToken;
         }
 
-        internal UEEvalResult LetArrayLengthHp3(UEFrame frame)
+        internal UEVal LetArrayLengthHp3(UEFrame frame)
         {
             while (IsDebugInfoAt(frame, frame.Cursor)) frame.Cursor++;
             frame.Cursor++;                                  // the DynArrayLength token; its array operand follows
             var aref = EvalLValue(frame);
             if (aref.Kind == UELValueKind.Invalid) UEInterpreter.ScriptWarn(frame, "Attempt to assign variable through None");
-            int n = ToInt(EvalNext(frame).Value);
-            if (aref.Kind == UELValueKind.Invalid) return new UEEvalResult { Result = UEStmtResult.Next };
+            int n = ToInt(EvalNext(frame));
+            if (aref.Kind == UELValueKind.Invalid) return default;
             if (n < 0)
                 throw new InvalidOperationException($"[VM] HP3: array length set to {n} (FArray::Remove asserts in the original) in "
                     + $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
-            var list = ReadLValue(frame, aref) as List<object>;
-            if (list == null) { list = new List<object>(); WriteLValue(frame, aref, list); }
+            var list = UEValue.ReadLValueV(frame, aref).O as List<object>;
+            if (list == null) { list = new List<object>(); WriteLValue(frame, aref, UEVal.FromObject(list)); }
             if (n > list.Count) list.AddRange(new object[n - list.Count]);
             else if (n < list.Count) list.RemoveRange(n, list.Count - n);
-            return new UEEvalResult { Result = UEStmtResult.Next };
+            return default;
         }
 
         List<object> DynArrayForElement(UEFrame frame, int idx, out int outIdx)
         {
             var arrRef = EvalLValue(frame);
-            var list = ReadLValue(frame, arrRef) as List<object>;
+            var list = UEValue.ReadLValueV(frame, arrRef).O as List<object>;
             if (list == null)
             {
                 list = new List<object>();
-                WriteLValue(frame, arrRef, list);
+                WriteLValue(frame, arrRef, UEVal.FromObject(list));
             }
             if (idx < 0)
             {
@@ -602,7 +618,7 @@ namespace HP1.UEScript
                     // can be created and extended in place. Layout [token, Key, Array].
                     {
                         var keyR = EvalNext(frame);
-                        var list = DynArrayForElement(frame, ToInt(keyR.Value), out int idx);
+                        var list = DynArrayForElement(frame, ToInt(keyR), out int idx);
                         return new UELValueRef
                         {
                             Kind = UELValueKind.ArrayIndex,
@@ -622,14 +638,14 @@ namespace HP1.UEScript
                         int dim = StaticArrayDimAt(frame);
                         int noneSteps = ContextNoneSteps;
                         var arrR = EvalNext(frame);
-                        var list = arrR.Value as System.Collections.IList;
+                        var list = arrR.O as System.Collections.IList;
                         if (list == null && ContextNoneSteps != noneSteps)
                             return default;   // no GProperty: no address (execLet logs its own warning), no bounds log
                         return new UELValueRef
                         {
                             Kind = UELValueKind.ArrayIndex,
                             ListTarget = list,
-                            IntIndex = StaticArrayIndex(frame, ToInt(keyR.Value), dim, list),
+                            IntIndex = StaticArrayIndex(frame, ToInt(keyR), dim, list),
                         };
                     }
 
@@ -644,7 +660,7 @@ namespace HP1.UEScript
                     // Original: Core.dll ?execClassContext@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10132090] [HP3 0x10128630]
                     {
                         var objR = EvalNext(frame);
-                        UClass cls = objR.Value as UClass ?? (objR.Value as UEObject)?.Class;
+                        UClass cls = objR.O as UClass ?? (objR.O as UEObject)?.Class;
                         if (cls is null)
                         {
                             // Null class: "Accessed null class context", Code += wSkip, GPropAddr = NULL: execLet writes nothing.
@@ -680,7 +696,7 @@ namespace HP1.UEScript
         }
 
         // EvalLValue's bodies for the token kinds the compiled trees take as lvalues (UEInterpreter.Plan.cs); the cursor is
-        // just past the token, children through ChildR / ChildL (null: EvalNext / EvalLValue).
+        // just past the token, children through Child / ChildL (null: EvalNext / EvalLValue).
         UELValueRef LocalLValue(UEFrame frame, Tok.Token tok)
         {
             var pr = PropRefAt(frame, tok, ((Tok.LocalVariableToken)tok).Object);
@@ -736,8 +752,8 @@ namespace HP1.UEScript
             var pr = PropRefAt(frame, tok, sm.Property);
             string fieldName = pr.Name;
             var pref = ChildL(parentNode, this, frame);              // parent as lvalue
-            var pval = ReadLValue(frame, pref);
-            if (pval is UEObject bag)
+            UEVal pval = UEValue.ReadLValueV(frame, pref);
+            if (pval.O is UEObject bag)
             {
                 if (fieldName is null)
                     return new UELValueRef { Kind = UELValueKind.Instance, Name = fieldName, Target = bag };
@@ -751,7 +767,7 @@ namespace HP1.UEScript
                     Slot = layout.SlotForKey(pr.NameKeyId)
                 };
             }
-            return new UELValueRef { Kind = UELValueKind.StructMember, Name = fieldName, ParentRef = pref };
+            return UELValueRef.Member(fieldName, pref);
         }
 
         // Assignment through a context chain: `A.B = X`. Mirrors
@@ -762,9 +778,9 @@ namespace HP1.UEScript
         // `me.actorName.DesiredRotation = ...` etc.)
         UELValueRef ContextLValue(UEFrame frame, Tok.Token tok, Node objNode, Node innerNode)
         {
-            var objR = ChildR(objNode, this, frame);
-            objR.Value = MapObject(objR.Value);
-            if (objR.Value is null)
+            var objR = Child(objNode, this, frame);
+            object ctxObj = MapObject(objR.O);
+            if (ctxObj is null && (objR.T == UEValTag.Null || objR.T == UEValTag.Ref))
             {
                 // execContext on None, as on the read side: "Accessed None" is logged and the member
                 // expression skipped (Code += wSkip), GPropAddr stays NULL, so execLet writes nothing.
@@ -786,7 +802,7 @@ namespace HP1.UEScript
             // (ContextToken above): `LogoTexture1.bMasked = true`
             // (FEBook.uc:495) and `Background.bTransparent = true`
             // (baseWarning.uc:34) would otherwise lose the write (Target=null).
-            frame.Context = objR.Value as UEObject ?? TextureProxyFor(objR.Value);
+            frame.Context = ctxObj as UEObject ?? TextureProxyFor(ctxObj ?? objR.ToObject());
             UELValueRef inner;
             try { inner = ChildL(innerNode, this, frame); }
             finally { frame.Context = savedCtx; }
@@ -797,11 +813,10 @@ namespace HP1.UEScript
         // forwarders keep every call site unchanged.
         public void WriteLValue(UEFrame frame, UELValueRef lref, object value)
             => UEValue.WriteLValue(frame, lref, value);
+        public void WriteLValue(UEFrame frame, in UELValueRef lref, in UEVal value)
+            => UEValue.WriteLValue(frame, lref, value);
         public static object ReadLValue(UEFrame frame, UELValueRef lref)
             => UEValue.ReadLValue(frame, lref);
-        static object GetStructMember(object s, string m) => UEValue.GetStructMember(s, m);
-        static object SetStructMember(object s, string m, object value)
-            => UEValue.SetStructMember(s, m, value);
 
         // execSwitch (Core.dll.c:44827): case loop until NextOffset == 0xFFFF
         // (default); a match exits into the body; a miss — Code = Script + 1 +
@@ -814,7 +829,7 @@ namespace HP1.UEScript
         // The case body executes via the normal Run loop after this method
         // returns. CaseToken hit standalone (fall-through between cases) is
         // a no-op (Tok.CaseToken handler below).
-        void ProcessSwitch(UEFrame frame, object condVal)
+        void ProcessSwitch(UEFrame frame, in UEVal condVal)
         {
             while (true)
             {
@@ -840,7 +855,7 @@ namespace HP1.UEScript
                     // Default case (UELib `IsDefault`).
                     return;
                 }
-                var caseVal = EvalNext(frame).Value;
+                UEVal caseVal = EvalNext(frame);
                 if (UEValue.SwitchCaseMatches(condVal, caseVal)) return;  // matched, fall through to body
                 // Mismatch: jump to NextOffset (start of the next case).
                 if (frame.OffsetToIndex.TryGetValue(ct.CodeOffset, out var idx))
@@ -877,5 +892,12 @@ namespace HP1.UEScript
         static float LeadingAtof(string s) => UEValue.LeadingAtof(s);
         public static int ToInt(object v) => UEValue.ToInt(v);
         public static bool ToBool(object v) => UEValue.ToBool(v);
+        public static bool StructEquals(in UEVal a, in UEVal b) => UEValue.StructEquals(a, b);
+        public static byte AsByte(in UEVal v) => UEValue.AsByte(v);
+        public static Vector3 AsVector3(in UEVal v) => UEValue.AsVector3(v);
+        public static UERotator AsRotator(in UEVal v) => UEValue.AsRotator(v);
+        public static float AsFloat(in UEVal v) => UEValue.AsFloat(v);
+        public static int ToInt(in UEVal v) => UEValue.ToInt(v);
+        public static bool ToBool(in UEVal v) => UEValue.ToBool(v);
     }
 }

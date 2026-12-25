@@ -674,7 +674,7 @@ namespace HP1.UEScript
         {
             UEObject viewer = rt.LocalPlayer
                 ?? throw new InvalidOperationException("actor light: no Viewport->Actor (LocalPlayer) — nothing to read the RendMap gate from");
-            return UEValue.ToInt(viewer.GetProp(PK.RendMap)) == 5 && !UEViewportStartup.ClientNoLighting(rt.Config);
+            return viewer.GetI(PK.RendMap) == 5 && !UEViewportStartup.ClientNoLighting(rt.Config);
         }
 
     }

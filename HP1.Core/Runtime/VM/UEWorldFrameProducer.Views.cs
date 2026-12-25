@@ -184,9 +184,9 @@ namespace HP1.UEScript
             HeadlessBspModel m = w.Bsp;
             UEObject v = w.Viewer;
             bool pawn = v is not null && UEInterpreter.ClassIsA(v.Class, "PlayerPawn");
-            bool on = pawn && UEValue.ToBool(v.GetProp("bLumosOn"));
-            float radius = pawn ? UEValue.AsFloat(v.GetProp("fLumosRadius")) : 0f;
-            UEVector loc = v is null ? default : UEValue.AsVector3(v.GetProp(PK.Location));
+            bool on = pawn && v.GetZ("bLumosOn");
+            float radius = pawn ? v.GetF("fLumosRadius") : 0f;
+            UEVector loc = v is null ? default : v.GetV(PK.Location);
             bool span = w.SpanBased?.Invoke() ?? throw new InvalidOperationException("DrawFrame Lumos: RenDev.SpanBased not bound to the occlusion world");
             var (recordFlags, zone) = RecordKeys(w);
             return f => UELumosSurfaces.Frame(f, m.SurfPolyFlagsOf, recordFlags, zone, span, pawn, on, radius, loc);
@@ -242,8 +242,8 @@ namespace HP1.UEScript
         internal BrushCoords ParticleRenderBoundingBox(UEObject fx)
         {
             FxState s = FxStateOf(fx);
-            UEVector loc = UEValue.AsVector3(fx.GetProp(PK.Location));
-            UEVector lu = UEValue.AsVector3(fx.GetProp(PK.LastUpdateLocation));
+            UEVector loc = fx.GetV(PK.Location);
+            UEVector lu = fx.GetV(PK.LastUpdateLocation);
             float mx = loc.x - lu.x, my = loc.y - lu.y, mz = loc.z - lu.z;
             float ex = s.BoundsMax.x - s.BoundsMin.x, ey = s.BoundsMax.y - s.BoundsMin.y, ez = s.BoundsMax.z - s.BoundsMin.z;
             float lim = (ex * ex + ez * ez) + ey * ey;
@@ -264,15 +264,15 @@ namespace HP1.UEScript
                 Location = loc, LastUpdateLocation = lu, ListMin = s.BoundsMin, ListMax = s.BoundsMax, ListValid = s.BoundsValid,
                 Age = PropF(fx, "Age"), ElapsedTime = PropF(fx, "ElapsedTime"),
                 SizeWidth = Range(fx, "SizeWidth"), SizeLength = Range(fx, "SizeLength"),
-                SteadyState = UEValue.ToBool(fx.GetProp(PK.bSteadyState)),
-                OwnerMesh = UEValue.ToInt(fx.GetProp(PK.Distribution)) == 2 && owner is not null && owner.GetProp(PK.Mesh) is not null,
+                SteadyState = fx.GetZ(PK.bSteadyState),
+                OwnerMesh = fx.GetI(PK.Distribution) == 2 && owner is not null && owner.GetProp(PK.Mesh) is not null,
                 Pattern = fx.GetProp(PK.Pattern) is not null, DrawScale = PropF(fx, "DrawScale"),
                 SourceWidth = Range(fx, "SourceWidth"), SourceHeight = Range(fx, "SourceHeight"), SourceDepth = Range(fx, "SourceDepth"),
-                Rotation = UEValue.AsRotator(fx.GetProp(PK.Rotation)),
+                Rotation = fx.GetR(PK.Rotation),
                 Lifetime = Range(fx, "Lifetime"), Speed = Range(fx, "Speed"), SizeEndScale = Range(fx, "SizeEndScale"),
                 Chaos = PropF(fx, "Chaos"), ChaosDelay = PropF(fx, "ChaosDelay"),
-                HasZone = zone is not null, ZoneGravity = zone is null ? default : UEValue.AsVector3(zone.GetProp(PK.ZoneGravity)),
-                GravityModifier = PropF(fx, "GravityModifier"), Gravity = UEValue.AsVector3(fx.GetProp(PK.Gravity)),
+                HasZone = zone is not null, ZoneGravity = zone is null ? default : zone.GetV(PK.ZoneGravity),
+                GravityModifier = PropF(fx, "GravityModifier"), Gravity = fx.GetV(PK.Gravity),
             };
             // HP2: the owner-mesh box [HP2 0x103ce88e..0x103ce8c1] is HP1's (layout only): tools/hp2/particle_body_judge.py
             // GrbbOwnerMesh; the mesh box itself is HP2's skeletal GetRenderBoundingBox (MeshRenderBoundingBox).
@@ -378,7 +378,7 @@ namespace HP1.UEScript
 
         // Range Rand without a clamp (the caller clamps by its own comparison rule).
         static float RangeRaw(UEObject o, string p, bool rand)
-            => o.GetProp(p) is UEObject bag ? UEValue.AsFloat(bag.GetProp(rand ? PK.Rand : PK.Base)) : 0f;
+            => o.GetProp(p) is UEObject bag ? bag.GetF(rand ? PK.Rand : PK.Base) : 0f;
 
         // FBox::GetCoords (Core.dll.c:54460): Origin = Min, axes = sides.
         static BrushCoords BoxGetCoords(UEVector min, UEVector max) => UERenderVisibility.BoxCoords(min, max);
@@ -447,7 +447,7 @@ namespace HP1.UEScript
             sb = default;
             if (UEInterpreter.ClassIsA(a.Class, "ParticleFX"))
             {
-                if (UEValue.ToBool(a.GetProp(PK.bShellOnly))) throw ShellSpriteStop(a);
+                if (a.GetZ(PK.bShellOnly)) throw ShellSpriteStop(a);
                 // Otherwise the box is the virtual GetRenderBoundingBox: AParticleFX's particle box, then a mesh draw.
                 throw new NotSupportedException($"FDynamicSprite::Setup: AParticleFX {a.GetProp(PK.Name)} with a mesh DrawType (its "
                     + "sprite takes the particle box, not the mesh box) is not ported");
@@ -487,7 +487,7 @@ namespace HP1.UEScript
             ParticleDraws.Clear();
             var meshDraws = _meshDraws = new List<(int View, MeshPose Pose)>();
             DirectSprites = 0;
-            int rendMap = UEValue.ToInt(player.GetProp(PK.RendMap));
+            int rendMap = player.GetI(PK.RendMap);
             // DrawLodMesh identity gate: URender+0x3c ≠ 0 (console REND WIRE, not ported — D-76, see
             // UELevelRuntime.DrawMeshActor) or RendMap ∈ {13,14,15,1}.
             bool identity = rendMap is 13 or 14 or 15 or 1;
@@ -536,7 +536,7 @@ namespace HP1.UEScript
                     // Every frame draws its own sprite list; the actor's membership in each frame that drew it.
                     if (!_actorViews.TryGetValue(a.ObjectId, out var inViews)) _actorViews[a.ObjectId] = inViews = new List<int>();
                     inViews.Add(viewIndex[f]);
-                    int dt = UEValue.ToInt(a.GetProp(PK.DrawType));
+                    int dt = a.GetI(PK.DrawType);
                     bool mesh = dt is not (8 or 1 or 7);
                     bool firstDraw = once.Add(a);
                     if (!mesh) Drew(a.ObjectId);   // a mesh enters with its poses (the pawn, then its weapon)
@@ -568,7 +568,7 @@ namespace HP1.UEScript
                         // a Texture whose rectangle meets the frame; Setup's texture size is used (DT_SpriteAnimOnce draws a
                         // chain frame, whose size changes XL's magnitude, not its sign).
                         (int us, int vs) = SpriteTextureSize(WorldFrameProjector.AssetPath(a.GetProp(PK.Texture))).Value;
-                        float ds = UEInterpreter.AsFloat(a.GetProp(PK.DrawScale));
+                        float ds = a.GetF(PK.DrawScale);
                         float xl = ((float)us * sp.Persp) * ds, yl = ((float)vs * sp.Persp) * ds;
                         if (xl > 0f && yl > 0f) { _spriteActors.Add(a.ObjectId); Hp2RenderSlotGameWrite(); }
                     }
@@ -605,7 +605,7 @@ namespace HP1.UEScript
         // The world's DrawFrame and the canvas (UCanvas::execDrawActor -> URender::DrawActor) both run it.
         List<MeshPose> DrawMeshSprite(UEObject a, UESceneNode f, int x1, int y1, int x2, int y2, bool identity)
         {
-            int dt = UEValue.ToInt(a.GetProp(PK.DrawType));
+            int dt = a.GetI(PK.DrawType);
             // URender::DrawLodMesh LOD request of this draw (UEMeshLod.VertsRequested over this frame's
             // FDynamicSprite and FX) for the actor whose Mesh is drawn — the pawn, or the third-person weapon
             // during its swap (own mesh and LODBias, the pawn's sprite). Enhanced: no LOD (NOT ORIGINAL, D-62).
@@ -619,7 +619,7 @@ namespace HP1.UEScript
                 // URender+0x4c GlobalShapeLOD as the process's URender holds it: Init's 1.0 unless MLOD stored
                 // another (HP2's FESoundVideoPage; no HP1 code path writes it).
                 return UEMeshLod.VertsRequested(lod.Lod, lod.ModelVerts, lod.SpecialVerts, lod.Skeletal,
-                    UEInterpreter.AsFloat(owner.GetProp(PK.LODBias)), x1, y1, x2, y2, f.FX,
+                    owner.GetF(PK.LODBias), x1, y1, x2, y2, f.FX,
                     UEMeshLod.ConsoleGlobalShapeLOD);
             }
             // HP2 DrawActorSprite calls DrawMesh for DrawType 2 with a Mesh [HP2 0x10b33525 area]; DrawMesh's
@@ -697,7 +697,7 @@ namespace HP1.UEScript
             if (sprites && ParticleDensityNow is null) throw new InvalidOperationException("DirectRenderStep: Client.ParticleDensity not bound to the producer");
             long occT0 = System.Diagnostics.Stopwatch.GetTimestamp();
             IList<UEObject> list = actors as IList<UEObject> ?? new List<UEObject>(actors);
-            int rendMap = UEValue.ToInt(player.GetProp(PK.RendMap));
+            int rendMap = player.GetI(PK.RendMap);
             // URender::DrawWorld (0x10b27ba0): DAT_10b719b4++ before OccludeFrame.
             Occlusion.DrawWorldCounter++;
             _frameBanks.BeginTree(Occlusion.DrawWorldCounter);   // allocation only: the previous tree stays intact
@@ -710,11 +710,11 @@ namespace HP1.UEScript
             master.Zone = w.Bsp is null ? 0 : w.Bsp.FindRegion(master.Coords.Origin).ZoneNumber & 0xff;
             LastMasterFrame = master;
             _lastOcclusionWorld = w;
-            bool behindView = UEValue.ToBool(player.GetProp(PK.bBehindView));
+            bool behindView = player.GetZ(PK.bBehindView);
             UEObject viewTarget = player.GetProp(PK.ViewTarget) as UEObject;
             bool particlesOn = sprites && rendMap is not (13 or 14 or 15) && ParticleDensityNow() != 0;
             DirectMovers = 0;
-            int showFlags = UEValue.ToInt(player.GetProp(PK.ShowFlags));
+            int showFlags = player.GetI(PK.ShowFlags);
             int nodeCount = w.Bsp?.LiveNodeCount ?? 0;
             var shadowed = new HashSet<UEObject>();
             UESceneNode current = master;
@@ -736,7 +736,7 @@ namespace HP1.UEScript
             bool EmitterSetup(UEObject a, UESceneNode f, out UERenderVisibility.ScreenBounds sb)
             {
                 sb = default;
-                if (UEValue.ToBool(a.GetProp(PK.bShellOnly))) throw ShellSpriteStop(a);
+                if (a.GetZ(PK.bShellOnly)) throw ShellSpriteStop(a);
                 if (f.Parent is not null) Hp2SetupSlotUnknown();   // HP2: a child frame's Setup reads another slot (D-73 HP2 (7))
                 BrushCoords box = ParticleRenderBoundingBox(a);
                 float lx = box.X.y * box.X.y + box.X.z * box.X.z + box.X.x * box.X.x;
@@ -761,8 +761,8 @@ namespace HP1.UEScript
                     (us, vs) = SpriteTextureSize(tex)
                         ?? throw new NotSupportedException($"FDynamicSprite::Setup: texture size of {tex} for sprite {a.GetProp(PK.Name)} not read");
                 }
-                return UERenderVisibility.SpriteSetup(f, UEValue.AsVector3(a.GetProp(PK.Location)), UEValue.AsFloat(a.GetProp(PK.DrawScale)),
-                    UEValue.AsFloat(a.GetProp(PK.SpriteProjForward)), us, vs, has, showFlags, rendMap, out sb);
+                return UERenderVisibility.SpriteSetup(f, a.GetV(PK.Location), a.GetF(PK.DrawScale),
+                    a.GetF(PK.SpriteProjForward), us, vs, has, showFlags, rendMap, out sb);
             }
 
             void OccludeFrame(UESceneNode f)
@@ -773,7 +773,7 @@ namespace HP1.UEScript
                 UERenderVisibility.SetupDynamicsPass(f, list, player, exclude, HighDetailActors, rendMap,
                     a =>
                     {
-                        int dt = UEValue.ToInt(a.GetProp(PK.DrawType));
+                        int dt = a.GetI(PK.DrawType);
                         UERenderVisibility.ScreenBounds sb;
                         // FDynamicSprite::Setup (Render 0x10b30d56-0x10b30d94): the GetRenderBoundingBox(1) box BEFORE
                         // BoundVisible — for a skeletal mesh ApplyAnim(rootOnly) runs inside (bone 0 and the root block
@@ -791,7 +791,7 @@ namespace HP1.UEScript
             // OccludeBsp iStack_a8: SupportsFogMaps (D3DDrv: 1) && VolumetricLighting && Viewport->Actor's zone bFogZone.
             UEObject viewerZone = (player?.GetDeclared("Actor", "Region") as UEObject)?.GetProp(PK.Zone) as UEObject;
             Occlusion.LeafVolumetricLighting = RenderDeviceVolumetricLighting && viewerZone is not null
-                && UEValue.ToBool(viewerZone.GetProp(PK.bFogZone));
+                && viewerZone.GetZ(PK.bFogZone);
             OccludeFrame(master);
             UELevelRuntime.PhaseOccludeTicks += System.Diagnostics.Stopwatch.GetTimestamp() - occT0;
             return master;

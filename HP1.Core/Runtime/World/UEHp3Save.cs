@@ -265,7 +265,7 @@ namespace HP1.UEScript
                 HashSet<string> transient = Transient(transients, o.Class);
                 if (!made[i])
                     foreach (string k in new List<string>(o.Props.Keys)) if (!transient.Contains(k)) o.Props.Remove(k);
-                foreach (var kv in props) o.Props[kv.Key] = kv.Value;
+                foreach (var kv in props) o.Props.Put(kv.Key, kv.Value);
                 // an object made in play was saved only inside the level package (InPackage): without an Outer object its outer
                 // was the package itself (OuterPath, e.g. the skin natives' StaticConstructObject into XLevel->GetOuter())
                 if (made[i] && (o.GetProp("Outer") is not UEObject outer || ReferenceEquals(outer, lvl.Package))) o.OuterPath = lvl.PackageName;

@@ -36,7 +36,19 @@ namespace HPEngine
                 ?? throw new InvalidOperationException($"no embedded blob {name} (shaders/build.sh)");
             var ms = new MemoryStream();
             s.CopyTo(ms);
-            return ms.ToArray();
+            byte[] code = ms.ToArray();
+            // HPENGINE_TEST_SHADER_SALT=<text> (a measurement aid, Metal only): a comment at the end of every MSL source, so
+            // the system's shader cache holds none of them and the run pays a first launch's compiles (the cache itself,
+            // shared with the player's game, is not touched).
+            if (ext == "msl" && Environment.GetEnvironmentVariable("HPENGINE_TEST_SHADER_SALT") is { Length: > 0 } salt)
+            {
+                int n = code.Length; while (n > 0 && code[n - 1] == 0) n--;
+                byte[] tail = System.Text.Encoding.ASCII.GetBytes("\n// " + salt + "\n");
+                var salted = new byte[n + tail.Length + (code.Length - n)];
+                Array.Copy(code, salted, n); tail.CopyTo(salted, n);
+                code = salted;
+            }
+            return code;
         }
 
         public static string Name(SDL_GPUShaderFormat fmt) => fmt switch

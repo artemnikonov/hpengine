@@ -74,12 +74,12 @@ namespace HP1.UEScript
             SetProgress(interp, UELocalization.Localize("Errors", "UrlFailed", "Core"), error, 6f);
             if (Viewport?.GetProp(PK.Actor) is UEObject player)
             {
-                if (interp.GetLevelInfo() is UEObject level) level.Props["LevelAction"] = (byte)0;
+                if (interp.GetLevelInfo() is UEObject level) level.Props.Put("LevelAction", (byte)0);
                 UEPlane ff = player.GetProp(PK.FlashFog) is UEPlane f ? f : default;
-                player.Props["FlashFog"] = new UEPlane(ff.X, ff.Y, ff.Z, 1f);
+                player.Props.Put("FlashFog", new UEPlane(ff.X, ff.Y, ff.Z, 1f));
                 UEPlane cg = player.GetProp(PK.ConstantGlowFog) is UEPlane c ? c : default;
-                player.Props["ConstantGlowFog"] = new UEPlane(cg.X, cg.Y, cg.Z, 0f);
-                player.Props["FadeRate"] = 0f;
+                player.Props.Put("ConstantGlowFog", new UEPlane(cg.X, cg.Y, cg.Z, 0f));
+                player.Props.Put("FadeRate", 0f);
             }
             Log($"loadmap_failed map={urlMap} error=\"{error}\"");
         }
@@ -102,11 +102,11 @@ namespace HP1.UEScript
                 || col[0] is not UEObject c0 || col[1] is not UEObject c1)
                 throw new InvalidOperationException("SetProgress: player has no ProgressMessage/ProgressColor static arrays");
             msg[0] = str1;
-            foreach (string k in new[] { "R", "G", "B" }) c0.Props[k] = (byte)255;
+            foreach (string k in new[] { "R", "G", "B" }) c0.Props.Put(k, (byte)255);
             msg[1] = str2;
-            foreach (string k in new[] { "R", "G", "B" }) c1.Props[k] = (byte)255;
+            foreach (string k in new[] { "R", "G", "B" }) c1.Props.Put(k, (byte)255);
             UEObject lvl = player.GetProp(PK.Level) as UEObject;
-            player.Props["ProgressTimeOut"] = seconds + UEInterpreter.AsFloat(lvl?.GetProp(PK.TimeSeconds));
+            player.Props.Put("ProgressTimeOut", seconds + UEP.F(lvl, PK.TimeSeconds));
         }
 
         public void BeginLoadMapFade(UEInterpreter interp)
@@ -118,17 +118,17 @@ namespace HP1.UEScript
             // LevelAction are written after the fade (RunLoadMapFade, HP2's loading screen).
             if (_loadMapClient && UEGameProfile.Current.Game == UEEdition.Game.HP2)
             {
-                if (player is not null) player.Props["bShowMenu"] = false;
+                if (player is not null) player.Props.Put("bShowMenu", false);
             }
             else if (_loadMapClient)
             {
-                level.Props["Pauser"] = "";
-                if (player is not null) player.Props["bShowMenu"] = false;
-                level.Props["LevelAction"] = (byte)0;
+                level.Props.Put("Pauser", "");
+                if (player is not null) player.Props.Put("bShowMenu", false);
+                level.Props.Put("LevelAction", (byte)0);
             }
             UEObject console = ViewportConsole;
-            _fadeTime = console is null ? 0f : UEInterpreter.AsFloat(console.GetProp(PK.FadeoutTime));
-            bool fade = console is not null && _fadeTime > 0f && UEInterpreter.ToBool(console.GetProp(PK.bDrewWorld));
+            _fadeTime = console is null ? 0f : console.GetF(PK.FadeoutTime);
+            bool fade = console is not null && _fadeTime > 0f && console.GetZ(PK.bDrewWorld);
             _fadeState = fade ? LoadMapFadeState.Check : LoadMapFadeState.Final;
             Log($"loadmap_fade begin fade={fade} FadeoutTime={_fadeTime} W={FlashFogW(player)}");
         }
@@ -184,8 +184,8 @@ namespace HP1.UEScript
             if (_loadMapClient && UEGameProfile.Current.Game == UEEdition.Game.HP2)
             {
                 UEObject level = interp.GetLevelInfo();
-                level.Props["Pauser"] = "";
-                level.Props["LevelAction"] = (byte)1;
+                level.Props.Put("Pauser", "");
+                level.Props.Put("LevelAction", (byte)1);
                 AdvanceDeviceClockByStep();
                 RunEngineFrame(interp, frameNumber(), "loading", deltaSeconds); frames++;
                 // Held and presented as the loading screen (no world): the world under it is the fade's end, FlashFog.W = 0,
@@ -262,7 +262,7 @@ namespace HP1.UEScript
         static void SetFlashFogW(UEObject player, float w)
         {
             UEPlane p = UEValue.AsPlane(player.GetProp(PK.FlashFog));
-            player.Props["FlashFog"] = new UEPlane(p.X, p.Y, p.Z, w);
+            player.Props.Put("FlashFog", new UEPlane(p.X, p.Y, p.Z, w));
         }
 
         // Step 4, text: LevelEnterText of the LevelInfo0 object from the map package (raw
@@ -296,7 +296,7 @@ namespace HP1.UEScript
             if (level is null || !UEInterpreter.ClassIsA(level.Class, "LevelInfo"))
                 throw new InvalidOperationException("LoadMap LevelEnterText: the world's Actors[0] is not a LevelInfo");
             if (level.GetProp(PK.LevelEnterText) is string s && s.Length != 0) return;
-            level.Props["LevelEnterText"] = urlMap ?? "";
+            level.Props.Put("LevelEnterText", urlMap ?? "");
             Log($"loadmap level_enter_text={urlMap}");
         }
 

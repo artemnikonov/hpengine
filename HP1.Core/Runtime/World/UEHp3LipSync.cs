@@ -64,6 +64,12 @@ namespace HP1.UEScript
             }
         }
 
+        // A level travel (UEHp3Audio.Carry): +8 is the mesh instance of the pawn that spoke the line last, a pawn of the level
+        // left. LoadMap's Audio->SetViewport(NULL) [HP3 Engine 0x1041c7f0] stopped the sources before this (Stop above ran on
+        // that instance), and Start writes +8 afresh before a source reads it again, so the original's pointer is dead here;
+        // kept, it held the pawn and its whole level for the session (the USound is the process's).
+        internal void LevelLeft() { if (!HP1.Core.UELevelRelease.Hold("lip")) _inst = null; }
+
         // Original: not exported: FUN_103e7d70 [HP3 0x103e7d70] (FLipGenLipSync vtable +8; ALAudio StopSound)
         public void Stop(double time)
         {

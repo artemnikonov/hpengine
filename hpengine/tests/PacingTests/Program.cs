@@ -1,4 +1,5 @@
-// FramePacing (author decision): the Core tick runs at 60 Hz; frames between ticks are interpolated (at the monitor rate).
+// FramePacing (author decisions): the Core tick runs at 60 Hz; every frame is a display frame between two finished ticks, at
+// the display's rate whatever it is (2026-12-23 "A frame never waits for a tick").
 // Code 0 — all green; 1 — FAILs (each named by a line).
 using HP1.UEScript;
 using HPEngine;
@@ -10,6 +11,198 @@ static class Program
     {
         if (ok) _pass++;
         else { _fail++; Console.WriteLine($"FAIL {name}{(detail.Length > 0 ? ": " + detail : "")}"); }
+    }
+
+    // ── RULE 2: A FRAME NEVER WAITS FOR A TICK (DECISIONS 2026-12-23) ──
+    // The window loop's pacing (HPEngineProgram.Run, the Core thread's branch) over a virtual clock: ticks of a given cost on
+    // the Core thread, the loop's wakes late by a given time, a VSYNC display (VsyncModel). legacy: the loop as it was (the
+    // state taken when the next tick is posted, the frame's time = the wall clock, a frame per tick at equal rates).
+    sealed class Run
+    {
+        public int Frames, Ticks, Waited, Under, Stale; public double UnderMax, Delay;
+        public List<double> Anim = new(), First = new(), Full = new();
+        public double AnimP(double q) { var a = Anim.OrderBy(x => x).ToArray(); return a.Length == 0 ? 0 : a[Math.Min(a.Length - 1, (int)(q * a.Length))]; }
+        public double Mean(List<double> l) => l.Count == 0 ? 0 : l.Average();
+    }
+    static Run Sim(double displayHz, double askedHz, Func<int, double> tickCost, Func<int, double> wakeLate, double seconds = 30, double logicHz = 60,
+        bool legacy = false, double take = 0.0008, double draw = 0.003, double settle = 6)
+    {
+        var res = new Run();
+        var pacer = new FramePacer(logicHz, askedHz, everyRate: !legacy); var shown = new Shown(pacer.LogicStep); var vs = new VsyncModel(displayHz);
+        var clock = new PresentClock { Asked = askedHz };
+        double t = 0, coreEnd = -1, jobGrid = double.NaN, readyAt = double.NaN, lastGame = double.NaN, lastShownAt = 0, legacyPrev = double.NaN;
+        bool jobPending = false; int k = 0, iter = 0, newest = -1, firstSeen = -1, fullSeen = -1; float lastAlpha = -1; int lastNewest = -2;
+        var posted = new List<double>();
+        while (t < seconds)
+        {
+            double now = t; bool coreIdle = t >= coreEnd, ticked = false;
+            if (coreIdle)
+            {
+                bool postDue = pacer.LogicDue(now), post = postDue;
+                if (jobPending)
+                {
+                    if (double.IsNaN(readyAt)) { readyAt = now; shown.Ready(now); }
+                    if (postDue || !legacy && pacer.Interpolates && shown.TakeNow(now, pacer.NextFrameTime(now), pacer.RenderDue(now)))
+                    {
+                        jobPending = false; readyAt = double.NaN; shown.Took(jobGrid, cut: false); newest = k - 1; t += take;
+                    }
+                }
+                if (post && !pacer.Interpolates && k > 0 && coreEnd > pacer.LastTick + pacer.LogicStep && now >= settle) res.Waited++;
+                if (post) { pacer.LogicDone(now); jobGrid = pacer.LastTick; if (!legacy) shown.Posted(now, jobGrid); coreEnd = t + tickCost(k); posted.Add(now); k++; jobPending = true; ticked = true; res.Ticks++; }
+            }
+            if (pacer.DrawNow(now, ticked))
+            {
+                double frameAt = pacer.FrameTime(now), game, late = 0; float alpha;
+                if (legacy) { alpha = pacer.Alpha(now); game = pacer.Interpolates ? pacer.LastTick - (1 - alpha) * pacer.LogicStep : now; if (alpha >= 1 && pacer.Interpolates) game = pacer.LastTick; }
+                else { shown.Delay.Step(); alpha = shown.Alpha(frameAt, out game, out late); if (late > Shown.Late) shown.Underrun(late); }
+                t += draw;
+                double w = vs.Present(t); clock.Acquired(t, t + w); t += w;
+                double shownAt = vs.LastShown;
+                if (now >= settle && newest >= 1)
+                {
+                    res.Frames++;
+                    if (late > Shown.Late) { res.Under++; res.UnderMax = Math.Max(res.UnderMax, late); }
+                    if (!double.IsNaN(lastGame)) res.Anim.Add(Math.Abs((game - lastGame) - (shownAt - lastShownAt)));
+                    if (alpha >= 1 && lastAlpha >= 1 && newest == lastNewest) res.Stale++;
+                    // input: the tick `newest` sampled its input when it was posted
+                    if (alpha > 0 && newest > firstSeen) { firstSeen = newest; res.First.Add(shownAt - posted[newest]); }
+                    // ... shown fully: the frame's game time is at the tick's or past it
+                    int full = alpha >= 1 ? newest : newest - 1;
+                    if (full > fullSeen) { fullSeen = full; res.Full.Add(shownAt - posted[full]); }
+                }
+                lastGame = game; lastShownAt = shownAt; lastAlpha = alpha; lastNewest = newest;
+                bool held = clock.TakeFull();
+                pacer.RenderDone(now, held);
+                if (held && !legacy && pacer.Interpolates) shown.Skipped(pacer.RenderStep);
+            }
+            bool busy = t < coreEnd;
+            double wait = pacer.SleepUntil(t, logic: !busy);
+            if (jobPending && !busy && !legacy && pacer.Interpolates) wait = Math.Min(wait, shown.TakeIn(t));
+            if (busy) wait = Math.Min(wait, coreEnd - t);   // the tick's end wakes the loop
+            else if (jobPending && double.IsNaN(readyAt)) wait = 0;   // ... also when it came during the frame's draw (the event stays set)
+            t += Math.Max(0, wait) + wakeLate(iter++);
+        }
+        res.Delay = shown.Delay.Value;
+        return res;
+    }
+
+    static void Rule2()
+    {
+        double step = 1 / 60.0;
+        // ---- PresentDelay: follows a high quantile of the needs, by small steps
+        var pd = new PresentDelay(100, 0.95, 0.001) { Min = 0.010, Max = 0.030, Value = 0.030 };
+        Check("delay: no target before 8 needs", double.IsNaN(pd.Target) && pd.Step() == 0.030);
+        for (int i = 0; i < 100; i++) pd.Need(i == 50 ? 0.050 : 0.012 + (i % 5) * 0.001);
+        Check("delay: the target is the quantile plus the margin, inside its bounds", Math.Abs(pd.Target - 0.017) < 1e-9, $"{pd.Target}");
+        double before = pd.Value; pd.Step();
+        Check("delay: moves down by Down a frame", Math.Abs(before - pd.Value - PresentDelay.LagDown) < 1e-12);
+        for (int i = 0; i < 1000; i++) pd.Step();
+        Check("delay: settles on the target", Math.Abs(pd.Value - 0.017) < PresentDelay.LagDown, $"{pd.Value}");
+        for (int i = 0; i < 100; i++) pd.Need(0.024);
+        before = pd.Value; pd.Step();
+        Check("delay: moves up by Up a frame", Math.Abs(pd.Value - before - PresentDelay.LagUp) < 1e-12);
+        Check("shown: HP1/HP2's delay moves by 0.2 ms a frame both ways", new Shown(step).Delay is { Up: 0.0002, Down: 0.0002 });
+        var dead = new PresentDelay(16, 0.99, 0, deadband: 0.0005) { Value = 0.0203 };
+        for (int i = 0; i < 16; i++) dead.Need(0.020);
+        dead.Step();
+        Check("delay: a target inside the deadband below does not move it", dead.Value == 0.0203);
+
+        // ---- Shown: the game time a frame shows
+        var sh = new Shown(step);
+        Check("shown: the delay starts at two steps and is bounded by step + MinBudget .. 2 steps", sh.Delay.Value == 2 * step && sh.Delay.Min == step + Shown.MinBudget && sh.Delay.Max == 2 * step);
+        Check("shown: nothing taken yet - the first state is wanted at once, alpha 1", sh.TakeDue(0) && sh.Alpha(5, out _, out double l0) == 1f && l0 == 0);
+        sh.Took(1.0, cut: false);
+        Check("shown: one state - alpha 1", sh.Alpha(1.0 + 2 * step, out double g1, out _) == 1f && g1 == 1.0);
+        sh.Took(1.0 + step, cut: false);
+        float am = sh.Alpha(1.0 + 2.5 * step, out double gm, out double lm);
+        Check("shown: a frame shows the game time one delay back, between the two states", Math.Abs(am - 0.5f) < 1e-5f && Math.Abs(gm - (1.0 + 0.5 * step)) < 1e-12 && lm == 0, $"{am} {gm}");
+        Check("shown: the next state is wanted when the shown time reaches the newer one", !sh.TakeDue(1.0 + 3 * step - 1e-6) && sh.TakeDue(1.0 + 3 * step + 1e-9)
+            && Math.Abs(sh.TakeIn(1.0 + 2 * step) - step) < 1e-12);
+        Check("shown: the state is taken at the clock's time, or for the frame that needs it - never ahead of a late frame still due before it",
+            sh.TakeNow(1.0 + 3 * step, 1.0 + 3 * step + 0.004, false) && sh.TakeNow(1.0 + 3 * step - 0.002, 1.0 + 3 * step + 0.001, true)
+            && !sh.TakeNow(1.0 + 3 * step - 0.002, 1.0 + 3 * step + 0.001, false) && !sh.TakeNow(1.0 + 3 * step + 0.003, 1.0 + 3 * step - 0.001, true));
+        float au = sh.Alpha(1.0 + 3 * step + 0.004, out double gu, out double lu);
+        Check("shown: an underrun holds the newest state and says how late", au == 1f && gu == 1.0 + step && Math.Abs(lu - 0.004) < 1e-12, $"{au} {gu} {lu}");
+        sh.Took(9.0, cut: true);
+        Check("shown: a cut is never interpolated across", sh.Alpha(9.0 + step, out double gc, out _) == 1f && gc == 9.0 && sh.Alpha(9.0 - 5 * step, out _, out _) == 1f);
+        sh.Took(9.0 + step, cut: false);
+        Check("shown: the tick after a cut is interpolated again", sh.Alpha(9.0 + 2.25 * step, out _, out _) is > 0.2f and < 0.3f);
+        double d0 = sh.Delay.Value; sh.Skipped(1 / 90.0);
+        Check("shown: a left-out frame step is taken into the delay, up to its bound (the shown time does not jump)", sh.Delay.Value == 2 * step);
+        var sk = new Shown(step); sk.Delay.Value = 2 * step + 0.004; sk.Skipped(1 / 90.0);
+        Check("shown: a left-out frame step never lowers a delay an underrun raised over two steps", sk.Delay.Value == 2 * step + 0.004);
+        var su = new Shown(step); su.Delay.Value = step + 0.005; su.Took(1.0, false); su.Took(1.0 + step, false);
+        su.Alpha(1.0 + 2 * step + 0.008, out _, out double lateU); su.Underrun(lateU);
+        Check("shown: an underrun is taken into the delay (the shown time holds, then goes on; it does not jump forward)", Math.Abs(lateU - 0.003) < 1e-12 && Math.Abs(su.Delay.Value - (step + 0.008)) < 1e-12
+            && su.Alpha(1.0 + 2 * step + 0.008, out double gAfter, out double lAfter) == 1f && lAfter < 1e-12 && Math.Abs(gAfter - (1.0 + step)) < 1e-12);
+        su.Underrun(1.0);
+        Check("shown: ... up to three steps (the tick grid restarts there)", su.Delay.Value == 3 * step);
+        su.Posted(5.0, 5.0); su.Posted(5.0 + step, 5.0 + step);
+        bool kept = su.Delay.Value == 3 * step;
+        su.Posted(5.0 + 2 * step + 0.002, 5.0 + 2 * step);
+        Check("shown: a post takes back what it did not need: the state of two posts back had to be reached by now", kept && Math.Abs(su.Delay.Value - (2 * step + 0.002)) < 1e-12, $"{su.Delay.Value * 1000:F3}");
+        var sq = new Shown(step); sq.Delay.Value = 3 * step; sq.Posted(1.0, 1.0); sq.Posted(1.025, 1.025); sq.Posted(1.050, 1.050);
+        Check("shown: ticks of 25 ms (the tick grid restarts at every post): the bound is two of their intervals", sq.Delay.Value == 3 * step);
+        sq.Posted(1.050 + step, 1.050 + step); sq.Posted(1.050 + 2 * step, 1.050 + 2 * step);
+        Check("shown: ... and two steps again when the ticks are on time", Math.Abs(sq.Delay.Value - 2 * step) < 1e-12);
+        double held = su.Delay.Value; for (int i = 0; i < 8; i++) su.Ready(1.0 + step + 0.020);
+        for (int i = 0; i < Shown.HoldFrames; i++) su.Delay.Step();
+        bool stays = su.Delay.Value == held; su.Delay.Step();
+        Check("shown: after an underrun the delay stays raised for HoldFrames frames, then goes down at its pace", stays && Math.Abs(su.Delay.Value - (held - PresentDelay.LagDown)) < 1e-12, $"{su.Delay.Value * 1000:F3} from {held * 1000:F3}");
+        var sr = new Shown(step); sr.Rate(2 * step);
+        Check("shown: the logic rate sets the bounds", sr.Delay.Max == 4 * step && sr.Delay.Value == 4 * step);
+
+        // ---- the loop on the model: ticks of 5 ms +- 2, wakes 0..2 ms late, every display rate
+        static double Lcg(int i, int salt) { unchecked { uint x = (uint)(i * 2654435761u + (uint)salt * 40503u); x ^= x >> 15; x *= 2246822519u; x ^= x >> 13; return (x & 0xffffff) / (double)0x1000000; } }
+        Func<int, double> cost = k => 0.004 + 0.003 * Lcg(k, 1), wake = i => 0.002 * Lcg(i, 2) * Lcg(i, 3);
+        foreach (var (display, asked) in new[] { (60.0, 60.0), (59.94, 60.0), (90.0, 90.0), (89.89, 90.0), (120.0, 120.0), (144.0, 144.0), (30.0, 30.0) })
+        {
+            var r = Sim(display, asked, cost, wake);
+            double period = 1 / display; int slips = (int)(24 * display * FramePacer.Slack * 2) + 3;   // the grid is Slack slower than the display by design
+            int big = r.Anim.Count(x => x > period / 2);
+            Check($"model {display} Hz: no frame waits for a tick", r.Waited == 0 && r.Frames > 24 * display * 0.99, $"waited {r.Waited}, frames {r.Frames}");
+            Check($"model {display} Hz: no underrun with ticks inside the budget", r.Under == 0 && r.Stale == 0, $"underruns {r.Under} (max {r.UnderMax * 1000:F2} ms), stale {r.Stale}");
+            Check($"model {display} Hz: animation error p99 under 0.3 ms", r.AnimP(0.99) < 0.0003 && big <= slips, $"p50 {r.AnimP(0.5) * 1000:F3} p99 {r.AnimP(0.99) * 1000:F3} ms, {big} over half a refresh (allowed {slips})");
+            // 89.89 under an asked 90: the swapchain's queue fills now and then and holds the window thread a refresh a frame, so the ticks are taken late and the delay is at its bound
+            if (display != 89.89) Check($"model {display} Hz: the delay settles at a step plus the ticks' time (7 ms; a frame's draw, wakes, hand-off, margin)", r.Delay < step + 0.015 && r.Delay > step + 0.007, $"{r.Delay * 1000:F2} ms");
+            else Check($"model {display} Hz: the delay stays inside its bound", r.Delay <= 3 * step, $"{r.Delay * 1000:F2} ms");
+            Console.WriteLine(FormattableString.Invariant($"  model {display} Hz: delay {r.Delay * 1000:F1} ms; input to the first frame showing it {r.Mean(r.First) * 1000:F1} ms, to the frame showing it fully {r.Mean(r.Full) * 1000:F1} ms; animation error p50 {r.AnimP(0.5) * 1000:F3} p99 {r.AnimP(0.99) * 1000:F3} ms"));
+        }
+        // ---- a late tick: 14 ms over its usual 5 every 300 ticks (the injected one of issue #21), 60 Hz on 60 Hz
+        Func<int, double> lateCost = k => k % 300 == 150 ? 0.019 : 0.005;
+        var late60 = Sim(60, 60, lateCost, wake);
+        Check("model 60 Hz, a tick of 19 ms every 5 s: no frame waits, none shown twice", late60.Waited == 0 && late60.Stale == 0, $"waited {late60.Waited}, stale {late60.Stale}");
+        Check("model 60 Hz, a tick of 19 ms every 5 s: at most the late ticks' frames underrun, by under the tick's excess over the budget", late60.Under <= 5 && late60.UnderMax < 0.019 + 0.003 - (late60.Delay - step), $"{late60.Under} (max {late60.UnderMax * 1000:F2} ms), delay {late60.Delay * 1000:F1} ms");
+        var old60 = Sim(60, 60, lateCost, wake, legacy: true);
+        Check("model 60 Hz, the loop as it was: the late tick's frame is waited for", old60.Waited >= 4, $"{old60.Waited}");
+        // ---- ticks longer than a step cannot be hidden: they are underruns, counted with how late, and nothing else breaks
+        var heavy = Sim(90, 90, k => k % 60 == 30 ? 0.030 : 0.006, wake);
+        Check("model 90 Hz, a tick of 30 ms every second: underruns counted, under a step late, no wait", heavy.Under >= 20 && heavy.UnderMax < step && heavy.Waited == 0, $"{heavy.Under} (max {heavy.UnderMax * 1000:F1} ms)");
+        // ---- the delay follows the ticks: slower ticks, a longer delay, never over two steps
+        var slow = Sim(90, 90, k => 0.012 + 0.002 * Lcg(k, 4), wake);
+        Check("model 90 Hz, ticks of 12-14 ms: the delay is a step plus their time", slow.Delay > step + 0.013 && slow.Delay <= 2 * step + 1e-9 && slow.Under == 0, $"{slow.Delay * 1000:F2} ms, underruns {slow.Under}");
+        // ---- ticks a little longer than the step (a Steam Deck in a heavy HP2 hall): every post is later after its grid
+        // time than the one before, until the grid restarts. The delay follows the posts' lateness; it does not underrun
+        // at every tick.
+        var over = Sim(90, 90, k => 0.0166 + 0.0002 * Lcg(k, 5), wake);
+        var overOld = Sim(90, 90, k => 0.0166 + 0.0002 * Lcg(k, 5), wake, legacy: true);
+        Console.WriteLine($"  model 90 Hz, ticks of 16.6-16.8 ms: held frames {overOld.Stale} -> {over.Stale}, animation error mean {overOld.Mean(overOld.Anim) * 1000:F2} -> {over.Mean(over.Anim) * 1000:F2} ms, p99 {overOld.AnimP(0.99) * 1000:F1} -> {over.AnimP(0.99) * 1000:F1} ms (the loop as it was -> now); underruns {over.Under} of {over.Frames} frames, max {over.UnderMax * 1000:F1} ms");
+        Check("model 90 Hz, ticks of 16.6-16.8 ms (the posts fall behind the grid): fewer held frames and two thirds of the animation error of the loop as it was, no wait",
+            over.Stale * 3 <= overOld.Stale * 2 && over.Mean(over.Anim) * 3 <= overOld.Mean(overOld.Anim) * 2 && over.Waited == 0, $"held {over.Stale} / {overOld.Stale}, mean {over.Mean(over.Anim) * 1000:F2} / {overOld.Mean(overOld.Anim) * 1000:F2} ms");
+        // ---- ticks of 22-26 ms (the tick grid restarts at every post): the states are that far apart and the delay follows
+        var slow25 = Sim(90, 90, k => 0.022 + 0.004 * Lcg(k, 6), wake); var slow25Old = Sim(90, 90, k => 0.022 + 0.004 * Lcg(k, 6), wake, legacy: true);
+        Console.WriteLine($"  model 90 Hz, ticks of 22-26 ms: held frames {slow25Old.Stale} -> {slow25.Stale}, animation error mean {slow25Old.Mean(slow25Old.Anim) * 1000:F2} -> {slow25.Mean(slow25.Anim) * 1000:F2} ms (the loop as it was -> now); underruns {slow25.Under} of {slow25.Frames} frames, delay {slow25.Delay * 1000:F1} ms");
+        Check("model 90 Hz, ticks of 22-26 ms: fewer held frames and less animation error than the loop as it was, no wait",
+            slow25.Stale < slow25Old.Stale && slow25.Mean(slow25.Anim) < slow25Old.Mean(slow25Old.Anim) && slow25.Waited == 0, $"held {slow25.Stale} / {slow25Old.Stale}, mean {slow25.Mean(slow25.Anim) * 1000:F2} / {slow25Old.Mean(slow25Old.Anim) * 1000:F2} ms");
+        // ---- input: against the loop as it was
+        foreach (double hz in new[] { 60.0, 90.0, 120.0 })
+        {
+            var a = Sim(hz, hz, cost, wake); var b = Sim(hz, hz, cost, wake, legacy: true);
+            Console.WriteLine(FormattableString.Invariant($"  input at {hz} Hz (model, ticks 4-7 ms): first frame showing it {b.Mean(b.First) * 1000:F1} -> {a.Mean(a.First) * 1000:F1} ms; shown fully {b.Mean(b.Full) * 1000:F1} -> {a.Mean(a.Full) * 1000:F1} ms"));
+            // at equal rates the loop as it was showed a tick a step after its post; now a frame shows it fully a delay after it, on the frame grid
+            Check($"input at {hz} Hz: shown fully no later than the tick budget and a frame after the loop as it was", a.Mean(a.Full) <= b.Mean(b.Full) + (a.Delay - step) + 1 / hz + 0.001 && a.Mean(a.First) <= b.Mean(b.First) + a.Delay - step, $"{b.Mean(b.Full) * 1000:F1} -> {a.Mean(a.Full) * 1000:F1} ms");
+            if (hz > 60) Check($"input at {hz} Hz: no later than before", a.Mean(a.Full) <= b.Mean(b.Full) + 0.0005 && a.Mean(a.First) <= b.Mean(b.First) + 0.0005, $"full {b.Mean(b.Full) * 1000:F1} -> {a.Mean(a.Full) * 1000:F1}, first {b.Mean(b.First) * 1000:F1} -> {a.Mean(a.First) * 1000:F1} ms");
+        }
     }
 
     static int Main()
@@ -31,11 +224,17 @@ static class Program
         double w = p.SleepUntil(1 / 60.0);
         Check("sleep — until the nearest event (monitor frame)", Math.Abs(w - 1 / 144.0) < 1e-9, $"{w}");
 
-        // monitor not faster than logic: one frame per tick, α = 1
-        var q = new FramePacer(120, 60);
-        Check("monitor 60 with logic 120: no interpolation", !q.Interpolates && q.RenderStep == q.LogicStep);
+        // --single-thread (the tick and the frame share the thread): a monitor not faster than logic gets one frame per tick, α = 1
+        var q = new FramePacer(120, 60, everyRate: false);
+        Check("single thread, monitor 60 with logic 120: no interpolation", !q.Interpolates && q.RenderStep == q.LogicStep);
         q.LogicDone(0); q.LogicDone(1 / 120.0);
         Check("without interpolation α = 1", q.Alpha(1 / 120.0 + 0.004) == 1f);
+        // the Core thread (the default): every display rate is drawn at its own step and interpolated - the logic's rate and below too
+        foreach (double hz in new[] { 30.0, 50.0, 59.94, 60.0, 90.0 })
+        {
+            var e = new FramePacer(60, hz);
+            Check($"display {hz} Hz with logic 60: drawn at {hz}, interpolated", e.Interpolates && Math.Abs(e.RenderStep - 1 / hz) < 1e-12);
+        }
         var z = new FramePacer(60, 0);
         Check("monitor rate unknown — no interpolation", !z.Interpolates);
         // A pacer rebuilt for a new draw rate (moved to a 144 Hz monitor after 10 minutes) continues the old clock: no
@@ -54,7 +253,7 @@ static class Program
         Check("draw: SmoothMotion=False — one frame per tick", FramePacer.DrawHz(144, false) == 0 && !new FramePacer(60, FramePacer.DrawHz(144, false)).Interpolates);
 
         // ── frames per second: a tick alone does not add a frame while interpolating (90 Hz Steam Deck drew 120) ──
-        foreach (double hz in new[] { 90.0, 75.0, 120.0, 144.0, 240.0 })
+        foreach (double hz in new[] { 30.0, 59.94, 60.0, 90.0, 75.0, 120.0, 144.0, 240.0 })
         {
             double draw = FramePacer.DrawHz(hz, true);
             var s = new FramePacer(60, draw);
@@ -74,14 +273,21 @@ static class Program
             Check($"frames per second at {hz} Hz = draw rate {draw}", Math.Abs(frames / 10.0 - draw) <= draw * 0.02 && maxIv - minIv < 3e-4,
                 $"{frames / 10.0} fps, {ticks / 10.0} ticks/s, frame interval {minIv * 1000:F2}..{maxIv * 1000:F2} ms");
         }
-        // ── frame grid while interpolating: a wake's lateness is not added to the step; a frame half a step late restarts it ──
-        var grid = new FramePacer(60, 120); grid.RenderDone(1.0); grid.RenderDone(1.0 + 1 / 120.0 + 0.001);
+        // ── frame grid while interpolating: a frame's time is its grid point, whenever the loop woke; a frame over half a
+        // step late takes the next point; far behind restarts ──
+        double gp = (1 + FramePacer.Slack) / 120.0;
+        var grid = new FramePacer(60, 120); grid.RenderDone(1.0);
+        Check("frame grid: a frame drawn 1 ms late has its due time", Math.Abs(grid.FrameTime(1.0 + 1 / 120.0 + 0.001) - (1.0 + gp)) < 1e-12, $"{grid.FrameTime(1.0 + 1 / 120.0 + 0.001)}");
+        grid.RenderDone(1.0 + 1 / 120.0 + 0.001);
         Check("frame grid: after a wake 1 ms late the next frame is due a step after the due time",
             grid.RenderDue(1.0 + 2 / 120.0 + 2e-5) && !grid.RenderDue(1.0 + 2 / 120.0 - 1e-5));
         double lateAt = 1.0 + 1 / 120.0 + 0.005;
-        var behind = new FramePacer(60, 120); behind.RenderDone(1.0); behind.RenderDone(lateAt);
-        Check("frame grid: half a step late restarts at the frame", !behind.RenderDue(lateAt + 1 / 120.0 - 1e-6)
-            && behind.RenderDue(lateAt + 1 / 120.0 + 1e-9));
+        var behind = new FramePacer(60, 120); behind.RenderDone(1.0);
+        Check("frame grid: over half a step late is the next grid point", Math.Abs(behind.FrameTime(lateAt) - (1.0 + 2 * gp)) < 1e-12, $"{behind.FrameTime(lateAt)}");
+        behind.RenderDone(lateAt);
+        Check("frame grid: the frame after a late one is a whole step on", !behind.RenderDue(1.0 + 3 / 120.0 - 1e-5) && behind.RenderDue(1.0 + 3 / 120.0 + 2e-5));
+        Check("frame grid: far behind restarts at the frame", behind.FrameTime(2.0) == 2.0);
+        Check("frame grid: a frame per tick has the tick's wall time", new FramePacer(60, 0).FrameTime(3.25) == 3.25);
         // ── the window loop against a VSYNC display (FIFO, `images` frames queued at most; an acquire waits for the refresh that
         // frees one), wakes 0.1 ms late, one slow frame of 40 ms every 5 s that leaves the queue full: refreshes that showed a new
         // frame, and acquires that waited over half a step ──
@@ -147,8 +353,18 @@ static class Program
         Check("tick grid: late posts, even steps", worst < 1e-9 && Math.Abs(even.LastTick - (1.0 + 600 / 60.0)) < 1e-6, $"{worst * 1000:F3} ms off");
         var lateTick = new FramePacer(60, 120); lateTick.LogicDone(1.0); lateTick.LogicDone(1.5);
         Check("tick grid: a tick more than a step late restarts the grid (no catch-up)", !lateTick.LogicDue(1.5 + 1 / 120.0));
-        var n = new FramePacer(60, 60); n.LogicDone(0); n.RenderDone(0);
-        Check("not interpolating: a tick draws its frame", n.DrawNow(1 / 60.0, true));
+        var n = new FramePacer(60, 0); n.LogicDone(0); n.RenderDone(0);
+        Check("a frame per tick (SmoothMotion=False): a tick draws its frame, nothing else does", n.DrawNow(1 / 60.0, true) && !n.DrawNow(5 / 60.0, false)
+            && double.IsPositiveInfinity(n.SleepUntil(1 / 60.0, logic: false)));
+        var e60 = new FramePacer(60, 60); e60.LogicDone(0); e60.RenderDone(0);
+        Check("equal rates: a frame is due on the frame grid, with or without a tick", e60.DrawNow(1 / 60.0, false) && !e60.DrawNow(0.5 / 60.0, true));
+        var vsm = new VsyncModel(60); double vheld = 0;
+        for (int i = 0; i < 4; i++) vheld += vsm.Present(1.0 + vheld);   // four frames back to back: the third waits for the first refresh (half a step away), the fourth for the next
+        Check("vsync model: a full queue holds the present", vsm.Held == 2 && Math.Abs(vheld - 1.5 / 60.0) < 1e-9 && vsm.Empty == 0, $"held {vsm.Held}, {vheld * 1000:F2} ms");
+        vsm.Present(1.0 + 10 / 60.0);   // refreshes at 2.5 .. 9.5 steps: two take the queued frames, six find none
+        Check("vsync model: refreshes with nothing queued are counted", vsm.Empty == 6, $"{vsm.Empty}");
+        Check("vsync model: a frame is shown at the next refresh", Math.Abs(vsm.LastShown - (1.0 + 10.5 / 60.0)) < 1e-9, $"{vsm.LastShown}");
+        Rule2();
 
         // ── present rate (PresentClock): Steam Deck Game Mode, mode 90 Hz, gamescope presents 60 (author 2026-12-12) ──
         // Held acquires return on each 60 Hz refresh (±0.2 ms jitter): the rate is measured and replaces the mode's.
@@ -190,7 +406,9 @@ static class Program
         Check("camera: cut by distance", Interp.Lerp(c0, new CameraSnapshot(true, 7, new UEVector(257, 0, 0), default, 90f, true), 0.5f).Location.x == 257f);
         Check("camera: 256 uu — not a cut yet", Interp.Lerp(c0, new CameraSnapshot(true, 7, new UEVector(256, 0, 0), default, 90f, true), 0.5f).Location.x == 128f);
         Check("camera: cut by rotation (> 45°)", Interp.Lerp(c0, new CameraSnapshot(true, 7, default, new UERotator(0, 8193, 0), 90f, true), 0.5f).Rotation.Yaw == 8193);
-        Check("camera: view target change — cut", Interp.Lerp(c0, new CameraSnapshot(true, 8, new UEVector(10, 0, 0), default, 90f, true), 0.5f).Location.x == 10f);
+        // Core's mark (CameraSnapshot.Cut, UEViewCut: another view actor, a placement by a cutscene command, a camera mode's start)
+        Check("camera: a view Core marked as a cut — cut, whatever the distance", Interp.Lerp(c0, new CameraSnapshot(true, 7, new UEVector(10, 0, 0), default, 90f, true, cut: 1), 0.5f).Location.x == 10f);
+        Check("camera: the same cut count — not a cut", Interp.Lerp(new CameraSnapshot(true, 7, default, default, 90f, true, cut: 3), new CameraSnapshot(true, 7, new UEVector(10, 0, 0), default, 90f, true, cut: 3), 0.5f) is { Cut: 3 } cc && cc.Location.x == 5f);
         Check("camera: FovAngle across 180 (Proj.Z changes sign) — cut", Interp.Lerp(c0, new CameraSnapshot(true, 7, default, default, 200f, true), 0.5f).FovAngle == 200f);
 
         // ── pose history: only adjacent ticks, cut by anchor ──
@@ -288,9 +506,67 @@ static class Program
             string.Join(",", dt1.Drawn[1].Nodes));
         Check("child view drawn: another mirror source — the current tick only", dt2.Drawn[1].Nodes.SequenceEqual(new[] { 2 })
             && dt2.Drawn[0].Nodes.Length == 2, string.Join(",", dt2.Drawn[1].Nodes));
+        // The union at the display eye (Interp.Facing): the eye goes from x = 0 to x = 100. Planes face -x (the eye is in
+        // front while x < W). Node 1 (W 50): drawn by the older tick, the eye crosses it. Node 2: the same plane, two-sided.
+        // Node 3 (W 200): in front for both. Node 4 (W 99.5): the newer tick drew it from behind (BackNodes), the newer eye
+        // is 0.5 behind. Node 5 (W 50): the newer tick drew it from behind, the display eye is further than 1 unit behind.
+        {
+            var fm5 = new Interp.NodePlanes
+            {
+                Normal = Enumerable.Repeat(new UEVector(-1, 0, 0), 6).ToArray(),
+                W = new[] { 0f, -50f, -50f, -200f, -99.5f, -50f },
+                BothSides = new[] { false, false, true, false, false, false },
+            };
+            WorldFrame Fn(WorldFrame f, int[] nodes, int[] back) => new(f.Tick, f.Label, f.Actors, f.Camera, f.Audio, f.Music, f.Hud, f.Particles,
+                f.LocalPlayerId, drawn: new[] { new DrawnWorld(nodes, Array.Empty<ViewSource>(), Array.Empty<int>(), back) });
+            WorldFrame a0 = Fn(f0, new[] { 1, 2, 3 }, null), a1 = Fn(f1, new[] { 3, 4, 5 }, new[] { 4, 5 });
+            string At(float t) { var d = Interp.Frame(a0, a1, t, 1 / 60f).Drawn[0]; return string.Join(",", d.Nodes.OrderBy(n => n)) + "|" + string.Join(",", d.BackNodes.OrderBy(n => n)); }
+            Interp.Facing = null;
+            Check("union at the display eye: no level mesh - the plain union", At(0.75f) == "1,2,3,4,5|4,5", At(0.75f));
+            Interp.Facing = fm5;
+            int dropped0 = Interp.FacingDropped;
+            a0 = Fn(f0, new[] { 1, 2, 3 }, null); a1 = Fn(f1, new[] { 3, 4, 5 }, new[] { 4, 5 });   // a new pair: the union is kept per pair
+            Check("union at the display eye: before the eye reaches the planes nothing is dropped",
+                At(0.25f) == "1,2,3,4,5|4,5" && Interp.FacingDropped == dropped0, At(0.25f));
+            Check("union at the display eye: past the plane the one-sided polygon of the older tick is dropped, the two-sided one and the one both face are kept; "
+                + "a polygon a tick drew from behind is kept within 1 unit behind its plane only",
+                At(0.75f) == "2,3,4|4" && Interp.FacingDropped == dropped0 + 1, At(0.75f));
+            Check("union at the display eye: half a unit behind, the polygon a tick drew from behind is kept (OccludeBsp's -1 <= dist), the other is not",
+                At(0.505f) == "2,3,4,5|4,5", At(0.505f));
+            Check("union at the display eye: the tick's own frame is untouched", ReferenceEquals(Interp.Frame(a0, a1, 1f, 1 / 60f), a1));
+            // A tick that drew no world (the menu over the screen: Drawn null) next to one that did, either way round
+            // (Steam Deck 2026-12-24: HP1 closed its menu and the window thread threw in UnionOf).
+            {
+                WorldFrame n0 = new(f0.Tick, f0.Label, f0.Actors, f0.Camera, f0.Audio, f0.Music, f0.Hud, f0.Particles, f0.LocalPlayerId);
+                WorldFrame n1 = new(f1.Tick, f1.Label, f1.Actors, f1.Camera, f1.Audio, f1.Music, f1.Hud, f1.Particles, f1.LocalPlayerId);
+                WorldFrame w1 = Fn(f1, new[] { 3, 4, 5 }, new[] { 4, 5 }), w0 = Fn(f0, new[] { 1, 2, 3 }, null);
+                string leave = "", enter = "";
+                try { leave = string.Join(",", Interp.Frame(n0, w1, 0.75f, 1 / 60f).Drawn[0].Nodes); } catch (Exception e) { leave = e.GetType().Name; }
+                try { enter = Interp.Frame(w0, n1, 0.75f, 1 / 60f).Drawn is null ? "null" : "set"; } catch (Exception e) { enter = e.GetType().Name; }
+                Check("union at the display eye: the older tick drew no world - the newer tick's own set", leave == "3,4,5", leave);
+                Check("union at the display eye: the newer tick drew no world - no world", enter == "null", enter);
+            }
+            Interp.Facing = null;
+        }
         // Frame mesh vertices (WorldFrame.MeshPoses) come from the current tick: without them the frontend draws no mesh at all.
         Check("display frame carries MeshPoses", ReferenceEquals(fm.MeshPoses, f1.MeshPoses) && fm.MeshPoses.Count == 1, $"{fm.MeshPoses.Count}");
         Check("α = 1 — the same frame", ReferenceEquals(Interp.Frame(f0, f1, 1f, 1 / 60f), f1));
+        // Core's view cut mark: the pair's frames take the newer tick's view at any α; a frame whose view did not is counted
+        var fcut = new WorldFrame(2, "b", Array.Empty<ActorSnapshot>(), c1.WithCut(1), Array.Empty<AudioCommand>(), default, Array.Empty<HudCommand>(), parts, 3);
+        Check("view cut: the marked pair's camera is the newer tick's at any α", Interp.Frame(f0, fcut, 0.5f, 1 / 60f).Camera.Location.x == c1.Location.x);
+        int blended0 = Interp.ViewCuts.Blended, cutFrames0 = Interp.ViewCuts.CutFrames;
+        var midCut = Interp.Frame(f0, fcut, 0.5f, 1 / 60f);
+        Interp.ViewCuts.Frame(f0, fcut, midCut); Interp.ViewCuts.Frame(f0, f1, Interp.Frame(f0, f1, 0.5f, 1 / 60f));
+        Check("view cut: a marked pair's frame between the ticks has the newer view and is not counted as blended; an unmarked pair is not counted at all",
+            Interp.ViewCuts.Blended == blended0 && Interp.ViewCuts.CutFrames == cutFrames0 + 1);
+        Check("view cut: only the view is cut - the marked pair's frame between the ticks is not the newer tick's frame (particles still move)", !ReferenceEquals(midCut, fcut));
+        Interp.ViewCuts.Frame(f0, fcut, Interp.Frame(f0, f1, 0.5f, 1 / 60f));
+        Check("view cut: a frame whose view is between the two ticks of a marked pair is counted", Interp.ViewCuts.Blended == blended0 + 1);
+        int marked0 = Interp.ViewCuts.Marked, inside0 = Interp.ViewCuts.Inside, fallback0 = Interp.ViewCuts.Fallback;
+        Interp.ViewCuts.Pair(f0, fcut);
+        Check("view cut: a marked pair inside the thresholds is counted as such", Interp.ViewCuts.Marked == marked0 + 1 && Interp.ViewCuts.Inside == inside0 + 1 && Interp.ViewCuts.Fallback == fallback0);
+        Interp.ViewCuts.Pair(fcut, new WorldFrame(3, "c", Array.Empty<ActorSnapshot>(), new CameraSnapshot(true, 7, new UEVector(900, 0, 0), default, 80f, true, cut: 1), Array.Empty<AudioCommand>(), default, Array.Empty<HudCommand>(), parts, 3));
+        Check("view cut: an unmarked jump over the thresholds is a fallback use", Interp.ViewCuts.Marked == marked0 + 1 && Interp.ViewCuts.Fallback == fallback0 + 1);
         // Every WorldFrame field the display frame does not interpolate is the current tick's (review 2026-11-09: CanvasScale
         // was dropped, the HUD drew at scale 1 between ticks). Fields are enumerated: a new field must be set here and carried.
         var fx = new WorldFrame(f1.Tick, f1.Label, new ActorSnapshot[0], f1.Camera, new AudioCommand[0], new MusicState(true, "Song", 1, 2, 3, true, 50),
@@ -315,6 +591,18 @@ static class Program
         var fdet = Interp.Detach(fx, new List<ActorSnapshot>());
         var lostDet = fields.Where(fi => fi.Name != "Actors" && !Equals(fi.GetValue(fdet), fi.GetValue(fx))).Select(fi => fi.Name).ToList();
         Check("detached tick frame carries every field", lostDet.Count == 0, string.Join(",", lostDet));
+        // ... and its actor list is the frame's, in a reused buffer that was longer or shorter before
+        static ActorSnapshot Snap(int id)
+        {
+            object o = default(ActorSnapshot);
+            typeof(ActorSnapshot).GetField("ObjectId").SetValue(o, id); typeof(ActorSnapshot).GetField("Class").SetValue(o, "C" + id);
+            return (ActorSnapshot)o;
+        }
+        var five = Enumerable.Range(1, 5).Select(Snap).ToList();
+        var fa = new WorldFrame(7, "a", five, f1.Camera, Array.Empty<AudioCommand>(), default, Array.Empty<HudCommand>(), parts, 3);
+        var longer = Enumerable.Range(10, 9).Select(Snap).ToList(); var shorter = new List<ActorSnapshot> { Snap(20) };
+        bool SameActors(List<ActorSnapshot> buf) => ReferenceEquals(Interp.Detach(fa, buf).Actors, buf) && buf.Count == 5 && buf.Select((x, k) => x.ObjectId == k + 1 && x.Class == "C" + (k + 1)).All(x => x);
+        Check("detached tick frame: the frame's actors in a reused buffer", SameActors(longer) && SameActors(shorter) && SameActors(new List<ActorSnapshot>()));
 
         // Window title (D-77): fps/timings only with --perf-title; a plain launch keeps the plain title.
         Check("perf title off by default", !FramePacer.PerfTitleFromArgs(new string[0]) && !FramePacer.PerfTitleFromArgs(new[] { "--root", "x", "--map", "Lev_Tut1" }));

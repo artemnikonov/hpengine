@@ -35,9 +35,9 @@ namespace HP1.Core
             return s.Replace(' ', '_');
         }
 
-        static float Fl(UEObject a, string prop) => UEInterpreter.AsFloat(a.GetProp(prop));
-        static int In(UEObject a, string prop) => UEInterpreter.ToInt(a.GetProp(prop));
-        static bool Bo(UEObject a, string prop) => UEInterpreter.ToBool(a.GetProp(prop));
+        static float Fl(UEObject a, string prop) => a.GetF(prop);
+        static int In(UEObject a, string prop) => a.GetI(prop);
+        static bool Bo(UEObject a, string prop) => a.GetZ(prop);
         static string B(bool v) => v ? "1" : "0";
 
         // ── THE LOG MAY OPEN LATER THAN THE WORLD IS BUILT ──────────────────
@@ -124,7 +124,7 @@ namespace HP1.Core
                 string name = S(a, "Name");
                 var sb = new StringBuilder(256);
                 sb.Append("actor ").Append(name).Append(' ').Append(cls)
-                  .Append(" loc=").Append(V(UEInterpreter.AsVector3(a.GetProp(PK.Location))));
+                  .Append(" loc=").Append(V(a.GetV(PK.Location)));
 
                 object rotObj = a.GetProp(PK.Rotation);
                 if (rotObj is not null) sb.Append(" rot=").Append(rotObj);
@@ -179,7 +179,7 @@ namespace HP1.Core
                       .Append(" movertype=").Append(In(a, "MoverEncroachType"))
                       .Append(" glide=").Append(In(a, "MoverGlideType"))
                       .Append(" key=").Append(In(a, "KeyNum"))
-                      .Append(" basepos=").Append(V(UEInterpreter.AsVector3(a.GetProp(PK.BasePos))))
+                      .Append(" basepos=").Append(V(a.GetV(PK.BasePos)))
                       .Append(" trigger=").Append(In(a, "BumpType"));
 
                 UEPlaythroughLog.AlwaysDistinct("snap", sb.ToString());

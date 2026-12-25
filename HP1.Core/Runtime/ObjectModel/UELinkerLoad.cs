@@ -206,9 +206,107 @@ namespace HP1.Core
             if (l is not null)
             {
                 int i = FindExportIndex(l, objectName, className);
-                if (i >= 0) CreateExport(l, i);
+                if (i >= 0 && CreateExport(l, i) is { } root && RecordRefs) (_inMapLoad || _mapLoads == 0 ? _heldRoots : _playRoots).Add(root);
             }
             EndLoad();
+        }
+
+        // ── THE LEVEL'S REACH (HP1/HP2; DECISIONS 2026-12-24 "Rule 3, stage 2") ──────────────
+        // NOT ORIGINAL in purpose (the port's own preparation, render scheduling and caches only): which objects of the
+        // given classes the loads so far hold for the level that is up. The original needs no such list: its objects are
+        // loaded when the walk creates them, and URender::Precache [HP1 Render 0x10b1d900] then takes every loaded
+        // UTexture. The port reads a resource at its first use instead, so this names the same set ahead of use.
+        // The set: everything reachable over the references the walk read (each object's Serialize, its class, outer and
+        // SuperField) from the loads' own objects - the startup loads and Entry (held by the engine), the current map's
+        // two loads, and the loads made since (a class loaded in play). What an earlier map alone referenced is left
+        // out, as LoadMap's CollectGarbage purges it in the original; a later use of such an object is a counted miss,
+        // never an error. RecordRefs must be set before the first load.
+        public bool RecordRefs;
+        readonly List<Exp> _heldRoots = new(), _mapRoots = new(), _playRoots = new();
+        bool _inMapLoad; int _mapLoads;
+
+        // Who holds the reference to a listed object, as far as the walk shows it: the class whose defaults or script
+        // read it (a struct-like export's enclosing class) or, for any other object, that object's class.
+        // ActorScript: an Actor class's function or state names it (script sets it on an actor or a particle in play); Actor: its
+        // class defaults or an actor object hold it.
+        [Flags] public enum ReachUse { None = 0, Actor = 1, Hud = 2, Font = 4, Other = 8, ActorScript = 16 }
+
+        // usesFor: the classes whose objects get a ReachUse (null: none; the referrer's class is walked for those only)
+        public List<(string Path, string Class, ReachUse Use)> Reach(Func<string, bool> wanted, Func<string, bool> usesFor = null)
+        {
+            var found = new List<(string, string, ReachUse)>();
+            foreach (var (path, cls, use, _, _, _) in ReachExports(wanted, usesFor)) found.Add((path, cls, use));
+            return found;
+        }
+
+        // The same with each object's place: its package file and export index (from 1). HP3: a package the walk does not
+        // enter (a sterile one, the header) gives the objects the walked ones reference and no further.
+        public List<(string Path, string Class, ReachUse Use, string File, int Export, string ClassPackage)> ReachExports(Func<string, bool> wanted, Func<string, bool> usesFor = null)
+        {
+            var hasUse = new Dictionary<Exp, bool>();
+            var found = new List<(string, string, ReachUse, string, int, string)>();
+            if (!RecordRefs) return found;
+            var marked = new HashSet<Exp>();
+            var work = new Stack<Exp>();
+            var uses = new Dictionary<Exp, ReachUse>();
+            var useOf = new Dictionary<Exp, ReachUse>();
+            // the class that owns a referrer: a class itself, the class around a function / state / property / struct,
+            // otherwise the object's own class
+            ReachUse UseOf(Exp from)
+            {
+                Exp cls = from;
+                bool code = false;
+                if (from.ClassIndex != 0)
+                {
+                    string cn = ExportClassName(from.L, from);
+                    if (NameEq(cn, "Font")) return ReachUse.Font;   // an intrinsic class: no export to walk to
+                    code = NameEq(cn, "Function") || NameEq(cn, "State");
+                    if (IsStructClass(cn) || cn.EndsWith("Property", StringComparison.Ordinal) || cn is "Const" or "Enum")
+                        for (cls = Static(from.L, from.PackageIndex); cls is not null && cls.Index >= 0 && cls.ClassIndex != 0; cls = Static(cls.L, cls.PackageIndex)) { }
+                    else cls = Static(from.L, from.ClassIndex);
+                }
+                if (cls is null || cls.Index < 0) return ReachUse.None;
+                ReachUse Of(ReachUse of) => code && of == ReachUse.Actor ? ReachUse.ActorScript : of;
+                if (useOf.TryGetValue(cls, out ReachUse u)) return Of(u);
+                bool actor = false, hud = false, font = false, other = false;
+                int depth = 0;
+                for (Exp c = cls; c is not null && c.Index >= 0 && depth < 64; c = c.Super ?? Static(c.L, c.SuperIndex), depth++)
+                {
+                    string n = c.Name;
+                    if (NameEq(n, "Actor")) actor = true;
+                    else if (NameEq(n, "HUD")) hud = true;
+                    else if (NameEq(n, "Font")) font = true;
+                    else if (NameEq(n, "Bitmap") || NameEq(n, "Primitive") || NameEq(n, "Level") || NameEq(n, "Polys") || NameEq(n, "Palette")) other = true;
+                }
+                u = font ? ReachUse.Font : hud ? ReachUse.Hud : actor ? ReachUse.Actor : other ? ReachUse.None : ReachUse.Other;
+                return Of(useOf[cls] = u);
+            }
+            void Mark(Exp e, Exp from)
+            {
+                if (e is null || e.Index < 0 || !(e.Created || Hp3 && e.L.Fertile == 2)) return;
+                if (from is not null && usesFor is not null)
+                {
+                    if (!hasUse.TryGetValue(e, out bool u)) hasUse[e] = u = usesFor(ExportClassName(e.L, e));
+                    if (u) uses[e] = uses.GetValueOrDefault(e) | UseOf(from);
+                }
+                if (marked.Add(e)) work.Push(e);
+            }
+            foreach (Exp e in _heldRoots) Mark(e, null);
+            foreach (Exp e in _mapRoots) Mark(e, null);
+            foreach (Exp e in _playRoots) Mark(e, null);
+            while (work.Count > 0)
+            {
+                Exp e = work.Pop();
+                Mark(Static(e.L, e.ClassIndex), null); Mark(Static(e.L, e.PackageIndex), null); Mark(e.Super, null);
+                if (_refs.TryGetValue(e, out var rs)) foreach (Exp t in rs) Mark(t, e);
+            }
+            foreach (Exp e in marked)
+            {
+                string cls = ExportClassName(e.L, e);
+                if (wanted(cls)) found.Add((PathOf(e), cls, uses.GetValueOrDefault(e), e.L.Path, e.Index + 1, ExportClassPackage(e.L, e)));
+            }
+            found.Sort(static (x, y) => string.CompareOrdinal(x.Item1, y.Item1));
+            return found;
         }
 
         // UGameEngine::LoadMap [HP1 Engine FUN_1039c130]: StaticLoadObject(ULevel, "MyLevel", LOAD_Verify) only verifies
@@ -224,8 +322,18 @@ namespace HP1.Core
                     && !string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase))
                     _linkers.Remove(kv.Key);    // ResetLoaders(old level) (246663)
             GetLinker(name, mapPath);
-            if (!Hp3) StaticLoadObject(name, "LevelInfo0", "LevelInfo");   // HP3 [Engine 0x1041ca7e, 0x1041cd99]: MyLevel only
-            StaticLoadObject(name, "MyLevel", "Level");
+            bool entry = string.Equals(name, "Entry", StringComparison.OrdinalIgnoreCase);
+            if (RecordRefs && !(entry && _mapLoads == 0)) { _mapRoots.Clear(); _playRoots.Clear(); }
+            _inMapLoad = true;
+            int held = _heldRoots.Count;
+            try
+            {
+                if (!Hp3) StaticLoadObject(name, "LevelInfo0", "LevelInfo");   // HP3 [Engine 0x1041ca7e, 0x1041cd99]: MyLevel only
+                StaticLoadObject(name, "MyLevel", "Level");
+            }
+            finally { _inMapLoad = false; }
+            if (RecordRefs && !(entry && _mapLoads == 0)) { _mapRoots.AddRange(_heldRoots.GetRange(held, _heldRoots.Count - held)); _heldRoots.RemoveRange(held, _heldRoots.Count - held); }
+            _mapLoads++;
         }
 
         // A level travel to the map that is up (UEHp3Boot.Load with a carried session): LoadMap's ResetLoaders of the old level
@@ -373,7 +481,7 @@ namespace HP1.Core
         // Original: not exported: [HP1 Core 0x1014aa60] (ULinkerLoad::IndexToObject; thunk 0x10102dc4, UnwindF "IndexToObject") [HP2 0x1014c2f0, identical]
         Exp IndexToObject(Linker l, int index)
         {
-            if (Hp3 && _from is { } from) { _from = null; Exp t = IndexToObject(l, index); _from = from; if (t is not null) RefsOf(from).Add(t); return t; }
+            if ((Hp3 || RecordRefs) && _from is { } from) { _from = null; Exp t = IndexToObject(l, index); _from = from; if (t is not null) RefsOf(from).Add(t); return t; }
             if (index > 0) return index - 1 < l.Exports.Length ? CreateExport(l, index - 1) : null;
             if (index < 0) return -index - 1 < l.Imports.Length ? CreateImport(l, -index - 1) : null;
             return null;
@@ -618,6 +726,12 @@ namespace HP1.Core
         {
             if (e.Size <= 0) return;
             if (Hp3) { Exp from = _from; _from = e; SerializeHp3(e); _from = from; return; }
+            if (RecordRefs) { Exp from = _from; _from = e; try { SerializeUe1(e); } finally { _from = from; } return; }
+            SerializeUe1(e);
+        }
+
+        void SerializeUe1(Exp e)
+        {
             byte[] b = new byte[e.Size];
             using (var f = File.OpenRead(e.L.Path)) { f.Position = e.Offset; f.ReadExactly(b); }
             var r = new Reader(e.L, b);

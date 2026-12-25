@@ -294,13 +294,13 @@ namespace HP1.UEScript
             var reg = HP1.Core.UEClassRegistry.Shared;
             UELib.Core.UClass movieCls = reg.Find("Engine", "Movie") ?? throw new InvalidOperationException("AHUD::AHUD: no Engine.Movie class");
             UELib.Core.UClass texCls = reg.Find("Engine", "MovieTexture") ?? throw new InvalidOperationException("AHUD::AHUD: no Engine.MovieTexture class");
-            hud.Props["Movie"] = interp.NewObject(movieCls, null, null);
+            hud.Props.Put("Movie", interp.NewObject(movieCls, null, null));
             UEObject tex = interp.NewObject(texCls, null, null);
-            hud.Props["TextureMovie"] = tex;
+            hud.Props.Put("TextureMovie", tex);
             if (tex is not null)
             {
-                tex.Props["Format"] = (byte)5;
-                tex.Props["Movie"] = interp.NewObject(movieCls, null, null);
+                tex.Props.Put("Format", (byte)5);
+                tex.Props.Put("Movie", interp.NewObject(movieCls, null, null));
             }
         }
 
@@ -320,7 +320,7 @@ namespace HP1.UEScript
                 m.SkipBlack = false;   // NOT ORIGINAL (SkipEndsWait): the skip's frame, black
                 return new byte[width * height * 4];
             }
-            return m.RenderToNative(width, height, UEValue.ToInt(hud.GetProp("MoviePosX")), UEValue.ToInt(hud.GetProp("MoviePosY")), interp, lvl);
+            return m.RenderToNative(width, height, hud.GetI("MoviePosX"), hud.GetI("MoviePosY"), interp, lvl);
         }
 
         // NOT ORIGINAL (DECISIONS 2026-12-12 "HP3 display"): where a w x h movie surface goes on a frameW x frameH frame - the

@@ -35,16 +35,37 @@ namespace HP1.UEScript
             if (l.Count < Kept) l.Add((what, name, Stopwatch.GetElapsedTime(since).TotalMilliseconds));
         }
 
+        // What the thread did for the first time since Clear, not taken: the methods it compiled, the items it made (not the
+        // "save" and "actors" kinds: those are work of the tick itself) and their text as Take gives it ("" when there is none).
+        public static void FirstTime(out int items, out double itemsMs, out int jit, out double jitMs, out string text)
+        {
+            jit = (int)(System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true) - _jitMethods);
+            jitMs = (System.Runtime.JitInfo.GetCompilationTime(currentThread: true).Ticks - _jitTicks) / (double)TimeSpan.TicksPerMillisecond;
+            items = 0; itemsMs = 0; text = "";
+            if (_items is { Count: > 0 } l)
+                foreach (var i in l) if (i.What != "save" && i.What != "actors") { items++; itemsMs += i.Ms; }
+            if (items > 0 || jit > 0) text = Text(12, firstOnly: true);
+        }
+
         // " jit=<methods>/<ms>", then " new: <what> <count>/<ms> (<name> <ms>, ...)" for each kind, the longest names first; "" when
         // there is neither.
         public static string Take(int names = 8)
+        {
+            string s = Text(names, firstOnly: false);
+            _items?.Clear();
+            return s;
+        }
+        // Take's text with the list kept: for a record written before another reader of the same list (PlayBudget.Presented).
+        public static string Peek(int names = 8) => Text(names, firstOnly: false);
+        static string Text(int names, bool firstOnly)
         {
             string jit = Jit();
             if (_items is not { Count: > 0 } l) return jit;
             var inv = System.Globalization.CultureInfo.InvariantCulture;
             var sb = new System.Text.StringBuilder(jit + " new:");
             var kinds = new List<string>();
-            foreach (var i in l) if (!kinds.Contains(i.What)) kinds.Add(i.What);
+            foreach (var i in l) if (!kinds.Contains(i.What) && !(firstOnly && i.What is "save" or "actors")) kinds.Add(i.What);
+            if (kinds.Count == 0) return jit;
             foreach (string k in kinds)
             {
                 var by = new Dictionary<string, (int N, double Ms)>(StringComparer.Ordinal);
@@ -57,7 +78,6 @@ namespace HP1.UEScript
                     sb.Append(i > 0 ? ", " : "").Append(top[i].Key).Append(top[i].Value.N > 1 ? " x" + top[i].Value.N : "").Append(' ').Append(top[i].Value.Ms.ToString("F1", inv));
                 sb.Append(')');
             }
-            l.Clear();
             return sb.ToString();
         }
     }

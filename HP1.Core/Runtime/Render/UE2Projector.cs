@@ -613,6 +613,8 @@ namespace HP1.UEScript.Render
         // [0x109332a4] / [0x109332a0] / [0x1093329c] in the original, statics here. Their names are the unique names
         // StaticConstructObject gives NAME_None (nothing reads them).
         static readonly UEMaterialNode[] ProjectorMaterials = { NewProjectorMaterial(), NewProjectorMaterial(), NewProjectorMaterial() };
+        // A new level (UE2MaterialBinder.LevelGone): what GetMaterial wrote for the last projector, written again by the next call.
+        internal static void LevelGone() { foreach (var n in ProjectorMaterials) UE2MaterialBinder.Forget(n, "Gradient", "Projected", "BaseMaterial"); }
         static UEMaterialNode NewProjectorMaterial() => new() { Id = "ProjectorMaterial", Classes = new[] { "ProjectorMaterial", "RenderedMaterial", "Material" } };
         static readonly string[] MatrixKeys = BuildMatrixKeys();
         static readonly string[] MatrixNodeKeys = Array.ConvertAll(MatrixKeys, k => "Matrix." + k), GradientNodeKeys = Array.ConvertAll(MatrixKeys, k => "GradientMatrix." + k);
@@ -623,9 +625,16 @@ namespace HP1.UEScript.Render
             return k;
         }
 
-        // NOT ORIGINAL, render only (D-93 "HP3 display interpolation"): the actor this projector follows, a ShadowProjector's
-        // ShadowActor (read, never written); null: none.
-        public object InterpOwner => Projector?.Actor?.Obj?.GetProp("ShadowActor") as UEObject;
+        // NOT ORIGINAL, render only (D-93 "HP3 display interpolation"): a projector that follows an actor (a ShadowProjector with a
+        // ShadowActor) and its own Location at this tick (read, never written); null: none. Its script puts it at the actor's root
+        // bone (RootMotion) or Location, so the actor's own transform does not say how it moved: an animation moves the bone alone.
+        // null too for a rendered shadow bitmap: the actor drawn into it is placed between the ticks itself (UE2RenderCommand
+        // .InterpShadow), so the bitmap's view and the projector stay the tick's.
+        public UE2InterpFollow InterpOwner => _follow ??= Projector?.Actor?.Obj is { } o && o.GetProp("ShadowActor") is UEObject && !ShadowBitmap(Material)
+            && o.GetV("Location") is var at ? new UE2InterpFollow(o, new UEVector(at.x, at.y, at.z)) : null;
+        UE2InterpFollow _follow;
+        static bool ShadowBitmap(object m) => m is UEObject b && b.GetProp("ShadowActor") is UEObject
+            && !b.GetZ("Invalid") && !b.GetZ("bBlobShadow");
 
         // Original: not exported: FUN_10492c10 [HP3 0x10492c10] (FProjectorRenderInfo::GetMaterial, its appUnwindf name;
         //   thunk 0x10307b17; thiscall (this info, FLevelSceneNode* (unread), UMaterial* base))

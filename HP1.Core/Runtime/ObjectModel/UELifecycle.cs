@@ -45,7 +45,7 @@ namespace HP1.UEScript
             { "Touch", "UnTouch", "Bump", "HitWall", "PostTouch", "EncroachedBy" };
 
         static bool IsPlayer(UEObject a) =>
-            a is not null && UEInterpreter.ToBool(a.GetProp(PK.bIsPlayer));
+            a is not null && a.GetZ(PK.bIsPlayer);
 
         static void NoteEvent(UEObject actor, string name, object[] args)
         {
@@ -87,7 +87,31 @@ namespace HP1.UEScript
         // these helpers (Touch/UnTouch/EncroachedBy), not only the ones the tick
         // skeleton guards directly. Default runs the body straight through,
         // which is the headless "an exception is a loud stop" contract.
-        public static Action<Action, string> Guard = (body, what) => body();
+        internal static readonly Action<Action, string> DefaultGuard = (body, what) => body();
+        public static Action<Action, string> Guard = DefaultGuard;
+
+        // The event body under the policy. The default policy only runs the body, so it is called directly, its arguments in an
+        // array of the call pool (UEVmPool: Invoke keeps no reference past its return), as UELevelRuntime.GuardInvoke. The
+        // lambdas live in their own methods: one in CallEvent made the compiler allocate its closure on entry of EVERY call,
+        // also for an event the actor does not probe (HP2 Entryhall_hub: 2 MB/s of closures, delegates and argument arrays).
+        static void Run(UEInterpreter interp, UEObject actor, UFunction fn, string name, int n, object a, object b)
+        {
+            if (!ReferenceEquals(Guard, DefaultGuard)) { RunGuarded(interp, actor, fn, name, n, a, b); return; }
+            // an observer of the call (CallProbe, the route log, the trace) may keep the array: it gets its own
+            bool pooled = UEInterpreter.CallProbe is null && !HP1.Core.UEPlaythroughLog.Enabled && !HP1.Core.UETrace.Enabled;
+            object[] args = pooled ? interp.Pool.RentArgs(n) : n == 0 ? NoArgs : new object[n];
+            if (n > 0) args[0] = a;
+            if (n > 1) args[1] = b;
+            interp.Invoke(actor, fn, args);
+            if (pooled) interp.Pool.ReleaseArgs(args);
+        }
+        static void RunGuarded(UEInterpreter interp, UEObject actor, UFunction fn, string name, int n, object a, object b)
+            => Guard(() => { if (n == 0) interp.Invoke(actor, fn); else if (n == 1) interp.Invoke(actor, fn, a); else interp.Invoke(actor, fn, a, b); }, name);
+        static void RunGuarded(UEInterpreter interp, UEObject actor, UFunction fn, string name, object[] args)
+            => Guard(() => interp.Invoke(actor, fn, args), name);
+        // The observers' copy of the arguments, made only when one of them reads it (EventScope: EventProbe; NoteEvent: the
+        // playthrough log).
+        static bool ArgsObserved => EventProbe is not null || HP1.Core.UEPlaythroughLog.Enabled;
 
         // GATE of AActor::ProcessEvent (Engine 0x10379a60): `test byte [Level+0x438], 2; je ret`:
         // an actor event is delivered only when Level.bBegunPlay, then UObject::ProcessEvent.
@@ -100,7 +124,7 @@ namespace HP1.UEScript
         public static bool ActorEventsBlocked(UEObject obj)
             => obj?.GetProp(PK.Level) is UEObject level
                && UEInterpreter.ClassIsA(obj.Class, "Actor")
-               && !UEInterpreter.ToBool(level.GetProp(PK.bBegunPlay));
+               && !level.GetZ(PK.bBegunPlay);
 
         // GATE of UObject::ProcessEvent (Core.dll.c:60785). In the original every event dispatch
         // passes these checks, and they live here:
@@ -123,7 +147,7 @@ namespace HP1.UEScript
             if (!UEInterpreter.IsProbing(actor, name)) return;
             if (actor.Destroyed) return;          // !IsPendingKill() (vtable +0x2c, bDeleteMe)
             UFunction fn = interp.FindEventFunction(actor, name);
-            if (fn is not null) { UEHp3Perf.AddD(UEHp3Perf.Count.EventRun); using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) Guard(() => interp.Invoke(actor, fn), name); }
+            if (fn is not null) { UEHp3Perf.AddD(UEHp3Perf.Count.EventRun); using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) Run(interp, actor, fn, name, 0, null, null); }
         }
 
         public static void CallEvent(UEInterpreter interp, UEObject actor, string name, object arg)
@@ -132,12 +156,13 @@ namespace HP1.UEScript
             using var _perf = UEHp3Perf.Enter(UEHp3Perf.DispatchPhase);
             UEHp3Perf.AddD(UEHp3Perf.Count.Event);
             using var _note = UEHp3Perf.NoteEvent(actor?.Class, name);
-            using var _ev = EventScope(actor, name, new[] { arg });
-            NoteEvent(actor, name, new[] { arg });
+            object[] seen = ArgsObserved ? new[] { arg } : NoArgs;
+            using var _ev = EventScope(actor, name, seen);
+            NoteEvent(actor, name, seen);
             if (!UEInterpreter.IsProbing(actor, name)) return;
             if (actor.Destroyed) return;          // !IsPendingKill() (vtable +0x2c, bDeleteMe)
             UFunction fn = interp.FindEventFunction(actor, name);
-            if (fn is not null) { UEHp3Perf.AddD(UEHp3Perf.Count.EventRun); using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) Guard(() => interp.Invoke(actor, fn, arg), name); }
+            if (fn is not null) { UEHp3Perf.AddD(UEHp3Perf.Count.EventRun); using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) Run(interp, actor, fn, name, 1, arg, null); }
         }
 
         public static void CallEvent(UEInterpreter interp, UEObject actor, string name, object a, object b)
@@ -146,12 +171,13 @@ namespace HP1.UEScript
             using var _perf = UEHp3Perf.Enter(UEHp3Perf.DispatchPhase);
             UEHp3Perf.AddD(UEHp3Perf.Count.Event);
             using var _note = UEHp3Perf.NoteEvent(actor?.Class, name);
-            using var _ev = EventScope(actor, name, new[] { a, b });
-            NoteEvent(actor, name, new[] { a, b });
+            object[] seen = ArgsObserved ? new[] { a, b } : NoArgs;
+            using var _ev = EventScope(actor, name, seen);
+            NoteEvent(actor, name, seen);
             if (!UEInterpreter.IsProbing(actor, name)) return;
             if (actor.Destroyed) return;          // !IsPendingKill() (vtable +0x2c, bDeleteMe)
             UFunction fn = interp.FindEventFunction(actor, name);
-            if (fn is not null) { UEHp3Perf.AddD(UEHp3Perf.Count.EventRun); using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) Guard(() => interp.Invoke(actor, fn, a, b), name); }
+            if (fn is not null) { UEHp3Perf.AddD(UEHp3Perf.Count.EventRun); using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) Run(interp, actor, fn, name, 2, a, b); }
         }
 
         // Same gate (AActor::ProcessEvent + UObject::ProcessEvent) for an event whose RETURN value the
@@ -189,7 +215,7 @@ namespace HP1.UEScript
             if (!UEInterpreter.IsProbing(actor, name)) return;
             if (actor.Destroyed) return;          // !IsPendingKill() (vtable +0x2c, bDeleteMe)
             UFunction fn = interp.FindEventFunction(actor, name);
-            if (fn is not null) { UEHp3Perf.AddD(UEHp3Perf.Count.EventRun); using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) Guard(() => interp.Invoke(actor, fn, args), name); }
+            if (fn is not null) { UEHp3Perf.AddD(UEHp3Perf.Count.EventRun); using (UEHp3Perf.EnterD(UEHp3Perf.Phase.Script)) if (ReferenceEquals(Guard, DefaultGuard)) interp.Invoke(actor, fn, args); else RunGuarded(interp, actor, fn, name, args); }
         }
 
         // AActor::BeginTouch (Engine.dll.c:225598): TouchTo is SEQUENTIAL and
@@ -262,7 +288,7 @@ namespace HP1.UEScript
                         // bit 1 = bIsPlayer by Pawn.uc bool order) evicts the
                         // first non-player entry; a non-player gives up — and
                         // still returns true.
-                        if (!UEInterpreter.ToBool(other.GetProp(PK.bIsPlayer))) return true;
+                        if (!other.GetZ(PK.bIsPlayer)) return true;
                         for (int i = 0; i < UEObject.TouchingArraySize; i++)
                         {
                             if (!UEInterpreter.ClassIsA(touching[i].Class, "Pawn")

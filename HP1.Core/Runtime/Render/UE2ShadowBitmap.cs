@@ -70,8 +70,8 @@ namespace HP1.UEScript.Render
         static UE2CanvasFinalBlend s_blend;                                                    // UFinalBlend [0x1094ae20]
         public static void ResetStatics() { s_proxy = null; s_blend = null; s_tiles.Clear(); UE2ShadowInterface.ResetStatics(); }
 
-        static bool Bit(UEObject o, string n) => UEValue.ToBool(o.GetProp(n));
-        static float Fl(UEObject o, string n) => UEValue.AsFloat(o.GetProp(n));
+        static bool Bit(UEObject o, string n) => o.GetZ(n);
+        static float Fl(UEObject o, string n) => o.GetF(n);
         static int Int(UEObject o, string n) => Convert.ToInt32(o.GetProp(n) ?? 0);
         static X87Ext X(float v) => X87Ext.From(v);
 
@@ -121,23 +121,23 @@ namespace HP1.UEScript.Render
                 // [0x104e06f3..0x104e0754]
                 Vector3 o;
                 if (actors.RootBoneOrigin(actor) is { } bone) o = bone;
-                else { var l = UEValue.AsVector3(actor.GetProp("Location")); o = new Vector3(l.x, l.y, (X(l.z) + X(5f)).ToFloat()); }
+                else { var l = actor.GetV("Location"); o = new Vector3(l.x, l.y, (X(l.z) + X(5f)).ToFloat()); }
                 // [0x104e0757..0x104e07f4]
-                Vector3 dir = UEValue.AsVector3(m.GetProp("LightDirection"));
+                Vector3 dir = m.GetV("LightDirection");
                 float dist = Fl(m, "LightDistance");
                 float dz = (X(dist) * X(dir.z)).ToFloat(), dy = (X(dist) * X(dir.y)).ToFloat(), dx = (X(dist) * X(dir.x)).ToFloat();
                 var loc = new Vector3((X(o.x) + X(dx)).ToFloat(), (X(o.y) + X(dy)).ToFloat(), (X(o.z) + X(dz)).ToFloat());
                 var rot = UE2Math.Rotation(new Vector3(-dir.x, -dir.y, -dir.z));
-                pc.Props["Location"] = loc; pc.Props["Rotation"] = rot;
+                pc.Props.Put("Location", loc); pc.Props.Put("Rotation", rot);
                 uint show = (uint)Convert.ToInt64(savedShow ?? 0) & 0xdfffffffu;
-                pc.Props["ShowFlags"] = show;
+                pc.Props.Put("ShowFlags", show);
                 try
                 {
                     ri.PushState();                                                           // [0x104e0823]
                     var t = s_targets.GetValue(m, _ => new UE2RenderTarget[2]);
                     int usize = Int(m, "USize"), vsize = Int(m, "VSize"); byte format = (byte)Int(m, "Format");
                     t[1] ??= new UE2RenderTarget(usize, vsize, format);
-                    if (!ri.SetRenderTarget(t[1])) m.Props["Invalid"] = true;
+                    if (!ri.SetRenderTarget(t[1])) m.Props.Put("Invalid", true);
                     else
                     {
                         // [0x104e0873..0x104e090a]: the fade, then the darkness
@@ -170,13 +170,13 @@ namespace HP1.UEScript.Render
                         ri.PopState();                                                       // [0x104e09c5]
                         ri.PushState();                                                      // [0x104e09cc]
                         t[0] ??= new UE2RenderTarget(usize, vsize, format);
-                        if (!ri.SetRenderTarget(t[0])) m.Props["Invalid"] = true;
+                        if (!ri.SetRenderTarget(t[0])) m.Props.Put("Invalid", true);
                         else
                         {
                             ri.Clear(true, 0xff000000, true, 1f, true, 0);                    // [0x104e0a41]
                             Blur(ri, t, usize, vsize);
                             ri.SetMaterial(null);                                            // [0x104e0d06]
-                            m.Props["Invalid"] = false;
+                            m.Props.Put("Invalid", false);
                         }
                         ri.PopState();                                                       // the shadow interface's destructor
                     }
@@ -184,9 +184,9 @@ namespace HP1.UEScript.Render
                 }
                 finally
                 {
-                    pc.Props["Location"] = savedLoc; pc.Props["Rotation"] = savedRot; pc.Props["ShowFlags"] = savedShow;
-                    m.Props["Dirty"] = false;
-                    actor.Props["LastRenderTime"] = savedLrt;
+                    pc.Props.Put("Location", savedLoc); pc.Props.Put("Rotation", savedRot); pc.Props.Put("ShowFlags", savedShow);
+                    m.Props.Put("Dirty", false);
+                    actor.Props.Put("LastRenderTime", savedLrt);
                 }
             }
             if (Bit(m, "Invalid")) return Blob();

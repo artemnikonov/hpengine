@@ -124,7 +124,7 @@ namespace HP1.UEScript
                 if (TextureKey(list[i].Actor.GetProp(PK.Texture)) == tex) { at = i; break; }
             list.Insert(at, rec);
             var surfList = self.GetProp(PK.SurfList) as System.Collections.IList;
-            if (surfList is null) { surfList = new List<object>(); self.Props["SurfList"] = surfList; }
+            if (surfList is null) { surfList = new List<object>(); self.Props.Put("SurfList", surfList); }
             surfList.Add(surf);
             return rec;
         }
@@ -190,11 +190,11 @@ namespace HP1.UEScript
             object mdlRaw = self.GetProp("MultiDecalLevel");
             int mdl = UEValue.ToInt(mdlRaw);
             if (mdl > 4) mdl = 4;
-            self.Props["MultiDecalLevel"] = mdlRaw is byte ? (object)(byte)mdl : mdl;
+            self.Props.Put("MultiDecalLevel", mdlRaw is byte ? (object)(byte)mdl : mdl);
             if (Bsp is null) return null;
 
-            Vector3 location = UEValue.AsVector3(self.GetProp(PK.Location));
-            Vector3 xAxis = UEValue.GetAxes(UEValue.AsRotator(self.GetProp(PK.Rotation))).X;
+            Vector3 location = self.GetV(PK.Location);
+            Vector3 xAxis = UEValue.GetAxes(self.GetR(PK.Rotation)).X;
             bool random = false;
             if (decalDir.x == 0f && decalDir.y == 0f && decalDir.z == 0f)
             {
@@ -316,7 +316,7 @@ namespace HP1.UEScript
         {
             if (!UEInterpreter.TryTextureSize(texture, out int uSize, out _))
                 throw new InvalidOperationException($"AttachDecal: decal texture size of {TextureKey(texture)} not read");
-            float ds = UEValue.AsFloat(self.GetProp(PK.DrawScale));
+            float ds = self.GetF(PK.DrawScale);
             float radius = (float)Math.Sqrt((((ds * ds) * uSize) * uSize) * 0.5f);   // 0x10410e5b-0x10410e8e
 
             // Axis A — direction projected onto the plane: d = (Dx·Nx + Dz·Nz) + Dy·Ny.
@@ -375,24 +375,24 @@ namespace HP1.UEScript
             {
                 int nv = model.NodeVertexCount(node);
                 if (nv == 0) continue;
-                if (RecordSurvivesPolygon(k => model.NodeVertex(node, k), nv, n, rec)) rec.Nodes.Add(node);
+                if (RecordSurvivesPolygon(model, node, nv, n, rec)) rec.Nodes.Add(node);
             }
         }
 
         // One-node body of FUN_104127c0: the record (in world space) is clipped by the "normal ×
         // edge" planes of the polygon; true — something remains.
         // Original: Engine.dll not exported: FUN_104127c0 [HP1 0x104127C0] [HP2 0x10420E50] (the FDecal node builder, called by execAttachDecal at HP1 0x104113cd / 0x10411e0a, HP2 0x1041fbcd / 0x104204d1)
-        static bool RecordSurvivesPolygon(Func<int, Vector3> vertex, int nv, Vector3 n, SurfDecal rec)
+        static bool RecordSurvivesPolygon(HeadlessBspModel model, int node, int nv, Vector3 n, SurfDecal rec)
         {
             Span<float> px = stackalloc float[24], py = stackalloc float[24], pz = stackalloc float[24], dist = stackalloc float[24];
             {
                 int count = 4;
                 for (int i = 0; i < 4; i++) { px[i] = rec.Vertices[i].x; py[i] = rec.Vertices[i].y; pz[i] = rec.Vertices[i].z; }
-                Vector3 A = vertex(nv - 1);
+                Vector3 A = model.NodeVertex(node, nv - 1);
                 bool alive = true;
                 for (int e = 0; e < nv && alive; e++)
                 {
-                    Vector3 B = vertex(e);
+                    Vector3 B = model.NodeVertex(node, e);
                     float ez = B.z - A.z, ey = B.y - A.y, ex = B.x - A.x;
                     float Mz = ey * n.x - ex * n.y, My = ex * n.z - ez * n.x, Mx = ez * n.y - ey * n.z;
                     float Dp = (B.y * My + B.z * Mz) + B.x * Mx;

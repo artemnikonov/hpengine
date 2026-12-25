@@ -1035,7 +1035,10 @@ namespace HP1.UEScript
             {
                 (UENativeFont Font, int Scale, bool Aliased) next;
                 lock (_byName) if (!_toWarm.TryDequeue(out next)) { _warming = false; return; }
-                next.Font.Warm(next.Scale, next.Aliased);
+                // A failure here must not end the process (an unhandled exception on a thread does): the page stays unmade and
+                // the first draw of this font makes it on the Core thread, where the failure is reported as before the warm-up.
+                try { next.Font.Warm(next.Scale, next.Aliased); }
+                catch (Exception e) { Console.WriteLine($"[Font] WARNING: warm-up of {next.Font.Name} failed, left to its first draw: {e.GetType().Name}: {e.Message}"); }
             }
         }
 

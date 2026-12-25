@@ -73,6 +73,34 @@ namespace HP1.UEScript
                     if (!string.IsNullOrEmpty(tex) && tex != "None") Try(() => spriteSize(tex));
                 }
             }
+            // The classes the level can spawn in play (UELevelRuntime.Reach.cs): the same caches by the class defaults.
+            Try(BuildReach);
+            if (Environment.GetEnvironmentVariable("HPENGINE_TEST_PREPARE") != "text") UELocalization.ReadAhead();   // once a process; the mutant: nothing parsed ahead
+            if (Reach is { } reach && Environment.GetEnvironmentVariable("HPENGINE_TEST_PREPARE") != "sounds")   // the mutant: no sound is read ahead
+            {
+                string map = System.IO.Path.GetFileNameWithoutExtension(LoadedMapPath);
+                UESoundCatalog.Shared.Prepare(reach.Sounds, (read, bytes, failed, ms) => Console.WriteLine(FormattableString.Invariant(
+                    $"[Prepare] map={map} sounds of the reach list {reach.Sounds.Count}: read {read}, {bytes / 1048576.0:F1} MB, not opened {failed}, {ms:F0} ms on a pool thread")));
+            }
+            foreach (UClass reachClass in ReachClasses)
+            {
+                if (!classes.Add(reachClass)) continue;
+                Try(() => reg.SpriteSortKey(reachClass));
+                for (UClass c = reg.CanonicalSuper(reachClass); c is not null; c = reg.CanonicalSuper(c)) classes.Add(c);
+                if (MeshCatalog is null || UEObject.ClassDefaultResource(reachClass, "Mesh") is not UEResourceRef meshRef) continue;
+                if (meshRef.Class.Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase))
+                    Try(() =>
+                    {
+                        Hp1SkeletalMesh mesh = MeshCatalog.Get(meshRef);
+                        UEResourceRef anim = UEObject.ClassDefaultResource(reachClass, "SkelAnim") as UEResourceRef
+                            ?? (mesh.AnimObject is null ? null : DefaultAnimationRef(meshRef, mesh));
+                        if (anim is not null && anim.Class.Equals("Animation", StringComparison.OrdinalIgnoreCase))
+                            MeshCatalog.GetAnimation(anim.Name, anim.ObjectPath);
+                    });
+                else if (meshRef.Class.Equals("LodMesh", StringComparison.OrdinalIgnoreCase)
+                         || meshRef.Class.Equals("Mesh", StringComparison.OrdinalIgnoreCase))
+                    Try(() => MeshCatalog.GetVertexMesh(meshRef.Name, meshRef.ObjectPath));
+            }
             Try(() =>
             {
                 foreach (UClass c in classes)

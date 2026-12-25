@@ -60,8 +60,8 @@ namespace HP1.UEScript
                 Style = UEValue.AsByte(Canvas.GetProp("Style")),
                 DrawColor = UE2Gui.ColorBits(Canvas, "DrawColor"),
                 Font = Canvas.GetProp("Font"),
-                CurX = UEValue.AsFloat(Canvas.GetProp("CurX")),
-                CurY = UEValue.AsFloat(Canvas.GetProp("CurY")),
+                CurX = Canvas.GetF("CurX"),
+                CurY = Canvas.GetF("CurY"),
             };
             Journal.Add(c);
             Execute?.Invoke(c);
@@ -94,7 +94,7 @@ namespace HP1.UEScript
         // script fonts resolved by UE2Fonts (bitmap UFonts from the install at `root`, native fonts by the substitute).
         public UE2GuiCanvas UseCanvasText(string root)
         {
-            UE2Canvas Text() => new UE2Canvas { SpaceX = UEValue.AsFloat(Canvas.GetProp("SpaceX")), SpaceY = UEValue.AsFloat(Canvas.GetProp("SpaceY")), Font = UE2Fonts.Of(Canvas.GetProp("Font"), root) };
+            UE2Canvas Text() => new UE2Canvas { SpaceX = Canvas.GetF("SpaceX"), SpaceY = Canvas.GetF("SpaceY"), Font = UE2Fonts.Of(Canvas.GetProp("Font"), root) };
             Measure = (f, sx, sy, t) => { Text().ClippedStrLen(UE2Fonts.Of(f, root), sx, sy, out int xl, out int yl, t); return (xl, yl); };
             Wrap = (t, w, f, eol) => { var l = new List<string>(); Text().WrapStringToArray(t, l, w, UE2Fonts.Of(f, root), eol); return l; };
             return this;
@@ -117,7 +117,7 @@ namespace HP1.UEScript
         static UEObject ColorOf(uint bits)
         {
             var c = new UEObject { IsStruct = true };
-            c.Props["B"] = (byte)bits; c.Props["G"] = (byte)(bits >> 8); c.Props["R"] = (byte)(bits >> 16); c.Props["A"] = (byte)(bits >> 24);
+            c.Props.Put("B", (byte)bits); c.Props.Put("G", (byte)(bits >> 8)); c.Props.Put("R", (byte)(bits >> 16)); c.Props.Put("A", (byte)(bits >> 24));
             return c;
         }
         public static void SetColor(UEObject o, string name, uint bits) => o.SetProp(name, ColorOf(bits));
@@ -164,7 +164,7 @@ namespace HP1.UEScript
         public static void RestoreCanvasState(UEObject c, UE2GuiCanvas cv)
         {
             UEObject k = cv.Canvas;
-            k.SetProp("CurX", UEValue.AsFloat(c.GetProp("SaveX"))); k.SetProp("CurY", UEValue.AsFloat(c.GetProp("SaveY")));
+            k.SetProp("CurX", c.GetF("SaveX")); k.SetProp("CurY", c.GetF("SaveY"));
             SetColor(k, "DrawColor", ColorBits(c, "SaveColor"));
             k.SetProp("Style", Byte(c, "SaveStyle")); k.SetProp("Font", c.GetProp("SaveFont"));
         }

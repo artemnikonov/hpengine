@@ -120,8 +120,8 @@ namespace HP1.UEScript
                 source.Load<UObjectRecordStream>();
                 var obj = new UEObject { Class = cls, Interp = interp };
                 obj.LoadDefaults();
-                obj.Props["Name"] = new UEName(export.ObjectName.ToString());
-                obj.Props["ExportIndex"] = exportIndex;
+                obj.Props.Put("Name", new UEName(export.ObjectName.ToString()));
+                obj.Props.Put("ExportIndex", exportIndex);
                 // The Outer of an actor export is the map package (outer = 0 in the export
                 // table); the package name is held by the owning world.
                 obj.OuterPath = owner.LevelPackageName ??= Path.GetFileNameWithoutExtension(mapPath);
@@ -204,8 +204,8 @@ namespace HP1.UEScript
             foreach (var entry in result.Distinct())
                 if (UEInterpreter.ClassIsA(entry.Runtime.Class, "Mover"))
                 {
-                    entry.Runtime.Props["SavedPos"] = new UEVector(-12345f, -12345f, -12345f);
-                    entry.Runtime.Props["SavedRot"] = new UERotator(123, 456, 789);
+                    entry.Runtime.Props.Put("SavedPos", new UEVector(-12345f, -12345f, -12345f));
+                    entry.Runtime.Props.Put("SavedRot", new UERotator(123, 456, 789));
                 }
 
             // Shipped asserts this rather than searching for it: every
@@ -234,8 +234,8 @@ namespace HP1.UEScript
             // load prime (`Level.TimeSeconds == 0` gate), Trigger ReTriggerDelay and level-base
             // clearing in attach_base.
             UEObject bootstrapLevel = interp.GetLevelInfo();
-            levelInfo.Runtime.Props["Game"] = bootstrapLevel.GetProp(PK.Game);
-            levelInfo.Runtime.Props["Level"] = levelInfo.Runtime;
+            levelInfo.Runtime.Props.Put("Game", bootstrapLevel.GetProp(PK.Game));
+            levelInfo.Runtime.Props.Put("Level", levelInfo.Runtime);
             // The interpreter SWITCHES to the placed Actors(0) — from here on there is one
             // LevelInfo in the world, as in shipped.
             interp.BindWorldLevelInfo(levelInfo.Runtime);
@@ -243,7 +243,7 @@ namespace HP1.UEScript
             // between these two lines in which the level is bound but nobody can release it.
             owner.NoteBoundWorldLevelInfo(interp, levelInfo.Runtime);
             foreach (var entry in result)
-                if (!entry.Runtime.Props.ContainsKey("Level")) entry.Runtime.Props["Level"] = levelInfo.Runtime;
+                if (!entry.Runtime.Props.ContainsKey("Level")) entry.Runtime.Props.Put("Level", levelInfo.Runtime);
             return result;
         }
 
@@ -293,7 +293,7 @@ namespace HP1.UEScript
                 ?? throw new InvalidDataException($"export {export.ObjectName}: class {className} not found");
             var obj = new UEObject { Class = cls, Interp = interp };
             obj.LoadDefaults();
-            obj.Props["Name"] = new UEName(export.ObjectName.ToString());
+            obj.Props.Put("Name", new UEName(export.ObjectName.ToString()));
             UObject source = export.Object;
             // A resource's Outer is the export group or the package itself.
             obj.OuterPath = source.Outer is not null
@@ -349,7 +349,7 @@ namespace HP1.UEScript
                     if (entry.Runtime.GetProp(name) is not System.Collections.IList list)
                     {
                         var created = new List<object>();
-                        entry.Runtime.Props[name] = created;
+                        entry.Runtime.Props.Put(name, created);
                         list = created;
                     }
                     int required = Math.Max(slot + 1, declaration?.ArrayDim ?? 0);
@@ -357,7 +357,7 @@ namespace HP1.UEScript
                     list[slot] = value;
                 }
                 else
-                    entry.Runtime.Props[name] = value;
+                    entry.Runtime.Props.Put(name, value);
             }
 
             foreach (var tag in entry.Source.Properties ?? Enumerable.Empty<UDefaultProperty>())
@@ -480,10 +480,10 @@ namespace HP1.UEScript
             {
                 if (f.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.Native)
                     || f.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.Transient)) continue;
-                if (f.ArrayDim <= 1) { bag.Props[f.Name.ToString()] = ReadItem(f, raw, ref pos, package, byExport); continue; }
+                if (f.ArrayDim <= 1) { bag.Props.Put(f.Name.ToString(), ReadItem(f, raw, ref pos, package, byExport)); continue; }
                 var items = new List<object>(f.ArrayDim);
                 for (int i = 0; i < f.ArrayDim; i++) items.Add(ReadItem(f, raw, ref pos, package, byExport));
-                bag.Props[f.Name.ToString()] = items;
+                bag.Props.Put(f.Name.ToString(), items);
             }
             return bag;
         }
@@ -841,7 +841,7 @@ namespace HP1.UEScript
         private static UEObject Struct(params (string Name, object Value)[] fields)
         {
             var value = new UEObject { IsStruct = true };
-            foreach (var field in fields) value.Props[field.Name] = field.Value;
+            foreach (var field in fields) value.Props.Put(field.Name, field.Value);
             return value;
         }
 

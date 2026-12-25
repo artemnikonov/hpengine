@@ -137,7 +137,7 @@ namespace HP1.UEScript
             ActorsById.Clear();
             foreach (UEObject actor in Actors)
             {
-                int exportIndex = UEInterpreter.ToInt(actor.GetProp(PK.ExportIndex));
+                int exportIndex = actor.GetI(PK.ExportIndex);
                 // One actor can occupy two Actors slots (shipped data of five maps,
                 // see UEActorGraphLoader) — the export index then maps to the same
                 // object, not a conflict.
@@ -361,7 +361,7 @@ namespace HP1.UEScript
         float LiveLevelTime()
         {
             UEObject lvl = Actors.Count > 0 ? Actors[0] : null;
-            return lvl is null ? 0f : UEValue.AsFloat(lvl.GetProp(PK.TimeSeconds));
+            return lvl is null ? 0f : lvl.GetF(PK.TimeSeconds);
         }
         public void Present() => Present(LatestFrame);
 
@@ -533,16 +533,16 @@ namespace HP1.UEScript
             foreach (MoveHit hit in ActorLineCheck(start, end, Vector3.zero))
             {
                 UEObject p = hit.Actor;
-                if (!UEInterpreter.ClassIsA(p.Class, "Pawn") || UEInterpreter.ToBool(p.GetProp(PK.bHidden))) continue;
+                if (!UEInterpreter.ClassIsA(p.Class, "Pawn") || p.GetZ(PK.bHidden)) continue;
                 // A pawn that is not drawn (DT_None: VenTent2Head, the tentacula's head hit box) hides nothing.
-                if (UEValue.ToInt(p.GetProp(PK.DrawType)) == 0) continue;
+                if (p.GetI(PK.DrawType) == 0) continue;
                 // A see-through pawn (Harry under the cloak, Opacity 0.15; the ghosts, STY_Translucent) lets the lamp show
                 // through, so its corona stays: blending as the mesh draw resolves it, plus STY_Modulated.
-                int style = UEValue.ToInt(p.GetProp(PK.Style));
+                int style = p.GetI(PK.Style);
                 float opacity = p.GetProp(PK.Opacity) is { } op ? UEValue.AsFloat(op) : 1f;
                 if (MeshTriangleOrder.ActorPolyFlags(style, opacity) != 0 || style == StyleModulated) continue;
-                Vector3 loc = UEInterpreter.AsVector3(p.GetProp(PK.Location));
-                float r = UEInterpreter.AsFloat(p.GetProp(PK.CollisionRadius)), h = UEInterpreter.AsFloat(p.GetProp(PK.CollisionHeight));
+                Vector3 loc = p.GetV(PK.Location);
+                float r = p.GetF(PK.CollisionRadius), h = p.GetF(PK.CollisionHeight);
                 Vector3 d = start - loc, e = end - loc;
                 if (d.x * d.x + d.y * d.y <= r * r && Math.Abs(d.z) <= h) continue;
                 // A pawn whose cylinder holds the lamp is its housing, not something in front of it: HP2's lamp props are
@@ -574,7 +574,7 @@ namespace HP1.UEScript
             else if (src?.Vertex(mp.MeshPath) is UERawVertexMesh m)
             { (wv, tri, mat, mflags) = (m.wedgeVertex, m.triWedge, m.triMaterial, m.materialFlags); }
             else throw new InvalidOperationException($"corona pawn trace: mesh {mp.MeshPath} of class {cls ?? "?"} has no faces to test");
-            int actorFlags = MeshTriangleOrder.ActorPolyFlags(UEValue.ToInt(p.GetProp(PK.Style)),
+            int actorFlags = MeshTriangleOrder.ActorPolyFlags(p.GetI(PK.Style),
                 p.GetProp(PK.Opacity) is { } op ? UEValue.AsFloat(op) : 1f);
             const int SeeThrough = 0x1 | 0x4 | 0x40;   // PF_Invisible | PF_Translucent | PF_Modulated
             UEVector[] pts = mp.Points;
@@ -630,9 +630,9 @@ namespace HP1.UEScript
         {
             UEObject player = LocalPlayer;
             if (player is null || player.Destroyed) return false;
-            player.Props["bSongFinished"] = true;
-            player.Props["Song"] = null;
-            player.Props["Transition"] = (byte)1; // MTRAN_Instant
+            player.Props.Put("bSongFinished", true);
+            player.Props.Put("Song", null);
+            player.Props.Put("Transition", (byte)1); // MTRAN_Instant
             return true;
         }
 
@@ -640,7 +640,7 @@ namespace HP1.UEScript
         {
             UEObject player = LocalPlayer;
             if (player is null || player.Destroyed) return;
-            player.Props["bSongFinished"] = finished;
+            player.Props.Put("bSongFinished", finished);
         }
 
         // Start block of Galaxy UpdateMusic (Galaxy.dll.c:7385-7451): at its end `ViewActor+0x55a = 0`
@@ -651,7 +651,7 @@ namespace HP1.UEScript
         {
             UEObject player = LocalPlayer;
             if (player is null || player.Destroyed) return;
-            player.Props["Transition"] = (byte)0;
+            player.Props.Put("Transition", (byte)0);
         }
 
         // Galaxy SetViewport(viewport) after SetViewport(NULL) (window focus lost/regained):
@@ -663,7 +663,7 @@ namespace HP1.UEScript
             UEObject player = LocalPlayer;
             if (player is null || player.Destroyed) return;
             if (player.GetProp("Song") is not null && UEInterpreter.AsByte(player.GetProp("Transition")) == 0)
-                player.Props["Transition"] = (byte)1;
+                player.Props.Put("Transition", (byte)1);
         }
         // TickAnimation slot (mesh/anim layer).
         public Action<UEInterpreter, UEObject, float> AnimationHook;
@@ -718,7 +718,7 @@ namespace HP1.UEScript
         // Error policy for script event bodies driven from the tick skeleton:
         // default runs directly (an exception is a loud stop); a frontend may
         // install a log-and-continue policy.
-        static readonly Action<Action, string> DefaultGuard = (body, what) => body();
+        static readonly Action<Action, string> DefaultGuard = UELifecycle.DefaultGuard;
         Action<Action, string> _guard = DefaultGuard;
         public Action<Action, string> Guard
         {
@@ -754,7 +754,7 @@ namespace HP1.UEScript
             UEObject level = interp.GetLevelInfo();
             _clockLevel = level;
             _clockFixed = 0;
-            level.Props["TimeSeconds"] = 0f;
+            level.Props.Put("TimeSeconds", 0f);
             // UGameEngine::LoadMap: GLevel->UpdateTime(Info) (vtable +0xe4,
             // call 0x1039d868) — at level bring-up, before GameInfo/BeginPlay.
             UpdateTime(level);
@@ -774,14 +774,14 @@ namespace HP1.UEScript
         {
             if (level is null) return;
             DateTime t = LocalTimeSource();
-            level.Props["Year"] = t.Year;
-            level.Props["Month"] = t.Month;
-            level.Props["DayOfWeek"] = (int)t.DayOfWeek;
-            level.Props["Day"] = t.Day;
-            level.Props["Hour"] = t.Hour;
-            level.Props["Minute"] = t.Minute;
-            level.Props["Second"] = t.Second;
-            level.Props["Millisecond"] = t.Millisecond;
+            level.Props.Put("Year", t.Year);
+            level.Props.Put("Month", t.Month);
+            level.Props.Put("DayOfWeek", (int)t.DayOfWeek);
+            level.Props.Put("Day", t.Day);
+            level.Props.Put("Hour", t.Hour);
+            level.Props.Put("Minute", t.Minute);
+            level.Props.Put("Second", t.Second);
+            level.Props.Put("Millisecond", t.Millisecond);
         }
 
         // SLOWED FIRST FRAMES AFTER A LOAD (ticks 2-3 only: NOT ORIGINAL, author decision 2026-11-23,
@@ -825,13 +825,13 @@ namespace HP1.UEScript
             if (!(clamped >= 0.005f)) clamped = 0.005f;
             else if (!(clamped < 0.1f)) clamped = 0.1f;
             UEObject level = interp.GetLevelInfo();
-            float dilation = UEInterpreter.AsFloat(level.GetProp(PK.TimeDilation));
+            float dilation = level.GetF(PK.TimeDilation);
             float levelDelta = clamped * dilation;
             const double fixedScale = 4294967296.0;
             if (!ReferenceEquals(_clockLevel, level))
                 InitializeLevelClock(interp);
             _clockFixed = checked(_clockFixed + (long)((double)clamped * dilation * fixedScale));
-            level.Props["TimeSeconds"] = (float)(_clockFixed / fixedScale);
+            level.Props.Put("TimeSeconds", (float)(_clockFixed / fixedScale));
             UpdateTime(level);   // ULevel::Tick 0x103b70e4, right after TimeSeconds
             return levelDelta;
         }

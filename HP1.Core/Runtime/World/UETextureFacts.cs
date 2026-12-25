@@ -244,7 +244,7 @@ namespace HP1.UEScript
                             + "CreateTextureFromBMP texture has no Core UTexture::Update state (UETextureAnim keeps package chains): not ported");
                     int live = 0;
                     foreach (var pair in PolyBits())
-                        if (UEInterpreter.ToBool(o.GetProp(pair.Key))) live |= pair.Value;
+                        if (o.GetZ(pair.Key)) live |= pair.Value;
                     return live;
                 case UEResourceRef rr: path = rr.ObjectPath ?? rr.Name; cls = rr.Class; break;
                 case UObject uo: path = uo.GetPath(); cls = uo.Class?.Name; break;
@@ -305,10 +305,10 @@ namespace HP1.UEScript
                     + "nowhere to take defaults from");
             var probe = new UEObject { Class = cls };
             probe.LoadDefaults();
-            byte footstep = (byte)UEInterpreter.ToInt(probe.GetProp(PK.FootstepSound));
+            byte footstep = (byte)probe.GetI(PK.FootstepSound);
             int poly = 0;
             foreach (var pair in PolyBits())
-                if (UEInterpreter.ToBool(probe.GetProp(pair.Key))) poly |= pair.Value;
+                if (probe.GetZ(pair.Key)) poly |= pair.Value;
             var facts = (footstep, poly);
             _classDefaults[className] = facts;
             return facts;

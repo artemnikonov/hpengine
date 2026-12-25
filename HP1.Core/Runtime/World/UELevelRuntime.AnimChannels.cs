@@ -31,7 +31,7 @@ namespace HP1.UEScript
             var list = new List<object>();
             if (_animChannels.TryGetValue(owner, out var channels))
                 foreach (AnimChannelEntry e in channels) list.Add(e.Object);
-            owner.Props["AuxAnims"] = list;
+            owner.Props.Put("AuxAnims", list);
         }
 
         // Save load. In shipped the channel list IS the AuxAnims array (+0x6c/+0x70): CreateAnimChannel's dedup
@@ -57,8 +57,8 @@ namespace HP1.UEScript
                     channels.Add(new AnimChannelEntry
                     {
                         Object = ch,
-                        BoneIndex = UEInterpreter.ToInt(ch.GetProp(PK.AnimBone)),
-                        AutoDestroy = UEInterpreter.ToBool(ch.GetProp(PK.bAnimTransient)),
+                        BoneIndex = ch.GetI(PK.AnimBone),
+                        AutoDestroy = ch.GetZ(PK.bAnimTransient),
                     });
                 }
                 _animChannels[a] = channels;
@@ -96,8 +96,8 @@ namespace HP1.UEScript
                 list.Add(new AnimChannelEntry
                 {
                     Object = ch,
-                    BoneIndex = UEInterpreter.ToInt(ch.GetProp(PK.AnimBone)),
-                    AutoDestroy = UEInterpreter.ToBool(ch.GetProp(PK.bAnimTransient))
+                    BoneIndex = ch.GetI(PK.AnimBone),
+                    AutoDestroy = ch.GetZ(PK.bAnimTransient)
                 });
             if (list.Count == 0) _animChannels.Remove(owner);
             else _animChannels[owner] = list;
@@ -106,7 +106,7 @@ namespace HP1.UEScript
 
         static bool NotReplaceableHp2(UEObject channel)
             => UEGameProfile.Current.Game == UEEdition.Game.HP2
-               && UEInterpreter.ToBool(channel.GetProp("bAnimNotReplaceable"));
+               && channel.GetZ("bAnimNotReplaceable");
 
         public IReadOnlyList<AnimChannelEntry> AnimChannelsOf(UEObject owner)
             => owner is not null && _animChannels.TryGetValue(owner, out var c)
@@ -134,7 +134,7 @@ namespace HP1.UEScript
                     // assigns the chosen one to it — so it is the actor's current
                     // AnimSequence, which this port already models by that name
                     // (SetAnimation clears it the same way, with 'None').
-                    channels[i].Object.Props["AnimSequence"] = new UEName("None");
+                    channels[i].Object.Props.Put("AnimSequence", new UEName("None"));
                     continue;
                 }
                 DestroyActor(interp, channels[i].Object);
@@ -178,9 +178,9 @@ namespace HP1.UEScript
             // `mov eax,[ebp-0x24]`; Ghidra shows only the shared epilogue call
             // (returning None here would be wrong).
             foreach (AnimChannelEntry e in channels)
-                if (UEInterpreter.ToInt(e.Object.GetProp(PK.AnimBone)) == boneIndex
-                    && UEInterpreter.ToBool(e.Object.GetProp(PK.bAnimTransient)) == autoDestroy
-                    && (!hp2 || UEInterpreter.ToBool(e.Object.GetProp("bAnimNotReplaceable")) == notReplaceable))
+                if (e.Object.GetI(PK.AnimBone) == boneIndex
+                    && e.Object.GetZ(PK.bAnimTransient) == autoDestroy
+                    && (!hp2 || e.Object.GetZ("bAnimNotReplaceable") == notReplaceable))
                     return e.Object;
 
             // Shipped spawns through ULevel::SpawnActor at the OWNER's
@@ -191,18 +191,18 @@ namespace HP1.UEScript
             // SpawnActor.
             if (cls is null) return null;   // ULevel::SpawnActor(NULL class) -> NULL
             UEObject channel = SpawnActor(interp, owner, cls, owner, null,
-                UEInterpreter.AsVector3(owner.GetProp(PK.Location)),
-                UEInterpreter.AsRotator(owner.GetProp(PK.Rotation)));
+                owner.GetV(PK.Location),
+                owner.GetR(PK.Rotation));
             if (channel is null) return null;
             // After the spawn shipped copies onto the channel (27804-27808; names
             // by the property-offset oracle): Mesh (+0x164), SkelAnim (+0x68),
             // AnimBone (+0x64, the bone index as a byte) and bAnimTransient
             // (+0x28 bit 0x100) from the 5th argument.
-            channel.Props["Mesh"] = owner.GetProp(PK.Mesh);
-            channel.Props["SkelAnim"] = owner.GetProp(PK.SkelAnim);
-            channel.Props["AnimBone"] = (byte)boneIndex;
-            channel.Props["bAnimTransient"] = autoDestroy;
-            if (hp2) channel.Props["bAnimNotReplaceable"] = notReplaceable;
+            channel.Props.Put("Mesh", owner.GetProp(PK.Mesh));
+            channel.Props.Put("SkelAnim", owner.GetProp(PK.SkelAnim));
+            channel.Props.Put("AnimBone", (byte)boneIndex);
+            channel.Props.Put("bAnimTransient", autoDestroy);
+            if (hp2) channel.Props.Put("bAnimNotReplaceable", notReplaceable);
 
             // AT_Combine (1): the channel goes to the HEAD of AuxAnims and
             // nothing is removed (27809-27812). AT_Replace (0): channels whose
@@ -265,7 +265,7 @@ namespace HP1.UEScript
                 if (NotReplaceableHp2(channels[i].Object)) continue;
                 if (!channels[i].AutoDestroy)
                 {
-                    channels[i].Object.Props["AnimSequence"] = new UEName("None");
+                    channels[i].Object.Props.Put("AnimSequence", new UEName("None"));
                     continue;
                 }
                 DestroyActor(interp, channels[i].Object);

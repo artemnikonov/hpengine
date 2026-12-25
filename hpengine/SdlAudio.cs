@@ -38,7 +38,14 @@ namespace HPEngine
             };
             host.Runtime.PresentAudioNoDrawNow = System.NoteNoDrawTick;   // Core: a browsing tick has no audio frame
             _out = new AudioOutput(System);
-            if (!device) return;   // probe without a device: the caller pulls the mixer (System.Fill)
+            if (!device)   // probe without a device: the caller pulls the mixer (System.Fill)
+            {
+                // HPENGINE_TEST_HOLD_SOUNDS=1 (a check's aid): the sound packages held as in play (UEReadAhead does it there), so
+                // a judge window's drained audio, the same on every run, is compared with and without them
+                if (Environment.GetEnvironmentVariable("HPENGINE_TEST_HOLD_SOUNDS") == "1")
+                { var held = UEHeldFiles.Hold(UEInstallPath.PackageFiles(root, "Sounds")); Console.WriteLine($"[ReadAhead] sound packages held in memory: {held.Files} files, {held.Bytes >> 20} MB (HPENGINE_TEST_HOLD_SOUNDS)"); }
+                return;
+            }
             UEReadAhead.Start(root);
             Open = pacedNullDevice ? _out.OpenPacedNull(out string err) : _out.Open(out err);
             if (!Open) Console.Error.WriteLine("sound: " + err);
@@ -77,7 +84,7 @@ namespace HPEngine
             if (!Open) return;
             _out.Dispose();
             AudioSystem s = System;
-            Console.WriteLine($"[audio] session: underruns {s.QueueUnderruns}, dropped {s.QueueDropped}, late-frame top-ups {s.QueueTopUps} ({s.TopUpFrames} frames), device {_out.FramesMixed} frames, frame clock {s.MixedSeconds:F3} s");
+            Console.WriteLine($"[audio] session: underruns {s.QueueUnderruns}, dropped {s.QueueDropped}, late-frame top-ups {s.QueueTopUps} ({s.TopUpFrames} frames), device {_out.FramesMixed} frames, frame clock {s.MixedSeconds:F3} s{s.MixHashText}");
         }
 
         // Windowless probe (--audio-probe <ticks>): Core tick -> Update -> Fill without a device, report.

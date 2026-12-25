@@ -75,12 +75,19 @@ namespace HP1.UEScript.Render
     }
 
     // NOT ORIGINAL, render only (D-93): vertices First .. First + Count - 1 of a projector batch stream carry (P, 1) * Matrix in
-    // TexCoord0, Matrix the RenderInfo's at the tick; Owner the actor the projector follows (a ShadowProjector's ShadowActor).
+    // TexCoord0, Matrix the RenderInfo's at the tick; Owner the projector and its place.
     public sealed class UE2InterpProjected
     {
         public int First, Count;
-        public object Owner;
+        public UE2InterpFollow Owner;
         public float[] Matrix;
+    }
+
+    // NOT ORIGINAL, render only (D-93): a projector following an actor (a ShadowProjector) and its Location at the tick.
+    public sealed class UE2InterpFollow
+    {
+        public readonly object Projector; public readonly UEVector Location;
+        public UE2InterpFollow(object projector, UEVector location) { Projector = projector; Location = location; }
     }
 
     public sealed class UE2IndexBuffer
@@ -104,9 +111,11 @@ namespace HP1.UEScript.Render
         // NOT ORIGINAL, render only (D-93 "HP3 display interpolation"): on a SetTransform, what the matrix places - the actor
         // (UEObject) of a world transform, a scene node's key (string) of a view transform - so the frontend can draw display
         // frames between two ticks (a scene node's key also on its projection, SetTransform 2; a UE2InterpPart for an emitter's
-        // own transform and a mesh particle's); on a SetMaterial, the actor a projector material's projector follows (a
-        // ShadowProjector's ShadowActor). null: not interpolated. Not a slot argument (no Line(), no judge reads it).
+        // own transform and a mesh particle's); on a SetMaterial, a projector material's projector that follows an actor
+        // (a UE2InterpFollow). null: not interpolated. Not a slot argument (no Line(), no judge reads it).
         public object InterpKey;
+        // The same for a world transform (SetTransform 0) of an actor drawn into its shadow bitmap (FShadowRenderInterface).
+        public object InterpShadow;
     }
 
     // The FD3DRenderState fields SetMaterial [HP3 D3DDrv 0x1001e3d0] reads, as the recorded slots leave them. Values right
@@ -220,7 +229,22 @@ namespace HP1.UEScript.Render
             return n;
         }
         // A new level: the layers the last batch wrote (rewritten before each use) and its kept compile held the level before in memory.
-        internal static void LevelGone() { TerrainMaterialNode.R.Clear(); TerrainMaterialNode.BindMemo = null; }
+        // The same for every material node of the process (the original's are objects of the transient package, each made
+        // once; here a level's material graph makes the nodes of that level's materials): the references its last use wrote
+        // (each rewritten before the next use: the cited bodies) and its kept compile, whose passes and read marks are that
+        // graph's nodes, kept the graph - and through it the frame owner and the level - for the rest of the session.
+        internal static void LevelGone()
+        {
+            TerrainMaterialNode.R.Clear(); TerrainMaterialNode.BindMemo = null;
+            if (HP1.Core.UELevelRelease.Hold("material")) return;
+            Forget(UE2SolidColorProxy.White.Node);
+            UE2ProjectorRenderInfo.LevelGone(); UE2ProjectorBatch.LevelGone(); UEMaterialCompiler.LevelGone();
+        }
+        internal static void Forget(UEMaterialNode n, params string[] written)
+        {
+            foreach (string k in written) n.R.Remove(k);
+            n.BindMemo = null;
+        }
         static readonly UEMaterialNode TerrainMaterialNode = new() { Id = "TerrainMaterial", Classes = new[] { "TerrainMaterial", "RenderedMaterial", "Material" } };
 
         // UShadowBitmapMaterial::Get (UE2ShadowBitmap.Get): the list SetMaterial records on and the material's node
@@ -435,7 +459,9 @@ namespace HP1.UEScript.Render
         static void CheckHit(UEMaterialNode node, BindMemo hit, UEMaterialPass[] p, bool cacheable)
         {
             bool same = cacheable && p.Length == hit.Passes.Length;
-            for (int i = 0; same && i < p.Length; i++) same = ReferenceEquals(p[i], hit.Passes[i]);
+            // a pass that depends on the time is never the table's object (Freeze): the same words, textures and camera stages
+            for (int i = 0; same && i < p.Length; i++)
+                same = ReferenceEquals(p[i], hit.Passes[i]) || (p[i].TimeStage is not null || p[i].TimeColor is not null) && PassContent.Instance.Equals(p[i], hit.Passes[i]);
             if (!same)
                 throw new InvalidOperationException($"HP3_BIND_MEMO_VERIFY: the kept pass list of {node.Id} differs from its compile "
                     + $"(passes {hit.Passes.Length} -> {p.Length}, cacheable {cacheable})");
@@ -449,13 +475,17 @@ namespace HP1.UEScript.Render
         readonly Dictionary<UEMaterialPass, UEMaterialPass> _frozen = new(PassContent.Instance);
         UEMaterialPass Freeze(UEMaterialPass scratch)
         {
-            if (_frozen.TryGetValue(scratch, out UEMaterialPass kept)) return kept;
-            if (_frozen.Count >= MaxFrozen) { _frozen.Clear(); _frozenEpoch++; }
+            // a pass that depends on the time (NOT ORIGINAL, render only: UEMaterialPass.TimeStage / TimeColor) is its own
+            // object: equal words do not make two materials' functions of the time equal, and its words change every tick
+            bool timed = scratch.TimeStage is not null || scratch.TimeColor is not null;
+            if (!timed && _frozen.TryGetValue(scratch, out UEMaterialPass kept)) return kept;
+            if (!timed && _frozen.Count >= MaxFrozen) { _frozen.Clear(); _frozenEpoch++; }
             var copy = new UEMaterialPass();
             Array.Copy(scratch.W, copy.W, UEMaterialPass.Words);
             Array.Copy(scratch.Tex, copy.Tex, copy.Tex.Length);
             Array.Copy(scratch.CameraStage, copy.CameraStage, copy.CameraStage.Length);
-            _frozen.Add(copy, copy);
+            copy.TimeStage = scratch.TimeStage; copy.TimeColor = scratch.TimeColor;
+            if (!timed) _frozen.Add(copy, copy);
             return copy;
         }
 
@@ -549,8 +579,11 @@ namespace HP1.UEScript.Render
         int _stamp;
         public int Rereads;   // nodes read again because their object changed (a check's proof the branch ran)
 
+        // The graph's level was left (UEHp3FrameHost.Release): the poison check's mark (HP1.Core.UELevelRelease).
+        internal string ReleasedLevel;
         public UEMaterialNode Node(object r)
         {
+            if (HP1.Core.UELevelRelease.Poison && ReleasedLevel is not null) HP1.Core.UELevelRelease.Used(ReleasedLevel, "material graph Node()");
             UEObject o = r as UEObject ?? Resolve(r);
             if (o is null) return null;
             UEMaterialNode n = NodeOf(o);
@@ -699,6 +732,15 @@ namespace HP1.UEScript.Render
         // Cache ids the render device flushes after this list's commands (URenderDevice vtable +0x80 with the id, from the
         // vertex pool's tick: UE2SkeletalRender.EndScene). The frontend drops its cached resource for each.
         public readonly List<object> FlushedResources = new();
+        // The texture nodes of LevelInfo.PrecacheMaterials as the level's precache Draw left them (UE2PlayerSceneNode
+        // .Precache: the original precaches each of those materials on the device, RI vtable +0x3c): the frontend makes
+        // their GPU textures with this frame, so that the first draw of one in play makes nothing (DECISIONS 2026-12-23,
+        // rule 3). Empty in every other frame; not part of the frame file (a replay draws without it, the same pixels).
+        public readonly List<object> PrecacheTextures = new();
+        // NOT ORIGINAL (rule 3, DECISIONS 2026-12-24): the materials of the level's reach list (UEHp3Map.ReachMaterials: what the
+        // loaded classes reference beyond the placed actors' Skins), added to the list above by the same precache Draw.
+        // Null in every other frame.
+        public Func<IEnumerable<object>> ReachMaterials;
         // UGameEngine::Draw's RenderMovie after the list (UEHp3Movie.RenderMovie): the whole back buffer as X8R8G8B8 rows (B, G, R,
         // 0; Width x Height x 4 bytes) that replace what the list drew; null when no movie plays.
         public byte[] MovieSurface;
@@ -723,7 +765,9 @@ namespace HP1.UEScript.Render
         public void LeaveScope() => Scopes?.Add((Commands.Count, null, null));
         UE2RenderCommand Add(UE2RenderSlot s, int[] i = null, float[] f = null, object r = null)
         {
-            var c = new UE2RenderCommand { Slot = s, I = i ?? System.Array.Empty<int>(), F = f ?? System.Array.Empty<float>(), Ref = r };
+            // the command and the argument arrays its callers pass: UE2FrameRecycle (new objects, or a released frame's)
+            UE2RenderCommand c = UE2FrameRecycle.RentCommand();
+            c.Slot = s; c.I = i ?? System.Array.Empty<int>(); c.F = f ?? System.Array.Empty<float>(); c.Ref = r;
             Commands.Add(c); OnCommand?.Invoke(c); return c;
         }
         public void PushState() { Add(UE2RenderSlot.PushState); _msSaved.Push(_ms); _ms = _ms.Clone(); }
@@ -742,43 +786,44 @@ namespace HP1.UEScript.Render
         // [0x104e0400]; every other slot goes on to this list.
         public UE2ShadowInterface Shadow;
 
-        public void SetCullMode(int mode) { if (Shadow is null) Add(UE2RenderSlot.SetCullMode, new[] { mode }); }
+        public void SetCullMode(int mode) { if (Shadow is null) Add(UE2RenderSlot.SetCullMode, UE2FrameRecycle.Ints(mode)); }
         // Clear(UseColor, Color, UseDepth, Depth, UseStencil, StencilValue) (added by the bsp track's frame owner)
         public void Clear(bool useColor, uint color, bool useDepth, float depth, bool useStencil, int stencil)
-            => Add(UE2RenderSlot.Clear, new[] { useColor ? 1 : 0, (int)color, useDepth ? 1 : 0, useStencil ? 1 : 0, stencil }, new[] { depth });
-        public void SetAmbientLight(uint color) { if (Shadow is null) Add(UE2RenderSlot.SetAmbientLight, new[] { (int)color }); }
+            => Add(UE2RenderSlot.Clear, UE2FrameRecycle.Ints(useColor ? 1 : 0, (int)color, useDepth ? 1 : 0, useStencil ? 1 : 0, stencil), UE2FrameRecycle.Floats(depth));
+        public void SetAmbientLight(uint color) { if (Shadow is null) Add(UE2RenderSlot.SetAmbientLight, UE2FrameRecycle.Ints((int)color)); }
         // EnableLighting(UseDynamic, UseStatic, Modulate2X, Lightmap, LightingOnly, LitSphere)
         // Original: D3DDrv.dll not exported: FUN_1001af80 [HP3 0x1001af80] (slot 9): +0x1a0 the lightmap's FD3DTexture (0 without
         // one), +0x19c LightingOnly, +0x190 UseDynamic, +0x194 UseStatic, +0x198 Modulate2X, +0x1a4 the sphere
         public void EnableLighting(bool dynamic, bool stat, bool mod2x, object lightmap, bool lightingOnly, in FSphere4 sphere)
         {
             if (Shadow != null) return;
-            Add(UE2RenderSlot.EnableLighting, new[] { dynamic ? 1 : 0, stat ? 1 : 0, mod2x ? 1 : 0, lightingOnly ? 1 : 0 },
-                new[] { sphere.X, sphere.Y, sphere.Z, sphere.W }, lightmap);
+            Add(UE2RenderSlot.EnableLighting, UE2FrameRecycle.Ints(dynamic ? 1 : 0, stat ? 1 : 0, mod2x ? 1 : 0, lightingOnly ? 1 : 0),
+                UE2FrameRecycle.Floats(sphere.X, sphere.Y, sphere.Z, sphere.W), lightmap);
             _ms.Lightmap = lightmap != null; _ms.LightingOnly = lightingOnly; _ms.UseDynamicLighting = dynamic;
             _ms.UseStaticLighting = stat; _ms.Modulate2X = mod2x;
         }
         public void SetLight(int index, object light, float scale)
         {
-            if (Shadow is null) Add(UE2RenderSlot.SetLight, new[] { index }, new[] { scale }, light).Light = (light as UE2SmLight ?? (light as UE2DynamicLight)?.Sm)?.Snapshot();
+            if (Shadow is null) Add(UE2RenderSlot.SetLight, UE2FrameRecycle.Ints(index), UE2FrameRecycle.Floats(scale), light).Light = (light as UE2SmLight ?? (light as UE2DynamicLight)?.Sm)?.Snapshot();
         }
         // SetGlobalColor(FColor) (slot 13, UMeshEmitter::RenderParticles per particle): the colour as its dword
-        public void SetGlobalColor(uint color) { if (Shadow is null) Add(UE2RenderSlot.SetGlobalColor, new[] { (int)color }); }
-        public void SetNPatchTesselation(float level) { if (Shadow is null) Add(UE2RenderSlot.SetNPatchTesselation, null, new[] { level }); }
+        public void SetGlobalColor(uint color) { if (Shadow is null) Add(UE2RenderSlot.SetGlobalColor, UE2FrameRecycle.Ints((int)color)); }
+        public void SetNPatchTesselation(float level) { if (Shadow is null) Add(UE2RenderSlot.SetNPatchTesselation, null, UE2FrameRecycle.Floats(level)); }
         // Original: D3DDrv.dll not exported: FUN_10017d80 [HP3 0x10017d80] (slot 14): type 1 copies the matrix to +0x78
         public void SetTransform(int type, float[] matrix16)
         {
-            Add(UE2RenderSlot.SetTransform, new[] { type }, (float[])matrix16.Clone());
+            Add(UE2RenderSlot.SetTransform, UE2FrameRecycle.Ints(type), UE2FrameRecycle.FloatsCopy(matrix16));
             if (type == 1) _ms.View = (float[])matrix16.Clone();
         }
-        // NOT ORIGINAL, render only (D-93 "HP3 display interpolation"): SetTransform with UE2RenderCommand.InterpKey; no key
-        // inside an FShadowRenderInterface (a shadow bitmap's own view of its actor stays the tick's). InterpActor: the actor
+        // NOT ORIGINAL, render only (D-93 "HP3 display interpolation"): SetTransform with UE2RenderCommand.InterpKey; inside
+        // an FShadowRenderInterface only a world transform's, as InterpShadow (the bitmap's own view stays the tick's). InterpActor: the actor
         // FDynamicActor::Render is drawing (UE2ActorRender), the key of its root transform.
         public object InterpActor;
         public void SetTransform(int type, float[] matrix16, object interpKey)
         {
             SetTransform(type, matrix16);
             if (Shadow is null) Commands[^1].InterpKey = interpKey;
+            else if (type == 0) Commands[^1].InterpShadow = interpKey;
         }
         public void SetMaterial(object material, object interpKey)
         {
@@ -793,27 +838,27 @@ namespace HP1.UEScript.Render
             var c = Add(UE2RenderSlot.SetMaterial, null, null, material);
             if (Binder != null) c.Passes = passes;
         }
-        public void SetZBias(int bias) => Add(UE2RenderSlot.SetZBias, new[] { bias });
-        public void SetVertexStreams(int shader, UE2VertexStream[] streams) { var c = Add(UE2RenderSlot.SetVertexStreams, new[] { shader }); c.Streams = streams; }
-        public void SetIndexBuffer(UE2IndexBuffer buffer, int baseIndex) => Add(UE2RenderSlot.SetIndexBuffer, new[] { baseIndex }, null, buffer);
+        public void SetZBias(int bias) => Add(UE2RenderSlot.SetZBias, UE2FrameRecycle.Ints(bias));
+        public void SetVertexStreams(int shader, UE2VertexStream[] streams) { var c = Add(UE2RenderSlot.SetVertexStreams, UE2FrameRecycle.Ints(shader)); c.Streams = streams; }
+        public void SetIndexBuffer(UE2IndexBuffer buffer, int baseIndex) => Add(UE2RenderSlot.SetIndexBuffer, UE2FrameRecycle.Ints(baseIndex), null, buffer);
         public void SetDistanceFog(bool enable, float start, float end, uint color)
         {
-            if (Shadow is null) Add(UE2RenderSlot.SetDistanceFog, new[] { enable ? 1 : 0, (int)color }, new[] { start, end });
+            if (Shadow is null) Add(UE2RenderSlot.SetDistanceFog, UE2FrameRecycle.Ints(enable ? 1 : 0, (int)color), UE2FrameRecycle.Floats(start, end));
         }
         // The device places a dynamic stream / index buffer and returns where it starts; the list keeps that symbolic:
         // DrawPrimitive's index arguments taken from those returns are DynamicBase.
         public const int DynamicBase = -1;
-        public void SetDynamicStream(int shader, UE2VertexStream stream) { var c = Add(UE2RenderSlot.SetDynamicStream, new[] { shader }); c.Streams = new[] { stream }; }
+        public void SetDynamicStream(int shader, UE2VertexStream stream) { var c = Add(UE2RenderSlot.SetDynamicStream, UE2FrameRecycle.Ints(shader)); c.Streams = new[] { stream }; }
         // The dynamic index buffer's start is symbolic too: DrawPrimitive's first index taken from its return is DynamicIndexBase.
         public const int DynamicIndexBase = -2;
         // (sm track, additive) a first index `offset` past that start: DynamicIndexBase - offset (offset 0 is DynamicIndexBase).
         public static int DynamicIndex(int offset) => DynamicIndexBase - offset;
-        public void SetDynamicIndexBuffer(UE2IndexBuffer buffer, int baseVertexIndex) => Add(UE2RenderSlot.SetDynamicIndexBuffer, new[] { baseVertexIndex }, null, buffer);
+        public void SetDynamicIndexBuffer(UE2IndexBuffer buffer, int baseVertexIndex) => Add(UE2RenderSlot.SetDynamicIndexBuffer, UE2FrameRecycle.Ints(baseVertexIndex), null, buffer);
         public void DrawPrimitive(int type, int firstIndex, int numPrimitives, int minIndex, int maxIndex)
-            => Add(UE2RenderSlot.DrawPrimitive, new[] { type, firstIndex, numPrimitives, minIndex, maxIndex });
+            => Add(UE2RenderSlot.DrawPrimitive, UE2FrameRecycle.Ints(type, firstIndex, numPrimitives, minIndex, maxIndex));
         // A first index past the dynamic index buffer's start, DynamicIndexBase + indexOffset (I[5] = indexOffset).
         public void DrawPrimitiveAtDynamicIndex(int type, int indexOffset, int numPrimitives, int minIndex, int maxIndex)
-            => Add(UE2RenderSlot.DrawPrimitive, new[] { type, DynamicIndexBase, numPrimitives, minIndex, maxIndex, indexOffset });
+            => Add(UE2RenderSlot.DrawPrimitive, UE2FrameRecycle.Ints(type, DynamicIndexBase, numPrimitives, minIndex, maxIndex, indexOffset));
 
         static string Fx(float f) => System.BitConverter.SingleToUInt32Bits(f).ToString("x8");
         // One comparable line per command: slot, integers, float bit patterns, the object's label (the caller names objects).

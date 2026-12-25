@@ -25,12 +25,23 @@ namespace HPEngine
         public readonly List<byte[]> Atlases = new();
         // Per Core frame of the last Fill: the draw records SetupForSurf gave a fog map this tick (Core's
         // LevelFogMaps.RecordPolys keys: a record with volumetric lights, Render.dll.c:19944-19947); an HP2 Lumos carrier
-        // takes D3DDrv's single-texture path only then (SdlRenderer.DrawLumos).
+        // gets its fog map pass only then (SdlRenderer.DrawLumos).
         public readonly List<HashSet<int>> Built = new();
         // Mover polygons (MoverScene.FogKeys: slot Record -> (mover ObjectId, FPoly)) and, per Core frame of the last Fill,
         // the polygons whose record has a fog map (Core LevelFogMaps.MoverBuilt: the journal's fogmap=1).
         readonly IReadOnlyList<(int MoverId, int Poly)> _moverKeys;
         public readonly List<HashSet<(int MoverId, int Poly)>> MoverBuilt = new();
+        // Per atlas: how many Fills wrote to it, and the rows [Y0, Y1) the last of them wrote (render scheduling only: the
+        // renderer uploads an atlas when its count moved, and only those rows when it moved by one; RowsToUpload).
+        public readonly List<(int Version, int Y0, int Y1)> Written = new();
+        // The rows [Y0, Y1) of atlas f that a texture holding its bytes as of count `uploaded` (-1: nothing yet) lacks;
+        // null: none. Every row unless exactly one Fill wrote since.
+        public (int Y0, int Y1)? RowsToUpload(int f, int uploaded)
+        {
+            var (version, y0, y1) = Written[f];
+            if (version == uploaded) return null;
+            return uploaded < 0 || version != uploaded + 1 ? (0, H) : (Math.Max(0, y0), Math.Min(H, y1));
+        }
 
         // Layout: shelves by descending VClamp, start (2,2), gap 2; vertex UV3 -> atlas. movers: the mover mesh, whose
         // FogSurfaces share the atlas (their slots after the level's in the input order of the layout).
@@ -74,8 +85,9 @@ namespace HPEngine
                 if (MoverBuilt.Count <= f) MoverBuilt.Add(new HashSet<(int, int)>());
                 if (f < fm.RecordPolys.Count) Built[f].UnionWith(fm.RecordPolys[f].Keys);
                 if (f < fm.MoverBuilt.Count) MoverBuilt[f].UnionWith(fm.MoverBuilt[f]);
-                if (Atlases.Count <= f) Atlases.Add(new byte[W * H * 4]);
+                if (Atlases.Count <= f) { Atlases.Add(new byte[W * H * 4]); Written.Add((0, 0, 0)); }
                 byte[] rgba = Atlases[f];
+                int y0 = int.MaxValue, y1 = 0;
                 foreach (FogSurf s in Surfaces)
                 {
                     byte[] src;
@@ -83,10 +95,11 @@ namespace HPEngine
                     {
                         // Core's tile of a drawn mover polygon; null — no fog-zone record this frame: the slot is emptied.
                         if (f >= fm.MoverTiles.Count || !fm.MoverTiles[f].TryGetValue(_moverKeys[s.Record], out src)) continue;
-                        if (src is null) { Clear(rgba, s); continue; }
+                        if (src is null) { Clear(rgba, s); y0 = Math.Min(y0, s.TileY - 1); y1 = Math.Max(y1, s.TileY + s.VClamp + 1); continue; }
                     }
                     else if (!fm.Tiles[f].TryGetValue(s.Record, out src) || src is null) continue;
                     int w = s.UClamp, h = s.VClamp;
+                    y0 = Math.Min(y0, s.TileY - 1); y1 = Math.Max(y1, s.TileY + h + 1);
                     for (int yy = -1; yy <= h; yy++)
                     {
                         int sy = Math.Clamp(yy, 0, h - 1), ay2 = s.TileY + yy;
@@ -99,6 +112,7 @@ namespace HPEngine
                         }
                     }
                 }
+                if (y1 > y0) Written[f] = (Written[f].Version + 1, y0, y1);
             }
         }
 

@@ -63,8 +63,8 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         // Engine +0xa0 bit 2: the GameEngine class default (no shipped ini sets UseStaticMeshBatching)
         var engDefault = new UEObject { Class = reg.Find("Engine", "GameEngine") ?? throw new InvalidDataException("no Engine.GameEngine class") };
         engDefault.LoadDefaults();
-        useStaticMeshBatching = UEValue.ToBool(engDefault.GetProp("UseStaticMeshBatching"));
-        showLightStats = UEValue.ToBool(engDefault.GetProp("bShowLightStats"));
+        useStaticMeshBatching = engDefault.GetZ("UseStaticMeshBatching");
+        showLightStats = engDefault.GetZ("bShowLightStats");
         // FStats::Render [HP3 0x1051a5e0] draws only when Engine +0x5c/+0x60/+0x68/+0x6c/+0x80/+0x88/+0x8c or GStats +0x114/+0x118
         // is set. All are written only by UEngine::Exec STAT [HP3 0x10409660] (refused: StopOnWords), so they keep the
         // class defaults (none is config); GStats' two start at 0.
@@ -465,13 +465,17 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
     {
         List<UEMaterialNode> todo = null;
         HashSet<UEMaterialNode> seen = null;
+        void Take(object t)
+        {
+            if (t is UEMaterialNode n && !images.ContainsKey(n) && n.IsA("Texture") && !n.IsA("Cubemap") && !madeImages.ContainsKey(n)
+                && !UE2MovieTextures.Is(n) && !UE2ProceduralTextures.Is(n) && UE2SolidColorProxy.ImageOf(n) is null
+                && (seen ??= new(ReferenceEqualityComparer.Instance)).Add(n)) (todo ??= new()).Add(n);
+        }
         foreach (var c in ri.Commands)
             if (c.Passes != null)
                 foreach (var p in c.Passes)
-                    foreach (object t in p.Tex)
-                        if (t is UEMaterialNode n && !images.ContainsKey(n) && n.IsA("Texture") && !n.IsA("Cubemap") && !madeImages.ContainsKey(n)
-                            && !UE2MovieTextures.Is(n) && !UE2ProceduralTextures.Is(n) && UE2SolidColorProxy.ImageOf(n) is null
-                            && (seen ??= new(ReferenceEqualityComparer.Instance)).Add(n)) (todo ??= new()).Add(n);
+                    foreach (object t in p.Tex) Take(t);
+        foreach (object t in ri.PrecacheTextures) Take(t);
         if (todo is null || todo.Count < 4) return;
         var jobs = todo.ConvertAll(n =>
         {
@@ -670,13 +674,13 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
             {
                 FLightMapLight e = lm.Lights8C[i];
                 UEObject a = e.Object00 == 0 ? null : lv.Object(e.Object00);
-                if (a is null || a.Destroyed || UEValue.ToBool(a.GetProp("bDeleteMe"))) continue;
+                if (a is null || a.Destroyed || a.GetZ("bDeleteMe")) continue;
                 var dl = lv.Light(a); var L = dl.Sm;
-                UERotator r = UEValue.AsRotator(a.GetProp("Rotation"));
-                uint fl = (UEValue.ToBool(a.GetProp("bLightChanged")) ? 0x40u : 0) | (UEValue.ToBool(a.GetProp("bDeleteMe")) ? 0x1000u : 0) | (UEValue.ToBool(a.GetProp("bDynamicLight")) ? 0x4000u : 0);
+                UERotator r = a.GetR("Rotation");
+                uint fl = (a.GetZ("bLightChanged") ? 0x40u : 0) | (a.GetZ("bDeleteMe") ? 0x1000u : 0) | (a.GetZ("bDynamicLight") ? 0x4000u : 0);
                 w.WriteLine($"L\t{li}\t{i}\t{UEValue.AsByte(a.GetProp("LightType"))}\t{L.LightEffect}\t{UEValue.AsByte(a.GetProp("LightHue"))}\t{UEValue.AsByte(a.GetProp("LightSaturation"))}"
-                    + $"\t{H(UEValue.AsFloat(a.GetProp("LightBrightness")))}\t{H(UEValue.AsFloat(a.GetProp("LightRadius")))}\t{V(UEValue.AsVector3(a.GetProp("Location")))}\t{r.Pitch},{r.Yaw},{r.Roll}"
-                    + $"\t{H(UEValue.AsFloat(lv.LevelInfo.GetProp("Brightness")))}\t{fl:x}\t{UEValue.AsByte(a.GetProp("LightCone"))}"
+                    + $"\t{H(a.GetF("LightBrightness"))}\t{H(a.GetF("LightRadius"))}\t{V(a.GetV("Location"))}\t{r.Pitch},{r.Yaw},{r.Roll}"
+                    + $"\t{H(lv.LevelInfo.GetF("Brightness"))}\t{fl:x}\t{UEValue.AsByte(a.GetProp("LightCone"))}"
                     + $"\t{H(L.R)},{H(L.G)},{H(L.B)}\t{V(L.Position)}\t{H(L.Radius)}\t{V(L.Direction)}\t{L.Int34}\t{L.Int38}"
                     + $"\t{UEValue.AsByte(a.GetProp("LightPeriod"))}\t{UEValue.AsByte(a.GetProp("LightPhase"))}\t{H(dl.UpdateTime)}");
                 byte[] bits = UE2LightMaps.SmoothLightBitmap(e, e.Int18, e.Int1C, e.Int20, e.Int24);
@@ -752,9 +756,9 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
 
     // AActor::LocalToWorld of an actor's current Location / Rotation / DrawScale / DrawScale3D / PrePivot
     // (the object's own fields: no actor view is made)
-    public static float[] LocalToWorld(UEObject a) => UEHp3Matrix.LocalToWorld(UEValue.AsVector3(a.GetProp("Location")),
-        UEValue.AsRotator(a.GetProp("Rotation")), UEValue.AsFloat(a.GetProp("DrawScale")), UEValue.AsVector3(a.GetProp("DrawScale3D")),
-        UEValue.AsVector3(a.GetProp("PrePivot")));
+    public static float[] LocalToWorld(UEObject a) => UEHp3Matrix.LocalToWorld(a.GetV("Location"),
+        a.GetR("Rotation"), a.GetF("DrawScale"), a.GetV("DrawScale3D"),
+        a.GetV("PrePivot"));
 
     // A drawn frame finished for the frontend in memory (the product): the list as Core recorded and compiled it, the pixels
     // Core decoded or composed for every object that has them (textures, lightmaps), and a name for every object it holds (the executor's log): the
@@ -763,6 +767,7 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
     {
         using var perf = UEHp3Perf.Enter(UEHp3Perf.Phase.FrameCopy);
         var ff = new UE2FinishedFrame { Name = name, List = refused is null ? ri : null, Refused = refused, NotPorted = f.NotPorted.Distinct().ToArray(), ViewCut = UEHp3ViewCut.Count, Seq = UE2FrameRecycle.Finished() };
+        if (drawLevelInfo is not null) ff.LevelTime = drawLevelInfo.GetF(PK.TimeSeconds);
         if (ff.List is null) return ff;
         // the tables sized as the last frame's at once (allocation only: no removals, so the order stays the insertion order)
         ff.Labels.EnsureCapacity(lastLabels); ff.Images.EnsureCapacity(lastImages);
@@ -784,6 +789,10 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
                     foreach (object t in p.Tex) Obj(t);
         }
         foreach (object id in ri.FlushedResources) Obj(id);
+        // the level's precache list (UE2RenderList.PrecacheTextures): their pixels go with this frame, for the device to make
+        // them now. A procedural or movie texture is left to its first draw (its pixels are a tick's, UpdateTexture).
+        foreach (object t in ri.PrecacheTextures)
+            if (t is UEMaterialNode n && !UE2ProceduralTextures.Is(n) && !UE2MovieTextures.Is(n)) Obj(t);
         lastLabels = ff.Labels.Count; lastImages = ff.Images.Count; lastCommands = ri.Commands.Count;
         return ff;
     }
@@ -846,7 +855,7 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
             Key = path,
             Data = UE2StaticMeshReader.ReadStaticMesh(new RawReader(rd.Data) { Position = e.Offset + d.End }, rd.Version),
             Materials = ml.Cast<object>().Select(x => x is UEObject el && el.Props.TryGetValue("Material", out object mo) && Mat(mo) is { } mm ? graph.Node(mm) : null).ToArray(),
-            UseVertexColor = UEValue.ToBool(o.GetProp("UseVertexColor")),
+            UseVertexColor = o.GetZ("UseVertexColor"),
         };
     }
     // a map StaticMeshInstance: its native body (LightInfos, ColorStream)
@@ -895,21 +904,39 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         return volumes[path] = UE2StaticMeshReader.ReadConvexVolume(new RawReader(rd.Data) { Position = e.Offset + end }, rd.Version);
     }
 
+    // The paths of the level's reach list that name a material (UEHp3Map.ReachMaterials), set by the level's owner; the
+    // objects as the frame's own loads make them (a path that does not load is left to the draw that asks for it).
+    public Func<IReadOnlyList<string>> ReachMaterials;
+    IEnumerable<object> ReachObjects(IReadOnlyList<string> pathsOf)
+    {
+        foreach (string p in pathsOf)
+        {
+            UEObject o;
+            try { o = load(p); }
+            catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException or KeyNotFoundException) { continue; }
+            if (o is not null) yield return o;
+        }
+    }
+
     // One viewport frame of the running level after a tick: the frame's inputs read here, then the Core's
     // UE2PlayerSceneNode.GameDraw (PlayerCalcView, the scene node frame, the PlayerController's fog blend state).
     // precache: RenDev->PrecacheOnFlip was set (UEHp3Map.PrecacheOnFlip): Draw's precache branch instead of the frame.
     // movieSize: the size the movie's surface is made at (null: the viewport's) - the port's viewport can be larger than the
     // mode the client asked for (UEHp3Map.AskedSizeX/Y, the desktop-size fullscreen); the surface is then scaled to the frame.
+    // The level was left (UEHp3Map.Release): the poison check's mark on the frame owner and its material graph.
+    internal void Release(string level) => graph.ReleasedLevel = level;
     public (UE2RenderList Ri, UE2LevelFrame F, string Refused) Draw(UEHp3Level lvl, UEInterpreter interp, UEObject pc, UEObject levelInfo, int width, int height, UE2ViewportCanvas vc,
         (int W, int H)? movieSize = null, bool precache = false)
     {
         using var perf = UEHp3Perf.Enter(UEHp3Perf.Phase.FrameBuild);
+        if (HP1.Core.UELevelRelease.Poison && graph.ReleasedLevel is { } gone) HP1.Core.UELevelRelease.Used(gone, "frame owner Draw");
         drawLevelInfo = levelInfo; drawInterp = interp;
         drawLevel = lvl; viewportTime = ViewportClock();
         movies.Interp = interp; movies.Level = lvl;
-        binder.Time = () => UEValue.AsFloat(levelInfo.GetProp(PK.TimeSeconds));                       // Level +0x488
+        binder.Time = () => levelInfo.GetF(PK.TimeSeconds);                       // Level +0x488
         binder.UseFallbacks = () => ((uint)Convert.ToInt64(pc.GetProp(PK.ShowFlags) ?? 0) & 0x40000000) == 0;   // Actor +0x5c4 bit 30
         var ri = new UE2RenderList { Binder = binder, Scopes = RecordScopes ? new() : null, Notes = RecordScopes ? new() : null };
+        if (precache && ReachMaterials is { } reach) ri.ReachMaterials = () => ReachObjects(reach());
         ri.Commands.EnsureCapacity(lastCommands);   // sized as the last frame's list at once (allocation only)
         if (RecordScopes)
             ri.OnCommand = c =>
@@ -936,7 +963,7 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         scene.IsSoftwareRendering = dev.Equals("D3DDrv.D3DRenderDevice", StringComparison.OrdinalIgnoreCase) || dev.Equals("Engine.NullRenderDevice", StringComparison.OrdinalIgnoreCase)
             ? false : throw new NotSupportedException($"IsSoftwareRendering of RenderDevice {dev} is not read");
 
-        float F(string n) => UEValue.AsFloat(pc.GetProp(n));
+        float F(string n) => pc.GetF(n);
         var f = new UE2LevelFrame
         {
             Model = model,
@@ -949,7 +976,7 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
             // ?Lock@UViewport@@UAEHPAEPAH@Z [HP3 0x103f1b20] at 0x103f1c24..0x103f1c3b: Viewport +0x154 = 1 << (RendMap 8 ? 4 : 0)
             Stencil = (byte)(Convert.ToInt32(pc.GetProp("RendMap") ?? 0) == 8 ? 0x10 : 1),
             ViewActorFov = F("FovAngle"),
-            UseFixedVisibility = UEValue.ToBool(pc.GetProp("UseFixedVisibility")),
+            UseFixedVisibility = pc.GetZ("UseFixedVisibility"),
             DynamicAntiPortals = Array.Empty<UE2WalkAntiPortal>(),
             StatsOn = statsOn,
             CameraOverride = CameraOverride,
@@ -963,7 +990,7 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         };
         f.Terrain = (z, k) => Terrain(mapObject(model.Zones[z].ZoneActor) ?? levelInfo, k);
         f.ProjectorWorld = UEHp3Projectors.Current?.World;   // XLevel +0x1138 (the projector natives' level table)
-        f.LevelTime = () => UEValue.AsFloat(levelInfo.GetProp(PK.TimeSeconds));
+        f.LevelTime = () => levelInfo.GetF(PK.TimeSeconds);
         // the render bodies' appFrand (UBeamEmitter::RenderParticles' FRange::GetRand [HP3 0x103ee160]): the original's one
         // C rand() stream; the port draws them from the Core render stream, never the game's (CLAUDE.md section 2)
         f.RenderRandom = (interp.Natives as UENativesCore)?.RenderStream
@@ -1016,7 +1043,7 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
             {
                 string n = $"{a.GetProp("Name")}".ToLowerInvariant();
                 var d = actorRender.GetActorRenderData(a, null);
-                w.WriteLine($"AP\t{z}\t{n}\t{H(d.LocalToWorld)}\t{H(d.Box.Min.x, d.Box.Min.y, d.Box.Min.z, d.Box.Max.x, d.Box.Max.y, d.Box.Max.z)}\t{H(UEValue.AsFloat(a.GetProp("CullDistance")), UEValue.AsFloat(a.GetProp("CullDistanceSW")))}");
+                w.WriteLine($"AP\t{z}\t{n}\t{H(d.LocalToWorld)}\t{H(d.Box.Min.x, d.Box.Min.y, d.Box.Min.z, d.Box.Max.x, d.Box.Max.y, d.Box.Max.z)}\t{H(a.GetF("CullDistance"), a.GetF("CullDistanceSW"))}");
                 if (!done.Add(a)) continue;
                 var cv = ((IUE2ActorAssets)this).ConvexVolume(a.GetProp("AntiPortal"));
                 for (int i = 0; i < cv.FacePlanes.Length; i++)
@@ -1040,6 +1067,10 @@ public sealed class UE2FinishedFrame
     // cutscene camera's instant moves, UEHp3ViewCut); a frame whose count differs from the previous frame's starts a new shot:
     // the frontend draws no view between the two. Read by no judge.
     public int ViewCut;
+    // NOT ORIGINAL, render only (D-93 "HP3 display interpolation", material time): Level.TimeSeconds (+0x488) as this frame's
+    // SetMaterial calls read it (UE2MaterialBinder.Time). The frontend evaluates the passes' functions of the time
+    // (UEMaterialPass.TimeStage / TimeColor) at a display frame's time between the previous frame's and this one. Read by no judge.
+    public float LevelTime;
     // NOT ORIGINAL, render scheduling only: the frame's sequence number (UE2FrameRecycle): the frontend tells Core the lowest one
     // it still holds, so Core reuses the buffers of frames below it. Read by no judge.
     public long Seq;

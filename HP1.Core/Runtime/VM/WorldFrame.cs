@@ -638,12 +638,16 @@ namespace HP1.UEScript
         // player, not the tested actor, so it lives here and not in ActorSnapshot. Without it the member
         // would hide Harry himself: the game is third person, where bBehindView is true.
         public readonly bool BehindView;
+        // NOT ORIGINAL, render only (UEViewCut): the count of frames so far whose view is a cut. Two frames with different
+        // counts are two shots: the display interpolation draws no view between them. Nothing in Core reads it.
+        public readonly int Cut;
         public CameraSnapshot(bool valid, int viewActorId, UEVector location,
-            UERotator rotation, float fovAngle, bool behindView)
+            UERotator rotation, float fovAngle, bool behindView, int cut = 0)
         {
             Valid = valid; ViewActorId = viewActorId; Location = location;
-            Rotation = rotation; FovAngle = fovAngle; BehindView = behindView;
+            Rotation = rotation; FovAngle = fovAngle; BehindView = behindView; Cut = cut;
         }
+        public CameraSnapshot WithCut(int cut) => new(Valid, ViewActorId, Location, Rotation, FovAngle, BehindView, cut);
     }
 
     // One audio command emitted this frame. Unlike the actor
@@ -1009,6 +1013,10 @@ namespace HP1.UEScript
         // HP2: the OpenAL calls the ALAudio device (UEALAudio, Core) made since the previous frame, in call order — the
         // frontend executes them (HPEngine ALExecutor) and decides nothing. Null for HP1 (Galaxy: AudioChannels).
         public IReadOnlyList<UEALAudio.Command> ALCommands { get; internal set; }
+        // The set this frame's pose points, decals and particle list live in (UEFrameSets), null: allocated for this frame
+        // alone. A reader that keeps the frame past the next tick names the set in UEFrameSets.Hold; a copy of the frame
+        // (the window's Detach / Interp.Frame) carries it.
+        public UEFrameSet Arrays { get; set; }
         // The canvas frame Canvas.DrawActor drew this frame's HudKind.Actor commands with, when it is not the master frame
         // (Hor+ widened the master; UEWorldFrameProducer.CanvasSceneNode): its FovAngle and size in canvas pixels. The
         // frontend projects those actors' batches with the frame camera at this FovAngle over this size scaled by
@@ -1045,8 +1053,10 @@ namespace HP1.UEScript
             IReadOnlyList<int> audioCallStops = null, float audioMixDt = 0f, IReadOnlyList<int[]> drawOrder = null,
             int canvasScale = 1, IReadOnlyDictionary<string, string> textureFrames = null,
             IReadOnlyList<ScriptedTexels> scriptedTexels = null, bool pointerTracing = false, bool playerControl = false,
-            IReadOnlyDictionary<string, int> precacheBits = null)
+            IReadOnlyDictionary<string, int> precacheBits = null,
+            float canvasFovAngle = 0f, (int X, int Y) canvasFrameSize = default)
         {
+            CanvasFovAngle = canvasFovAngle; CanvasFrameSize = canvasFrameSize;
             PointerTracing = pointerTracing; PlayerControl = playerControl;
             PrecacheBits = precacheBits ?? _noPrecacheBits;
             ScriptedTexels = scriptedTexels ?? System.Array.Empty<ScriptedTexels>();
@@ -1332,13 +1342,24 @@ namespace HP1.UEScript
         static string NameOf(object o) => (o as UEObject)?.GetProp(PK.Name)?.ToString() ?? "-";
 
         // AActor.AuxAnims -> channel ObjectIds in array order; destroyed actors are not included.
-        static IReadOnlyList<int> AuxAnimIds(object auxAnims)
+        // last: the list of this actor's previous projection; returned when it is the same sequence (allocation only: a
+        // snapshot's list is never changed after it is built).
+        static IReadOnlyList<int> AuxAnimIds(object auxAnims, IReadOnlyList<int> last)
         {
             if (auxAnims is not System.Collections.IList list || list.Count == 0) return null;
-            var ids = new List<int>(list.Count);
-            foreach (object o in list)
-                if (o is UEObject ch && !ch.Destroyed) ids.Add(ch.ObjectId);
-            return ids.Count == 0 ? null : ids;
+            int n = 0; bool same = last is not null;
+            for (int i = 0; i < list.Count; i++)
+                if (list[i] is UEObject ch && !ch.Destroyed)
+                {
+                    if (same && (n >= last.Count || last[n] != ch.ObjectId)) same = false;
+                    n++;
+                }
+            if (n == 0) return null;
+            if (same && n == last.Count) return last;
+            var ids = new List<int>(n);
+            for (int i = 0; i < list.Count; i++)
+                if (list[i] is UEObject ch && !ch.Destroyed) ids.Add(ch.ObjectId);
+            return ids;
         }
         // Enum.ToString() is reflection plus a string per actor per frame; the names are cached once.
         static readonly System.Collections.Concurrent.ConcurrentDictionary<LatentRunState, string> _latentNames = new();
@@ -1402,40 +1423,40 @@ namespace HP1.UEScript
                 name: a.GetProp(PK.Name)?.ToString(),
                 @class: a.Class?.Name,
                 placed: a.GetProp(PK.ExportIndex) is not null,
-                exportIndex: UEValue.ToInt(a.GetProp(PK.ExportIndex)),
-                location: UEValue.AsVector3(a.GetProp(PK.Location)),
-                rotation: UEValue.AsRotator(a.GetProp(PK.Rotation)),
-                velocity: UEValue.AsVector3(a.GetProp(PK.Velocity)),
-                acceleration: UEValue.AsVector3(a.GetProp(PK.Acceleration)),
-                physics: UEValue.ToInt(a.GetProp(PK.Physics)),
-                zoneNumber: UEValue.ToInt(region?.GetProp(PK.ZoneNumber)),
-                leaf: UEValue.ToInt(region?.GetProp(PK.iLeaf)),
-                fogZone: UEValue.ToBool(a.GetProp(PK.bFogZone)),
-                texUPanSpeed: UEValue.AsFloat(a.GetProp(PK.TexUPanSpeed)),
-                texVPanSpeed: UEValue.AsFloat(a.GetProp(PK.TexVPanSpeed)),
-                animBone: UEValue.ToInt(a.GetProp(PK.AnimBone)),
-                auxAnims: AuxAnimIds(a.GetProp(PK.AuxAnims)),
+                exportIndex: a.GetI(PK.ExportIndex),
+                location: a.GetV(PK.Location),
+                rotation: a.GetR(PK.Rotation),
+                velocity: a.GetV(PK.Velocity),
+                acceleration: a.GetV(PK.Acceleration),
+                physics: a.GetI(PK.Physics),
+                zoneNumber: UEP.I(region, PK.ZoneNumber),
+                leaf: UEP.I(region, PK.iLeaf),
+                fogZone: a.GetZ(PK.bFogZone),
+                texUPanSpeed: a.GetF(PK.TexUPanSpeed),
+                texVPanSpeed: a.GetF(PK.TexVPanSpeed),
+                animBone: a.GetI(PK.AnimBone),
+                auxAnims: AuxAnimIds(a.GetProp(PK.AuxAnims), (a.FrameProjMemo as ProjMemo)?.Snap.AuxAnims),
                 @base: NameOf(a.GetProp(PK.Base)),
                 owner: NameOf(a.GetProp(PK.Owner)),
                 state: a.StateFrame?.Func?.Name ?? "-",
                 latent: a.StateFrame is { } sfr ? LatentName(sfr.LatentState) : "-",
-                moveTimer: UEValue.AsFloat(a.GetProp(PK.MoveTimer)),
+                moveTimer: a.GetF(PK.MoveTimer),
                 animSequence: a.GetProp(PK.AnimSequence)?.ToString() ?? "-",
-                animFrame: UEValue.AsFloat(a.GetProp(PK.AnimFrame)),
-                animRate: UEValue.AsFloat(a.GetProp(PK.AnimRate)),
-                tweenRate: UEValue.AsFloat(a.GetProp(PK.TweenRate)),
+                animFrame: a.GetF(PK.AnimFrame),
+                animRate: a.GetF(PK.AnimRate),
+                tweenRate: a.GetF(PK.TweenRate),
                 // THE SAME CONDITION AS THE TickRootMovement CALL - not a "similar" one.
                 // Role_Authority = 4 (ENetRole), see TickRootMovement.
-                rootMotionDriven: UEValue.ToInt(a.GetProp(PK.Role)) == 4
-                                  && UEValue.ToBool(a.GetProp(PK.bAnimMove))
+                rootMotionDriven: a.GetI(PK.Role) == 4
+                                  && a.GetZ(PK.bAnimMove)
                                   && a.GetProp(PK.Mesh) is not null,
-                tweenAlpha: UEValue.AsFloat(a.GetProp(PK.TweenAlpha)),
+                tweenAlpha: a.GetF(PK.TweenAlpha),
                 timerRate: a.TimerRate,
                 timerCounter: a.TimerCounter,
-                lifeSpan: UEValue.AsFloat(a.GetProp(PK.LifeSpan)),
+                lifeSpan: a.GetF(PK.LifeSpan),
                 touching: (IReadOnlyList<string>)touching ?? _noTouch,
                 destroyed: a.Destroyed,
-                drawType: UEValue.ToInt(a.GetProp(PK.DrawType)),
+                drawType: a.GetI(PK.DrawType),
                 meshPath: AssetPath(a.GetProp(PK.Mesh)),
                 // DT_Sprite/DT_SpriteAnimOnce render from Actor.Texture (URender::DrawActorSprite,
                 // Render.dll.c:11928-12027) — the candles/torch-fire/lights the
@@ -1446,18 +1467,18 @@ namespace HP1.UEScript
                 drawScale: a.GetProp(PK.DrawScale) is { } ds ? UEValue.AsFloat(ds) : 1f,
                 // Computed by the runtime (bAlignBottom vertical); a call without a runtime
                 // (no mesh catalogue - nothing to compute) yields a zero term.
-                style: UEValue.ToInt(a.GetProp(PK.Style)),
-                hidden: UEValue.ToBool(a.GetProp(PK.bHidden)),
-                unlit: UEValue.ToBool(a.GetProp(PK.bUnlit)),
-                meshEnviroMap: UEValue.ToBool(a.GetProp(PK.bMeshEnviroMap)),
-                ambientGlow: UEValue.ToInt(a.GetProp(PK.AmbientGlow)),
+                style: a.GetI(PK.Style),
+                hidden: a.GetZ(PK.bHidden),
+                unlit: a.GetZ(PK.bUnlit),
+                meshEnviroMap: a.GetZ(PK.bMeshEnviroMap),
+                ambientGlow: a.GetI(PK.AmbientGlow),
                 scaleGlow: a.GetProp(PK.ScaleGlow) is { } sg ? UEValue.AsFloat(sg) : 1f,
                 fatness: a.GetProp(PK.Fatness) is { } fat ? UEValue.ToInt(fat) : 128,
                 opacity: a.GetProp(PK.Opacity) is { } op ? UEValue.AsFloat(op) : 1f,
                 specularGlow: a.GetProp(PK.SpecularGlow) is { } sgl ? UEValue.AsFloat(sgl) : 1f,
                 specularWidth: a.GetProp(PK.SpecularWidth) is { } sw ? UEValue.ToInt(sw) : 170,
                 spriteProjForward: a.GetProp(PK.SpriteProjForward) is { } spf ? UEValue.AsFloat(spf) : 32f,
-                noSmooth: UEValue.ToBool(a.GetProp(PK.bNoSmooth)),
+                noSmooth: a.GetZ(PK.bNoSmooth),
                 zoneEnvironmentMap: AssetPath((region?.GetProp(PK.Zone) as UEObject)?.GetProp("EnvironmentMap")),
                 levelEnvironmentMap: AssetPath((a.GetProp(PK.Level) as UEObject)?.GetProp("EnvironmentMap")),
                 latePass: UESpriteSort.Pass(a) == 2,
@@ -1670,7 +1691,7 @@ namespace HP1.UEScript
 
         static FloatRange Range(UEObject a, string prop)
             => a.GetProp(prop) is UEObject bag
-                ? new FloatRange(UEValue.AsFloat(bag.GetProp(PK.Base)), UEValue.AsFloat(bag.GetProp(PK.Rand)))
+                ? new FloatRange(bag.GetF(PK.Base), bag.GetF(PK.Rand))
                 : default;
 
         static ParticleState ProjectEmitter(UEObject a)
@@ -1686,7 +1707,7 @@ namespace HP1.UEScript
                 valid: true,
                 particlesPerSec: Range(a, "ParticlesPerSec"),
                 lifetime: Range(a, "Lifetime"),
-                renderPrimitive: UEValue.ToInt(a.GetProp(PK.RenderPrimitive)),
+                renderPrimitive: a.GetI(PK.RenderPrimitive),
                 texturePaths: (IReadOnlyList<string>)tex ?? _noSkins);
         }
 
@@ -1714,7 +1735,7 @@ namespace HP1.UEScript
                 songSection: UEValue.AsByte(player.GetProp(PK.SongSection)),
                 cdTrack: UEValue.AsByte(player.GetProp(PK.CdTrack)),
                 transition: UEValue.AsByte(player.GetProp(PK.Transition)),
-                dontLoop: UEValue.ToBool(player.GetProp(PK.bDontLoopSong)),
+                dontLoop: player.GetZ(PK.bDontLoopSong),
                 percentVolume: UEValue.AsByte(player.GetProp(PK.PercentMusicVolume)));
         }
 
@@ -1819,7 +1840,7 @@ namespace HP1.UEScript
                 int i;
                 if (type == 8)
                 {
-                    float life = UEValue.AsFloat(a.GetProp(PK.LifeSpan));
+                    float life = a.GetF(PK.LifeSpan);
                     float def = UEValue.AsFloat(a.Interp is { } ip ? ip.ClassDefaultScalarNoAlloc(a.Class, "LifeSpan")
                         : UEObject.ClassDefaultScalar(a.Class, "LifeSpan"));
                     i = pc64 ? LightPalette.IndexOncePc64(life, def) : LightPalette.IndexOnce(life, def);
@@ -1959,25 +1980,25 @@ namespace HP1.UEScript
                 phase: UEValue.AsByte(a.GetProp(PK.LightPhase)),
                 period: UEValue.AsByte(a.GetProp(PK.LightPeriod)),
                 volumeBrightness: UEValue.AsByte(a.GetProp(PK.VolumeBrightness)),
-                corona: UEValue.ToBool(a.GetProp(PK.bCorona)),
-                dynamicLight: UEValue.ToBool(a.GetProp(PK.bDynamicLight)),
-                specialLit: UEValue.ToBool(a.GetProp(PK.bSpecialLit)),
+                corona: a.GetZ(PK.bCorona),
+                dynamicLight: a.GetZ(PK.bDynamicLight),
+                specialLit: a.GetZ(PK.bSpecialLit),
                 // ELightSource, byte at AActor+0x1f4 (Render.dll.c:16887/16900).
                 source: UEValue.AsByte(a.GetProp(PK.LightSource)),
                 // Per-actor selection: cap branch and dark-light sign
                 // (Render.dll.c:21399-21437 + the -1.0 constant from .rdata).
-                bStatic: UEValue.ToBool(a.GetProp(PK.bStatic)),
-                dark: UEValue.ToBool(a.GetProp(PK.bDarkLight)),
+                bStatic: a.GetZ(PK.bStatic),
+                dark: a.GetZ(PK.bDarkLight),
                 // Second half of the static/dynamic split
                 // (Render.dll.c:11183-11185).
-                noDelete: UEValue.ToBool(a.GetProp(PK.bNoDelete)),
+                noDelete: a.GetZ(PK.bNoDelete),
                 scale: scale,
                 volumeRadius: UEValue.AsByte(a.GetProp(PK.VolumeRadius)),
                 volumeFog: UEValue.AsByte(a.GetProp(PK.VolumeFog)),
                 // Per-actor selection: non-static with bMovable - no LOS (0x10b0a223).
-                movable: UEValue.ToBool(a.GetProp(PK.bMovable)),
+                movable: a.GetZ(PK.bMovable),
                 // AActor::GetViewRotation: the class chain holds APawn -> ViewRotation, else Rotation.
-                viewRotation: UEValue.AsRotator(a.GetProp(UEInterpreter.ClassIsA(a.Class, "Pawn") ? PK.ViewRotation : PK.Rotation)),
+                viewRotation: a.GetR(UEInterpreter.ClassIsA(a.Class, "Pawn") ? PK.ViewRotation : PK.Rotation),
                 // LightType 8/9: the palette entry of this frame (render side, PC24).
                 palette: lightType is 8 or 9 ? LightAnim.PaletteOf(a, lightType, LightAnim.Time, pc64: false) : 0);
         }
@@ -2027,12 +2048,12 @@ namespace HP1.UEScript
                 keyNum: UEValue.AsByte(a.GetProp(PK.KeyNum)),
                 prevKeyNum: UEValue.AsByte(a.GetProp(PK.PrevKeyNum)),
                 numKeys: UEValue.AsByte(a.GetProp(PK.NumKeys)),
-                physAlpha: UEValue.AsFloat(a.GetProp(PK.PhysAlpha)),
-                interpolating: UEValue.ToBool(a.GetProp(PK.bInterpolating)),
+                physAlpha: a.GetF(PK.PhysAlpha),
+                interpolating: a.GetZ(PK.bInterpolating),
                 brushExportIndex: brush?.ExportIndex ?? -1,
                 brushName: brush?.Name,
                 toWorld: brush is null ? default : UELevelRuntime.BrushToWorld(a),
-                dynamicLightMover: UEValue.ToBool(a.GetProp("bDynamicLightMover")));
+                dynamicLightMover: a.GetZ("bDynamicLightMover"));
         }
 
         // MultiSkins[8] texture array → per-slot asset paths (null for empty
@@ -2091,6 +2112,13 @@ namespace HP1.UEScript
             internal readonly List<ActorSnapshot>[] Buffers = { new List<ActorSnapshot>(), new List<ActorSnapshot>(), new List<ActorSnapshot>() };
             internal int Index;
             internal readonly SlotTable[] Slots = { new SlotTable(), new SlotTable(), new SlotTable() };
+            // Each buffer's index (FrameActorIndex), rewritten with the buffer.
+            internal readonly FrameActorIndex.Published[] Indexes;
+            public ProjectScratch()
+            {
+                Indexes = new FrameActorIndex.Published[Buffers.Length];
+                for (int i = 0; i < Buffers.Length; i++) Indexes[i] = new FrameActorIndex.Published(Buffers[i], new FrameActorIndex());
+            }
         }
 
         // Per slot of a buffer: the memo whose snapshot (of Capture number Seq) the slot holds (ProjectMemoAt), and the
@@ -2187,7 +2215,7 @@ namespace HP1.UEScript
                 foreach (UEObject c in canvasCorpses)
                     if (c.FrameProjStamp != stamp) { c.FrameProjStamp = stamp; Put(c, false); }
             if (n < list.Count) list.RemoveRange(n, list.Count - n);
-            if (scratch is not null) FrameActorIndex.Publish(list, new(slots.Ids, 0, n), new(slots.Exports, 0, n), new(slots.LightTypes, 0, n));
+            if (scratch is not null) FrameActorIndex.Publish(scratch.Indexes[scratch.Index], new(slots.Ids, 0, n), new(slots.Exports, 0, n), new(slots.LightTypes, 0, n));
             bool paused = !string.IsNullOrEmpty(actors0?.GetProp(PK.Pauser)?.ToString());
             bool tracing = string.Equals(player?.CurrentStateName, "SpellLearning", System.StringComparison.OrdinalIgnoreCase);
             bool control = player is { Destroyed: false } && !paused && drawWorld && !tracing
@@ -2251,13 +2279,16 @@ namespace HP1.UEScript
         // Harry.uc:1108: redirect to ViewTarget when set) flows back through
         // the out-params. FOV is the pawn's FovAngle (PlayerCalcView never touches it). Read-only — no
         // world mutation, no journal writes.
-        public static CameraSnapshot ProjectCamera(UEInterpreter interp, UEObject player)
+        public static CameraSnapshot ProjectCamera(UEInterpreter interp, UEObject player) => ProjectCamera(interp, player, out _);
+        // view: the actor PlayerCalcView resolved the view to
+        public static CameraSnapshot ProjectCamera(UEInterpreter interp, UEObject player, out UEObject view)
         {
+            view = player;
             if (player is null) return default;   // Valid=false
             object viewActor = player;
-            object loc = UEValue.AsVector3(player.GetProp(PK.Location));
-            object rot = UEValue.AsRotator(player.GetProp(PK.Rotation));
-            float fov = UEValue.AsFloat(player.GetProp(PK.FOVAngle));
+            object loc = player.GetV(PK.Location);
+            object rot = player.GetR(PK.Rotation);
+            float fov = player.GetF(PK.FOVAngle);
             var fn = interp?.FindEventFunction(player, "PlayerCalcView");
             if (fn is not null)
             {
@@ -2267,9 +2298,10 @@ namespace HP1.UEScript
                 loc = args[1];
                 rot = args[2];
             }
+            view = viewActor as UEObject;
             return new CameraSnapshot(true, IdOf(viewActor),
                 UEValue.AsVector3(loc), UEValue.AsRotator(rot), fov,
-                UEValue.ToBool(player.GetProp(PK.bBehindView)));
+                player.GetZ(PK.bBehindView));
         }
     }
 }

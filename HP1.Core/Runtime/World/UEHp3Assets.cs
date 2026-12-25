@@ -32,7 +32,7 @@ namespace HP1.UEScript
         };
         static bool Set(object o) => RefOf(o) != "0";
         static int Iv(object o) => o is null ? 0 : Convert.ToInt32(o);
-        static bool B(UEObject a, string n) => UEInterpreter.ToBool(a.GetProp(n));
+        static bool B(UEObject a, string n) => a.GetZ(n);
 
         // Static meshes and models by reference: a positive index is an export of the referencing package, a negative one
         // an import found in the file named by the path's first part, by its full path and class.
@@ -400,6 +400,8 @@ namespace HP1.UEScript
             foreach (UEObject o in PackageObjects.Values)
                 foreach (var kv in o.Props) if (kv.Value is UEObject { Interp: not null } made) made.Interp = interp;
         }
+        // The packages' objects (UE2EmitterViews.Rehome: the emitter objects among them; the poison check's walk, UEHp3Boot.CheckSession).
+        internal static UEObject[] Objects() => System.Linq.Enumerable.ToArray(PackageObjects.Values);
         // Weak: a strong table kept every object of every level left, and through the emitters' views the levels themselves.
         static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UEObject, Made> LinkerMade = new();
         sealed record Made(string Path, uint Flags, bool Subobject);

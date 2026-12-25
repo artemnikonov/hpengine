@@ -42,12 +42,46 @@
   </Target>
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.Runtime.TieredCompilation.CallCountingDelayMs" Value="0" />
+    <!-- A constructor called by reflection (UELib's UObject.Load<T>: every actor, texture and sound record read) goes through
+         the runtime's precompiled invoke, not through a dynamic method the JIT compiles at its second call - again each time
+         the collector has dropped it, on the game's thread (DECISIONS "Rule 3: JIT on game threads"). -->
+    <RuntimeHostConfigurationOption Include="Switch.System.Reflection.ForceInterpretedInvoke" Value="true" />
+  </ItemGroup>
+  <!-- macOS: at most 4 collector heaps, still chosen dynamically. With one heap per core (14 on an M3 Max, 8-10 on an
+       M1 Pro) a collection that promotes a few MB spends its pause waking and joining the collector threads: 7-10 ms,
+       a late frame at 120 Hz and a tick over the 60 Hz step (issue #21). With 4: 3-5 ms in steady play
+       (DECISIONS 2026-12-23 "macOS: four collector heaps"). Not measured on Windows, Linux and Intel Macs, so not set there. -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'osx-arm64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('OSX')) And '$(BuildForIos)' != 'true')">
+    <RuntimeHostConfigurationOption Include="System.GC.MaxHeapCount" Value="4" />
   </ItemGroup>
   <ItemGroup>
     <!-- Subsystem test projects are not part of the engine build. -->
-    <Compile Remove="tests/**" />
-    <None Remove="tests/**" />
+    <Compile Remove="tests/**;packaging/r2r_generics/**" />
+    <None Remove="tests/**;packaging/r2r_generics/**" />
   </ItemGroup>
+  <!-- Rule 3 of DECISIONS 2026-12-23 (nothing for the first time in play): the methods crossgen2 does not find by itself, as a
+       .mibc profile it compiles from, and the few it cannot compile, as HPEngine.prepare.txt for JitPrepare.cs
+       (packaging/r2r_generics/Program.cs). Without them their first call is compiled by the JIT on the game's thread.
+       HPE_R2R_GENERICS=0: built without (a measurement; delete obj/.../R2R first, a removed profile alone does not rebuild
+       the image). -->
+  <Target Name="R2RGenerics" BeforeTargets="_PrepareForReadyToRunCompilation" DependsOnTargets="_ComputeAssembliesToPostprocessOnPublish"
+          Condition="'$(PublishReadyToRun)' == 'true' and '$(HPE_R2R_GENERICS)' != '0'">
+    <PropertyGroup>
+      <_R2RGenericsOut>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'generics.mibc'))</_R2RGenericsOut>
+      <_R2RGenericsPrepare>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'HPEngine.prepare.txt'))</_R2RGenericsPrepare>
+      <_R2RGenericsTool>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'r2r_generics'))</_R2RGenericsTool>
+    </PropertyGroup>
+    <ItemGroup>
+      <_R2RGenericsInput Include="@(ResolvedFileToPublish->WithMetadataValue('PostprocessAssembly', 'true'))" />
+      <_R2RGenericsApp Include="@(_R2RGenericsInput)" Condition="'%(Filename)' == 'HPEngine' or '%(Filename)' == 'HP1.Core' or '%(Filename)' == 'Eliot.UELib' or '%(Filename)' == 'SDL3-CS'" />
+    </ItemGroup>
+    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(MSBuildProjectDirectory)/packaging/r2r_generics/r2r_generics.csproj&quot; -c Release -o &quot;$(_R2RGenericsTool)&quot; &quot;-p:BaseIntermediateOutputPath=$(_R2RGenericsTool)_obj/&quot; -nologo -v q" EnvironmentVariables="RuntimeIdentifier=;SelfContained=" />
+    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; &quot;$(_R2RGenericsTool)/r2r_generics.dll&quot; &quot;$(_R2RGenericsOut)&quot; &quot;$(_R2RGenericsPrepare)&quot; @(_R2RGenericsApp->'&quot;%(FullPath)&quot;', ' ')" />
+    <ItemGroup>
+      <PublishReadyToRunPgoFiles Include="$(_R2RGenericsOut)" />
+      <ResolvedFileToPublish Include="$(_R2RGenericsPrepare)" RelativePath="HPEngine.prepare.txt" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
   <ItemGroup>
     <PackageReference Include="ppy.SDL3-CS" Version="2026.1217.0" />
     <ProjectReference Include="../HP1.Core/HP1.Core.csproj" />
@@ -59,6 +93,7 @@
     <!-- Blobs of shaders/build.sh from shaders/classic.hlsl; resource name — HPEngine.shaders.<file>. -->
     <EmbeddedResource Include="shaders/classic.*.spv;shaders/classic.*.dxil;shaders/classic.*.msl" LogicalName="HPEngine.shaders.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Hud/shaders/hud.*.spv;Hud/shaders/hud.*.dxil;Hud/shaders/hud.*.msl" LogicalName="HPEngine.shaders.%(Filename)%(Extension)" />
-    <EmbeddedResource Include="Hp3/shaders/ue2ff.*.spv;Hp3/shaders/ue2ff.*.dxil;Hp3/shaders/ue2ff.*.msl;Hp3/shaders/ue2gamma.*.spv;Hp3/shaders/ue2gamma.*.dxil;Hp3/shaders/ue2gamma.*.msl;Hp3/shaders/ue2gather.*.spv;Hp3/shaders/ue2gather.*.dxil;Hp3/shaders/ue2gather.*.msl" LogicalName="HPEngine.shaders.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Hp3/shaders/perms/*.spv;Hp3/shaders/perms/*.dxil;Hp3/shaders/perms/*.msl" LogicalName="HPEngine.shaders.ue2ff.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Hp3/shaders/ue2ff.*.spv;Hp3/shaders/ue2ff.*.dxil;Hp3/shaders/ue2ff.*.msl;Hp3/shaders/ue2gamma.*.spv;Hp3/shaders/ue2gamma.*.dxil;Hp3/shaders/ue2gamma.*.msl;Hp3/shaders/ue2gather.*.spv;Hp3/shaders/ue2gather.*.dxil;Hp3/shaders/ue2gather.*.msl;Hp3/shaders/ue2ff.perms.txt;Hp3/shaders/ue2ff.pipes.txt" LogicalName="HPEngine.shaders.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

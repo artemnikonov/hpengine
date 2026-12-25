@@ -340,10 +340,10 @@ namespace HP1.UEScript
             private readonly float _ex, _ey, _ez;         // info+0x3c extent
             private readonly bool _hasCoords;
             private readonly BrushCoords _coords;
-            private readonly float[] _hx = new float[64], _hy = new float[64],
-                _hz = new float[64], _hw = new float[64];
-            private readonly int[] _flags = new int[64];
-            private readonly int[] _hullItem = new int[64];
+            // Leaf working planes: the thread's SweepBuffers set (every entry is written before it is read, within _numPlanes).
+            private readonly float[] _hx, _hy, _hz, _hw;
+            private readonly int[] _flags;
+            private readonly int[] _hullItem;
             private int _numPlanes;
             private float _bestDist = 100000f;            // info+0x590, 0x47c35000 (the dispatcher, 0x104272cc)
 
@@ -351,9 +351,10 @@ namespace HP1.UEScript
             public Vector3 ResultNormal;
             public int ResultItem = -1;
 
-            public PointBox(HeadlessBspModel m, Vector3 point, Vector3 extent, BrushCoords? coords)
+            public PointBox(HeadlessBspModel m, Vector3 point, Vector3 extent, BrushCoords? coords, SweepBuffers b)
             {
                 _m = m;
+                _hx = b.X; _hy = b.Y; _hz = b.Z; _hw = b.W; _flags = b.Flags; _hullItem = b.HullItem;
                 _px = point.x; _py = point.y; _pz = point.z;
                 _ex = extent.x; _ey = extent.y; _ez = extent.z;
                 _hasCoords = coords.HasValue;

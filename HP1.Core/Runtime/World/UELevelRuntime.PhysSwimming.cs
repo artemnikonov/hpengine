@@ -29,17 +29,17 @@ namespace HP1.UEScript
         static bool SwWater(UEObject actor, string region)
             => UEInterpreter.ToBool(((actor.GetProp(region) as UEObject)?.GetProp(PK.Zone) as UEObject)?.GetProp(PK.bWaterZone));
         void SwMove(UEInterpreter interp, UEObject actor, Vector3 delta, MoveCheck hit)
-            => MoveActor(interp, actor, delta, UEInterpreter.AsRotator(actor.GetProp(PK.Rotation)),
+            => MoveActor(interp, actor, delta, actor.GetR(PK.Rotation),
                 bTest: false, bIgnorePawns: false, bIgnoreBases: false, bNoFail: false, hit);
 
         // APawn::Swim 0x103f1c10: move; if the move left the water (Region.Zone read after it), back to the water line
         // and return the fraction of Delta that was outside: float(|end − Loc|) / |Delta| (|Delta| summed (y² + z²) + x²).
         float Swim(UEInterpreter interp, UEObject actor, Vector3 delta, MoveCheck hit)
         {
-            Vector3 start = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+            Vector3 start = actor.GetV(PK.Location);
             SwMove(interp, actor, delta, hit);
             if (SwWater(actor, "Region")) return 0f;
-            Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+            Vector3 loc = actor.GetV(PK.Location);
             Vector3 end = loc;
             FindWaterLine(actor, start, ref end);
             if (SwVecEq(end, loc)) return 0f;
@@ -58,8 +58,8 @@ namespace HP1.UEScript
         {
             if (DetailedJournal || ReferenceEquals(actor, LocalPlayer))
                 Journal?.Invoke($"swim_start actor={actor.GetProp(PK.Name)} location={actor.GetProp(PK.Location)} remaining={remaining:R}");
-            Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-            Vector3 oldLoc = UEInterpreter.AsVector3(actor.GetProp(PK.OldLocation));
+            Vector3 loc = actor.GetV(PK.Location);
+            Vector3 oldLoc = actor.GetV(PK.OldLocation);
             Vector3 end = loc;
             FindWaterLine(actor, oldLoc, ref end);
             float waterTime = 0f;
@@ -73,10 +73,10 @@ namespace HP1.UEScript
                     SwF(SwX(end.z) - SwX(loc.z))), new MoveCheck());
             }
             // 0x103f1070: `test [+0x1f8], 0x11` — bBounce (0x1) and bJustTeleported (0x10).
-            if (!UEInterpreter.ToBool(actor.GetProp(PK.bBounce)) && !UEInterpreter.ToBool(actor.GetProp(PK.bJustTeleported)))
+            if (!actor.GetZ(PK.bBounce) && !actor.GetZ(PK.bJustTeleported))
             {
-                loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-                oldLoc = UEInterpreter.AsVector3(actor.GetProp(PK.OldLocation));
+                loc = actor.GetV(PK.Location);
+                oldLoc = actor.GetV(PK.OldLocation);
                 // (Location − OldLocation) stored as float, times 1/(timeTick − waterTime) kept in the register.
                 X87Ext inv = X87Ext.Div64(SwX(1f), SwR(SwX(timeTick) - SwX(waterTime)));
                 float vx = SwR(SwX(SwF(SwX(loc.x) - SwX(oldLoc.x))) * inv).ToFloat();
@@ -91,14 +91,14 @@ namespace HP1.UEScript
                     Vector3 n = v.normalized;
                     v = new Vector3(n.x * 4000f, n.y * 4000f, n.z * 4000f);
                 }
-                actor.Props["Velocity"] = v;
+                actor.Props.Put("Velocity", v);
             }
-            Vector3 vel = UEInterpreter.AsVector3(actor.GetProp(PK.Velocity));
+            Vector3 vel = actor.GetV(PK.Velocity);
             // -160 < Vz < 0: Vz = −80 − Size2D·0.7f (0x103f11ce..0x103f122c).
             if (vel.z > -160f && vel.z < 0f)
             {
                 vel.z = SwR(SwX(-80f) - SwR(Vector3.Size64Ext(vel.x, vel.y, 0f) * SwX(0.7f))).ToFloat();
-                actor.Props["Velocity"] = vel;
+                actor.Props.Put("Velocity", vel);
             }
             if (remaining > 0.01f)
                 PhysSwimming(interp, actor, remaining, iterations);
@@ -111,17 +111,17 @@ namespace HP1.UEScript
         Vector3? FallingFluidVelocity(UEObject actor, Vector3 old, float dt, bool apex)
         {
             UEObject zone = (actor.GetProp(PK.Region) as UEObject)?.GetProp(PK.Zone) as UEObject;
-            Vector3 g = UEInterpreter.AsVector3(zone?.GetProp(PK.ZoneGravity));
-            Vector3 a = UEInterpreter.AsVector3(actor.GetProp(PK.Acceleration));
+            Vector3 g = UEP.V(zone, PK.ZoneGravity);
+            Vector3 a = actor.GetV(PK.Acceleration);
             X87Ext t = SwX(dt);
-            if (UEInterpreter.ToBool(zone?.GetProp(PK.bWaterZone)))
+            if (UEP.Z(zone, PK.bWaterZone))
             {
                 // 0x103ef264 / 0x103efa09: k = 1 − Buoyancy/(1 < Mass ? Mass : 1) and f = 1 − (dt·Friction)·2 in the
                 // register; ((k·G + A)·0.5)·dt + f·Old, every vector step stored as float.
-                float mass = UEInterpreter.AsFloat(actor.GetProp(PK.Mass));
+                float mass = actor.GetF(PK.Mass);
                 X87Ext m = (X87Ext.Fcom(SwX(1f), SwX(mass)) & X87Ext.C0) != 0 ? SwX(mass) : SwX(1f);
-                X87Ext k = SwR(SwX(1f) - X87Ext.Div64(SwX(UEInterpreter.AsFloat(actor.GetProp(PK.Buoyancy))), m));
-                X87Ext td = SwR(t * SwX(UEInterpreter.AsFloat(zone.GetProp(PK.ZoneFluidFriction))));
+                X87Ext k = SwR(SwX(1f) - X87Ext.Div64(SwX(actor.GetF(PK.Buoyancy)), m));
+                X87Ext td = SwR(t * SwX(zone.GetF(PK.ZoneFluidFriction)));
                 X87Ext f = SwR(SwX(1f) - SwR(td + td));
                 float W(float gc, float ac, float oc)
                     => SwF(SwX(SwF(SwX(SwF(SwX(SwF(SwX(SwF(k * SwX(gc))) + SwX(ac))) * SwX(0.5f))) * t)) + SwX(SwF(f * SwX(oc))));
@@ -139,11 +139,11 @@ namespace HP1.UEScript
                 return new Vector3(Fl(g.x, 0.5f, a.x, old.x), Fl(g.y, 0.5f, a.y, old.y), z);
             }
             UEObject foot = (actor.GetProp(PK.FootRegion) as UEObject)?.GetProp(PK.Zone) as UEObject;
-            if (UEInterpreter.ClassIsA(actor.Class, "PlayerPawn") && UEInterpreter.ToBool(foot?.GetProp(PK.bWaterZone))
+            if (UEInterpreter.ClassIsA(actor.Class, "PlayerPawn") && UEP.Z(foot, PK.bWaterZone)
                 && !(old.z >= 0f))
             {
                 // 0x103ef06d / 0x103ef736: f = 1 − dt·FootRegion.Zone.ZoneFluidFriction (register), Old·f stored.
-                X87Ext f = SwR(SwX(1f) - SwR(t * SwX(UEInterpreter.AsFloat(foot.GetProp(PK.ZoneFluidFriction)))));
+                X87Ext f = SwR(SwX(1f) - SwR(t * SwX(foot.GetF(PK.ZoneFluidFriction))));
                 float vx = SwF(f * SwX(old.x)), vy = SwF(f * SwX(old.y)), vz = SwF(f * SwX(old.z));
                 float z = apex ? Fl(g.z, 1f, a.z, vz)
                     : SwF(SwX(vz) + SwR(SwR(SwR(SwX(g.z) + SwX(a.z)) * SwX(0.5f)) * t));
@@ -158,26 +158,26 @@ namespace HP1.UEScript
             UEObject zone = (actor.GetProp(PK.Region) as UEObject)?.GetProp(PK.Zone) as UEObject
                 ?? throw new InvalidDataException($"physSwimming missing zone actor={actor.GetProp(PK.Name)}");
             // Head out of water and rising faster than 100: Vz = (1 − dt)·Vz.
-            Vector3 vel = UEInterpreter.AsVector3(actor.GetProp(PK.Velocity));
+            Vector3 vel = actor.GetV(PK.Velocity);
             if (!SwWater(actor, "HeadRegion") && vel.z > 100f)
             {
                 vel.z = SwR(SwR(SwX(1f) - SwX(dt)) * SwX(vel.z)).ToFloat();
-                actor.Props["Velocity"] = vel;
+                actor.Props.Put("Velocity", vel);
             }
             iterations++;   // 0x103f210b (missing in the decompile)
-            actor.Props["OldLocation"] = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-            actor.Props["bJustTeleported"] = false;
+            actor.Props.Put("OldLocation", actor.GetV(PK.Location));
+            actor.Props.Put("bJustTeleported", false);
             // Acceleration.IsZero (`fcomp 0; test ah, 0x40`: unordered counts as zero) keeps the raw vector.
-            Vector3 accel = UEInterpreter.AsVector3(actor.GetProp(PK.Acceleration));
+            Vector3 accel = actor.GetV(PK.Acceleration);
             Vector3 accelDir = SwEq(accel.x, 0f) && SwEq(accel.y, 0f) && SwEq(accel.z, 0f) ? accel : accel.normalized;
-            UEPawnMovement.CalcVelocity(actor, accelDir, dt, UEInterpreter.AsFloat(actor.GetProp(PK.WaterSpeed)),
-                UEInterpreter.AsFloat(zone.GetProp(PK.ZoneFluidFriction)), bFluid: true, bBrake: false, bBuoyant: true);
-            float velZ = UEInterpreter.AsVector3(actor.GetProp(PK.Velocity)).z;   // [ebp-0x58]
+            UEPawnMovement.CalcVelocity(actor, accelDir, dt, actor.GetF(PK.WaterSpeed),
+                zone.GetF(PK.ZoneFluidFriction), bFluid: true, bBrake: false, bBuoyant: true);
+            float velZ = actor.GetV(PK.Velocity).z;   // [ebp-0x58]
 
             // Zone flow: PlayerPawn, or ZoneVelocity² > 90000 (ordered). Z·25 stays in the register, X·25 and Y·25 are
             // stored first (0x103f2243..0x103f228c).
             zone = (actor.GetProp(PK.Region) as UEObject)?.GetProp(PK.Zone) as UEObject;
-            Vector3 zv = UEInterpreter.AsVector3(zone.GetProp(PK.ZoneVelocity));
+            Vector3 zv = zone.GetV(PK.ZoneVelocity);
             float fx = 0f, fy = 0f, fz = 0f;
             if (UEInterpreter.ClassIsA(actor.Class, "PlayerPawn")
                 || (X87Ext.Fcom(Vector3.SizeSquared64(zv.x, zv.y, zv.z), SwX(90000f)) & 0x41) == 0)
@@ -187,7 +187,7 @@ namespace HP1.UEScript
                 fz = SwR(SwR(SwX(zv.z) * SwX(25f)) * SwX(dt)).ToFloat();
             }
             // Delta = (Velocity + flow)·dt: X and Y sums stored as float, Z sum kept in the register.
-            vel = UEInterpreter.AsVector3(actor.GetProp(PK.Velocity));
+            vel = actor.GetV(PK.Velocity);
             var delta = new Vector3(
                 SwR(SwX(SwR(SwX(fx) + SwX(vel.x)).ToFloat()) * SwX(dt)).ToFloat(),
                 SwR(SwX(SwR(SwX(fy) + SwX(vel.y)).ToFloat()) * SwX(dt)).ToFloat(),
@@ -197,9 +197,9 @@ namespace HP1.UEScript
             if (!(hit.Time >= 1f))   // `fcomp 1.0; test ah, 1`: below or unordered
             {
                 zone = (actor.GetProp(PK.Region) as UEObject)?.GetProp(PK.Zone) as UEObject;
-                Vector3 gravDir = new(0f, 0f, UEInterpreter.AsVector3(zone?.GetProp(PK.ZoneGravity)).z > 0f ? 1f : -1f);
+                Vector3 gravDir = new(0f, 0f, UEP.V(zone, PK.ZoneGravity).z > 0f ? 1f : -1f);
                 Vector3 desiredDir = delta.normalized;
-                Vector3 vn = UEInterpreter.AsVector3(actor.GetProp(PK.Velocity)).normalized;
+                Vector3 vn = actor.GetV(PK.Velocity).normalized;
                 // (gx·vx + vz·gz) + gy·vy in the register.
                 X87Ext vertical = SwR(SwR(SwR(SwX(gravDir.x) * SwX(vn.x)) + SwR(SwX(vn.z) * SwX(gravDir.z)))
                     + SwR(SwX(gravDir.y) * SwX(vn.y)));
@@ -209,12 +209,12 @@ namespace HP1.UEScript
                     && (X87Ext.Fcom(vertical, SwX(-0.2f)) & 0x41) == 0;
                 if (stepUp)
                 {
-                    float savedZ = UEInterpreter.AsVector3(actor.GetProp(PK.Location)).z;
+                    float savedZ = actor.GetV(PK.Location).z;
                     float f = SwF(SwX(1f) - SwX(hit.Time));
                     StepUp(interp, actor, gravDir, desiredDir, new Vector3(delta.x * f, delta.y * f, delta.z * f), hit);
-                    Vector3 old = UEInterpreter.AsVector3(actor.GetProp(PK.OldLocation));
-                    old.z = SwR(SwR(SwX(old.z) - SwX(savedZ)) + SwX(UEInterpreter.AsVector3(actor.GetProp(PK.Location)).z)).ToFloat();
-                    actor.Props["OldLocation"] = old;
+                    Vector3 old = actor.GetV(PK.OldLocation);
+                    old.z = SwR(SwR(SwX(old.z) - SwX(savedZ)) + SwX(actor.GetV(PK.Location).z)).ToFloat();
+                    actor.Props.Put("OldLocation", old);
                 }
                 else
                 {
@@ -251,12 +251,12 @@ namespace HP1.UEScript
 
             // Tail 0x103f2675..0x103f2723: Velocity from the displacement over (dt − remaining); a Vz changed by script
             // during the moves (against [ebp-0x58], C3 = equal or unordered) is kept.
-            if (!UEInterpreter.ToBool(actor.GetProp(PK.bJustTeleported)) && !(remaining >= dt))
+            if (!actor.GetZ(PK.bJustTeleported) && !(remaining >= dt))
             {
-                Vector3 now = UEInterpreter.AsVector3(actor.GetProp(PK.Velocity));
+                Vector3 now = actor.GetV(PK.Velocity);
                 bool keepZ = !SwEq(velZ, now.z);
-                Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-                Vector3 old = UEInterpreter.AsVector3(actor.GetProp(PK.OldLocation));
+                Vector3 loc = actor.GetV(PK.Location);
+                Vector3 old = actor.GetV(PK.OldLocation);
                 X87Ext dz = SwR(SwX(loc.z) - SwX(old.z));
                 float dy = SwF(SwX(loc.y) - SwX(old.y));
                 float dx = SwF(SwX(loc.x) - SwX(old.x));
@@ -264,18 +264,18 @@ namespace HP1.UEScript
                 float invF = inv.ToFloat();
                 var v = new Vector3(SwR(SwX(invF) * SwX(dx)).ToFloat(), SwR(SwX(invF) * SwX(dy)).ToFloat(), SwR(dz * inv).ToFloat());
                 if (keepZ) v.z = now.z;
-                actor.Props["Velocity"] = v;
+                actor.Props.Put("Velocity", v);
             }
             if (!SwWater(actor, "Region"))
             {
-                if (UEInterpreter.ToInt(actor.GetProp(PK.Physics)) == 3)
+                if (actor.GetI(PK.Physics) == 3)
                     SetPhysics(interp, actor, 2, null);
                 // Leaving the water upward: 0 < Vz < 160 -> Vz = Size2D·0.4f + 40.
-                Vector3 v = UEInterpreter.AsVector3(actor.GetProp(PK.Velocity));
+                Vector3 v = actor.GetV(PK.Velocity);
                 if (!(v.z >= 160f) && v.z > 0f)
                 {
                     v.z = SwR(SwR(Vector3.Size64Ext(v.x, v.y, 0f) * SwX(0.4f)) + SwX(40f)).ToFloat();
-                    actor.Props["Velocity"] = v;
+                    actor.Props.Put("Velocity", v);
                 }
             }
             if (DetailedJournal || ReferenceEquals(actor, LocalPlayer))
@@ -285,7 +285,7 @@ namespace HP1.UEScript
             // continue the leftover time; any other mode returns (no startNewPhysics in this body).
             if (remaining > 0.01f)
             {
-                int phys = UEInterpreter.ToInt(actor.GetProp(PK.Physics));
+                int phys = actor.GetI(PK.Physics);
                 if (phys == 2) PhysFalling(interp, actor, remaining, iterations);
                 else if (phys == 4) PhysFlying(interp, actor, remaining);
             }

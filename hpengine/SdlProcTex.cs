@@ -21,6 +21,12 @@ namespace HPEngine
         int _procFrame; double _procNow;
         readonly Dictionary<nint, (ProcTextures.Entry e, bool fire, int uploaded)> _proc = new();
 
+        // LoadProc would make a procedural texture for the path (the same tests, nothing made).
+        bool IsProc(string path)
+            => !string.IsNullOrEmpty(path)
+               && ((IceDefs != null && IceDefs.TryGetValue(path, out var idef) && idef.SourceP8 != null && (idef.GlassP8 != null || idef.LocalSource))
+                   || (Proc != null && (Proc.IsWetCarrier(path) || Proc.IsFire(path))));
+
         SDL_GPUTexture* LoadProc(string path)
         {
             if (string.IsNullOrEmpty(path)) return null;
@@ -72,7 +78,7 @@ namespace HPEngine
                     if (drawn.Contains(kv.Key) && kv.Value.ice.Update(nowSeconds, frame))
                     {
                         kv.Value.ice.WriteRgba(kv.Value.pal, kv.Value.rgba);
-                        UploadLevels((SDL_GPUTexture*)kv.Key, new[] { (kv.Value.ice.USize, kv.Value.ice.VSize, kv.Value.rgba) });
+                        UploadLevels((SDL_GPUTexture*)kv.Key, new[] { (kv.Value.ice.USize, kv.Value.ice.VSize, kv.Value.rgba) }, perFrame: true);
                     }
             }
             if (Proc == null || _proc.Count == 0 && _hudProc.Count == 0) return;   // canvas tiles: SdlHudPass.HudProc
@@ -83,7 +89,7 @@ namespace HPEngine
             {
                 var (e, fire, up) = kv.Value;
                 if (e.Version == up) continue;
-                UploadLevels((SDL_GPUTexture*)kv.Key, new[] { (e.Width, e.Height, e.Rgba) });
+                UploadLevels((SDL_GPUTexture*)kv.Key, new[] { (e.Width, e.Height, e.Rgba) }, perFrame: true);
                 _proc[kv.Key] = (e, fire, e.Version);
             }
         }

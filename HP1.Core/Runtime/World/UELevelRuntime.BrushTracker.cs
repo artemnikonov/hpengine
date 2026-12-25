@@ -36,7 +36,7 @@ namespace HP1.UEScript
 
         static bool TrackedBrush(UEObject a)
             => a is not null && !a.Destroyed && a.GetProp(PK.Brush) is not null
-               && UEInterpreter.ClassIsA(a.Class, "Brush") && !UEInterpreter.ToBool(a.GetProp(PK.bStatic));
+               && UEInterpreter.ClassIsA(a.Class, "Brush") && !a.GetZ(PK.bStatic);
 
         // Tracker brush model state (polygon iLink, chain head) — per brush export.
         readonly Dictionary<int, HeadlessBspModel.TrackedBrushModel> _trackedBrushModels = new();
@@ -62,17 +62,17 @@ namespace HP1.UEScript
             public TrackerHost(UELevelRuntime rt) => _rt = rt;
             public bool IsTrackedBrush(object a) => TrackedBrush((UEObject)a);
             public bool GetAssimilated(object a) => UEInterpreter.ToBool(((UEObject)a).GetProp("bAssimilated"));
-            public void SetAssimilated(object a, bool v) => ((UEObject)a).Props["bAssimilated"] = v;
+            public void SetAssimilated(object a, bool v) => ((UEObject)a).Props.Put("bAssimilated", v);
             public void SaveCurrent(object a)
             {
                 var o = (UEObject)a;
-                o.Props["SavedPos"] = UEValue.AsVector3(o.GetProp(PK.Location));
-                o.Props["SavedRot"] = o.GetProp(PK.Rotation) is UERotator r ? r : default;
+                o.Props.Put("SavedPos", o.GetV(PK.Location));
+                o.Props.Put("SavedRot", o.GetProp(PK.Rotation) is UERotator r ? r : default);
             }
             public bool Moved(object a)
             {
                 var o = (UEObject)a;
-                Vector3 loc = UEValue.AsVector3(o.GetProp(PK.Location)), sp = UEValue.AsVector3(o.GetProp("SavedPos"));
+                Vector3 loc = o.GetV(PK.Location), sp = o.GetV("SavedPos");
                 UERotator rot = o.GetProp(PK.Rotation) is UERotator r ? r : default;
                 UERotator sr = o.GetProp("SavedRot") is UERotator s ? s : default;
                 return sp.x != loc.x || sp.y != loc.y || sp.z != loc.z
@@ -88,9 +88,9 @@ namespace HP1.UEScript
         // The ABrush fields ABrush::BuildCoords and FPoly::Transform read (the tracker's AddBrush, UEMovingBrushTracker).
         internal static HeadlessBspModel.BrushPlacement BrushPlacementOf(UEObject o)
         {
-            UERotator rot = UEInterpreter.AsRotator(o.GetProp(PK.Rotation));
-            return new HeadlessBspModel.BrushPlacement(UEInterpreter.AsVector3(o.GetProp(PK.Location)),
-                rot.Pitch, rot.Yaw, rot.Roll, UEInterpreter.AsVector3(o.GetProp(PK.PrePivot)),
+            UERotator rot = o.GetR(PK.Rotation);
+            return new HeadlessBspModel.BrushPlacement(o.GetV(PK.Location),
+                rot.Pitch, rot.Yaw, rot.Roll, o.GetV(PK.PrePivot),
                 BrushScaleOf(o, "MainScale"), BrushSheerOf(o, "MainScale"), BrushSheerAxisOf(o, "MainScale"),
                 BrushScaleOf(o, "PostScale"), BrushSheerOf(o, "PostScale"), BrushSheerAxisOf(o, "PostScale"));
         }
@@ -126,11 +126,11 @@ namespace HP1.UEScript
                 if (!TrackedBrush(a)) continue;
                 if (!UEInterpreter.ClassIsA(a.Class, "Mover"))
                     throw new InvalidOperationException($"GNewBrushTracker: Cast of {a.GetProp(PK.Name)} to Mover failed (GError, Engine.dll.c:237903-237906)");
-                a.Props["SavedPos"] = new Vector3(-1f, -1f, -1f);
-                a.Props["SavedRot"] = new UERotator(123, 456, 789);
-                a.Props["bAssimilated"] = false;
+                a.Props.Put("SavedPos", new Vector3(-1f, -1f, -1f));
+                a.Props.Put("SavedRot", new UERotator(123, 456, 789));
+                a.Props.Put("bAssimilated", false);
                 HeadlessBspModel.TrackedBrushModel bm = TrackedBrushModelOf(a);
-                t.SetupActorBrush(bm, UEInterpreter.ToBool(a.GetProp(PK.bSpecialLit)));
+                t.SetupActorBrush(bm, a.GetZ(PK.bSpecialLit));
                 for (int i = 0; i < bm.Link.Length; i++) _trackerSurfOwner[bm.Link[i]] = (a, i);   // port (D-61): FPoly.iLink = iSurf
                 if (brushUser.TryGetValue(bm, out int[] prior)) { _trackerSurfShared.UnionWith(prior); _trackerSurfShared.UnionWith(bm.Link); }
                 brushUser[bm] = (int[])bm.Link.Clone();
@@ -161,7 +161,7 @@ namespace HP1.UEScript
             else t.Update<FpuPc64>(mover, actors, _trackerHost);
             if (TrackerLog)   // HP2_BOOT_TRACKER=1 (the host's HP2_LEVEL_TRACKER): each tracker Update, logged, not changed
             {
-                Vector3 l = UEValue.AsVector3(mover.GetProp(PK.Location)); UERotator r = (UERotator)mover.GetProp(PK.Rotation);
+                Vector3 l = mover.GetV(PK.Location); UERotator r = (UERotator)mover.GetProp(PK.Rotation);
                 Console.WriteLine($"hp2_boot_tracker t={UEValue.AsFloat((mover.GetProp(PK.Level) as UEObject)?.GetProp(PK.TimeSeconds))} {mover.GetProp(PK.Name)} loc {l.x:R} {l.y:R} {l.z:R} rot {r.Pitch} {r.Yaw} {r.Roll} nodes {n0} -> {Bsp.LiveNodeCount}");
             }
             return true;

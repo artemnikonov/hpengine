@@ -84,15 +84,15 @@ namespace HP1.UEScript
             // clears bAnimFinished — frame, tween state and AnimLast keep running.
             bool sameLoop = string.Equals(self.GetProp(PK.AnimSequence)?.ToString(), name,
                                 StringComparison.OrdinalIgnoreCase)
-                         && UEInterpreter.ToBool(self.GetProp(PK.bAnimLoop))
-                         && (UEInterpreter.AsFloat(self.GetProp(PK.AnimRate)) != 0f
-                             || UEInterpreter.AsFloat(self.GetProp(PK.TweenRate)) != 0f);
+                         && self.GetZ(PK.bAnimLoop)
+                         && (self.GetF(PK.AnimRate) != 0f
+                             || self.GetF(PK.TweenRate) != 0f);
             if (sameLoop)
             {
                 // x87 chains as in the main branch (disasm 0x10409544..0x104095ae).
-                self.Props["AnimRate"] = AnimRateX87(rate, sequence);
-                self.Props["bAnimFinished"] = false;
-                self.Props["AnimMinRate"] = minRate == 0f ? 0f : AnimMinRateX87(minRate, sequence);
+                self.Props.Put("AnimRate", AnimRateX87(rate, sequence));
+                self.Props.Put("bAnimFinished", false);
+                self.Props.Put("AnimMinRate", minRate == 0f ? 0f : AnimMinRateX87(minRate, sequence));
             }
             else
                 SetAnimation(self, sequence, rate, tweenTime, minRate, loop: true);
@@ -157,7 +157,7 @@ namespace HP1.UEScript
                 int boneIndex = BoneLookupOf(meshRef, self, bone).Index;
                 target = null;
                 foreach (AnimChannelEntry e in AnimChannelsOf(self))
-                    if ((UEInterpreter.ToInt(e.Object.GetProp(PK.AnimBone)) & 0xff) == boneIndex)
+                    if ((e.Object.GetI(PK.AnimBone) & 0xff) == boneIndex)
                     {
                         if (ReferenceEquals(e.Object, self)) return null;
                         target = e.Object;
@@ -175,19 +175,19 @@ namespace HP1.UEScript
             // (fcomp 0.0; test ah, 0x40: an unordered compare counts as zero) and AnimFrame < AnimLast
             // (test ah, 1: unordered counts as less) — otherwise the script continues immediately. The poll
             // (execPollFinishAnim, 61024) completes on bAnimFinished.
-            if (UEInterpreter.ToBool(target?.GetProp(PK.bAnimLoop)))
+            if (UEP.Z(target, PK.bAnimLoop))
             {
-                target.Props["bAnimLoop"] = false;
-                target.Props["bAnimFinished"] = false;
+                target.Props.Put("bAnimLoop", false);
+                target.Props.Put("bAnimFinished", false);
             }
             static bool Nonzero(float v) => !(v == 0f) && !float.IsNaN(v);
             string seq = target?.GetProp(PK.AnimSequence)?.ToString();
             bool armed = !string.IsNullOrEmpty(seq)
                 && !seq.Equals("None", StringComparison.OrdinalIgnoreCase)
-                && (Nonzero(UEInterpreter.AsFloat(target.GetProp(PK.AnimRate)))
-                    || Nonzero(UEInterpreter.AsFloat(target.GetProp(PK.TweenRate))))
-                && !(UEInterpreter.AsFloat(target.GetProp(PK.AnimFrame))
-                   >= UEInterpreter.AsFloat(target.GetProp(PK.AnimLast)));
+                && (Nonzero(target.GetF(PK.AnimRate))
+                    || Nonzero(target.GetF(PK.TweenRate)))
+                && !(target.GetF(PK.AnimFrame)
+                   >= target.GetF(PK.AnimLast));
             if (armed && latent is not null) latent.LatentState = LatentRunState.FinishAnim;
             Journal?.Invoke(ReferenceEquals(target, self)
                 ? $"anim_finish_wait actor={self?.GetProp(PK.Name)} armed={armed} frame={self?.GetProp(PK.AnimFrame)} last={self?.GetProp(PK.AnimLast)} rate={self?.GetProp(PK.AnimRate)}"
@@ -202,7 +202,7 @@ namespace HP1.UEScript
         public object LinkSkelAnimNative(UEInterpreter interp, UEFrame frame, object[] args)
         {
             UEObject self = frame.Context ?? frame.Object;
-            self.Props["SkelAnim"] = args is { Length: > 0 } ? args[0] : null;
+            self.Props.Put("SkelAnim", args is { Length: > 0 } ? args[0] : null);
             return null;
         }
 
@@ -225,8 +225,8 @@ namespace HP1.UEScript
             {
                 string seq = a.GetProp(PK.AnimSequence)?.ToString();
                 if (string.IsNullOrEmpty(seq) || seq.Equals("None", StringComparison.OrdinalIgnoreCase)) return false;
-                return UEInterpreter.AsFloat(a.GetProp(PK.AnimRate)) != 0f
-                    || UEInterpreter.AsFloat(a.GetProp(PK.TweenRate)) != 0f;
+                return a.GetF(PK.AnimRate) != 0f
+                    || a.GetF(PK.TweenRate) != 0f;
             }
             string bone = AnimNameArg(args, 0);
             if (string.IsNullOrEmpty(bone) || bone.Equals("None", StringComparison.OrdinalIgnoreCase))
@@ -235,7 +235,7 @@ namespace HP1.UEScript
                 || !meshRef.Class.Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase)) return false;
             int boneIndex = BoneLookupOf(meshRef, self, bone).Index;
             foreach (AnimChannelEntry e in AnimChannelsOf(self))
-                if ((UEInterpreter.ToInt(e.Object.GetProp(PK.AnimBone)) & 0xff) == boneIndex)
+                if ((e.Object.GetI(PK.AnimBone) & 0xff) == boneIndex)
                     return Animating(e.Object);
             return false;
         }
@@ -294,10 +294,10 @@ namespace HP1.UEScript
             float animLast;
             if (sequence is null)
             {
-                self.Props["AnimSequence"] = new UEName("None");
+                self.Props.Put("AnimSequence", new UEName("None"));
                 animLast = 0f;
-                self.Props["AnimLast"] = 0f;
-                self.Props["bAnimLoop"] = false;
+                self.Props.Put("AnimLast", 0f);
+                self.Props.Put("bAnimLoop", false);
             }
             else
             {
@@ -310,7 +310,7 @@ namespace HP1.UEScript
                 // "as in the argument" nor "as in the mesh" guarantees it, and the port has no global
                 // table. Script comparisons (36 reads of AnimSequence in the game's .uc — name '=='
                 // and GetAnimGroup) are case-blind; only the string form (save record, log) sees case.
-                self.Props["AnimSequence"] = new UEName(sequence.Name);
+                self.Props.Put("AnimSequence", new UEName(sequence.Name));
                 // x87 PRECISION (disasm AActor::PlayAnim 0x104096cc..0x10409733): all three fields
                 // are computed in the x87 register (PC64, appEnableFastMath(0)) and rounded to float ONCE — fstp:
                 //   AnimRate    = fld Rate; fmul seq.Rate; fidiv N            -> +0x58
@@ -319,28 +319,28 @@ namespace HP1.UEScript
                 // Rounding after each operation gives AnimLast 0x3f2aaaaa instead of 0x3f2aaaab at N = 3
                 // (same for N = 11, 31, 251) — the end of an animation could shift by a tick.
                 animLast = AnimLastX87(sequence.NumFrames);
-                self.Props["AnimRate"] = AnimRateX87(rate, sequence);
-                self.Props["AnimLast"] = animLast;
-                self.Props["AnimMinRate"] = minRate == 0f ? 0f : AnimMinRateX87(minRate, sequence);
-                self.Props["bAnimNotify"] = sequence.Notifies.Count != 0;
-                self.Props["bAnimLoop"] = loop;
+                self.Props.Put("AnimRate", AnimRateX87(rate, sequence));
+                self.Props.Put("AnimLast", animLast);
+                self.Props.Put("AnimMinRate", minRate == 0f ? 0f : AnimMinRateX87(minRate, sequence));
+                self.Props.Put("bAnimNotify", sequence.Notifies.Count != 0);
+                self.Props.Put("bAnimLoop", loop);
             }
-            self.Props["bAnimFinished"] = false;
-            self.Props["AnimFrame"] = 0f;
-            self.Props["TweenAlpha"] = 0f;
+            self.Props.Put("bAnimFinished", false);
+            self.Props.Put("AnimFrame", 0f);
+            self.Props.Put("TweenAlpha", 0f);
             if (animLast == 0f)
             {
-                self.Props["AnimMinRate"] = 0f;
-                self.Props["AnimRate"] = 0f;
-                self.Props["bAnimNotify"] = false;
+                self.Props.Put("AnimMinRate", 0f);
+                self.Props.Put("AnimRate", 0f);
+                self.Props.Put("bAnimNotify", false);
             }
-            if (tweenTime > 0f) self.Props["TweenRate"] = 1f / tweenTime;
+            if (tweenTime > 0f) self.Props.Put("TweenRate", 1f / tweenTime);
             else if (tweenTime == 0f)
             {
-                self.Props["TweenRate"] = 0f;
-                self.Props["TweenAlpha"] = 1f;
+                self.Props.Put("TweenRate", 0f);
+                self.Props.Put("TweenAlpha", 1f);
             }
-            else self.Props["TweenRate"] = 2f;
+            else self.Props.Put("TweenRate", 2f);
             Journal?.Invoke($"anim {(loop ? "loop" : "play")} actor={self.GetProp(PK.Name)} sequence={sequence?.Name ?? "None"} frames={sequence?.NumFrames ?? 0} rate={sequence?.Rate ?? 0f:R}");
         }
 
@@ -374,7 +374,7 @@ namespace HP1.UEScript
             // UELevelRuntime.SkeletalPose.cs. No separate notice goes to the frontend: it reads
             // `RootMotionDriven` from the frame.
             if (self?.GetProp(PK.Mesh) is not null)
-                self.Props["bAnimMove"] = move;
+                self.Props.Put("bAnimMove", move);
 
             // A non-Move bone on a SKELETAL mesh is the AnimChannel route
             // (Engine.dll.c:73636-73682, call site disassembled at 0x10408fbe):
@@ -402,7 +402,7 @@ namespace HP1.UEScript
                     self = channel;
                     type = 0;
                     if (channel.GetProp(PK.Mesh) is not null)
-                        channel.Props["bAnimMove"] = false;
+                        channel.Props.Put("bAnimMove", false);
                 }
             }
 

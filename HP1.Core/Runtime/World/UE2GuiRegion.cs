@@ -32,8 +32,8 @@ namespace HP1.UEScript
         {
             if (master.GetProp("GlobalInteractions") is not List<object> g) return false;
             foreach (object o in g)
-                if (o is UEObject it && UEInterpreter.ClassIsA(it.Class, "GUIController") && UEValue.ToBool(it.GetProp("bNativeEvents"))
-                    && UEValue.ToBool(it.GetProp("bVisible")) && it.GetProp("MenuStack") is List<object> { Count: > 0 })
+                if (o is UEObject it && UEInterpreter.ClassIsA(it.Class, "GUIController") && it.GetZ("bNativeEvents")
+                    && it.GetZ("bVisible") && it.GetProp("MenuStack") is List<object> { Count: > 0 })
                     return true;
             return false;
         }
@@ -55,14 +55,14 @@ namespace HP1.UEScript
                 {
                     UE2ScriptCanvas.Flush(canvas);
                     sizeX = canvas.GetProp("SizeX"); clipX = canvas.GetProp("ClipX");
-                    canvas.Props["SizeX"] = r.Width; canvas.Props["ClipX"] = (float)r.Width;
+                    canvas.Props.Put("SizeX", r.Width); canvas.Props.Put("ClipX", (float)r.Width);
                     mine = new UE2CanvasUtil(r.ScreenX, r.ScreenY, ri, originX: r.OffsetX, scale: r.Scale);
                     util = UE2ScriptCanvas.SwapUtil(canvas, mine);
                 }
                 vp = canvas.GetProp("Viewport") as UEObject;
                 mouseX = vp?.GetProp("WindowsMouseX"); mouseY = vp?.GetProp("WindowsMouseY");
-                if (vp is not null && mouseX is not null) vp.Props["WindowsMouseX"] = (UEValue.AsFloat(mouseX) - r.OffsetX) / r.Scale;
-                if (vp is not null && mouseY is not null && r.Scale > 1) vp.Props["WindowsMouseY"] = UEValue.AsFloat(mouseY) / r.Scale;
+                if (vp is not null && mouseX is not null) vp.Props.Put("WindowsMouseX", (UEValue.AsFloat(mouseX) - r.OffsetX) / r.Scale);
+                if (vp is not null && mouseY is not null && r.Scale > 1) vp.Props.Put("WindowsMouseY", UEValue.AsFloat(mouseY) / r.Scale);
             }
             public void Dispose()
             {
@@ -70,10 +70,10 @@ namespace HP1.UEScript
                 {
                     mine.Flush();
                     UE2ScriptCanvas.SwapUtil(canvas, util);
-                    canvas.Props["SizeX"] = sizeX; canvas.Props["ClipX"] = clipX;
+                    canvas.Props.Put("SizeX", sizeX); canvas.Props.Put("ClipX", clipX);
                 }
-                if (vp is not null && mouseX is not null) vp.Props["WindowsMouseX"] = mouseX;
-                if (vp is not null && mouseY is not null) vp.Props["WindowsMouseY"] = mouseY;
+                if (vp is not null && mouseX is not null) vp.Props.Put("WindowsMouseX", mouseX);
+                if (vp is not null && mouseY is not null) vp.Props.Put("WindowsMouseY", mouseY);
             }
         }
     }

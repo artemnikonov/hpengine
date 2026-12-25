@@ -78,8 +78,8 @@ namespace HP1.UEScript
             w.LevelInfo = li is not null && UEInterpreter.ClassIsA(li.Class, "LevelInfo") ? li : null;
             w.Level = interp?.XLevel;
             w.Viewer = player;
-            w.ShowFlags = UEValue.ToInt(player.GetProp(PK.ShowFlags));
-            w.RendMap = UEValue.ToInt(player.GetProp(PK.RendMap));
+            w.ShowFlags = player.GetI(PK.ShowFlags);
+            w.RendMap = player.GetI(PK.RendMap);
             w.SpanBased = ReadSpanBased;
             w.Shiny = ReadShinySurfaces;
             // Surf->Texture->PolyFlags (+0x80) — the surface texture word (for the tracker, the brush FPoly texture).
@@ -109,7 +109,7 @@ namespace HP1.UEScript
                 UELifecycle.CallEvent(interp, za, "Generate");
             };
             w.SpanBuffersInit = null;                             // the frame producer binds it for its own frame tree
-            w.TimeSeconds = w.LevelInfo is UEObject lv ? UEValue.AsFloat(lv.GetProp(PK.TimeSeconds))
+            w.TimeSeconds = w.LevelInfo is UEObject lv ? lv.GetF(PK.TimeSeconds)
                 : throw new InvalidOperationException("OccludeBsp: assert Actors(0)->IsA(ALevelInfo) — Level->Actors[0] is not a LevelInfo");
             return w;
         }

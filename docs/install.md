@@ -110,6 +110,38 @@ missing and exits with code 4.
 | HP3 (launcher): game, saves, settings, logs | `~/Library/Application Support/HPEngine/HP3Data/` (`game/`, `HPEngineData/`) | `%LOCALAPPDATA%\HPEngine\HP3Data\` | `~/.local/share/HPEngine/HP3Data/` |
 | HP2 (launcher) | `~/Library/Application Support/HPEngine/HP2Data/` | `%LOCALAPPDATA%\HPEngine\HP2Data\` | `~/.local/share/HPEngine/HP2Data/` |
 
+All of these live in one **data folder**: by default `~/Library/Application Support/HPEngine` (macOS),
+`%LOCALAPPDATA%\HPEngine` (Windows), `~/.local/share/HPEngine` (Linux / Steam Deck). The table shows the default.
+
+### Data folder and portable mode
+
+**Settings → Launcher → Data Folder** (the same on every game's tab) shows where the data folder is and changes it:
+
+- **Change Folder…** moves the games, saves and settings to a folder you choose, for example on another drive or an SD card.
+  The Launcher shows both folders and the size first. It copies, checks every copied file, switches to the new folder and
+  only then removes the old copy; **Cancel**, a full disk or an unplugged drive leave the old folder as it was and in use.
+  **Start Empty** leaves your data where it is and starts fresh in the new folder. A folder that already has other files
+  gets an `HPEngine` subfolder. A folder that already holds HPEngine data is used as it is, and your current data stays
+  where it was (nothing is merged or overwritten).
+- **Use the Default Folder…** moves everything back.
+- **Turn On Portable Mode…** keeps everything in `PortableData` next to the Launcher (macOS: next to `HPEngine Launcher.app`),
+  marked by an empty `portable.txt` beside it, and writes nothing to your user folder. Copy the Launcher's folder to a USB
+  stick or an external drive and it runs from there on another computer with the same system, whatever the drive's letter
+  or mount point. To start portable on a new stick without moving anything, create an empty `portable.txt` next to the Launcher.
+  The Windows and Linux Launchers still use the system's temporary folder while they update themselves.
+- **Open Data Folder** opens it.
+
+The Launcher restarts after a change. It refuses a folder inside your original game, inside the Launcher itself, or one
+it cannot write to (on Windows `Program Files` needs administrator rights: put a portable Launcher somewhere else).
+If the chosen folder is not there at start (the drive is not connected), the Launcher says so and offers **Try Again**,
+**Locate Folder…** and **Use the Default Folder…**; it never creates a new empty one in its place. On macOS, move a
+downloaded Launcher out of Downloads (or into Applications) once before turning portable mode on: macOS runs an app it has
+just unpacked from a hidden read-only copy.
+
+A game installed with **Install location…** outside the data folder stays where it is when the data folder moves. On a
+computer with several users each user has their own data folder by default, so saves and settings are per user; users
+who choose the same data folder share everything in it.
+
 **Install location…** (in the drop zone on each game's tab before that game is installed) takes an empty folder; a
 folder with other files in it is refused. If you move an installed game yourself, choose its new folder there and the
 Launcher uses it where it is.

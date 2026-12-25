@@ -90,7 +90,7 @@ namespace HP1.UEScript
                 this.a = a; this.canvas = canvas;
                 UE2ScriptCanvas.Flush(canvas);
                 sizeX = canvas.GetProp("SizeX"); clipX = canvas.GetProp("ClipX");
-                canvas.Props["SizeX"] = a._v; canvas.Props["ClipX"] = (float)a._v;
+                canvas.Props.Put("SizeX", a._v); canvas.Props.Put("ClipX", (float)a._v);
                 mine = new UE2CanvasUtil(a._sx, a._sy, a._ri, scale: a._s) { Anchor = a };
                 util = UE2ScriptCanvas.SwapUtil(canvas, mine);
             }
@@ -99,7 +99,7 @@ namespace HP1.UEScript
                 a.End(mine);
                 mine.Flush();
                 UE2ScriptCanvas.SwapUtil(canvas, util);
-                canvas.Props["SizeX"] = sizeX; canvas.Props["ClipX"] = clipX;
+                canvas.Props.Put("SizeX", sizeX); canvas.Props.Put("ClipX", clipX);
                 LastGroups = a.Groups; LastPictures = a.Pictures; LastScaled = a.Scaled; LastK = a._k;
             }
         }

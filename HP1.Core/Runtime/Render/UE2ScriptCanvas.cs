@@ -33,13 +33,13 @@ namespace HP1.UEScript.Render
         // not ported (the shipped names, WarfareFonts.FontMono / FontMono800x600, load), it stops here.
         public static void Init(UEObject canvas, UEObject viewport)
         {
-            canvas.Props["Viewport"] = viewport;
+            canvas.Props.Put("Viewport", viewport);
             foreach (string f in new[] { "TinyFont", "SmallFont", "MedFont" })
             {
                 string path = canvas.GetProp(f + "Name") as string ?? "";
                 var r = new UEResourceRef("Font", path[(path.LastIndexOf('.') + 1)..], path);
                 if (UE2Fonts.Of(r, Root) == null) throw new NotSupportedException($"UCanvas::Init: {f}Name '{path}' does not load (the DefaultFont fallback is not ported)");
-                canvas.Props[f] = r;
+                canvas.Props.Put(f, r);
             }
         }
 
@@ -54,8 +54,8 @@ namespace HP1.UEScript.Render
         {
             UELifecycle.CallEventResult(interp, canvas, "Reset");
             int cx = UE2Gui.Scaled(sizeX, scale), cy = UE2Gui.Scaled(sizeY, scale);
-            canvas.Props["ClipX"] = (float)cx; canvas.Props["SizeX"] = cx;
-            canvas.Props["ClipY"] = (float)cy; canvas.Props["SizeY"] = cy;
+            canvas.Props.Put("ClipX", (float)cx); canvas.Props.Put("SizeX", cx);
+            canvas.Props.Put("ClipY", (float)cy); canvas.Props.Put("SizeY", cy);
             var c = Of(canvas);
             if (c.Util is { NumPrimitives: > 0 }) throw new InvalidOperationException("UCanvas::Update: the canvas util holds primitives of the last frame");
             c.Util = new UE2CanvasUtil(sizeX, sizeY, ri, scale: scale);
@@ -99,8 +99,8 @@ namespace HP1.UEScript.Render
         {
             FrameBufferBlending = UEValue.AsByte(finalBlendDefaults.GetProp("FrameBufferBlending")),
             AlphaRef = UEValue.AsByte(finalBlendDefaults.GetProp("AlphaRef")),
-            Flags44 = (UEValue.ToBool(finalBlendDefaults.GetProp("ZWrite")) ? 1u : 0) | (UEValue.ToBool(finalBlendDefaults.GetProp("ZTest")) ? 2u : 0)
-                | (UEValue.ToBool(finalBlendDefaults.GetProp("AlphaTest")) ? 4u : 0) | (UEValue.ToBool(finalBlendDefaults.GetProp("TwoSided")) ? 8u : 0),
+            Flags44 = (finalBlendDefaults.GetZ("ZWrite") ? 1u : 0) | (finalBlendDefaults.GetZ("ZTest") ? 2u : 0)
+                | (finalBlendDefaults.GetZ("AlphaTest") ? 4u : 0) | (finalBlendDefaults.GetZ("TwoSided") ? 8u : 0),
         };
 
         // FPlayerSceneNode::Render's screen flash [HP3 0x1049ea2b..0x1049ed89]: once, a UProxyBitmapMaterial [0x1093331c]
@@ -137,12 +137,12 @@ namespace HP1.UEScript.Render
         public static UE2Canvas Load(UEObject canvas)
         {
             var c = Of(canvas);
-            float F(string n) => UEValue.AsFloat(canvas.GetProp(n));
+            float F(string n) => canvas.GetF(n);
             c.SpaceX = F("SpaceX"); c.SpaceY = F("SpaceY"); c.OrgX = F("OrgX"); c.OrgY = F("OrgY"); c.ClipX = F("ClipX"); c.ClipY = F("ClipY");
             c.CurX = F("CurX"); c.CurY = F("CurY"); c.Z = F("Z"); c.Style = UEValue.AsByte(canvas.GetProp("Style")); c.CurYL = F("CurYL");
-            c.DrawColor = UE2Gui.ColorBits(canvas, "DrawColor"); c.bCenter = UEValue.ToBool(canvas.GetProp("bCenter"));
+            c.DrawColor = UE2Gui.ColorBits(canvas, "DrawColor"); c.bCenter = canvas.GetZ("bCenter");
             c.Font = UE2Fonts.Of(canvas.GetProp("Font"), Root);
-            c.ViewportSizeY = canvas.GetProp("Viewport") is UEObject vp ? UE2Gui.Scaled(UEValue.ToInt(vp.GetProp(UE2GuiViewport.SizeY)), c.Util?.Scale ?? 1) : 0;
+            c.ViewportSizeY = canvas.GetProp("Viewport") is UEObject vp ? UE2Gui.Scaled(vp.GetI(UE2GuiViewport.SizeY), c.Util?.Scale ?? 1) : 0;
             c.MaterialKind = Kind; c.MaterialSize = Size; c.Warn = Log;
             return c;
         }
@@ -150,8 +150,8 @@ namespace HP1.UEScript.Render
         // The fields a body moves, back into the Canvas object.
         public static void Store(UEObject canvas, UE2Canvas c)
         {
-            canvas.Props["OrgX"] = c.OrgX; canvas.Props["OrgY"] = c.OrgY; canvas.Props["ClipX"] = c.ClipX; canvas.Props["ClipY"] = c.ClipY;
-            canvas.Props["CurX"] = c.CurX; canvas.Props["CurY"] = c.CurY; canvas.Props["CurYL"] = c.CurYL;
+            canvas.Props.Put("OrgX", c.OrgX); canvas.Props.Put("OrgY", c.OrgY); canvas.Props.Put("ClipX", c.ClipX); canvas.Props.Put("ClipY", c.ClipY);
+            canvas.Props.Put("CurX", c.CurX); canvas.Props.Put("CurY", c.CurY); canvas.Props.Put("CurYL", c.CurYL);
         }
 
         static void Run(UEObject canvas, Action<UE2Canvas> body)

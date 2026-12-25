@@ -135,7 +135,7 @@ namespace HP1.UEScript
         {
             object font = ((_localPlayer?.GetProp("Player") as UEObject)?.GetProp("Console") as UEObject)?.GetProp("LocalSmallFont");
             var canvas = new UEObject { Interp = interp };
-            canvas.Props["Font"] = font; canvas.Props["ClipX"] = 0f; canvas.Props["ClipY"] = 0f;
+            canvas.Props.Put("Font", font); canvas.Props.Put("ClipX", 0f); canvas.Props.Put("ClipY", 0f);
             return font is not null && FrameProducer.TextSize(canvas, text, out float w, out _) ? w : -1f;
         }
 
@@ -145,10 +145,10 @@ namespace HP1.UEScript
             UEObject level = interp.GetLevelInfo();
             if (_localPlayer?.GetProp(PK.myHUD) is not UEObject hud || !UEInterpreter.ClassIsA(hud.Class, "baseHud")) return;
             if (hud.GetProp("curPopup") is UEObject) return;
-            if (level is null || UEInterpreter.ToInt(level.GetProp("LevelAction")) != 0
+            if (level is null || level.GetI("LevelAction") != 0
                 || !string.IsNullOrEmpty(level.GetProp(PK.Pauser)?.ToString())) return;
             UEObject book = ((_localPlayer.GetProp("Player") as UEObject)?.GetProp("Console") as UEObject)?.GetProp(PK.menuBook) as UEObject;
-            if (book is not null && UEValue.ToBool(book.GetProp("bIsOpen"))) return;
+            if (book is not null && book.GetZ("bIsOpen")) return;
             string text = _loadNotice;
             _loadNotice = null;
             UClass cls = UEClassRegistry.Shared.Find("HPBase", "baseWarning");
@@ -161,8 +161,8 @@ namespace HP1.UEScript
                 UETrace.Info("[Save] load notice not shown: these scripts have no HPBase.baseWarning popup");
                 return;
             }
-            popup.Props["DisplayText"] = text;
-            popup.Props["LifeSpan"] = LoadNoticeSeconds;
+            popup.Props.Put("DisplayText", text);
+            popup.Props.Put("LifeSpan", LoadNoticeSeconds);
             _loadNoticePopup = popup;
             _journal.Add($"load_notice shown text=\"{text}\" seconds={LoadNoticeSeconds.ToString(CultureInfo.InvariantCulture)} "
                 + $"small_font_width={LoadNoticeWidth(interp, text).ToString(CultureInfo.InvariantCulture)} max={LoadNoticeMaxWidth}");
@@ -213,7 +213,7 @@ namespace HP1.UEScript
             _loadNotice = null;
             UEObject popup = _loadNoticePopup;
             _loadNoticePopup = null;
-            if (popup is null || UEValue.ToBool(popup.GetProp("bDeleteMe"))) return;
+            if (popup is null || popup.GetZ("bDeleteMe")) return;
             if (_localPlayer?.GetProp(PK.myHUD) is UEObject hud && ReferenceEquals(hud.GetProp("curPopup"), popup))
                 interp.Invoke(hud, interp.FindEventFunction(hud, "DestroyPopup"));
             else DestroyActorCore(interp, popup);
@@ -232,7 +232,7 @@ namespace HP1.UEScript
         // and save10: the original's names collide the same way). HP1's SaveGame has the same loops, not ported (no trigger).
         void Hp2HubStackAfterSave(UEInterpreter interp, int slot)
         {
-            int hub = UEInterpreter.ToInt(interp.GetLevelInfo()?.GetProp("HubStackLevel"));
+            int hub = UEP.I(interp.GetLevelInfo(), "HubStackLevel");
             for (int i = 0; i < hub; i++)
                 if (File.Exists(SaveFilePath($"save{slot}{i}"))) File.Copy(SaveFilePath($"save{slot}{i}"), SaveFilePath($"game{i}"), true);
             for (int i = hub; ; i++)
@@ -371,7 +371,7 @@ namespace HP1.UEScript
         {
             var a = ColorOperand(first); var b = ColorOperand(second); var r = a.CloneStruct();
             foreach (string ch in new[] { "R", "G", "B" })
-                r.Props[ch] = op(UEInterpreter.ToInt(a.GetProp(ch)), UEInterpreter.ToInt(b.GetProp(ch))) & 0xff;
+                r.Props.Put(ch, op(a.GetI(ch), b.GetI(ch)) & 0xff);
             return r;
         }
 
@@ -379,7 +379,7 @@ namespace HP1.UEScript
         {
             var c = ColorOperand(color); var r = c.CloneStruct();
             foreach (string ch in new[] { "R", "G", "B" })
-                r.Props[ch] = X87.MulIntFloatFtol(UEInterpreter.ToInt(c.GetProp(ch)) & 0xff, f) & 0xff;
+                r.Props.Put(ch, X87.MulIntFloatFtol(c.GetI(ch) & 0xff, f) & 0xff);
             return r;
         }
 
@@ -399,6 +399,22 @@ namespace HP1.UEScript
                     if (_journaledNatives.Add(name)) _journal.Add($"native {name} provider={provider}");
                 }
                 return handler(interp, frame, args);
+            });
+        }
+
+        protected override void PairV(int idx, string name, UENativeFn fn)
+        {
+            string provider = _registering;
+            if (!string.IsNullOrEmpty(name)) _provider[name] = provider;
+            bool seen = string.IsNullOrEmpty(name);   // as Pair above
+            base.PairV(idx, name, (interp, frame, args) =>
+            {
+                if (!seen)
+                {
+                    seen = true;
+                    if (_journaledNatives.Add(name)) _journal.Add($"native {name} provider={provider}");
+                }
+                return fn(interp, frame, args);
             });
         }
 
@@ -625,7 +641,7 @@ namespace HP1.UEScript
                 var (min, max) = Runtime.WorldCollisionBox(self, bVisual);
                 // A struct bag like every other struct value (copied by value, saved by the Struct encoding).
                 var box = new UEObject(UEPropLayout.ForStructName("BoundingBox")) { IsStruct = true };
-                box.Props["Min"] = min; box.Props["Max"] = max; box.Props["IsValid"] = (byte)1;
+                box.Props.Put("Min", min); box.Props.Put("Max", max); box.Props.Put("IsValid", (byte)1);
                 return box;
             });
             // Core owns the candidate set (UELevelRuntime.AllActorsNative) — the single
@@ -652,7 +668,7 @@ namespace HP1.UEScript
             {
                 UEObject self = frame.Context ?? frame.Object;
                 UEVector s = UEValue.AsVector3(args[0]);
-                float fov = UEValue.AsFloat(self.GetProp(PK.FOVAngle));   // read before the event (0x103d5b1b)
+                float fov = self.GetF(PK.FOVAngle);   // read before the event (0x103d5b1b)
                 CameraSnapshot cam = WorldFrameProjector.ProjectCamera(interp, self);
                 return ScreenToWorld(s, FrameProducer.ViewportX, FrameProducer.ViewportY, fov, cam.Location, cam.Rotation,
                     UEWorldFrameProducer.FastMathWindow);
@@ -798,28 +814,29 @@ namespace HP1.UEScript
             // implementations are not delegation (C5).
             Pair(285, "TraceTexture", (interp, frame, args) =>
                 Runtime.TraceTextureNative(interp, frame, args));
-            Pair(266, "Move", (interp, frame, args) =>
+            PairV(266, "Move", (interp, frame, args) =>
             {
                 UEObject self = frame.Context ?? frame.Object;
                 if (self is null) return false;
                 // AActor::execMove (Engine.dll.c:119068) passes the actor's CURRENT
                 // rotation to MoveActor (Move never rotates) and all trailing flags 0.
-                return MoveActor(interp, self, UEInterpreter.AsVector3(args.Length > 0 ? args[0] : null),
-                    UEInterpreter.AsRotator(self.GetProp("Rotation")),
+                return MoveActor(interp, self, UEInterpreter.AsVector3(args.Length > 0 ? args[0] : default(UEVal)),
+                    self.GetR("Rotation"),
                     bTest: false, bIgnorePawns: false, bIgnoreBases: false, bNoFail: false);
             });
-            Pair(267, "SetLocation", (interp, frame, args) =>
+            PairV(267, "SetLocation", (interp, frame, args) =>
             {
                 UEObject self = frame.Context ?? frame.Object;
                 if (self is null) return false;
                 // AActor::execSetLocation (Engine.dll.c:73485) is
                 // FarMoveActor(this, NewLocation, 0, 0) — not a bare field write.
                 // HP1_TRACE_SETLOC diagnostics — probe hook (runtime_poc), no body here.
-                SetLocationProbe?.Invoke(self, args);
-                return FarMoveActor(interp, self, UEInterpreter.AsVector3(args.Length > 0 ? args[0] : null),
+                SetLocationProbe?.Invoke(self, UEInterpreter.ObjectsOf(args));
+                Runtime.FrameProducer?.ViewCut.ScriptSet(self, frame.Func, location: true);   // NOT ORIGINAL, render only (UEViewCut)
+                return FarMoveActor(interp, self, UEInterpreter.AsVector3(args.Length > 0 ? args[0] : default(UEVal)),
                     bTest: false, bNoCheck: false);
             });
-            Pair(299, "SetRotation", (interp, frame, args) =>
+            PairV(299, "SetRotation", (interp, frame, args) =>
             {
                 UEObject self = frame.Context ?? frame.Object;
                 if (self is null) return false;
@@ -827,8 +844,9 @@ namespace HP1.UEScript
                 // delta=(0,0,0), NewRotation, ...) — not a bare field write. The
                 // zero delta hits the tiny-delta guard; a same-rotation SetRotation
                 // returns true immediately, a real rotation goes the full path.
+                Runtime.FrameProducer?.ViewCut.ScriptSet(self, frame.Func, location: false);   // NOT ORIGINAL, render only (UEViewCut)
                 return MoveActor(interp, self, Vector3.zero,
-                    UEInterpreter.AsRotator(args.Length > 0 ? args[0] : null),
+                    UEInterpreter.AsRotator(args.Length > 0 ? args[0] : default(UEVal)),
                     bTest: false, bIgnorePawns: false, bIgnoreBases: false, bNoFail: false);
             });
             RegisterEngineSelfContainedOps();   // the Color operators (549-552) and HP3's self-contained Engine natives
@@ -954,8 +972,8 @@ namespace HP1.UEScript
             {
                 UEObject self = frame.Context ?? frame.Object;
                 if (self is null) return UEVector.zero;
-                return Runtime.SuggestJumpVelocity(self, UEInterpreter.AsVector3(self.GetProp(PK.Destination)),
-                    UEInterpreter.AsVector3(self.GetProp(PK.Velocity)).z);
+                return Runtime.SuggestJumpVelocity(self, self.GetV(PK.Destination),
+                    self.GetV(PK.Velocity).z);
             });
             // Pawn.uc native(521) final function bool pointReachable(Vector aPoint).
             // APawn::execpointReachable (Engine.dll.c:99183) is the whole wrapper:
@@ -974,11 +992,11 @@ namespace HP1.UEScript
             // AActor::execBonePos (Engine.dll.c:91802); body is Core
             // (UELevelRuntime.SkeletalPose.BonePosNative). Callers in the campaign:
             // Hog2/SausageRollKidOnAStick, Hog2/DevilsSnareNew, Hub5/HarryL502, Hub5/Fluffy.
-            Pair(257, "BonePos", (interp, frame, args) =>
+            PairV(257, "BonePos", (interp, frame, args) =>
             {
                 UEObject self = frame.Context ?? frame.Object;
                 if (self is null) return UEVector.zero;
-                return Runtime.BonePosNative(self, args.Length > 0 ? args[0]?.ToString() : null);
+                return Runtime.BonePosNative(self, args.Length > 0 ? args[0].TextOrNull() : null);
             });
             // Actor.uc (HP2) native(328) final function rotator BoneRot(name Bone) (HP1: index 328 unregistered); body
             // UELevelRuntime.SkeletalPose.BoneRotNative.
@@ -1104,18 +1122,22 @@ namespace HP1.UEScript
             // MoveSmooth (3969, bound by name): shipped execMoveSmooth
             // (Engine.dll.c:62637) clears bJustTeleported, then returns
             // AActor::moveSmooth's first-move result verbatim.
-            Pair(3969, "MoveSmooth", (interp, frame, args) =>
+            PairV(3969, "MoveSmooth", (interp, frame, args) =>
             {
                 UEObject self = frame.Context ?? frame.Object;
                 if (self is null) return false;
-                return Runtime.ExecMoveSmooth(interp, self, UEInterpreter.AsVector3(args.Length > 0 ? args[0] : null));
+                return Runtime.ExecMoveSmooth(interp, self, UEInterpreter.AsVector3(args.Length > 0 ? args[0] : default(UEVal)));
             });
             // Destroy (279): execDestroy -> ULevel::DestroyActor (Engine.dll.c:252940..253089).
             // Mark deleted (the VM then reads it as Accessed-None), drop the base,
             // fire Destroyed, UnTouch everything, orphan owner and children. The
             // collision/light/bsp de-registration is implicit in the headless model.
             Pair(279, "Destroy", (interp, frame, args) =>
-                DestroyActorCore(interp, frame.Context ?? frame.Object));
+            {
+                UEObject self = frame.Context ?? frame.Object;
+                Runtime.FrameProducer?.ViewCut.ScriptDestroy(self, frame.Func);   // NOT ORIGINAL, render only (UEViewCut)
+                return DestroyActorCore(interp, self);
+            });
             Pair(278, "Spawn", Spawn);
             Pair(268, "BoneNumber", (interp, frame, args) =>
                 Runtime.BoneNumberNative(interp, frame, args));
@@ -1444,10 +1466,10 @@ namespace HP1.UEScript
             UEObject self = frame.Context ?? frame.Object;
             Vector3 location = args.Length > 3 && args[3] is not null
                 ? UEInterpreter.AsVector3(args[3])
-                : UEInterpreter.AsVector3(self?.GetProp("Location"));
+                : UEP.V(self, "Location");
             UERotator rotation = args.Length > 4 && args[4] is not null
                 ? UEInterpreter.AsRotator(args[4])
-                : UEInterpreter.AsRotator(self?.GetProp("Rotation"));
+                : UEP.R(self, "Rotation");
             UEObject owner = args.Length > 1 ? args[1] as UEObject : null;
             string tag = (args.Length > 2) switch
             {
@@ -1485,10 +1507,10 @@ namespace HP1.UEScript
             Vector3 end = UEInterpreter.AsVector3(args.Length > 2 ? args[2] : null);
             Vector3 start = args.Length > 3 && args[3] is not null
                 ? UEInterpreter.AsVector3(args[3])
-                : UEInterpreter.AsVector3(self?.GetProp("Location"));
+                : UEP.V(self, "Location");
             bool traceActors = args.Length > 4 && args[4] is not null
                 ? UEInterpreter.ToBool(args[4])
-                : UEInterpreter.ToBool(self?.GetProp("bCollideActors"));
+                : UEP.Z(self, "bCollideActors");
             Vector3 extent = args.Length > 5 && args[5] is not null
                 ? UEInterpreter.AsVector3(args[5]) : Vector3.zero;
 
@@ -1516,7 +1538,7 @@ namespace HP1.UEScript
             Vector3 end = UEInterpreter.AsVector3(args.Length > 4 ? args[4] : null);
             Vector3 start = args.Length > 5 && args[5] is not null
                 ? UEInterpreter.AsVector3(args[5])
-                : UEInterpreter.AsVector3(self?.GetProp("Location"));
+                : UEP.V(self, "Location");
             Vector3 extent = args.Length > 6 && args[6] is not null
                 ? UEInterpreter.AsVector3(args[6]) : Vector3.zero;
 
@@ -1606,12 +1628,12 @@ namespace HP1.UEScript
                 // cleared, SaveGame(0), Exec("RestartSounds"), Flush(1), and Tick returns — no Browse (0x103aa323) and no
                 // Client->Tick this frame (the frame: as a browsed one's, nothing new drawn).
                 bool queuedSave = UEGameProfile.Current.Game == UEEdition.Game.HP2 && _viewport is not null
-                    && Runtime.Viewport?.GetProp(PK.Actor) is UEObject qa && UEInterpreter.ToBool(qa.GetProp("bQueuedToSaveGame"));
+                    && Runtime.Viewport?.GetProp(PK.Actor) is UEObject qa && qa.GetZ("bQueuedToSaveGame");
                 if (queuedSave)
                 {
                     Directory.CreateDirectory(SaveDir); Directory.CreateDirectory(GameSaveDir);
                     _journal.Add($"queued_savegame file={Path.GetFileName(SaveFilePath("save0"))}");
-                    ((UEObject)Runtime.Viewport.GetProp(PK.Actor)).Props["bQueuedToSaveGame"] = false;
+                    ((UEObject)Runtime.Viewport.GetProp(PK.Actor)).Props.Put("bQueuedToSaveGame", false);
                     UEConsoleCommand.SaveGameHandler(0);
                     UEConsoleCommand.Execute(Runtime?.Config, "RestartSounds", Runtime?.Input, _viewport, interp, FrameProducer?.ALAudio);
                     UEConsoleCommand.FlushHandler?.Invoke();
@@ -1733,7 +1755,7 @@ namespace HP1.UEScript
                         _journal.Add($"load_savegame_done actors={Runtime.Actors.Count} player={_localPlayer?.GetProp("Name")}");
                         _journal.Add($"load_savegame_channels {Runtime.AnimChannelDigest()}");
                         _journal.Add($"load_savegame_level_action saved={Runtime.LoadedSaveLevelAction} "
-                            + $"after_spawn_play_actor={UEInterpreter.ToInt(interp.GetLevelInfo()?.GetProp("LevelAction"))}");
+                            + $"after_spawn_play_actor={UEP.I(interp.GetLevelInfo(), "LevelAction")}");
                         // Music request seen by the first sound Update (original: PostLogin's None with MTRAN_Fade, D-43).
                         _journal.Add($"load_savegame_music song={(_localPlayer?.GetProp("Song") as UEResourceRef)?.ObjectPath ?? "None"} "
                             + $"transition={UEInterpreter.AsByte(_localPlayer?.GetProp("Transition"))}");

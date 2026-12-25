@@ -159,7 +159,7 @@ namespace HP1.UEScript
                         throw new InvalidOperationException($"DrawFrame: FDecal record of surface {s} without a live actor — shipped would read a dangling pointer");
                     if (!DecalTextureScale(r.Actor, out float uDiv, out float vDiv))
                         throw new InvalidOperationException($"decal {r.Actor.GetProp(PK.Name)}: texture without size/DrawScale — nothing to normalize U/V with");
-                    float ds = UEValue.AsFloat(r.Actor.GetProp(PK.DrawScale));
+                    float ds = r.Actor.GetF(PK.DrawScale);
                     foreach (var (node, vp) in polys[s])
                     {
                         if (r.Nodes.Count > 0 && !r.Nodes.Contains(node)) continue;
@@ -168,10 +168,13 @@ namespace HP1.UEScript
                             continue;
                         UEObject level = r.Actor.GetProp(PK.Level) as UEObject
                             ?? throw new InvalidOperationException($"decal {r.Actor.GetProp(PK.Name)}: no Level — nothing to write LastRenderedTime from");
-                        r.Actor.Props["LastRenderedTime"] = UEValue.AsFloat(level.GetProp(PK.TimeSeconds));
-                        var pts = new Vector3[clip.Count]; var us = new float[clip.Count]; var vs = new float[clip.Count];
+                        r.Actor.Props.Put("LastRenderedTime", level.GetF(PK.TimeSeconds));
+                        // The frame's own arrays (UEFrameSets) inside a frame build; every entry is written below.
+                        UEFrameSet set = FrameProducer?.Sets.Building;
+                        Vector3[] pts = set?.Points(clip.Count, clear: false) ?? new Vector3[clip.Count];
+                        float[] us = set?.Floats(clip.Count, clear: false) ?? new float[clip.Count], vs = set?.Floats(clip.Count, clear: false) ?? new float[clip.Count];
                         for (int i = 0; i < clip.Count; i++) { pts[i] = clip[i].World; us[i] = clip[i].U / uDiv; vs[i] = clip[i].V / vDiv; }
-                        if (!_drawnDecalPieces.TryGetValue(r, out var pl)) _drawnDecalPieces[r] = pl = new List<DecalPiece>();
+                        if (!_drawnDecalPieces.TryGetValue(r, out var pl)) _drawnDecalPieces[r] = pl = set?.PieceList() ?? new List<DecalPiece>();
                         pl.Add(new DecalPiece(node, pts, us, vs, view));
                     }
                 }
@@ -184,6 +187,7 @@ namespace HP1.UEScript
         public IReadOnlyList<DecalInstance> SnapshotDecals()
         {
             if (Bsp is null) return null;
+            UEFrameSet set = FrameProducer?.Sets.Building;
             List<DecalInstance> list = null;
             // Texture flags only for a mover brush tracker surface (the frontend reads them only there; a map surface keeps
             // the level mesh's group): reading them for a map surface would load its texture package here, a side effect.
@@ -191,10 +195,18 @@ namespace HP1.UEScript
             {
                 if (r.Actor is null || r.Actor.Destroyed) continue;
                 BspSurfRecord sr = Bsp.Surf(s);
-                DecalPiece[] pieces = _drawnDecalPieces.TryGetValue(r, out var pl) ? pl.ToArray() : Array.Empty<DecalPiece>();
-                (list ??= new List<DecalInstance>()).Add(new DecalInstance(r.Actor.ObjectId,
+                DecalPiece[] pieces = Array.Empty<DecalPiece>();
+                if (_drawnDecalPieces.TryGetValue(r, out var pl))
+                {
+                    if (set is null) pieces = pl.ToArray();
+                    else { pieces = set.Pieces(pl.Count); pl.CopyTo(pieces); }
+                }
+                int[] nodes;
+                if (set is null) nodes = r.Nodes.ToArray();
+                else { nodes = set.Ints(r.Nodes.Count, clear: false); r.Nodes.CopyTo(nodes); }
+                (list ??= set?.Decals() ?? new List<DecalInstance>()).Add(new DecalInstance(r.Actor.ObjectId,
                     (r.Actor.GetProp(PK.Owner) as UEObject)?.ObjectId ?? 0,
-                    s, Bsp.Vector(sr.VNormal), Bsp.Point(sr.PBase), r.Vertices[0], r.Vertices[1], r.Vertices[2], r.Vertices[3], r.Nodes.ToArray(), pieces,
+                    s, Bsp.Vector(sr.VNormal), Bsp.Point(sr.PBase), r.Vertices[0], r.Vertices[1], r.Vertices[2], r.Vertices[3], nodes, pieces,
                     sr.PolyFlags, s >= (Bsp.Tracker?.Surfs0 ?? int.MaxValue) ? SurfTexturePolyFlags(s) : 0));
             }
             return list;

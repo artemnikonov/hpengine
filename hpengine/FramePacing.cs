@@ -1,10 +1,11 @@
-// LOGIC AT 60, RENDERING AT MONITOR RATE (NOT ORIGINAL; logic always at 60).
+// LOGIC AT 60, RENDERING AT THE DISPLAY'S RATE (NOT ORIGINAL; logic always at 60).
 //
 // Why: above 128 fps the original's fire freezes (particle float Age), above 200 the game outruns the clock
 // (0.005 clamp in ULevel::Tick), and it is unknown where else logic depends on the rate. So the game (Core tick)
-// runs 60 times per second, and frames between ticks are drawn by
-// interpolation: the shown state is lerp(previous tick, current tick, α), α being the fraction of time until the
-// next tick. Display latency is at most one logic tick. Presentation only: nothing is written to Core.
+// runs 60 times per second on its own thread, and every frame is a display frame between two finished ticks: the shown
+// state is lerp(older tick, newer tick, α) at the game time one logic step plus a tick budget back (Shown) - at every
+// display rate, the logic's own included (DECISIONS 2026-12-23 "A frame never waits for a tick"). Presentation only:
+// nothing is written to Core.
 //
 // Interpolated: camera and level clock (here), skeleton and wand poses (ActorBuilder), movers (SdlMovers),
 // particles (by Core identity; newborns shifted back along velocity), decals (shifted with their own record,
@@ -31,26 +32,30 @@ namespace HPEngine
             => enabled ? $"HPEngine — {fps:F0} fps (logic {logicHz:F0}), Core tick {coreMs:F1} ms, frame {frameMs:F1} ms{suffix}" : null;
 
         public readonly double LogicStep;    // 1 / 60 (or --fps)
-        public readonly double RenderStep;   // 1 / monitor rate; not less than LogicStep
+        public readonly double RenderStep;   // 1 / the display's rate while interpolating; else LogicStep
         double _last = double.NegativeInfinity, _prev = double.NegativeInfinity, _lastRender = double.NegativeInfinity;
 
-        public FramePacer(double logicHz, double displayHz)
+        // everyRate (the window's Core thread, DECISIONS 2026-12-23 "A frame never waits for a tick"): frames are drawn at the
+        // display's rate and interpolated whatever that rate is - also at the logic's own rate and below it. false
+        // (--single-thread: the tick and the frame share a thread, so the frame is the tick's): only a faster display.
+        public FramePacer(double logicHz, double displayHz, bool everyRate = true)
         {
             if (!(logicHz > 0)) throw new ArgumentOutOfRangeException(nameof(logicHz));
             LogicStep = 1.0 / logicHz;
-            RenderStep = displayHz > logicHz ? 1.0 / displayHz : LogicStep;
+            Interpolates = displayHz > 0 && (everyRate || displayHz > logicHz);
+            RenderStep = Interpolates ? 1.0 / displayHz : LogicStep;
         }
 
         // A pacer rebuilt for a new draw rate (window moved to another monitor, mode change) continues the previous one's
         // clock: otherwise the next tick would come at once, off the 60 Hz grid, and the first frame after it would not interpolate.
-        public FramePacer(double logicHz, double displayHz, FramePacer previous) : this(logicHz, displayHz)
+        public FramePacer(double logicHz, double displayHz, FramePacer previous, bool everyRate = true) : this(logicHz, displayHz, everyRate)
         {
             if (previous is null) return;
             _last = previous._last; _prev = previous._prev; _lastRender = previous._lastRender;
         }
 
-        // Interpolation is needed only if the monitor is faster than logic.
-        public bool Interpolates => RenderStep < LogicStep;
+        // Frames are display frames between ticks (false: [HPEngine] SmoothMotion=False or no display rate - a frame per tick).
+        public readonly bool Interpolates;
 
         public bool LogicDue(double now) => now - _last >= LogicStep;
         // Ticks keep a fixed 60 Hz grid (author 2026-12-18, option A of issue #21): the next tick is due a LogicStep after the
@@ -62,26 +67,40 @@ namespace HPEngine
         public void LogicDone(double now) { _prev = _last; _last = now - _last < 2 * LogicStep ? _last + LogicStep : now; }
 
         public bool RenderDue(double now) => now - _lastRender >= RenderStep;
-        // The next frame is due a RenderStep after this one was due, plus Slack of it (`now`: taken before the build and the
-        // swapchain acquire); a frame half a step late or more restarts at `now`. Not interpolating, a frame belongs to its tick
-        // (DrawNow, on the tick grid of LogicDone). Restarting at `now` every time (DECISIONS 2026-12-21) added each wake's
-        // lateness to the step: ~89.4 frames/s on a 90 Hz Steam Deck, one refresh in ~2 s shown twice. A plain grid (1.4.0,
-        // issue #21) never fell behind the display and kept the VSYNC swapchain full; here a full queue is emptied by
-        // `held` (PresentClock.TakeFull): the next frame waits one step more, once, so one queued frame leaves unreplaced.
+        // Seconds past the frame's due time (a measurement: PlayBudget's `late`).
+        public double RenderLate(double now) => double.IsNegativeInfinity(_lastRender) ? 0 : Math.Max(0, now - _lastRender - RenderStep);
+        // THE FRAME GRID. A frame's time is a point of a grid of RenderStep (plus Slack of it), not the moment the loop got
+        // to draw it: the display shows frames a refresh apart whenever the loop woke, so the time a frame interpolates at
+        // (Shown) advances by whole steps - the step nearest to `now`, at least one. A wake's lateness, the tick hand-off
+        // before the draw or a collector pause then do not move the picture's time (they did: Alpha(now)); a frame over half
+        // a step late takes the next point, as the refresh it reaches is the next one. Over Catchup steps behind (a load, a
+        // hold) the grid restarts at `now`. Not interpolating, a frame belongs to its tick and its time is `now`.
+        // The grid is Slack slower than the refresh so that it never runs ahead of the display and fills the VSYNC swapchain
+        // (1.4.0, issue #21); a queue that is full anyway is emptied by `held` (PresentClock.TakeFull): the next frame waits
+        // one step more, once, so one queued frame leaves unreplaced.
         public const double Slack = 0.0005;
+        public const int Catchup = 8;
+        public double FrameTime(double now)
+        {
+            if (!Interpolates || double.IsNegativeInfinity(_lastRender)) return now;
+            double p = RenderStep * (1 + Slack), n = Math.Round((now - _lastRender) / p);
+            return n > Catchup ? now : _lastRender + Math.Max(1, n) * p;
+        }
+        // The grid time of the next frame to be drawn: the due one's, else the point after the last frame's.
+        public double NextFrameTime(double now) => !Interpolates || RenderDue(now) ? FrameTime(now) : _lastRender + RenderStep * (1 + Slack);
         public void RenderDone(double now, bool held = false)
         {
-            double due = _lastRender + RenderStep * (1 + Slack);
-            _lastRender = Interpolates && now >= due - RenderStep * Slack * 2 && now - due < RenderStep / 2 ? Math.Min(now, due) : now;
+            _lastRender = FrameTime(now);
             if (held && Interpolates) _lastRender += RenderStep;
         }
 
-        // Draw a frame now? Interpolating: only on the monitor step — a tick alone does not force a frame, otherwise at
-        // 90 Hz the ticks between monitor steps add frames (120 a second, 11.1/5.6 ms apart: uneven, seen on a Steam Deck).
-        // Not interpolating: one frame per tick.
-        public bool DrawNow(double now, bool ticked) => Interpolates ? RenderDue(now) : ticked || RenderDue(now);
+        // Draw a frame now? Interpolating: on the frame grid, whatever the Core thread does - a frame never waits for a tick
+        // and a tick alone does not force a frame (at 90 Hz the ticks between monitor steps added frames: 120 a second,
+        // 11.1/5.6 ms apart, seen on a Steam Deck). Not interpolating: one frame per tick, when the tick is taken.
+        public bool DrawNow(double now, bool ticked) => Interpolates ? RenderDue(now) : ticked;
 
-        // Display fraction between the previous and current tick: 0 = previous tick, 1 = current.
+        // --single-thread only (the tick and the frame share the thread; the Core thread's frames use Shown): the display
+        // fraction between the previous and current tick, 0 = previous tick, 1 = current.
         public float Alpha(double now)
         {
             if (!Interpolates || double.IsNegativeInfinity(_prev)) return 1f;
@@ -92,12 +111,182 @@ namespace HPEngine
         }
 
         // How long to sleep until the next event (logic tick or frame). logic false: no tick can start now (the Core thread is
-        // still running one), only a frame is awaited — also when not interpolating, where DrawNow repeats the frame on
-        // the render step. frame false: no frame can be drawn now (Core's synchronous presentation holds the window).
-        // Neither: +infinity (the caller waits for the Core thread's signal).
+        // still running one), only a frame is awaited. frame false: no frame can be drawn now (Core's synchronous presentation
+        // holds the window, or a frame per tick). Neither: +infinity (the caller waits for the Core thread's signal).
         public double SleepUntil(double now, bool logic = true, bool frame = true)
             => Math.Min(logic ? _last + LogicStep : double.PositiveInfinity,
-                        frame && (Interpolates || !logic) ? _lastRender + RenderStep : double.PositiveInfinity) - now;
+                        frame && Interpolates ? _lastRender + RenderStep : double.PositiveInfinity) - now;
+    }
+
+    // THE PRESENTATION DELAY (NOT ORIGINAL; DECISIONS 2026-12-23 "A frame never waits for a tick"; all three games). The
+    // display shows the game a delay back, so that the two ticks a frame lies between are both finished when it is drawn.
+    // The delay follows what the ticks needed: each tick says how long after the older state's time it was there (Need);
+    // the target is a high quantile of the last Window needs plus Margin, and the delay moves to it by at most Up / Down per
+    // display frame, so that a change is a small change of the shown time's speed, never a step. Down only past Deadband
+    // (the quantile's own noise must not make the delay breathe). [Min, Max] bound it.
+    public sealed class PresentDelay
+    {
+        public const double LagUp = 0.0005, LagDown = 0.0002;   // HP3's values since 2026-12-17; HP1/HP2 take the same
+        public const int MinNeeds = 8;
+        readonly double[] _needs, _sorted; int _n, _at, _hold; bool _dirty; double _target = double.NaN;
+        public readonly double Quantile, Margin, Up, Down, Deadband;
+        public double Min = 0, Max = double.PositiveInfinity;
+        public double Value = double.NaN;   // NaN: not started (the caller sets the first value)
+        public PresentDelay(int window, double quantile, double margin, double up = LagUp, double down = LagDown, double deadband = 0)
+        { _needs = new double[window]; _sorted = new double[window]; Quantile = quantile; Margin = margin; Up = up; Down = down; Deadband = deadband; }
+        public void Need(double seconds) { _needs[_at] = seconds; _at = (_at + 1) % _needs.Length; if (_n < _needs.Length) _n++; _dirty = true; }
+        public void Forget() { _n = _at = 0; _dirty = false; _target = double.NaN; }
+        // NaN until MinNeeds needs are known
+        public double Target
+        {
+            get
+            {
+                if (_dirty)
+                {
+                    _dirty = false;
+                    if (_n < MinNeeds) _target = double.NaN;
+                    else { Array.Copy(_needs, _sorted, _n); Array.Sort(_sorted, 0, _n); _target = _sorted[Math.Min(_n - 1, (int)(Quantile * _n))] + Margin; }
+                }
+                return Math.Clamp(_target, Min, Max);
+            }
+        }
+        // once per display frame
+        public double Step()
+        {
+            double t = Target;
+            if (double.IsNaN(t) || double.IsNaN(Value)) return Value;
+            double d = t - Value;
+            if (_hold > 0 && d < 0) { _hold--; return Value; }
+            if (d > 0 || d < -Deadband) Value += Math.Clamp(d, -Down, Up);
+            return Value;
+        }
+        // the value does not go down for the next `frames` display frames (it was just raised for a reason the needs do not show yet)
+        public void HoldDown(int frames) => _hold = frames;
+    }
+
+    // WHAT A DISPLAY FRAME SHOWS (HP1 / HP2 with the Core thread; NOT ORIGINAL, DECISIONS 2026-12-23 "A frame never waits
+    // for a tick"). The window holds the two newest finished ticks it took, each with the time of its place on the tick
+    // grid (FramePacer.LastTick when it was posted). A frame of grid time t (FramePacer.FrameTime) shows the game time
+    // t - Delay, between those two. Delay = one logic step + a budget for the tick: a frame needs the tick whose time lies
+    // AFTER its game time, and with the step alone that tick would be needed the moment it starts. The budget follows the
+    // ticks (PresentDelay: the 99th percentile of the last Window ticks' time to be ready, plus Margin), between MinBudget
+    // and one step: the window holds two states, so a tick must be taken before the next is posted. A tick that comes
+    // later than the delay allows is an UNDERRUN: the frames show the newest state until it is there (nothing the game
+    // did not compute is drawn), counted with how late, and the delay takes the lateness (Underrun, Posted).
+    // The next tick's state is taken when the shown time reaches the newer state's (TakeNow), not when the next tick is
+    // posted: the hand-off is then off the post's path.
+    public sealed class Shown
+    {
+        public const double MinBudget = 0.002, Margin = 0.001, Quantile = 0.99, Deadband = 0.0005;
+        public const double Late = 0.0001;   // a frame's game time this far past the newest state is an underrun
+        public const int Window = 240;
+        // up as slowly as down: a tick that does come late raises the delay at once by its lateness (Underrun)
+        public readonly PresentDelay Delay = new(Window, Quantile, Margin, up: PresentDelay.LagDown, deadband: Deadband);
+        double _t0 = double.NaN, _t1 = double.NaN, _step;
+        public Shown(double logicStep) { Rate(logicStep); Delay.Value = Delay.Max; }
+        // the logic rate (60, or the automatic 30): the delay's bounds; the needs of the other rate are forgotten
+        public void Rate(double logicStep)
+        {
+            if (_step == logicStep) return;
+            _step = logicStep;
+            Delay.Min = logicStep + MinBudget; Delay.Max = 2 * logicStep; Delay.Forget();
+            Delay.Value = Delay.Max;
+        }
+        // A tick was posted at `now`, `grid` its time on the tick grid. The finished tick before it had to be taken for
+        // this post, and with it the older of the two held states was dropped: the state of two posts back had to be
+        // reached by now, so the delay may be `now` minus that state's time and no more. With ticks on time that is two
+        // steps (the target's bound); it is more while the posts run late: FramePacer.LogicDone keeps the grid while a
+        // post is under a step late (ticks a little over the step fall behind their grid times, each a little more), and
+        // restarts it at the post's own time when it is later (ticks of 25 ms: the states are 25 ms apart, the bound 50).
+        double _p1 = double.NaN, _p2 = double.NaN;
+        public void Posted(double now, double grid)
+        {
+            if (!double.IsNaN(_p2)) Delay.Value = Math.Min(Delay.Value, Math.Max(now - _p2, 2 * _step));
+            _p2 = _p1; _p1 = grid;
+        }
+        // A tick's state was taken: `at` its grid time. cut: nothing to interpolate from (a new scene, the first frame).
+        public void Took(double at, bool cut) { _t0 = cut ? double.NaN : _t1; _t1 = at; }
+        // The tick after the newer state is finished and could be taken, at `now`: what the delay had to be for it
+        public void Ready(double now) { if (!double.IsNaN(_t1)) Delay.Need(Math.Clamp(now - _t1, Delay.Min, 3 * _step)); }
+        // A frame step was left out to empty the swapchain's queue (FramePacer.RenderDone held): the frames after it are
+        // shown a step sooner than their time says, so the delay takes the step and gives it back at its own pace.
+        public void Skipped(double renderStep) => Delay.Value = Math.Max(Delay.Value, Math.Min(Delay.Value + renderStep, Delay.Max));
+        // UNDERRUN POLICY. A frame's game time was `late` past the newest state (Alpha): the frame holds that state - it never
+        // draws ahead of what the game computed - and the delay takes the lateness, so that when the tick arrives the shown
+        // time goes on from where it stood instead of jumping forward to catch up. Over two steps that is still inside what
+        // two held states allow: the tick the frame lacks is running, so the post after it will be at least that late
+        // (Posted takes back what a post did not need). Three steps at most: after one long stall the shown time is not
+        // left far behind. The delay stays raised for
+        // HoldFrames frames and then returns to its target at its own pace: ticks that each run a little over the step
+        // (a Steam Deck in a heavy HP2 hall) would otherwise underrun at every tick.
+        public const int HoldFrames = 120;
+        public void Underrun(double late) { Delay.Value = Math.Min(Delay.Value + late, 3 * _step); Delay.HoldDown(HoldFrames); }
+        // The shown time at `t` has reached the newer state: the next tick's state is wanted. In: seconds until then.
+        public bool TakeDue(double t) => double.IsNaN(_t1) || t - Delay.Value >= _t1;
+        public double TakeIn(double now) => double.IsNaN(_t1) ? 0 : _t1 + Delay.Value - now;
+        // Take the finished tick's state now? When the clock's shown time has reached the newer state, or the frame about
+        // to be drawn needs it - and only if the next frame to be drawn (grid time nextFrame) is past the newer state too:
+        // a frame that is drawn late still shows its own grid time, between the two states it was due in.
+        public bool TakeNow(double now, double nextFrame, bool frameDue) => TakeDue(nextFrame) && (frameDue || TakeDue(now));
+        // The frame of grid time t: the fraction between the older state (0) and the newer (1). game: the game time it
+        // shows; late: seconds its game time is past the newer state (an underrun when the next tick could not be taken).
+        public float Alpha(double t, out double game, out double late)
+        {
+            double g = t - Delay.Value;
+            late = double.IsNaN(_t1) ? 0 : Math.Max(0, g - _t1);
+            if (double.IsNaN(_t0) || !(_t1 > _t0)) { game = double.IsNaN(_t1) ? g : _t1; return 1f; }
+            game = Math.Clamp(g, _t0, _t1);
+            return (float)Math.Clamp((g - _t0) / (_t1 - _t0), 0, 1);
+        }
+    }
+
+    // HPENGINE_TEST_VSYNC=<Hz> (a test hook for hidden runs, which have no swapchain; inert unset): a model of a VSYNC swapchain
+    // as a queue. The display takes one queued frame per refresh; a refresh that finds none shows the previous frame again
+    // (Empty: what the player sees as a repeated frame). A frame presented while Depth frames wait is held until the next
+    // refresh (the acquire's wait, which the window loop then sees as on a display). A model: the real compositor is not it.
+    public sealed class VsyncModel
+    {
+        public const int Depth = 2;   // CAMetalLayer: three drawables, one of them on the screen
+        public static readonly double TestHz = double.TryParse(Environment.GetEnvironmentVariable("HPENGINE_TEST_VSYNC"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double hz) ? hz : 0;
+        readonly double _step; double _next = double.NaN; int _queued;
+        public int Empty, Held;
+        public double LastShown;   // the refresh the last presented frame is shown at
+        public VsyncModel(double hz) { _step = 1.0 / hz; }
+        void Advance(double now)
+        {
+            for (; _next <= now; _next += _step) { if (_queued > 0) _queued--; else Empty++; }
+        }
+        // The seconds the acquire of a frame presented at `now` waits.
+        public double Present(double now)
+        {
+            if (double.IsNaN(_next)) _next = now + _step / 2;
+            Advance(now);
+            double wait = 0;
+            if (_queued >= Depth) { wait = _next - now; Advance(_next); Held++; }
+            LastShown = _next + _queued * _step;
+            _queued++;
+            return wait;
+        }
+    }
+
+    // Run log, Windows only: the timer period the process's timed waits are rounded up to (NtQueryTimerResolution, 100 ns units).
+    // SDL asks for 1 ms at its start (timeBeginPeriod(1), SDL_HINT_TIMER_RESOLUTION's default); the system default is 15.6 ms,
+    // and Windows 11 may ignore the request for a window that is minimized or fully covered. Measured in a Windows 11 VM
+    // 2026-12-22 (DECISIONS): 1.000 ms from the first frame to the exit in hidden runs of the three games.
+    public static class WindowsTimer
+    {
+        [System.Runtime.InteropServices.DllImport("ntdll.dll")]
+        static extern int NtQueryTimerResolution(out uint coarsest, out uint finest, out uint current);
+        public static void Log(string tag)
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            try
+            {
+                if (NtQueryTimerResolution(out _, out _, out uint current) == 0)
+                    Console.WriteLine(FormattableString.Invariant($"{tag} Windows timer period {current / 10000.0:F3} ms"));
+            }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+        }
     }
 
     // Whether the Core thread waits for its next tick awake (scheduling only, NOT ORIGINAL). A thread that sleeps between paced
@@ -273,10 +462,90 @@ namespace HPEngine
             => Math.Abs(AngleDelta(a.Pitch, b.Pitch)) > CutAngle || Math.Abs(AngleDelta(a.Yaw, b.Yaw)) > CutAngle
                || Math.Abs(AngleDelta(a.Roll, b.Roll)) > CutAngle;
 
+        // VIEW CUT (DECISIONS 2026-12-23 "HP1/HP2 view cut marker"): Core marks the frames whose view is a cut - another view
+        // actor, or the view placed by a cutscene command, a camera mode's start, a teleport (CameraSnapshot.Cut, UEViewCut) -
+        // from what the scripts did, whatever the distance. The thresholds below are the fallback for a jump Core did not
+        // mark; each use is counted and logged (ViewCuts).
+        static bool OverThresholds(in CameraSnapshot a, in CameraSnapshot b)
+            => IsCut(a.Location, b.Location) || IsCut(a.Rotation, b.Rotation);
+        // Not a cut test: Proj.Z changes sign at 180, a lerp across it would pass the collapsed projection (HP2's timed
+        // "FOV Angle=90" from 200 crosses it in motion), so that one step is not lerped.
+        static bool FovAcross180(in CameraSnapshot a, in CameraSnapshot b) => (a.FovAngle < 180f) != (b.FovAngle < 180f);
         static bool CameraLerps(in CameraSnapshot a, in CameraSnapshot b, float t)
-            => !(t >= 1f || !a.Valid || !b.Valid || a.ViewActorId != b.ViewActorId
-                 || IsCut(a.Location, b.Location) || IsCut(a.Rotation, b.Rotation)
-                 || (a.FovAngle < 180f) != (b.FovAngle < 180f));   // Proj.Z changes sign: a lerp would pass the collapsed 180
+            => !(t >= 1f || !a.Valid || !b.Valid || a.Cut != b.Cut && !IgnoreViewCut || OverThresholds(a, b) || FovAcross180(a, b));
+
+        // Core's view cut mark (CameraSnapshot.Cut differs between the two ticks) cuts only the VIEW: the camera and the
+        // child views that hang on it (CameraLerps). The pair's display frames keep their own alpha, so actors, particles and
+        // the canvas go on moving and no display frame repeats. (Until 2026-12-24 a marked pair was drawn whole at alpha 1: at
+        // 90 Hz that repeated a frame per mark - a missed refresh for the player, also on marks where the view did not jump.)
+        // HPE_VIEWCUT_IGNORE=1 (the check's mutant): the frontend does not act on Core's mark
+        static readonly bool IgnoreViewCut = Environment.GetEnvironmentVariable("HPE_VIEWCUT_IGNORE") == "1";
+
+        // The run's view cuts (log only). Marked: tick pairs Core marked, Inside of them within the thresholds (blended before
+        // the mark existed); Fallback: unmarked pairs the thresholds cut; Fov180: unmarked steps across FOV 180; Blended: display frames drawn between the two ticks
+        // of a marked pair (0 by construction; counted from the frames' own data, not from ViewCut's answer).
+        public static class ViewCuts
+        {
+            public static int Marked, Inside, Fallback, Fov180, Blended, CutFrames;
+            static readonly string LogLevel = Environment.GetEnvironmentVariable("HP1_VIEWCUT_LOG");
+            static readonly bool Log = LogLevel is "1" or "2", Steps = LogLevel == "2";   // 2: every tick's view step (the check's free-play part)
+            static string Jump(in CameraSnapshot a, in CameraSnapshot b, out float d, out int turn)
+            {
+                float dx = b.Location.x - a.Location.x, dy = b.Location.y - a.Location.y, dz = b.Location.z - a.Location.z;
+                d = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+                turn = Math.Max(Math.Abs(AngleDelta(a.Rotation.Pitch, b.Rotation.Pitch)), Math.Max(Math.Abs(AngleDelta(a.Rotation.Yaw, b.Rotation.Yaw)), Math.Abs(AngleDelta(a.Rotation.Roll, b.Rotation.Roll))));
+                return FormattableString.Invariant($"moved {d:F1} uu, turned {turn * 360.0 / 65536:F1} deg, FOV {a.FovAngle:F1} -> {b.FovAngle:F1}");
+            }
+            // once per tick the window takes
+            static int _seen;
+            public static void Pair(WorldFrame prev, WorldFrame cur)
+            {
+                if (cur is null || !cur.Camera.Valid) return;
+                int before = _seen;
+                _seen = cur.Camera.Cut;
+                // a cut in a frame the window drew nothing from (the first frame of a scene, a tick's second frame)
+                if (Log && _seen != before && (prev is null || !prev.Camera.Valid || prev.Camera.Cut == _seen))
+                    Console.WriteLine($"[ViewCut] tick {cur.Tick}: marked, no previous frame to blend with (cuts {before} -> {_seen})");
+                if (prev is null || !prev.Camera.Valid) return;
+                bool over = OverThresholds(prev.Camera, cur.Camera);
+                if (Steps) Console.WriteLine($"[ViewCut] step {cur.Tick}: {Jump(prev.Camera, cur.Camera, out _, out _)}");
+                if (prev.Camera.Cut != cur.Camera.Cut)
+                {
+                    Marked++; if (!over) Inside++;
+                    if (Log) Console.WriteLine($"[ViewCut] tick {cur.Tick}: marked, {Jump(prev.Camera, cur.Camera, out _, out _)} ({(over ? "over" : "inside")} the thresholds) (cuts {before} -> {_seen})");
+                }
+                else if (over)
+                {
+                    if (++Fallback <= 50 || Log) Console.WriteLine($"[ViewCut] tick {cur.Tick}: not marked, cut by the thresholds: {Jump(prev.Camera, cur.Camera, out _, out _)}");
+                }
+                else if (FovAcross180(prev.Camera, cur.Camera))
+                {
+                    Fov180++;
+                    if (Log) Console.WriteLine($"[ViewCut] tick {cur.Tick}: not marked, a step across FOV 180 is not lerped: {Jump(prev.Camera, cur.Camera, out _, out _)}");
+                }
+                else if (Log)
+                {
+                    string j = Jump(prev.Camera, cur.Camera, out float d, out int turn);
+                    if (d > NoteDistance || turn > NoteAngle || MathF.Abs(cur.Camera.FovAngle - prev.Camera.FovAngle) > NoteFov) Console.WriteLine($"[ViewCut] tick {cur.Tick}: note, blended step: {j}");
+                }
+            }
+            // the check's log only: unmarked steps inside the thresholds worth a look (a quarter of each threshold; 5 degrees of FOV)
+            const float NoteDistance = CutDistance / 4, NoteFov = 5f; const int NoteAngle = CutAngle / 4;
+            // once per display frame drawn from the pair at fraction alpha
+            // `shown`: the display frame drawn from the pair. Across a marked pair its view must be the newer tick's.
+            public static void Frame(WorldFrame prev, WorldFrame cur, WorldFrame shown)
+            {
+                if (prev is null || cur is null || !prev.Camera.Valid || !cur.Camera.Valid || prev.Camera.Cut == cur.Camera.Cut) return;
+                CutFrames++;
+                CameraSnapshot s = shown.Camera, c = cur.Camera;
+                if (!s.Location.Equals(c.Location) || !s.Rotation.Equals(c.Rotation) || s.FovAngle != c.FovAngle) Blended++;
+            }
+            public static void Summary()
+            {
+                if (Marked + Fallback + Blended > 0 || Log)
+                    Console.WriteLine($"[ViewCut] run: marked ticks {Marked} ({Inside} inside the thresholds), threshold fallback {Fallback}, frames blended across a marked tick {Blended}, steps across FOV 180 {Fov180}, display frames of marked ticks {CutFrames}");
+            }
+        }
 
         // The camera the window draws a display frame from: a frame without one (the held loading screen of the browsing
         // tick after a travel or load, UGameEngine::Tick returns after Browse) keeps the last drawn camera; the travel gate
@@ -287,7 +556,7 @@ namespace HPEngine
         {
             if (!CameraLerps(a, b, t)) return b;
             return new CameraSnapshot(b.Valid, b.ViewActorId, Lerp(a.Location, b.Location, t), Lerp(a.Rotation, b.Rotation, t),
-                Lerp(a.FovAngle, b.FovAngle, t), b.BehindView);
+                Lerp(a.FovAngle, b.FovAngle, t), b.BehindView, b.Cut);
         }
 
         // Particle between ticks. Drawn in both ticks (same Core particle: ParticleInstance.Serial, emitter and view): its
@@ -410,6 +679,9 @@ namespace HPEngine
         // tile may also change its size), is drawn at the lerped place and size, a text's glyphs moved with it; anything
         // else (another texture window: a digit, a bar fill), a list of another length, a canvas actor (HudKind.Actor) or a
         // move above HudCut canvas units is the tick's. α = 1 is the tick's list untouched.
+        // While the game is paused (a menu) the newer tick's list is drawn as it is: nothing in the world moves, and the
+        // cursor the menu draws is then on the screen a step sooner than a blend would show it (DECISIONS 2026-12-23 "A frame
+        // never waits for a tick": every frame is a delay behind the game, the menu's pointer need not be).
         public const float HudCut = 128f;
         public static IReadOnlyList<HudCommand> Hud(IReadOnlyList<HudCommand> prev, IReadOnlyList<HudCommand> cur, float t)
         {
@@ -549,24 +821,149 @@ namespace HPEngine
         // A node in both ticks keeps the current tick's side, draw-record flags and Lumos arguments (BackNodes / Reflagged /
         // Lumos of b, plus a's for the polygons b did not draw).
         static DrawnWorld Union(DrawnWorld a, DrawnWorld b)
-            => new(b.Nodes.Union(a.Nodes).ToArray(),
+            => new(UnionOrdered(b.Nodes, a.Nodes, null),
                 b.Movers.Union(a.Movers).ToArray(),
-                b.SkyWindows.Union(a.SkyWindows).ToArray(),
-                b.BackNodes.Union(a.BackNodes.Except(b.Nodes)).ToArray(),
+                UnionOrdered(b.SkyWindows, a.SkyWindows, null),
+                UnionOrdered(b.BackNodes, a.BackNodes, b.Nodes),
                 b.Reflagged.Concat(a.Reflagged.Where(r => r.Node >= 0 ? !b.Nodes.Contains(r.Node) : !b.Movers.Contains(r.Mover))).ToArray(),
                 b.Lumos.Concat(a.Lumos.Where(r => r.Node >= 0 ? !b.Nodes.Contains(r.Node) : !b.Movers.Contains(r.Mover))).ToArray());
+
+        // first.Union(second.Except(not)).ToArray() of node numbers (not: null — nothing excepted): first's distinct
+        // values in order, then second's that are neither in `not` nor seen. The sets are the window thread's scratch
+        // (allocation only: the LINQ form built two hash sets per call, once per tick pair and view).
+        static readonly HashSet<int> _unionSeen = new(), _unionNot = new();
+        static readonly List<int> _unionOut = new();
+        static int[] UnionOrdered(int[] first, int[] second, int[] not)
+        {
+            _unionSeen.Clear(); _unionOut.Clear(); _unionNot.Clear();
+            if (not is not null) foreach (int x in not) _unionNot.Add(x);
+            foreach (int x in first) if (_unionSeen.Add(x)) _unionOut.Add(x);
+            foreach (int x in second) if (!_unionNot.Contains(x) && _unionSeen.Add(x)) _unionOut.Add(x);
+            return _unionOut.ToArray();
+        }
+
+        // THE UNION AT THE DISPLAY EYE (NOT ORIGINAL in its moment: the original draws no frame between ticks; DECISIONS
+        // 2026-12-24 "display frame: the union faces the display eye"). A tick's drawn set holds the polygons that tick's
+        // eye sees from their front. When the eye crosses a polygon's plane between the two ticks (the camera goes round a
+        // corner, or enters a wall for a few ticks as HP1's BaseCam does beside a pillar of Lev_Tut1), the union still held that polygon and a display
+        // frame past the crossing drew it from behind - the device does not cull by winding, Core's set is what is drawn - as
+        // a slab over the screen that neither tick shows (author report 2026-12-24, HP1 Lev_Tut1, "objects from the
+        // background get into the camera"; tools/flash_check.py). A display frame keeps of the union what OccludeBsp keeps
+        // at ITS eye, by the two tests the original applies to a node's surface:
+        //   * the surface test: drawn with the eye in front of the plane, or at most 1 unit behind it, or when the surface is
+        //     two-sided or a portal;
+        //   * the span rasteriser: a one-sided polygon seen from behind rasterises reversed (X0 > X1) and its rows are
+        //     dropped, so behind the plane it is not drawn. The exception is the edge-on sliver the 1 unit allows; whether
+        //     one exists is known only to a tick's own occlusion, so a polygon is kept behind its plane, within that unit,
+        //     only when one of the two ticks drew it from behind (DrawnWorld.BackNodes).
+        // Original: Render.dll URender::OccludeBsp [HP1 0x10b22480..0x10b24f30, export 0x1140]: the node surface test at
+        // 0x10b23190 as ported in Core (UEOcclusion.Surface: `side != 0 || -1 <= dist || (PolyFlags & 0x4000100) != 0`, with
+        // dist = eye . normal - plane W, side = dist > 0, UEOcclusion.ProcessNode 0x10b22f85) and the row rule of its span
+        // buffer (FSpanBuffer::CopyFromRasterUpdate 0x10b2e830..0x10b2eb44, Core UESpanBuffer: rows with x0 < x1 only).
+        // The eye lies between the two ticks' eyes and the distance is linear along that segment, so a polygon both ticks
+        // drew from the front is never dropped, and a tick's own frame (alpha 1) is not touched. Master view only.
+        // ponytail: child views (sky, mirror, portal) keep the plain union - their eye is not the display camera; mover
+        // polygons too (their planes move). Add the same test with the view's eye if a slab shows up there.
+        // Per level node: its plane and whether OccludeBsp draws its surface from behind at any distance (PF_TwoSided |
+        // PF_Portal, the 0x4000100 of its surface test; also a node without a surface, which is never dropped).
+        public sealed class NodePlanes { public UEVector[] Normal = Array.Empty<UEVector>(); public float[] W = Array.Empty<float>(); public bool[] BothSides = Array.Empty<bool>(); }
+        public static NodePlanes Facing;   // of the level whose nodes the frames name (set with the scene); null: no test
+
+        static float PlaneDist(NodePlanes m, int n, UEVector o)
+        {
+            UEVector p = m.Normal[n];
+            return ((o.z * p.z + o.y * p.y) + o.x * p.x) - m.W[n];
+        }
+        static bool OneSided(NodePlanes m, int n) => (uint)n < (uint)m.BothSides.Length && !m.BothSides[n];
+
+        // The union's one-sided nodes that one of the two ticks' eyes is not in front of: the only ones a display eye
+        // between them can be behind. nearBack: those of them a tick drew from behind.
+        static int[] Turning(NodePlanes m, DrawnWorld u, DrawnWorld a, DrawnWorld b, UEVector eyeA, UEVector eyeB, out HashSet<int> nearBack)
+        {
+            nearBack = null;
+            _unionOut.Clear();
+            foreach (int n in u.Nodes) if (OneSided(m, n) && (!(PlaneDist(m, n, eyeA) > 0f) || !(PlaneDist(m, n, eyeB) > 0f))) _unionOut.Add(n);
+            foreach (int n in u.SkyWindows) if (OneSided(m, n) && (!(PlaneDist(m, n, eyeA) > 0f) || !(PlaneDist(m, n, eyeB) > 0f))) _unionOut.Add(n);
+            if (_unionOut.Count == 0) return Array.Empty<int>();
+            foreach (int n in _unionOut)
+                if (Array.IndexOf(a.BackNodes, n) >= 0 || Array.IndexOf(b.BackNodes, n) >= 0) (nearBack ??= new()).Add(n);
+            return _unionOut.ToArray();
+        }
+
+        // FlashLog (a check aid; reads the frame as drawn, whatever AtEye did): the master view's one-sided polygons of a
+        // display frame that its eye is not in front of and no tick drew from behind.
+        public static int SeenFromBehind(WorldFrame f)
+        {
+            NodePlanes m = Facing;
+            if (m is null || f?.Drawn is null || f.Drawn.Count == 0) return 0;
+            int n = 0;
+            foreach (int node in f.Drawn[0].Nodes)
+                if (OneSided(m, node) && !(PlaneDist(m, node, f.Camera.Location) > 0f) && Array.IndexOf(f.Drawn[0].BackNodes, node) < 0) n++;
+            return n;
+        }
+
+        // FlashLog (a check aid): the pair's turning nodes with the plane distance of the older eye, the display eye and
+        // the newer eye, and the nodes of the plain union within `near` units of the display eye's plane side.
+        public static string FacingReport(WorldFrame prev, WorldFrame cur, UEVector eye, float near = 4f)
+        {
+            NodePlanes m = Facing;
+            if (m is null || _pair is null || prev is null || cur is null) return "facing: off";
+            float D(int n, UEVector o) { UEVector p = m.Normal[n]; return ((o.z * p.z + o.y * p.y) + o.x * p.x) - m.W[n]; }
+            var sb = new System.Text.StringBuilder($"facing: turning {_pair.Turning?.Length ?? -1}, frames dropped so far {FacingDropped}:");
+            if (_pair.Turning is not null) foreach (int n in _pair.Turning.Take(12)) sb.Append(FormattableString.Invariant($" n{n}({D(n, prev.Camera.Location):F2},{D(n, eye):F2},{D(n, cur.Camera.Location):F2})"));
+            sb.Append(" near:");
+            int k = 0;
+            foreach (int n in _pair.Drawn[0].Nodes)
+            {
+                if ((uint)n >= (uint)m.BothSides.Length) continue;
+                float d = D(n, eye);
+                if (MathF.Abs(d) < near && k++ < 12) sb.Append(FormattableString.Invariant($" n{n}{(m.BothSides[n] ? "*" : "")}({D(n, prev.Camera.Location):F2},{d:F2},{D(n, cur.Camera.Location):F2}{(prev.Drawn[0].Nodes.Contains(n) ? "a" : "")}{(cur.Drawn[0].Nodes.Contains(n) ? "c" : "")}{(_pair.Drawn[0].BackNodes.Contains(n) ? "B" : "")})"));
+            }
+            return sb.ToString();
+        }
+
+        // `drawn` without the master view's polygons the eye does not see by the rule above; `drawn` itself when there is none.
+        // the run log (FlashLog): display frames that dropped a polygon, tick pairs that had a turning polygon, and the
+        // polygons the last display frame dropped
+        public static int FacingDropped, FacingPairs, LastDropped;
+        static IReadOnlyList<DrawnWorld> AtEye(IReadOnlyList<DrawnWorld> drawn, PairUnion u, UEVector eye)
+        {
+            NodePlanes m = Facing;
+            int[] turning = u.Turning;
+            LastDropped = 0;
+            if (m is null || turning is null || turning.Length == 0 || drawn is null || drawn.Count == 0 || IgnoreFacing) return drawn;
+            _unionNot.Clear();
+            foreach (int n in turning)
+            {
+                float dist = PlaneDist(m, n, eye);
+                if (!(dist > 0f) && !(-1f <= dist && u.NearBack is not null && u.NearBack.Contains(n))) _unionNot.Add(n);
+            }
+            if (_unionNot.Count == 0) return drawn;
+            FacingDropped++; LastDropped = _unionNot.Count;
+            DrawnWorld d = drawn[0];
+            var r = new DrawnWorld[drawn.Count];
+            for (int i = 1; i < r.Length; i++) r[i] = drawn[i];
+            r[0] = new DrawnWorld(Array.FindAll(d.Nodes, n => !_unionNot.Contains(n)), d.Movers, Array.FindAll(d.SkyWindows, n => !_unionNot.Contains(n)),
+                Array.FindAll(d.BackNodes, n => !_unionNot.Contains(n)), d.Reflagged, d.Lumos);
+            return r;
+        }
 
         // Display frame: camera, canvas items, particles and decals interpolated, world polygons the union of both ticks, the
         // rest is the current tick.
         public static WorldFrame Frame(WorldFrame prev, WorldFrame cur, float t, float dt)
         {
+            UEFrameSets.CheckLive(prev, "Interp.Frame (previous tick)"); UEFrameSets.CheckLive(cur, "Interp.Frame (current tick)");
             if (t >= 1f || prev is null || cur is null) return cur;
+            // The particle and decal lists are Core's frame sets (UEFrameSets): the same list object comes back with another
+            // frame's contents, so what is remembered by list reference below is dropped when the pair of frames changes.
+            if (!ReferenceEquals(prev, _pairPrev) || !ReferenceEquals(cur, _pairCur))
+            { _pairPrev = prev; _pairCur = cur; _prevList = null; _prevPos.Clear(); _matchPrev = _matchCur = null; }
             bool lerps = CameraLerps(prev.Camera, cur.Camera, t);
             CameraSnapshot cam = Lerp(prev.Camera, cur.Camera, t);
             IReadOnlyList<ViewFrame> views = lerps ? Views(prev.Views, cur.Views, t, cam.Location - cur.Camera.Location) : cur.Views;
             bool sameTree = lerps && SameTree(prev.Views, cur.Views);
             PairUnion u = lerps ? UnionOf(prev, cur, sameTree) : null;
-            IReadOnlyList<DrawnWorld> drawn = lerps ? u.Drawn : cur.Drawn;
+            IReadOnlyList<DrawnWorld> drawn = lerps ? AtEye(u.Drawn, u, cam.Location) : cur.Drawn;
             // The sky left the view this tick: the union still draws the previous tick's sky windows (Drawn), and with no sky
             // view the renderer draws them depth only — the screen clear (black) showed through them for the display frames
             // between the ticks (Lev_Tut3 jump, author report 2026-12-10). The previous tick's master sky view, moved with
@@ -583,15 +980,17 @@ namespace HPEngine
                         break;
                     }
             return new WorldFrame(cur.Tick, cur.Label, cur.Actors, cam, cur.Audio, cur.Music,
-                Hud(prev.Hud, cur.Hud, t), Particles(prev.Particles, cur.Particles, t, dt), cur.LocalPlayerId, cur.LevelAmbient, cur.HighDetailActors,
+                cur.Paused ? cur.Hud : Hud(prev.Hud, cur.Hud, t), Particles(prev.Particles, cur.Particles, t, dt), cur.LocalPlayerId, cur.LevelAmbient, cur.HighDetailActors,
                 Decals(prev.Decals, cur.Decals, t), cur.Paused, cur.ViewFlash, cur.DrawWorld, cur.Reverb,
                 views, cur.MeshPoses, cur.SpriteActors,
                 cur.AudioChannels, cur.AudioResumeSerial, cur.ActorViews, cur.Coronas, cur.EnhancedVisuals,
                 drawn,
                 lerps ? u.Textures : cur.DrawnTextures,
                 cur.AudioCallStops, cur.AudioMixDt, cur.DrawOrder, cur.CanvasScale, cur.TextureFrames, cur.ScriptedTexels,
-                cur.PointerTracing, cur.PlayerControl, cur.PrecacheBits);
+                cur.PointerTracing, cur.PlayerControl, cur.PrecacheBits, cur.CanvasFovAngle, cur.CanvasFrameSize)
+            { Arrays = cur.Arrays };
         }
+        static WorldFrame _pairPrev, _pairCur;
 
         // The union of the drawn sets depends only on the tick pair (lerps reads t only as t >= 1, which Frame returns
         // before), so it is computed once per pair and the display frames between two ticks share it. Keyed by the inputs
@@ -601,9 +1000,12 @@ namespace HPEngine
             public IReadOnlyList<DrawnWorld> PrevDrawn, CurDrawn, Drawn;
             public IReadOnlyList<string> PrevTextures, CurTextures, Textures;
             public bool SameTree;
+            public int[] Turning; public HashSet<int> NearBack;   // AtEye: the master view's nodes one of the two eyes is not in front of; those a tick drew from behind
         }
         static PairUnion _pair;
 
+        // HPE_FACING_OFF=1 (the flash check's mutant): the plain union, as before 2026-12-24
+        static readonly bool IgnoreFacing = Environment.GetEnvironmentVariable("HPE_FACING_OFF") == "1";
         static PairUnion UnionOf(WorldFrame prev, WorldFrame cur, bool sameTree)
         {
             PairUnion u = _pair;
@@ -620,6 +1022,13 @@ namespace HPEngine
                 Drawn = Drawn(prev.Drawn, cur.Drawn, sameTree),
                 Textures = cur.DrawnTextures.Union(prev.DrawnTextures, StringComparer.OrdinalIgnoreCase).ToArray(),
             };
+            // A tick whose frame drew no world (Drawn null: the menu over the screen) has no eye to test against: the
+            // union is then the other tick's own set (Drawn above), nothing in it is turning.
+            if (Facing is { } m && u.Drawn is { Count: > 0 } && prev.Drawn is { Count: > 0 } pd && cur.Drawn is { Count: > 0 } cd)
+            {
+                u.Turning = Turning(m, u.Drawn[0], pd[0], cd[0], prev.Camera.Location, cur.Camera.Location, out u.NearBack);
+                if (u.Turning.Length > 0) FacingPairs++;
+            }
             return u;
         }
 
@@ -630,15 +1039,20 @@ namespace HPEngine
         public static WorldFrame Detach(WorldFrame f, List<ActorSnapshot> into)
         {
             if (f is null) return null;
-            into.Clear();
-            into.AddRange(f.Actors);
+            // One block copy over the buffer's old contents (SetCount clears only what a shorter list leaves behind):
+            // Clear + AddRange cleared every reference of the old list first (Steam Deck 2026-12-23, HP2 hubs: 10 % of the
+            // window thread, in the tick hand-off the Core thread waits for).
+            ReadOnlySpan<ActorSnapshot> src = f.ActorSpan;
+            System.Runtime.InteropServices.CollectionsMarshal.SetCount(into, src.Length);
+            src.CopyTo(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(into));
             return new WorldFrame(f.Tick, f.Label, into, f.Camera, f.Audio, f.Music,
                 f.Hud, f.Particles, f.LocalPlayerId, f.LevelAmbient, f.HighDetailActors,
                 f.Decals, f.Paused, f.ViewFlash, f.DrawWorld, f.Reverb,
                 f.Views, f.MeshPoses, f.SpriteActors,
                 f.AudioChannels, f.AudioResumeSerial, f.ActorViews, f.Coronas, f.EnhancedVisuals,
                 f.Drawn, f.DrawnTextures, f.AudioCallStops, f.AudioMixDt, f.DrawOrder, f.CanvasScale, f.TextureFrames, f.ScriptedTexels,
-                f.PointerTracing, f.PlayerControl, f.PrecacheBits);
+                f.PointerTracing, f.PlayerControl, f.PrecacheBits, f.CanvasFovAngle, f.CanvasFrameSize)
+            { Arrays = f.Arrays };
         }
 
         static bool SameTree(IReadOnlyList<ViewFrame> prev, IReadOnlyList<ViewFrame> cur)
@@ -688,6 +1102,10 @@ namespace HPEngine
             for (int i = 0; i < e.Cur.Length; i++) e.Buf[i] = lerpsPoint is null || lerpsPoint(i) ? Interp.Lerp(e.Prev[i], e.Cur[i], t) : e.Cur[i];
             return e.Buf;
         }
+
+        // FlashLog (a check aid): the two ticks' points and anchors of a key the display frame interpolates; null otherwise.
+        public (UEVector[] Prev, UEVector[] Cur, UEVector PrevAt, UEVector CurAt)? Pair(int key, float t)
+            => _e.TryGetValue(key, out Entry e) && Lerps(key, t) ? (e.Prev, e.Cur, e.PrevAt, e.CurAt) : null;
 
         public void Forget(int key) => _e.Remove(key);
         public void Clear() => _e.Clear();

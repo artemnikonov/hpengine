@@ -1,0 +1,54 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct type_FU
+{
+    uint4 Op[8];
+    uint4 CArg[8];
+    uint4 AArg[8];
+    float4 TFactor;
+    float4 FogColor;
+    float4 Fog;
+    uint4 Misc;
+};
+
+struct fs_perm_out
+{
+    float4 out_var_SV_Target [[color(0)]];
+};
+
+struct fs_perm_in
+{
+    float4 in_var_TEXCOORD2 [[user(locn2)]];
+    float in_var_TEXCOORD6 [[user(locn6)]];
+    float4 in_var_TEXCOORD8 [[user(locn8)]];
+};
+
+fragment fs_perm_out fs_perm(fs_perm_in in [[stage_in]], constant type_FU& FU [[buffer(0)]], texture2d<float> T0 [[texture(0)]], sampler T0Smplr [[sampler(0)]])
+{
+    fs_perm_out out = {};
+    float4 _52 = T0.sample(T0Smplr, (in.in_var_TEXCOORD2.xy / float2(in.in_var_TEXCOORD8.x)));
+    float _56 = fast::clamp(_52.w, 0.0, 1.0);
+    float4 _60 = float4(fast::clamp(_52.xyz, float3(0.0), float3(1.0)), _56);
+    float _62 = rint(_56 * 255.0);
+    float _65 = float(FU.Misc.z);
+    if ((isunordered(_62, _65) || _62 <= _65))
+    {
+        discard_fragment();
+    }
+    float4 _89;
+    if (FU.Fog.z != 0.0)
+    {
+        float3 _87 = mix(FU.FogColor.xyz, _60.xyz, float3(fast::clamp((FU.Fog.y - in.in_var_TEXCOORD6) / (FU.Fog.y - FU.Fog.x), 0.0, 1.0)));
+        _89 = float4(_87.x, _87.y, _87.z, _60.w);
+    }
+    else
+    {
+        _89 = _60;
+    }
+    out.out_var_SV_Target = _89;
+    return out;
+}
+

@@ -341,3 +341,70 @@ float4 fs_two(VOut i) : SV_Target { return Shade(i, true, true); }
 float4 fs_twonoat(VOut i) : SV_Target { return Shade(i, false, true); }
 float4 fs_fast(VOut i) : SV_Target { return ShadeFast(i, true); }
 float4 fs_fastnoat(VOut i) : SV_Target { return ShadeFast(i, false); }
+
+// Cascade permutations (render scheduling only, not what is drawn): fs_perm is Shade with what the FU words tell it per
+// pixel fixed at compile time instead - the terrain pixel shader, the stage count, each stage's ops, the arguments those ops
+// read and its result register, the cube stage, the alpha test - so the compiler folds Stage's switches away and a pixel
+// costs its texture reads and a few multiplies. Each value is formed by the same Arg / Combine expression as in Stage.
+// One blob per line of ue2ff.perms.txt (build.sh puts the line's PERM_* defines in front of this file); UE2GpuDevice
+// gives a pass the permutation of its cascade when the table has it, else the entries above.
+//   PERM_PS      EPixelShader (0 the cascade)
+//   PERM_STAGES  stages before DISABLE (PERM_PS 0)
+//   PERM_OPS     per stage { COLOROP, COLORARG0, COLORARG1, COLORARG2, ALPHAOP, ALPHAARG0, ALPHAARG1, ALPHAARG2, RESULTARG }
+//   PERM_CUBE    the cube stage + 1 (Misc.w), 0 none
+//   PERM_AT      1: a pass with ALPHATESTENABLE
+#ifdef PERM_PS
+float4 PermSample(uint k, VOut i)
+{
+    if (PERM_CUBE == k + 1) return T8.Sample(S8, i.cub);
+    switch (k)
+    {
+        case 0: return T0.Sample(S0, i.uv01.xy / i.q03.x);
+        case 1: return T1.Sample(S1, i.uv01.zw / i.q03.y);
+        case 2: return T2.Sample(S2, i.uv23.xy / i.q03.z);
+        case 3: return T3.Sample(S3, i.uv23.zw / i.q03.w);
+        case 4: return T4.Sample(S4, i.uv45.xy / i.q47.x);
+        case 5: return T5.Sample(S5, i.uv45.zw / i.q47.y);
+        case 6: return T6.Sample(S6, i.uv67.xy / i.q47.z);
+        default: return T7.Sample(S7, i.uv67.zw / i.q47.w);
+    }
+}
+
+#if PERM_PS == 0
+static const uint PermOps[PERM_STAGES][9] = { PERM_OPS };
+void PermStage(uint k, VOut i, float4 dif, float4 spe, inout float4 cur, inout float4 temp)
+{
+    uint cop = PermOps[k][0], aop = PermOps[k][4];
+    float4 tex = PermSample(k, i);
+    float3 c = saturate(Combine(cop, Arg(PermOps[k][1], dif, cur, tex, spe, temp), Arg(PermOps[k][2], dif, cur, tex, spe, temp),
+                                Arg(PermOps[k][3], dif, cur, tex, spe, temp), dif, cur, tex).rgb);
+    float a = aop == 1 ? cur.a : saturate(Combine(aop, Arg(PermOps[k][5], dif, cur, tex, spe, temp), Arg(PermOps[k][6], dif, cur, tex, spe, temp),
+                                                  Arg(PermOps[k][7], dif, cur, tex, spe, temp), dif, cur, tex).a);
+    if (PermOps[k][8] == 5) temp = float4(c, a); else cur = float4(c, a);
+}
+#endif
+
+float4 fs_perm(VOut i) : SV_Target
+{
+    float4 dif = i.dif, spe = i.spe, cur = dif, temp = 0;
+#if PERM_PS != 0
+    float4 w = PermSample(0, i);
+    float4 r = PermSample(1, i) * w.r + PermSample(2, i) * w.g + PermSample(3, i) * w.b;
+#if PERM_PS == 2
+    r += PermSample(4, i) * w.a;
+#endif
+    cur = saturate(r * dif * 2);
+#else
+    [unroll] for (uint k = 0; k < PERM_STAGES; k++) PermStage(k, i, dif, spe, cur, temp);
+#endif
+#if PERM_AT
+    if (!(round(cur.a * 255) > (float)Misc.z)) discard;
+#endif
+    if (Fog.z != 0)
+    {
+        float f = saturate((Fog.y - i.w) / (Fog.y - Fog.x));
+        cur.rgb = lerp(FogColor.rgb, cur.rgb, f);
+    }
+    return cur;
+}
+#endif

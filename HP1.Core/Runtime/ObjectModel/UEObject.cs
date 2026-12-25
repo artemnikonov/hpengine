@@ -167,6 +167,48 @@ namespace HP1.UEScript
         public object GetProp(int keyId) { HP1.Core.UECoreOwner.Check("UEObject.GetProp"); return Props.Get(keyId); }
         public void   SetProp(int keyId, object v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Set(keyId, v); }
 
+        // Typed access (UEProps.Put / F / I / Z / V / R): SetProp(key, value) of a float, int, vector or rotator stores no box;
+        // GetF / GetI / GetZ / GetV / GetR (key) are UEValue.AsFloat / ToInt / ToBool / AsVector3 / AsRotator of GetProp(key).
+        // The overloads for the other primitive types store the value's own box, as SetProp(key, (object)value).
+        public void SetProp(string k, float v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Put(k, v); }
+        public void SetProp(string k, int v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Put(k, v); }
+        public void SetProp(string k, UEVector v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Put(k, v); }
+        public void SetProp(string k, UERotator v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Put(k, v); }
+        public void SetProp(string k, bool v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Put(k, v); }
+        public void SetProp(string k, byte v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Put(k, v); }
+        public void SetProp(string k, double v) => SetProp(k, (object)v);
+        public void SetProp(string k, long v) => SetProp(k, (object)v);
+        public void SetProp(string k, ulong v) => SetProp(k, (object)v);
+        public void SetProp(string k, uint v) => SetProp(k, (object)v);
+        public void SetProp(string k, short v) => SetProp(k, (object)v);
+        public void SetProp(string k, ushort v) => SetProp(k, (object)v);
+        public void SetProp(string k, sbyte v) => SetProp(k, (object)v);
+        public void SetProp(string k, char v) => SetProp(k, (object)v);
+        public float GetF(string k) { HP1.Core.UECoreOwner.Check("UEObject.GetProp"); return Props.F(k); }
+        public int GetI(string k) { HP1.Core.UECoreOwner.Check("UEObject.GetProp"); return Props.I(k); }
+        public bool GetZ(string k) { HP1.Core.UECoreOwner.Check("UEObject.GetProp"); return Props.Z(k); }
+        public UEVector GetV(string k) { HP1.Core.UECoreOwner.Check("UEObject.GetProp"); return Props.V(k); }
+        public UERotator GetR(string k) { HP1.Core.UECoreOwner.Check("UEObject.GetProp"); return Props.R(k); }
+        public void SetProp(int k, float v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Put(k, v); }
+        public void SetProp(int k, int v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Put(k, v); }
+        public void SetProp(int k, UEVector v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Put(k, v); }
+        public void SetProp(int k, UERotator v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Put(k, v); }
+        public void SetProp(int k, bool v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Put(k, v); }
+        public void SetProp(int k, byte v) { HP1.Core.UECoreOwner.Check("UEObject.SetProp"); Props.Put(k, v); }
+        public void SetProp(int k, double v) => SetProp(k, (object)v);
+        public void SetProp(int k, long v) => SetProp(k, (object)v);
+        public void SetProp(int k, ulong v) => SetProp(k, (object)v);
+        public void SetProp(int k, uint v) => SetProp(k, (object)v);
+        public void SetProp(int k, short v) => SetProp(k, (object)v);
+        public void SetProp(int k, ushort v) => SetProp(k, (object)v);
+        public void SetProp(int k, sbyte v) => SetProp(k, (object)v);
+        public void SetProp(int k, char v) => SetProp(k, (object)v);
+        public float GetF(int k) { HP1.Core.UECoreOwner.Check("UEObject.GetProp"); return Props.F(k); }
+        public int GetI(int k) { HP1.Core.UECoreOwner.Check("UEObject.GetProp"); return Props.I(k); }
+        public bool GetZ(int k) { HP1.Core.UECoreOwner.Check("UEObject.GetProp"); return Props.Z(k); }
+        public UEVector GetV(int k) { HP1.Core.UECoreOwner.Check("UEObject.GetProp"); return Props.V(k); }
+        public UERotator GetR(int k) { HP1.Core.UECoreOwner.Check("UEObject.GetProp"); return Props.R(k); }
+
         // Declaring class of the property (UProperty.Outer; for a property from another package
         // this is the import stub, same name).
         public static string PropDeclClassName(UObject prop)
@@ -237,6 +279,8 @@ namespace HP1.UEScript
         // specific C++ class, e.g. Pawn.MoveTarget).
         public object GetDeclared(string declClass, string name) => GetProp(ShadowKey(Props.Layout.Shadow, declClass, name));
         public void SetDeclared(string declClass, string name, object v) => Props[ShadowKey(Props.Layout.Shadow, declClass, name)] = v;
+        // UEValue.AsFloat(GetDeclared(declClass, name)), without the box of a float slot.
+        public float GetDeclaredF(string declClass, string name) => GetF(ShadowKey(Props.Layout.Shadow, declClass, name));
 
         // Class whose declaration of `name` is visible from `cls` (first up the chain).
         public static string DeclaringClass(UClass cls, string name)
@@ -262,6 +306,32 @@ namespace HP1.UEScript
             r.Props["ZoneNumber"] = zoneNumber;
             return r;
         }
+
+        // The write of an actor's PointRegion property (Region, FootRegion, HeadRegion). The original writes the three
+        // members inside the actor's memory. The port holds the value as a struct object in the slot: the first write
+        // makes it (OwnRegion), every later one writes that object's members - no object per actor move. The actor's own
+        // bag counts a write that changed a member as its change (UEProps.Version), as the replaced object did on every
+        // write. A value some other writer put into the slot (map data, the copy a script assignment stores) is never
+        // written into: it is replaced. Code that needs the members as they were before a later write reads them first
+        // (UELevelRuntime.PhysWalking's zone).
+        internal bool OwnRegion;
+        public void StoreRegion(string key, UEObject zone, int iLeaf, byte zoneNumber)
+        {
+            if (Props.Get(key) is UEObject r && r.OwnRegion)
+            {
+                int before = r.Props.Version;
+                r.Props.Put(PK.Zone, (object)zone);
+                r.Props.Put(PK.iLeaf, iLeaf);
+                r.Props.Put(PK.ZoneNumber, zoneNumber);
+                if (r.Props.Version != before) Props.Touch();
+                return;
+            }
+            UEObject made = MakeRegion(zone, iLeaf, zoneNumber);
+            made.OwnRegion = true;
+            Props[key] = made;
+        }
+        public void StoreRegionDeclared(string declClass, string name, UEObject zone, int iLeaf, byte zoneNumber)
+            => StoreRegion(ShadowKey(Props.Layout.Shadow, declClass, name), zone, iLeaf, zoneNumber);
 
         // Populate Props from class defaultproperties. Walks parent chain so
         // inherited defaults are picked up; child entries shadow parents.
@@ -1186,6 +1256,28 @@ namespace HP1.UEScript
                 if (found != null) return ParseResourceRef(found.Value ?? "");
             }
             return null;
+        }
+
+        // The elements of a resource array of the class defaults (MultiSkins, ParticleFX.Textures) by index, the most
+        // derived class's tag of an index first; null where no class sets it. Like ClassDefaultResource: no bag, no id.
+        public static string[] ClassDefaultResourcePaths(UClass cls, string name)
+        {
+            string[] r = null; bool[] set = null;
+            for (var c = cls; c != null; c = HP1.Core.UEClassRegistry.Shared.CanonicalSuper(c))
+            {
+                if (c.Properties == null) continue;
+                foreach (var dp in c.Properties)
+                {
+                    if (dp?.Name == null || dp.Type != UELib.Types.PropertyType.ObjectProperty || dp.ArrayIndex < 0) continue;
+                    if (!string.Equals(dp.Name.ToString(), name, StringComparison.OrdinalIgnoreCase)) continue;
+                    int i = dp.ArrayIndex;
+                    if (r is null || i >= r.Length) { Array.Resize(ref r, i + 1); Array.Resize(ref set, i + 1); }
+                    if (set[i]) continue;
+                    set[i] = true;
+                    r[i] = ParseResourceRef(dp.Value ?? "") is UEResourceRef rr ? (string.IsNullOrEmpty(rr.ObjectPath) ? rr.Name : rr.ObjectPath) : null;
+                }
+            }
+            return r;
         }
 
         // MESH LITERAL IN A FUNCTION BODY (execObjectConst, Core.dll.c:55595: *Result = pointer

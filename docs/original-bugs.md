@@ -140,7 +140,7 @@ modern hardware or in rare spots. The decision numbers (D-xx) are entries of the
 ## Harry Potter and the Chamber of Secrets (2002)
 
 The same engine runs the second game, and its shipped data and scripts have faults of their own. In each case below, the
-port runs the shipped logic unchanged and reproduces the fault.
+port runs the shipped logic unchanged and reproduces the fault, except where the entry says "Fixed, not original".
 
 - **The crab bucket in Ch1Rictusempra stops for good.** `ElevatorMover3` (the crab bucket) has `MoverEncroachType` 1.
   `ULevel::MoveActor` [HP2 0x103b4317..0x103b433c] therefore sweeps the mover's whole collision box,
@@ -164,6 +164,14 @@ port runs the shipped logic unchanged and reproduces the fault.
   counted, so the pickup sound plays and the bean is gone without being counted. The port shows the same: NaN target at
   tick 4, bean destroyed at tick 5, no `PickupItem` call. The same pickup after the HUD has been drawn is counted
   normally.
+- **Harry's first fall on a level has no fall pose.** The first time Harry walks off an edge after a level loads, the
+  animation he had on the ground goes on in the air; later falls are right. `harry.PlayInAir` runs
+  `LoopAnim(AnimFalling)`, and the shipped default of `AnimFalling` is a name that is not a sequence of Harry's mesh. The
+  only assignment of the fall pose, `AnimFalling = HarryAnims[HarryAnimSet].Fall`, is at the end of `Landed` (state
+  `PlayerWalking`), so the pose appears from the second fall on. **Port.** Fixed, not original (author decision
+  2026-12-22): while `AnimFalling` is not a sequence of the mesh, `PlayInAir` loops the value `Landed` would assign
+  (`Fall`, or `SwordFall` with the sword). `AnimFalling` itself and everything else are as shipped. Port:
+  `../HP1.Core/Runtime/VM/UEPortScriptOverrides.cs` (`Hp2FirstFallPose`).
 - **Noise bursts in four music files.** Four shipped songs contain a short burst of full-scale noise in one stereo
   channel, heard as a loud crack in one ear:
   - the start of `sm_DRC_DRACO_Theme_LP` (Grand Staircase), left channel;

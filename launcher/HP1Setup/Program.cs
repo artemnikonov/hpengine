@@ -162,6 +162,56 @@ static class Program
     static Reject _hint;   // why a source gave nothing (archive, image), reported if no source is usable
     static Reject _otherCab;   // a .cab that is no InstallShield cabinet (e.g. a disc's EA registration Data1.cab): said last
 
+    // --data resolve <launcher dir> <default root>
+    //     -> "<default|custom|portable>\t<root>\t<problem or ->"                       (the mode at start, DataLocation.Resolve)
+    // --data <check|move|fresh> <launcher dir> <default root> <default|custom|portable> [<chosen folder>] [--original <dir>]...
+    //   check -> "PLAN <move|adopt|empty>\t<from>\t<to>\t<bytes>\t<free bytes>"       (nothing is changed)
+    //   move  -> STEP <copy|verify|switch|clean>, PROGRESS <0..100>, then "DONE <to>" and "LEFT <old entry>" per entry not removed
+    //   fresh -> the same without copying: the current data stays where it is
+    //   a failure: "ERROR <code>\t<path>\t<detail>" (DataLocationException), exit 1. The line "cancel" on stdin stops a move.
+    static int Data(string[] a)
+    {
+        string launcherDir = a[2], defaultRoot = a[3];
+        var current = HPEngine.Packaging.DataLocation.Resolve(launcherDir, defaultRoot);
+        if (a[1] == "resolve" && a.Length == 4)
+        {
+            Console.WriteLine($"{current.Mode.ToString().ToLowerInvariant()}\t{current.Root}\t{current.Problem ?? "-"}");
+            return 0;
+        }
+        if (a[1] == "recover" && a.Length == 4)   // at the Launcher's start: interrupted moves settled (DataLocation.Recover), then the mode
+        {
+            foreach (string l in HPEngine.Packaging.DataLocation.Recover(launcherDir, defaultRoot)) Console.WriteLine("LOG " + l);
+            current = HPEngine.Packaging.DataLocation.Resolve(launcherDir, defaultRoot);
+            Console.WriteLine($"{current.Mode.ToString().ToLowerInvariant()}\t{current.Root}\t{current.Problem ?? "-"}");
+            return 0;
+        }
+        if (a[1] is not ("check" or "move" or "fresh") || a.Length < 5 || !Enum.TryParse<HPEngine.Packaging.DataMode>(a[4], true, out var mode))
+        { Console.WriteLine("ERROR usage\t\t--data resolve|recover|check|move|fresh <launcher dir> <default root> [default|custom|portable] [<folder>] [--original <dir>]..."); return 1; }
+        string target = null; var originals = new List<string>();
+        for (int i = 5; i < a.Length; i++)
+            if (a[i] == "--original" && i + 1 < a.Length) originals.Add(a[++i]); else target ??= a[i];
+        if (mode == HPEngine.Packaging.DataMode.Custom && target == null) { Console.WriteLine("ERROR usage\t\tno folder"); return 1; }
+        try
+        {
+            var plan = HPEngine.Packaging.DataLocation.Check(current, launcherDir, defaultRoot, mode, target, originals);
+            if (a[1] == "check") { Console.WriteLine($"PLAN {plan.Kind}\t{plan.From}\t{plan.To}\t{plan.Bytes}\t{plan.Free}"); return 0; }
+            using var cancel = new CancellationTokenSource();
+            new Thread(() => { try { string l; while ((l = Console.In.ReadLine()) != null) if (l.Trim() == "cancel") cancel.Cancel(); } catch (Exception e) when (e is IOException or ObjectDisposedException) { } }) { IsBackground = true }.Start();
+            string shownStep = null; long shown = -1;
+            var left = HPEngine.Packaging.DataLocation.Relocate(plan, launcherDir, defaultRoot, a[1] == "move", (step, done, total) =>
+            {
+                if (step != shownStep) { shownStep = step; shown = -1; Console.WriteLine("STEP " + step); }
+                long p = total > 0 ? done * 100 / total : 100;
+                if (p != shown) { shown = p; Console.WriteLine("PROGRESS " + p); }
+            }, cancel.Token);
+            Console.WriteLine("DONE " + plan.To);
+            foreach (string l in left) Console.WriteLine("LEFT " + l);
+            return 0;
+        }
+        catch (HPEngine.Packaging.DataLocationException e) { Console.WriteLine($"ERROR {e.Code}\t{e.Path}\t{(e.Message == e.Code ? "" : e.Message)}"); return 1; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"ERROR copy\t\t{e.Message}"); return 1; }
+    }
+
     static int Main(string[] args)
     {
         if (args.Length == 3 && args[0] == "--unpack-cab")   // launcher/test_setup.sh: InstallShield.cs against unshield
@@ -180,6 +230,7 @@ static class Program
             try { Console.WriteLine("MOD " + HPEngine.Packaging.ModInstall.Add(args[1], args[2])); return 0; }
             catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException) { Console.WriteLine("ERROR add_mod " + e.Message); return 2; }
         }
+        if (args.Length >= 4 && args[0] == "--data") return Data(args);   // launcher/Launcher.swift: the data folder (hpengine/packaging/DataLocation.cs)
         if (args.Length >= 2 && args[0] == "--game")
         {
             if (args[1] is not ("hp1" or "hp2" or "hp3")) { Console.WriteLine($"ERROR usage --game is hp1, hp2 or hp3, not {args[1]}"); return 1; }

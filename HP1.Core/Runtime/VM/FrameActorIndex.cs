@@ -12,10 +12,11 @@ namespace HP1.UEScript
 {
     public sealed class FrameActorIndex
     {
-        readonly int[] _ids, _exports;
-        readonly byte[] _lightTypes;
+        // _n entries of _ids / _exports / _lightTypes and _nLights of _lights are the index (the arrays only grow).
+        int[] _ids = Array.Empty<int>(), _exports = Array.Empty<int>(), _lights = Array.Empty<int>();
+        byte[] _lightTypes = Array.Empty<byte>();
+        int _n, _nLights;
         readonly Dictionary<int, int> _slotOfId = new(), _slotOfExport = new(), _idOfExport = new();
-        readonly int[] _lights;
 
         // Slot in the frame's list of the first snapshot with this ObjectId.
         public bool SlotOfId(int objectId, out int slot) => _slotOfId.TryGetValue(objectId, out slot);
@@ -23,23 +24,44 @@ namespace HP1.UEScript
         public bool SlotOfExport(int export, out int slot) => _slotOfExport.TryGetValue(export, out slot);
         public Dictionary<int, int> IdOfExport => _idOfExport;
         // ExportIndex per slot; slots of the snapshots with a LightType, in slot order.
-        public ReadOnlySpan<int> Exports => _exports;
-        public ReadOnlySpan<int> Lights => _lights;
+        public ReadOnlySpan<int> Exports => new(_exports, 0, _n);
+        public ReadOnlySpan<int> Lights => new(_lights, 0, _nLights);
 
-        FrameActorIndex(int[] ids, int[] exports, byte[] lightTypes)
+        internal FrameActorIndex() { }
+        FrameActorIndex(ReadOnlySpan<int> ids, ReadOnlySpan<int> exports, ReadOnlySpan<byte> lightTypes) => Fill(ids, exports, lightTypes);
+
+        bool Same(ReadOnlySpan<int> ids, ReadOnlySpan<int> exports, ReadOnlySpan<byte> lightTypes)
+            => ids.SequenceEqual(new ReadOnlySpan<int>(_ids, 0, _n)) && exports.SequenceEqual(new ReadOnlySpan<int>(_exports, 0, _n))
+               && lightTypes.SequenceEqual(new ReadOnlySpan<byte>(_lightTypes, 0, _n));
+
+        void Fill(ReadOnlySpan<int> ids, ReadOnlySpan<int> exports, ReadOnlySpan<byte> lightTypes)
         {
-            _ids = ids; _exports = exports; _lightTypes = lightTypes;
-            var lights = new List<int>();
-            for (int i = 0; i < ids.Length; i++)
+            int n = ids.Length;
+            if (_ids.Length < n)
+            {
+                int cap = Math.Max(n, _ids.Length * 2);
+                _ids = new int[cap]; _exports = new int[cap]; _lightTypes = new byte[cap];
+            }
+            ids.CopyTo(_ids); exports.CopyTo(_exports); lightTypes.CopyTo(_lightTypes);
+            _n = n; _nLights = 0;
+            _slotOfId.Clear(); _slotOfExport.Clear(); _idOfExport.Clear();
+            _slotOfId.EnsureCapacity(n);
+            for (int i = 0; i < n; i++)
             {
                 _slotOfId.TryAdd(ids[i], i);
                 if (exports[i] > 0) { _slotOfExport[exports[i]] = i; _idOfExport[exports[i]] = ids[i]; }
-                if (lightTypes[i] != 0) lights.Add(i);
+                if (lightTypes[i] != 0)
+                {
+                    if (_nLights == _lights.Length) Array.Resize(ref _lights, Math.Max(16, _lights.Length * 2));
+                    _lights[_nLights++] = i;
+                }
             }
-            _lights = lights.ToArray();
         }
 
-        sealed class Published
+        // One of ProjectWorld's three snapshot buffers with its index (WorldFrameProjector.ProjectScratch): the index is
+        // rewritten in place when the buffer is, so it lives exactly as long as the list it describes (the WorldFrame.Actors
+        // contract: nobody keeps a list, or its index, across three frames).
+        internal sealed class Published
         {
             public readonly IReadOnlyList<ActorSnapshot> Actors; public readonly FrameActorIndex Index;
             public Published(IReadOnlyList<ActorSnapshot> a, FrameActorIndex i) { Actors = a; Index = i; }
@@ -56,13 +78,12 @@ namespace HP1.UEScript
             return new FrameActorIndex(ids, exports, types);
         }
 
-        // ProjectWorld has filled `actors`, whose ids, exports and light types are these: the previous index if they are the same.
-        internal static void Publish(IReadOnlyList<ActorSnapshot> actors, ReadOnlySpan<int> ids, ReadOnlySpan<int> exports, ReadOnlySpan<byte> lightTypes)
+        // ProjectWorld has filled the buffer `of` describes, whose ids, exports and light types are these: its index is
+        // refilled when they differ from what it holds.
+        internal static void Publish(Published of, ReadOnlySpan<int> ids, ReadOnlySpan<int> exports, ReadOnlySpan<byte> lightTypes)
         {
-            FrameActorIndex x = Volatile.Read(ref _last)?.Index;
-            if (x is null || !ids.SequenceEqual(x._ids) || !exports.SequenceEqual(x._exports) || !lightTypes.SequenceEqual(x._lightTypes))
-                x = new FrameActorIndex(ids.ToArray(), exports.ToArray(), lightTypes.ToArray());
-            Volatile.Write(ref _last, new Published(actors, x));
+            if (!of.Index.Same(ids, exports, lightTypes)) of.Index.Fill(ids, exports, lightTypes);
+            Volatile.Write(ref _last, of);
         }
 
         internal static byte LightTypeOf(in ActorSnapshot a) => a.Light.Type == 0 ? (byte)0 : (byte)1;

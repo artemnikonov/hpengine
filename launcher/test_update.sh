@@ -496,6 +496,40 @@ cmp -s "$T/uiswift" "$T/uiowner" && [ "$(grep -c '^ru	' "$T/uiswift")" -gt 100 ]
     && ! grep -qE '^(missing|args) ' "$T/uiswift" && grep -qx 'saved ru 22	22 сохранённые игры' "$T/uiswift" \
     && grep -qx 'saved pl 22	22 zapisane gry' "$T/uiswift" && grep -qx 'saved pl 25	25 zapisanych gier' "$T/uiswift" && grep -qx 'saved fr 0	0 partie sauvegardée' "$T/uiswift" \
     && ok ui_strings_as_owner || { bad ui_strings_as_owner; diff "$T/uiswift" "$T/uiowner" | head -5; grep -E '^(missing|args) ' "$T/uiswift" | head -5; }
+# The data folder and portable mode (issue #28): the mode at start mirrors hpengine/packaging/DataLocation.cs Resolve (HP1Setup
+# --data resolve; here the tool the checks build, dotnet run) on the per-user folder, a chosen folder with and without its
+# marker (the drive not connected), a portable folder and a write-protected one; the texts mirror Logic.cs DataTexts.
+SETUPDLL() { dotnet run --no-build --project "$HERE/HP1Setup" -c Release -- "$@"; }
+dotnet build "$HERE/HP1Setup" -c Release > "$T/setupbuild.log" 2>&1 || { tail -5 "$T/setupbuild.log"; bad data_location_build; }
+D="$T/dataloc"; mkdir -p "$D/none/app" "$D/custom/app" "$D/custom/profile" "$D/custom/disk" "$D/gone/app" "$D/gone/profile" "$D/port/app/PortableData" "$D/ro/app/PortableData" "$D/bad/app" "$D/bad/profile" "$D/rel/app" "$D/rel/profile"
+: > "$D/bad/profile/data-dir.txt"; echo games > "$D/rel/profile/data-dir.txt"   # a pointer that names no folder: said, not "default"
+printf '%s\n' "$D/custom/disk" > "$D/custom/profile/data-dir.txt"; : > "$D/custom/disk/.hpengine-data"
+printf '%s\n' "$D/gone/disk" > "$D/gone/profile/data-dir.txt"
+: > "$D/port/app/portable.txt"; : > "$D/ro/app/portable.txt"; chmod 555 "$D/ro/app/PortableData"
+: > "$T/dlswift"; : > "$T/dlowner"
+for c in none custom gone port ro bad rel; do
+    "$L" --data-location "$D/$c/app" "$D/$c/profile" >> "$T/dlswift"; SETUPDLL --data resolve "$D/$c/app" "$D/$c/profile" >> "$T/dlowner"
+done
+chmod 755 "$D/ro/app/PortableData"
+cmp -s "$T/dlswift" "$T/dlowner" && [ "$(cut -f1,3 "$T/dlswift" | tr '\t\n' ' ,')" = "default -,custom -,custom missing,portable -,portable readonly,custom pointer,custom pointer," ] \
+    && [ ! -e "$D/none/profile" ] && [ ! -e "$D/gone/disk" ] && ok data_location_as_owner || { bad data_location_as_owner; diff "$T/dlswift" "$T/dlowner" | head -5; }
+# The start after a killed move (review 2026-12-24 L2/L4): the Launcher asks the owner to settle it (HP1Setup --data recover)
+# only when a journal is in a folder it knows, and then reads the mode again. Two identical killed moves (Desktop.Tests
+# --data-killed: after the switch, before the old copy is removed), one started by the Launcher, one by the owner alone.
+K="$T/datakill"; DT --data-killed "$K/swift" switched > /dev/null && DT --data-killed "$K/owner" switched > /dev/null || bad data_start_killed_setup
+ks=$("$L" --data-start "$K/swift/app" "$K/swift/profile/HPEngine" /usr/bin/env dotnet run --no-build --project "$HERE/HP1Setup" -c Release -- 2>/dev/null | sed "s|$K/swift|K|g" | paste -sd/ -)
+ko=$(SETUPDLL --data recover "$K/owner/app" "$K/owner/profile/HPEngine" | grep -v '^LOG ' | sed "s|$K/owner|K|g")
+[ "$ks" = "recover asked/$ko" ] && [ "$ko" = "custom	K/disk/Data	-" ] && [ ! -e "$K/swift/disk/Data/.hpengine-move" ] && [ -f "$K/swift/disk/Data/game/Save/save0.hp1sav" ] \
+    && [ "$(ls -A "$K/swift/profile/HPEngine")" = data-dir.txt ] && [ "$(cd "$K/swift" && find . | sort)" = "$(cd "$K/owner" && find . | sort)" ] \
+    && ok data_start_settles_killed_move || bad "data_start_settles_killed_move: '$ks' / '$ko'"
+ks=$("$L" --data-start "$K/swift/app" "$K/swift/profile/HPEngine" /usr/bin/false | paste -sd/ -)   # no journal: the tool is not started
+[ "$ks" = "custom	$K/swift/disk/Data	-" ] && ok data_start_no_journal_no_tool || bad "data_start_no_journal_no_tool: '$ks'"
+# A change that ended without "DONE" (review L3): the Launcher restarts all the same once the pointer names another folder.
+[ "$("$L" --data-ended 0 "$K/swift/profile/HPEngine" "$K/swift/app" "$K/swift/profile/HPEngine")" = restart ] \
+    && [ "$("$L" --data-ended 0 "$K/swift/disk/Data" "$K/swift/app" "$K/swift/profile/HPEngine")" = stay ] \
+    && [ "$("$L" --data-ended 1 "$K/swift/disk/Data" "$K/swift/app" "$K/swift/profile/HPEngine")" = restart ] && ok data_change_ended_restart || bad data_change_ended_restart
+"$L" --data-texts > "$T/dtswift"; DT --data-texts > "$T/dtowner"
+cmp -s "$T/dtswift" "$T/dtowner" && grep -qx 'size 3865470566	3.6 GB' "$T/dtswift" && [ "$(grep -c '^error ' "$T/dtswift")" = 12 ] && ok data_texts_as_owner || { bad data_texts_as_owner; diff "$T/dtswift" "$T/dtowner" | head -5; }
 mkdir -p "$T/res/shots"; cp "$HERE"/shots/*.jpg "$T/res/shots/"
 n=$(HPENGINE_LAUNCHER_RESOURCES="$T/res" "$L" --shot-files | grep -c ' ok$')
 [ "$n" = 12 ] && ok "shot_files ($n bundled shots load)" || { bad "shot_files: $n of 12 load"; HPENGINE_LAUNCHER_RESOURCES="$T/res" "$L" --shot-files | grep -v ' ok$' | head -3; }

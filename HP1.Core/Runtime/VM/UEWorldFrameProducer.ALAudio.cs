@@ -127,7 +127,7 @@ namespace HP1.UEScript
             }
             public void SetAnimFrame(int channel, float frame)
             {
-                if (_rt.FindActorById(channel) is UEObject c) c.Props["AnimFrame"] = frame;
+                if (_rt.FindActorById(channel) is UEObject c) c.Props.Put("AnimFrame", frame);
             }
             UEObject View => _rt.LocalPlayer;
 
@@ -143,8 +143,8 @@ namespace HP1.UEScript
                 return new UEALAudio.Actor
                 {
                     Owner = (a.GetProp(PK.Owner) as UEObject)?.ObjectId ?? 0,
-                    Location = UEValue.AsVector3(a.GetProp(PK.Location)),
-                    Velocity = UEValue.AsVector3(a.GetProp(PK.Velocity)),
+                    Location = a.GetV(PK.Location),
+                    Velocity = a.GetV(PK.Velocity),
                     AmbientSound = _p.ALSound(F("AmbientSound")),
                     SoundRadius = UEValue.AsByte(F("SoundRadius")),
                     SoundVolume = UEValue.AsByte(F("SoundVolume")),
@@ -162,7 +162,7 @@ namespace HP1.UEScript
             }
             public int ViewActor => View?.ObjectId ?? 0;
             public int ViewTarget => (View?.GetProp(PK.ViewTarget) as UEObject)?.ObjectId ?? 0;
-            public int ShowFlags => UEValue.ToInt(View?.GetProp(PK.ShowFlags));
+            public int ShowFlags => UEP.I(View, PK.ShowFlags);
             public bool Paused => !string.IsNullOrEmpty((View?.GetProp(PK.Level) as UEObject)?.GetProp(PK.Pauser)?.ToString());
             // An actor without an ambient sound is listed as 0, like an empty slot: Rescan, the only reader, skips both.
             public IReadOnlyList<int> LevelActors

@@ -1044,7 +1044,7 @@ namespace HP1.Core
                 string systemDir = System.IO.Path.GetDirectoryName(_packages[0].FullPackageName);
                 string root = systemDir is null ? null : System.IO.Path.GetDirectoryName(systemDir);
                 if (root is null) return null;
-                _linker = new UELinkerSim(root);
+                _linker = new UELinkerSim(root) { RecordRefs = true };   // the level's reach list (UELevelRuntime.Reach.cs)
                 _linker.ClassCreated += (pkg, name, native) => { if (!native) RankClass(name, Find(pkg, name)); };
                 foreach (string key in new[] { "GameEngine", "ViewportManager", "Render" })
                     if (UEConfig.Global?.Get(UEConfig.ScopeSystem, "Engine.Engine", key) is string v && v.IndexOf('.') is int dot and > 0)

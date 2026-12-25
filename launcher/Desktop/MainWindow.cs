@@ -199,11 +199,14 @@ public sealed partial class MainWindow : Window
         return t;
     }
 
-    public MainWindow(string gameDir, string appDir, string version, bool checkUpdates)
+    // location: the data folder in use (Program.cs: DataLocation.Resolve) and the per-user folder it was resolved against;
+    // none: gameDir's folder as the default one (the checks).
+    public MainWindow(string gameDir, string appDir, string version, bool checkUpdates, HPEngine.Packaging.DataResolved location = null, string defaultRoot = null)
     {
         _own = DataDir.OwnGame(appDir, gameDir);   // the Launcher was unpacked into the player's own game folder: that game, not the data directory
         _home = _own ? appDir : gameDir; _game = _own ? appDir : DataDir.Hp1(gameDir); _appDir = appDir; _version = version;
         _dataDir = Path.GetDirectoryName(Path.GetFullPath(gameDir)) ?? gameDir;
+        _location = location ?? new HPEngine.Packaging.DataResolved(HPEngine.Packaging.DataMode.Default, _dataDir, null); _defaultRoot = defaultRoot ?? _dataDir;
         Tr.Apply(Tr.Saved(_dataDir)); _uiChoice = Tr.Saved(_dataDir);
         Title = "HPEngine Launcher"; Width = 960; Height = 600; CanResize = false;   // a fixed 16:10 (author 2026-12-13); gamescope shows it full screen at 1280x800
         Th.Use(1);
@@ -246,6 +249,7 @@ public sealed partial class MainWindow : Window
         BuildSetupPanel();
         BuildReadyPanel();
         BuildModsPage();
+        BuildDataPage();
         BuildSettingsPage();
         _language.SelectionChanged += (_, _) =>
         {
@@ -307,7 +311,7 @@ public sealed partial class MainWindow : Window
 
         // the page: banners, then the selected tab's views; the shot on the right
         _bannerBox.Children.Add(_warningBanner); _bannerBox.Children.Add(_errorBanner); _page.Children.Add(_bannerBox);
-        foreach (var c in new Control[] { _hero, _setupPanel, _actions, _resumeNote, _hp2Panel, _hp3Panel, _readyPanel, _modsPage, _settingsPage }) _page.Children.Add(c);
+        foreach (var c in new Control[] { _hero, _setupPanel, _actions, _resumeNote, _hp2Panel, _hp3Panel, _readyPanel, _modsPage, _settingsPage, _dataPage }) _page.Children.Add(c);
         _scroll.Content = _page;
         _shotFrame.Child = new Border { CornerRadius = new CornerRadius(18), ClipToBounds = true, Background = Th.Surface, Child = new Grid { Children = { _shot, _shotPrev,
             new Border { Background = new LinearGradientBrush { StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
@@ -629,7 +633,7 @@ public sealed partial class MainWindow : Window
     static Control SubHeader(Button back, TextBlock title)
     {
         title.FontSize = 40; title.FontWeight = FontWeight.Bold; title.FontFamily = Th.Serif; title.Foreground = Th.Title; title.VerticalAlignment = VerticalAlignment.Center; title.TextTrimming = TextTrimming.CharacterEllipsis;
-        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Margin = new Thickness(0, 0, 0, 14), Children = { back, title } };
+        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Margin = new Thickness(0, 0, 0, 12), Children = { back, title } };
     }
 
     // "i" in a ring (warning colour) + the dim hint lines of the Mods page; shown by RebuildMods per ModsNotice.Lines
@@ -707,6 +711,7 @@ public sealed partial class MainWindow : Window
         var ui = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), MinHeight = 48, Margin = new Thickness(16, 0, 8, 0) };
         ui.Children.Add(L("Launcher language")); Grid.SetColumn(_uiLanguage, 1); ui.Children.Add(_uiLanguage);
         lrows.Children.Add(ui);
+        lrows.Children.Add(new Border { Height = 1, Background = Th.Hairline }); lrows.Children.Add(_dataRow);   // the data folder and portable mode (MainWindow.Data.cs)
         _uiLanguage.SelectionChanged += (_, _) =>
         {
             if (_loadingUi || _uiLanguage.SelectedIndex < 0) return;
@@ -716,8 +721,10 @@ public sealed partial class MainWindow : Window
         if (OperatingSystem.IsLinux()) Row(lrows, "AddToSteam", "Add to Steam…", () => _ = AddToSteam(), enabled: () => !_running);
         Row(lrows, "About", "About HPEngine Launcher", () => _ = About());
         var columns = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 16 };
-        var left = new StackPanel { Spacing = 14, Children = { _settingsGameCard, launcher } };
-        var rightCol = new StackPanel { Spacing = 14, Children = { _filesCard, _resetCard } }; Grid.SetColumn(rightCol, 1);
+        // 8 between the cards (and 12 / 8 around the page, SubHeader / Refresh): four rows in the taller card of a column
+        // fit the 600-high window without the page scrolling (the Launcher card has four since the Data Folder row)
+        var left = new StackPanel { Spacing = 8, Children = { _settingsGameCard, launcher } };
+        var rightCol = new StackPanel { Spacing = 8, Children = { _filesCard, _resetCard } }; Grid.SetColumn(rightCol, 1);
         columns.Children.Add(left); columns.Children.Add(rightCol);
         _settingsPage.Children.Add(columns);
     }
@@ -750,7 +757,8 @@ public sealed partial class MainWindow : Window
     // toggleSettings / closeSettings). Opening Settings closes Mods; opening Mods closes Settings.
     void ToggleSettings()
     {
-        if (_settingsOpen) { CloseSettings(); return; }
+        if (Moving) return;
+        if (_settingsOpen || _dataOpen) { _dataOpen = false; CloseSettings(); return; }
         _focusBeforeSettings = FocusManager?.GetFocusedElement() as Control;
         _settingsOpen = true; _modsOpen = false;
         Refresh();
@@ -774,7 +782,7 @@ public sealed partial class MainWindow : Window
         Tab(_tabHp1, hp1Tab); Tab(_tabHp2, _hp2Tab); Tab(_tabHp3, _hp3Tab);
         _tabHp2.IsEnabled = Hp2Release.Available; _tabHp2.Opacity = Hp2Release.Available ? 1 : 0.45;
         ToolTip.SetTip(_tabHp2, Hp2Release.Tip(Hp2Release.Available) is { } tip ? Tr.T(tip) : null); ToolTip.SetShowOnDisabled(_tabHp2, true);
-        _menuButton.Classes.Set("held", _settingsOpen);
+        _menuButton.Classes.Set("held", _settingsOpen || _dataOpen);
         _shot.Source = ShotImage(TabShots[GameTab]);
         if (_hp3Tab) RefreshHp3();   // the HP3 tab (MainWindow.Hp3.cs)
         else if (_hp2Tab) RefreshHp2();   // the HP2 tab (MainWindow.Hp2.cs)
@@ -790,10 +798,18 @@ public sealed partial class MainWindow : Window
             _primary = _settingsBack;
         }
         else { _settingsCardHost.Content = null; _mainCardHost.Content = _gameRows; }
+        _dataPage.IsVisible = _dataOpen;
+        if (_dataOpen)
+        {
+            // the Data folder page in place of Settings (MainWindow.Data.cs)
+            _hero.IsVisible = _setupPanel.IsVisible = _actions.IsVisible = _resumeNote.IsVisible = _hp2Panel.IsVisible = _hp3Panel.IsVisible = _readyPanel.IsVisible = _modsPage.IsVisible = false;
+            _primary = _dataBack;
+        }
+        RefreshData();
         // a page of the whole width (Settings, Mods, HP2's New / Load Game), else the game page with the shot
-        bool sub = _settingsOpen || _modsPage.IsVisible || (_hp2Tab && _hp2Panel.IsVisible && !_hero.IsVisible);
+        bool sub = _settingsOpen || _dataOpen || _modsPage.IsVisible || (_hp2Tab && _hp2Panel.IsVisible && !_hero.IsVisible);
         Grid.SetColumnSpan(_scroll, sub ? 3 : 1); _scroll.Width = sub ? double.NaN : 460; _scroll.Margin = new Thickness(28, 0, sub ? 28 : 0, 0);
-        _page.Margin = sub ? new Thickness(0, 14, 0, 16) : new Thickness(0, 26, 4, 16);
+        _page.Margin = sub ? new Thickness(0, 14, 0, 8) : new Thickness(0, 26, 4, 16);
         _shotFrame.IsVisible = !sub;
         KeepFocus();
     }
@@ -1125,6 +1141,7 @@ public sealed partial class MainWindow : Window
     void GoBack()
     {
         if (_dismiss.IsEffectivelyVisible && FocusManager?.GetFocusedElement() is { } f && (f == _dismiss || f == _openLog)) { DismissError(); return; }   // on the error banner: close it
+        if (_dataOpen) { if (_moveCancel == null) Click(_dataBack); return; }
         if (_settingsOpen) { CloseSettings(); return; }
         if (this.GetLogicalDescendants().OfType<Button>().FirstOrDefault(b => b.Name is "ModsBack" or "Hp2Back" && b.IsEffectivelyVisible) is { } back) Click(back);
     }
@@ -1247,7 +1264,6 @@ public sealed partial class MainWindow : Window
             var log = new StreamWriter(new FileStream(logFile, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };   // the run's own console output (crashes included)
             var psi = new ProcessStartInfo(Exe("HPEngine")) { WorkingDirectory = _game, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true };
             foreach (var a in StartMap.PlayArgs(_game, SelectedMap)) psi.ArgumentList.Add(a);
-            psi.Environment.TryAdd("DOTNET_gcServer", "0");   // HP1 only: workstation GC (DECISIONS 2026-12-22 "HP1 keeps workstation GC"); a value the user set wins
             var said = new List<string>();   // the engine's console output, for the error banner
             _runLogsBefore = GameScope.RunLogs(GameScope.LogsDir(_game, false));
             var p = Process.Start(psi); _play = p; p.StandardInput.Close();

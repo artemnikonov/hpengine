@@ -21,10 +21,10 @@ namespace HP1.UEScript
                     $"WarpZoneInfo has no decoded WarpCoords actor={self?.GetProp(PK.Name)}");
             return new BrushCoords
             {
-                Origin = UEInterpreter.AsVector3(value.GetProp(PK.Origin)),
-                X = UEInterpreter.AsVector3(value.GetProp(PK.XAxis)),
-                Y = UEInterpreter.AsVector3(value.GetProp(PK.YAxis)),
-                Z = UEInterpreter.AsVector3(value.GetProp(PK.ZAxis)),
+                Origin = value.GetV(PK.Origin),
+                X = value.GetV(PK.XAxis),
+                Y = value.GetV(PK.YAxis),
+                Z = value.GetV(PK.ZAxis),
             };
         }
 

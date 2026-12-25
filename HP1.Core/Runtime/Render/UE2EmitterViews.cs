@@ -87,7 +87,19 @@ namespace HP1.UEScript.Render
             lock (_subobjects)
                 foreach (UEObject o in _subobjects.Values)
                     if (_emitters.TryGetValue(o, out UE2ParticleEmitter e) && e.Env is not null) e.Env = world;
+            if (HP1.Core.UELevelRelease.Hold("emitter")) return;
+            // ... and the actor that ticked each last (UE2ParticleEmitter.LevelLeft). The same for an emitter object of a
+            // package that is not a class default's (the linker's, UEHp3Assets: an actor's Emitters entry of a saved game)
+            lock (_subobjects) foreach (UEObject o in _subobjects.Values) UE2ParticleEmitter.LevelLeft(o);
+            foreach (UEObject o in UEHp3Assets.Objects())
+            {
+                if (!UEInterpreter.ClassIsA(o.Class, "ParticleEmitter")) continue;
+                if (_emitters.TryGetValue(o, out UE2ParticleEmitter e) && e.Env is not null) e.Env = world;
+                UE2ParticleEmitter.LevelLeft(o);
+            }
         }
+        // The class-default emitter objects, for the poison check's walk (UEHp3Boot.CheckSession).
+        internal static UEObject[] Subobjects() { lock (_subobjects) return System.Linq.Enumerable.ToArray(_subobjects.Values); }
         // A new process (the census boots each map from the state after Entry).
         public static void ResetSubobjects() { lock (_subobjects) _subobjects.Clear(); }
         // The linker replay purged the object at `path` and creates it again (UELinkerSim.Recreated): the next load makes a new one.

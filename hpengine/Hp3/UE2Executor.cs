@@ -30,6 +30,7 @@ namespace HPEngine.Hp3
         void Clear(int flags, uint color, float z);              // IDirect3DDevice8::Clear(0, NULL, flags, color, z, stencil): D3DCLEAR_TARGET 1, ZBUFFER 2, STENCIL 4
         void Flush(object cacheId);                             // the device's cached resource of that id is gone (UE2RenderList.FlushedResources)
         void SetRenderTarget(object target);                    // the draws and clears that follow go to this target (null: the frame's)
+        bool Precache(object texture) => false;                 // make the texture's device resource now (UE2RenderList.PrecacheTextures); true: made
     }
 
     // FD3DRenderInterface's per-slot state (0x554 bytes at RI +0x2aa0c; PushState copies it, PopState restores the copy
@@ -314,6 +315,15 @@ namespace HPEngine.Hp3
 
     public sealed class UE2Executor
     {
+        // HPE_FLICKER (a check aid, FlickerWatch.cs): the view of a frame executed again, moved by this much in view space;
+        // an identity view (the canvas) stays. Null in every other run.
+        public static (float X, float Y, float Z)? ViewJitter;
+        static float[] Jittered(float[] m, (float X, float Y, float Z) j)
+        {
+            bool id = true; for (int i = 0; i < 16; i++) if (m[i] != (i % 5 == 0 ? 1 : 0)) { id = false; break; }
+            if (!id) { m[12] += j.X; m[13] += j.Y; m[14] += j.Z; }
+            return m;
+        }
         readonly IUE2Device _device;
         readonly Func<object, string> _name;
         readonly UE2DeviceCaps _caps;
@@ -347,6 +357,12 @@ namespace HPEngine.Hp3
         {
             foreach (var c in commands ?? list.Commands) Execute(c);
             foreach (object id in list.FlushedResources) { _cachedRevision.Remove(id); _device?.Flush(id); }
+            if (list.PrecacheTextures.Count > 0 && _device is not null)
+            {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp(); int made = 0;
+                foreach (object t in list.PrecacheTextures) if (_device.Precache(t)) made++;
+                Console.WriteLine(FormattableString.Invariant($"[HP3] precache: {made} textures made of the level's {list.PrecacheTextures.Count} in {System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds:F0} ms"));
+            }
         }
 
         static string G(float v)   // C printf "%.6g"
@@ -481,7 +497,7 @@ namespace HPEngine.Hp3
                             Log.WriteLine(sb.ToString());
                         }
                         float[] m = (float[])F.Clone();
-                        if (I[0] == 0) _s.World = m; else if (I[0] == 1) _s.View = m; else if (I[0] == 2) _s.Projection = m;
+                        if (I[0] == 0) _s.World = m; else if (I[0] == 1) _s.View = ViewJitter is { } vj ? Jittered(m, vj) : m; else if (I[0] == 2) _s.Projection = m;
                         break;
                     }
                 case UE2RenderSlot.SetMaterial:

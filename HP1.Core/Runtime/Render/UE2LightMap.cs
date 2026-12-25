@@ -90,7 +90,7 @@ namespace HP1.UEScript.Render
             {
                 FLightMapLight e = lm.Lights8C[i];
                 UEObject a = e.Object00 == 0 ? null : level.Object(e.Object00);
-                if (a is null || a.Destroyed || UEValue.ToBool(a.GetProp("bDeleteMe"))) { c.Lit[i] = 0; continue; }
+                if (a is null || a.Destroyed || a.GetZ("bDeleteMe")) { c.Lit[i] = 0; continue; }
                 UE2SmLight light = level.Light(a).Sm;
                 byte[] bits = SmoothLightBitmap(e, e.Int18, e.Int1C, e.Int20, e.Int24);
                 byte[] lit = ApplyLight(bits, surf, lm, e, e.Int18, e.Int1C, e.Int20, e.Int24, light, a);
@@ -302,7 +302,7 @@ namespace HP1.UEScript.Render
             var o = new byte[w * (maxY - minY + 1)];
             // GetViewRotation: a Pawn with a Controller (+0x3f8) looks along the Controller's Rotation (+0x15c), else its own
             UEObject va = UEHp3View.IsA(actor, "Pawn") && actor.GetProp("Controller") is UEObject ctl ? ctl : actor;
-            UEVector view = UE2Math.Div(UE2Math.Unit, UEValue.AsRotator(va.GetProp("Rotation"))).X;   // Core ?Vector@FRotator [HP3 0x10107830]
+            UEVector view = UE2Math.Div(UE2Math.Unit, va.GetR("Rotation")).X;   // Core ?Vector@FRotator [HP3 0x10107830]
             float vx = view.x, vy = view.y, vz = view.z;
             // 0x104ad062: LightCone (+0x40) * (1/256); Sine stays in the register
             double sine = 1.0 - UEValue.AsByte(actor.GetProp("LightCone")) * 0.00390625;

@@ -226,11 +226,11 @@ namespace HP1.UEScript
             tex.Class = cls;
             tex.LoadDefaults();
             tex.OuterPath = package;
-            tex.Props["Name"] = new UEName(name);
-            tex.Props["USize"] = w; tex.Props["UClamp"] = w;
-            tex.Props["VSize"] = h; tex.Props["VClamp"] = h;
-            tex.Props["UBits"] = (byte)CeilLogTwo(w);
-            tex.Props["VBits"] = (byte)CeilLogTwo(h);
+            tex.Props.Put("Name", new UEName(name));
+            tex.Props.Put("USize", w); tex.Props.Put("UClamp", w);
+            tex.Props.Put("VSize", h); tex.Props.Put("VClamp", h);
+            tex.Props.Put("UBits", (byte)CeilLogTwo(w));
+            tex.Props.Put("VBits", (byte)CeilLogTwo(h));
             return tex;
         }
 
@@ -308,19 +308,19 @@ namespace HP1.UEScript
                 log?.Invoke($"Texture animation frame {n}: {name}");
                 if (n > 0 && UERuntimeTextures.Find(package, stem + (n - 1).ToString("00")) is UEObject prev)
                 {
-                    prev.Props["AnimNext"] = tex;
+                    prev.Props.Put("AnimNext", tex);
                     log?.Invoke($"   Linked to previous: {prev.GetProp(PK.Name)}");
                 }
                 if (n < 99 && UERuntimeTextures.Find(package, stem + (n + 1).ToString("00")) is UEObject next)
                 {
-                    tex.Props["AnimNext"] = next;
+                    tex.Props.Put("AnimNext", next);
                     log?.Invoke($"   Linked to next: {next.GetProp(PK.Name)}");
                 }
             }
             // Mask: Colors(0) == (255,0,255,255) and some pixel is 0 (0x10426261..0x1042644b).
             bool magenta = pal[0] == 0xff && pal[1] == 0 && pal[2] == 0xff && pal[3] == 0xff;
             bool masked = magenta && Array.IndexOf(idx, (byte)0) >= 0;
-            tex.Props["bMasked"] = masked;
+            tex.Props.Put("bMasked", masked);
 
             UERuntimeTexture rt = UERuntimeTextures.Publish(package + "." + name, w, h, idx, pal, masked);
             log?.Invoke($"import_texture {rt.Path} {w}x{h} masked={masked} v={rt.Version}");

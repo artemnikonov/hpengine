@@ -25,7 +25,8 @@ static partial class T
             // A mod folder linked into Mods/: never followed, its read-only file stays.
             string modSrc = Put("modsrc/System/Mod.u", true);
             Directory.CreateDirectory(Path.Combine(tmp, "HP2Data/game/Mods"));
-            Directory.CreateSymbolicLink(Path.Combine(tmp, "HP2Data/game/Mods/m"), Path.Combine(tmp, "modsrc"));
+            if (CanLink) Directory.CreateSymbolicLink(Path.Combine(tmp, "HP2Data/game/Mods/m"), Path.Combine(tmp, "modsrc"));
+            else Console.WriteLine("note: Windows without the symbolic link privilege: the linked mod is not made in this run");
             // A game folder HPEngine was unpacked into (no marker): not HPEngine's, left as it is.
             string foreign = Put("orig/System/Engine.dll", true);
             string data = Path.Combine(tmp, "HP2Data", "HPEngineData"); Directory.CreateDirectory(data);

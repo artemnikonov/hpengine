@@ -22,6 +22,17 @@ static partial class T
     static void Eq<X>(string name, X want, X got) => Check(name, EqualityComparer<X>.Default.Equals(want, got), $"want '{want}', got '{got}'");
     static void Seq(string name, IEnumerable<string> want, IEnumerable<string> got) => Eq(name, string.Join("|", want), string.Join("|", got));
 
+    static IEnumerable<string> DataBranches => new[] { "data:checks", "data:failures", "data:move", "data:missing", "data:empty", "data:portable", "data:window-move", "data:window-portable",
+            "data:junk", "data:kill", "data:stale", "data:only-copy", "data:journal-io", "data:pointer", "data:running" }
+        .Concat(OperatingSystem.IsWindows() ? Array.Empty<string>() : new[] { "data:links" }).Concat(OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess ? Array.Empty<string>() : new[] { "data:readonly" });
+
+    // Windows lets an account make symbolic links only with the privilege (administrators, developer mode).
+    static readonly bool CanLink = !OperatingSystem.IsWindows() || ((Func<bool>)(() =>
+    {
+        var d = Path.Combine(Path.GetTempPath(), "hp1-link-probe-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(d);
+        try { Directory.CreateSymbolicLink(Path.Combine(d, "l"), d); return true; } catch (IOException) { return false; } finally { Directory.Delete(d, true); }
+    }))();
+
     static int Main(string[] args)
     {
         Tr.Fixed = "en";   // the checks read the English UI whatever the system's language (Tr); the other languages' set it themselves
@@ -68,6 +79,7 @@ static partial class T
         if ((args.Length == 2 || (args.Length == 3 && Tr.Codes.Contains(args[2]))) && args[0] == "--render-states") { RenderStates(args[1], args.Length == 3 ? args[2] : "en"); return 0; }
         // The owners launcher/test_update.sh compares with launcher/Launcher.swift: the shot sets and picks, the UI table.
         if (args.Length == 1 && args[0] == "--shots") { foreach (var l in HPEngine.Launcher.Shots.Table()) Console.WriteLine(l); return 0; }
+        if (args.Length == 1 && args[0] == "--data-texts") { Tr.Fixed = "en"; Tr.Apply(null); foreach (var l in DataTexts.Dump()) Console.WriteLine(l); return 0; }
         if (args.Length == 1 && args[0] == "--ui-strings") { foreach (var l in Tr.Dump()) Console.WriteLine(l); return 0; }
         // <game dir>: the Mods notice lines the window shows for it (MainWindow: ModsIni.Load, ModsNotice.Lines), one per
         // output line — for saves the engine wrote (audit/mods_saves_e2e.sh).
@@ -83,6 +95,23 @@ static partial class T
             foreach (var l in StartMap.Labels(StartMap.Added(args[1]))) Console.WriteLine(l);
             return 0;
         }
+        if (args.Length == 3 && args[0] == "--data-killed")   // <dir> <step>: a move from <dir>/profile/HPEngine to <dir>/disk/Data killed at the step (launcher/test_update.sh)
+        {
+            string p = Path.Combine(args[1], "profile", "HPEngine"), s = Path.Combine(args[1], "app"); Directory.CreateDirectory(s); Fill(p);
+            var plan = HPEngine.Packaging.DataLocation.Check(HPEngine.Packaging.DataLocation.Resolve(s, p), s, p, HPEngine.Packaging.DataMode.Custom, Path.Combine(args[1], "disk", "Data"));
+            try { HPEngine.Packaging.DataLocation.Relocate(plan, s, p, step: x => { if (x == args[2]) throw new Kill(); }); } catch (Kill) { Console.WriteLine("killed"); return 0; }
+            return 1;
+        }
+        if (args.Length == 1 && args[0] == "--data-location-tests")   // the data folder and portable mode alone (DataLocationTests.cs)
+        {
+            DataLocationCases(); DataReviewCases();
+            Avalonia.AppBuilder.Configure<App>().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true }).SetupWithoutStarting();
+            DataWindowCases();
+            Console.WriteLine("branches: " + string.Join(" ", fired.OrderBy(x => x)));
+            if (fails > 0) return 1;
+            foreach (var b in DataBranches) if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
+            Console.WriteLine("all passed"); return 0;
+        }
         if (args.Length == 2 && args[0] == "--hp3-scope") { foreach (var l in Hp3ScopeTable(args[1])) Console.WriteLine(l); return 0; }
         if (args.Length == 2 && args[0] == "--game-scope") { foreach (var l in ScopeTable(args[1])) Console.WriteLine(l); return 0; }
         if (args.Length == 1 && args[0] == "--pad-map") { foreach (var l in PadTable()) Console.WriteLine(l); return 0; }
@@ -93,15 +122,16 @@ static partial class T
         }
         // The checks below run the preview build's HP2 tab; Hp2Off checks the release switch off.
         bool releaseDefault = Hp2Release.Available; Hp2Release.Available = true;
-        Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); LanguagesFolder(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); Hp3Tab(); Hp3Install(); InstallDirCases(); Hp3Teaser(); ReadOnlyInstall(); DiscLanguages(); Redesign();
+        DataLocationCases(); DataReviewCases(); Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); DataWindowCases(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); LanguagesFolder(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); Hp3Tab(); Hp3Install(); InstallDirCases(); Hp3Teaser(); ReadOnlyInstall(); DiscLanguages(); Redesign();
         Console.WriteLine("branches: " + string.Join(" ", fired.OrderBy(x => x)));
         if (fails > 0) return 1;
         foreach (var b in new[] { "language:overlay", "language:window", "language:missing", "language:stale", "language:default", "language:readonly", "language:edition" })
             if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
-        foreach (var b in new[] { "proto:all-kinds", "proto:malformed", "ini:roundtrip", "ini:missing-section", "dir:3os", "pick:prerelease-build", "smoke:not-installed", "smoke:installed", "smoke:toggle", "smoke:reorder", "smoke:pad", "rm:keep", "rm:all", "rm:marker-first", "rm:symlink", "notice:cases", "notice:window", "err:pick", "mods:missing", "mods:misplaced", "mods:play-blocked", "mods:conflict", "mods:order-window", "map:list", "map:window", "own:rule", "own:window", "pad:reset", "pad:nothing", "pad:map", "keys:shortcuts", "scope:rules", "scope:window", "hp2:off", "title:rules", "title:window", "steam:vdf", "steam:running", "steam:add", "steam:damaged", "steam:denied" })
+        foreach (var b in new[] { "proto:all-kinds", "proto:malformed", "ini:roundtrip", "ini:missing-section", "dir:3os", "pick:prerelease-build", "smoke:not-installed", "smoke:installed", "smoke:toggle", "smoke:reorder", "smoke:pad", "rm:keep", "rm:all", "rm:marker-first", "notice:cases", "notice:window", "err:pick", "mods:missing", "mods:misplaced", "mods:play-blocked", "mods:conflict", "mods:order-window", "map:list", "map:window", "own:rule", "own:window", "pad:reset", "pad:nothing", "pad:map", "keys:shortcuts", "scope:rules", "scope:window", "hp2:off", "title:rules", "title:window", "steam:vdf", "steam:running", "steam:add", "steam:damaged", "steam:denied" })
             if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         foreach (var b in new[] { "upd:signed-good", "upd:refused", "upd:zip", "upd:apply", "upd:rollback", "upd:rollback-backup", "upd:rollback-incomplete", "upd:marker-shown", "upd:log-denied", "upd:helper-cleanup", "upd:helper", "upd:helper-waits", "upd:helper-timeout", "upd:install-error", "upd:pick" })
             if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
+        if (CanLink && !fired.Contains("rm:symlink")) { Console.WriteLine("NOVERDICT: branch did not execute: rm:symlink"); return 3; }
         if (!OperatingSystem.IsWindows() && !Environment.IsPrivilegedProcess && !fired.Contains("upd:cleanup-denied")) { Console.WriteLine("NOVERDICT: branch did not execute: upd:cleanup-denied"); return 3; }
         foreach (var b in new[] { "hp2:tab", "hp2:hp1-unchanged", "hp2:mods", "mods:add", "hp2:newer-engine", "hp3:folder", "hp3:off", "hp3:tab", "hp3:menu", "hp3:remove", "hp3:chosen-hp1", "hp3:own" })
             if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
@@ -114,6 +144,7 @@ static partial class T
             if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         foreach (var b in new[] { "hp3:teaser", "looks:tabs", "hp3:not-own", "readonly:repair", "readonly:remove" })
             if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
+        foreach (var b in DataBranches) if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
         if (!fired.Contains("dir:rule")) { Console.WriteLine("NOVERDICT: branch did not execute: dir:rule"); return 3; }
         foreach (var b in new[] { "dir:window", "dir:moved", "dir2:window", "dir2:moved" })
             if (!OperatingSystem.IsWindows() && !fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
@@ -770,6 +801,7 @@ static partial class T
             Check("failure after the marker is raised", Throws(() => GameRemoval.Remove(g, true, afterMarker: () => throw new IOException("simulated"))));
             Check("marker gone first, the rest still there (reads as not installed)", !E(g, ".hp1-installed") && E(g, "System/a.u") && E(g, "Save/slot1.sav"));
             fired.Add("rm:marker-first");
+            if (!CanLink) { Console.WriteLine("note: Windows without the symbolic link privilege: the removal's link cases are not covered in this run"); return; }
             g = MakeGame(tmp, "link");
             var outside = Path.Combine(tmp, "outside"); Directory.CreateDirectory(outside); File.WriteAllText(Path.Combine(outside, "keep.txt"), "target");
             Directory.CreateSymbolicLink(Path.Combine(g, "Maps", "lnk"), outside);                       // inside what keep-mode deletes
@@ -1001,6 +1033,25 @@ static partial class T
             w = Show(new MainWindow(game, tmp, "0.4.0", false));
             Click(w, "SettingsButton");
             Save(w, "desktop_hp1_settings.png");
+            // the data folder and portable mode (issue #28): the page in each mode, a move in progress, the folder missing at start
+            foreach (var (name, mode, root) in new[] { ("default", HPEngine.Packaging.DataMode.Default, "/home/u/.local/share/HPEngine"),
+                ("custom", HPEngine.Packaging.DataMode.Custom, "/run/media/deck/SDCARD/Games/HPEngine"), ("portable", HPEngine.Packaging.DataMode.Portable, "/run/media/deck/USB STICK/HPEngine/PortableData") })
+            {
+                w = Show(new MainWindow(game, tmp, "0.4.0", false, new HPEngine.Packaging.DataResolved(mode, root, null), "/home/u/.local/share/HPEngine"));
+                Click(w, "SettingsButton"); Click(w, "DataFolder");
+                Save(w, $"desktop_data_{name}.png");
+            }
+            w = Show(new MainWindow(game, tmp, "0.4.0", false, new HPEngine.Packaging.DataResolved(HPEngine.Packaging.DataMode.Default, "/home/u/.local/share/HPEngine", null), "/home/u/.local/share/HPEngine"));
+            Click(w, "SettingsButton"); Click(w, "DataFolder"); w.ShowMove("copy", 1503238553, 3865470566);
+            Save(w, "desktop_data_moving.png");
+            foreach (var (name, mode, root, problem) in new[] { ("missing", HPEngine.Packaging.DataMode.Custom, "/run/media/deck/SDCARD/Games/HPEngine", "missing"),
+                ("readonly", HPEngine.Packaging.DataMode.Portable, "/run/media/deck/USB STICK/HPEngine/PortableData", "readonly") })
+            {
+                var pw = new DataProblemWindow(new HPEngine.Packaging.DataResolved(mode, root, problem), tmp, "/home/u/.local/share/HPEngine");
+                pw.Show(); Frame();
+                using (var f = pw.CaptureRenderedFrame()) f.Save(Path.Combine(dir, $"desktop_data_{name}.png"));
+                Console.WriteLine($"desktop_data_{name}.png"); pw.Close();
+            }
             Directory.CreateDirectory(Path.Combine(game, "Save"));
             File.WriteAllBytes(Path.Combine(game, "Save", "save2.hp1sav"), SaveHead(5, "Alpha"));
             w = Show(new MainWindow(game, tmp, "0.4.0", false));

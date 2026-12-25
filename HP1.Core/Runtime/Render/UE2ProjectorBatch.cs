@@ -246,6 +246,8 @@ namespace HP1.UEScript.Render
         // UProjectorMaterial::PrivateStaticClass [0x10932a58], Outer the transient package, NAME_None; registered by
         // FUN_103f44a0 [thunk 0x10301217]; its constructor [0x10328e50] sets no field and the class has no default
         // properties: every field it does not write stays 0) with bStaticProjector (+0xcc 0x20).
+        // A new level (UE2MaterialBinder.LevelGone): what Render wrote for the last batch, written again by the next one.
+        internal static void LevelGone() => UE2MaterialBinder.Forget(BatchMaterial, "Projected", "BaseMaterial");
         static readonly UEMaterialNode BatchMaterial = new() { Id = "ProjectorMaterial", Classes = new[] { "ProjectorMaterial", "RenderedMaterial", "Material" } };
 
         // Original: Engine.dll not exported: FUN_104a5e20 [HP3 0x104a5e20] (FProjectorRenderBatch::Render, thunk 0x103089fe;

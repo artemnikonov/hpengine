@@ -24,7 +24,7 @@ namespace HP1.UEScript
                ?? throw new System.IO.InvalidDataException($"physRolling/physSpider missing zone actor={actor.GetProp(PK.Name)}");
         void RsMove(UEInterpreter interp, UEObject actor, Vector3 delta, UERotator rot, MoveCheck hit)
             => MoveActor(interp, actor, delta, rot, bTest: false, bIgnorePawns: false, bIgnoreBases: false, bNoFail: false, hit);
-        UERotator RsRot(UEObject actor, int key) => UEInterpreter.AsRotator(actor.GetProp(key));
+        UERotator RsRot(UEObject actor, int key) => actor.GetR(key);
         void RsEvent(UEInterpreter interp, UEObject actor, string name)
             => Guard(() => UELifecycle.CallEvent(interp, actor, name), name);
         void RsHitWall(UEInterpreter interp, UEObject actor, MoveCheck hit)
@@ -32,16 +32,16 @@ namespace HP1.UEScript
             Vector3 n = hit.Normal; UEObject wall = hit.Actor;
             Guard(() => UELifecycle.CallEvent(interp, actor, "HitWall", n, wall), "HitWall");
         }
-        static Vector3 RsLoc(UEObject actor) => UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-        static Vector3 RsVel(UEObject actor) => UEInterpreter.AsVector3(actor.GetProp(PK.Velocity));
-        static bool RsTeleported(UEObject actor) => UEInterpreter.ToBool(actor.GetProp(PK.bJustTeleported));
-        static int RsPhysics(UEObject actor) => UEInterpreter.ToInt(actor.GetProp(PK.Physics));
+        static Vector3 RsLoc(UEObject actor) => actor.GetV(PK.Location);
+        static Vector3 RsVel(UEObject actor) => actor.GetV(PK.Velocity);
+        static bool RsTeleported(UEObject actor) => actor.GetZ(PK.bJustTeleported);
+        static int RsPhysics(UEObject actor) => actor.GetI(PK.Physics);
         // (Location − OldLocation) per component as float, times 1/(dt − remaining) kept in the register;
         // (registerZ, physRolling 0x103f3cc7..) keeps the Z difference in the register and the X/Y products take the float copy of
         // the reciprocal; physSpider 0x103f5955.. stores all three differences.
         static Vector3 RsFallVelocity(UEObject actor, float dt, float remaining, bool registerZ)
         {
-            Vector3 l = RsLoc(actor), o = UEInterpreter.AsVector3(actor.GetProp(PK.OldLocation));
+            Vector3 l = RsLoc(actor), o = actor.GetV(PK.OldLocation);
             X87Ext inv = X87Ext.Div64(SwX(1f), SwR(SwX(dt) - SwX(remaining)));
             if (registerZ)
             {
@@ -60,29 +60,29 @@ namespace HP1.UEScript
             UEObject zone = RsZone(actor);
             Vector3 vel = RsVel(actor);
             Vector3 dir = vel.normalized;
-            Vector3 accDir = UEInterpreter.AsVector3(actor.GetProp(PK.Acceleration)).normalized;
+            Vector3 accDir = actor.GetV(PK.Acceleration).normalized;
             X87Ext size = Vector3.Size64Ext(vel.x, vel.y, vel.z);
             // 0x103f30e6..0x103f316c: V −= |V|·(dir − accDir)·dt·GroundFriction; Z of the difference in the register,
             // X of the |V| product in the register through ·dt·GF.
-            X87Ext t = SwX(dt), gf = SwX(UEInterpreter.AsFloat(zone.GetProp(PK.ZoneGroundFriction)));
+            X87Ext t = SwX(dt), gf = SwX(zone.GetF(PK.ZoneGroundFriction));
             float tdy = SwF(SwX(dir.y) - SwX(accDir.y)), tdx = SwF(SwX(dir.x) - SwX(accDir.x));
             float tz = SwF(SwX(SwF(SwX(SwF(SwR(SwX(dir.z) - SwX(accDir.z)) * size)) * t)) * gf);
             float ty = SwF(SwX(SwF(SwX(SwF(SwX(tdy) * size)) * t)) * gf);
             float tx = SwF(SwR(SwR(size * SwX(tdx)) * t) * gf);
             vel = new Vector3(SwF(SwX(vel.x) - SwX(tx)), SwF(SwX(vel.y) - SwX(ty)), SwF(SwX(vel.z) - SwX(tz)));
-            actor.Props["Velocity"] = vel;
+            actor.Props.Put("Velocity", vel);
             // 0x103f316f..0x103f31d9: V = (1 − dt·FluidFriction)·V + dt·A; dt·A.z in the register.
-            Vector3 a = UEInterpreter.AsVector3(actor.GetProp(PK.Acceleration));
-            X87Ext k = SwR(SwX(1f) - SwR(t * SwX(UEInterpreter.AsFloat(zone.GetProp(PK.ZoneFluidFriction)))));
+            Vector3 a = actor.GetV(PK.Acceleration);
+            X87Ext k = SwR(SwX(1f) - SwR(t * SwX(zone.GetF(PK.ZoneFluidFriction))));
             vel = new Vector3(SwF(SwX(SwF(k * SwX(vel.x))) + SwX(SwF(t * SwX(a.x)))),
                 SwF(SwX(SwF(k * SwX(vel.y))) + SwX(SwF(t * SwX(a.y)))), SwF(SwR(t * SwX(a.z)) + SwX(SwF(k * SwX(vel.z)))));
-            actor.Props["Velocity"] = vel;
-            Vector3 zv = UEInterpreter.AsVector3(zone.GetProp(PK.ZoneVelocity));
+            actor.Props.Put("Velocity", vel);
+            Vector3 zv = zone.GetV(PK.ZoneVelocity);
             var total = new Vector3(SwF(SwX(zv.x) + SwX(vel.x)), SwF(SwX(zv.y) + SwX(vel.y)), SwF(SwX(zv.z) + SwX(vel.z)));
-            actor.Props["OldLocation"] = RsLoc(actor);
-            actor.Props["bJustTeleported"] = false;
+            actor.Props.Put("OldLocation", RsLoc(actor));
+            actor.Props.Put("bJustTeleported", false);
             // 0x103f3263: ZoneGravity.Z > 0 (ordered) -> +16, else -16.
-            float gz = UEInterpreter.AsVector3(zone.GetProp(PK.ZoneGravity)).z;
+            float gz = zone.GetV(PK.ZoneGravity).z;
             var down = new Vector3(SwF(SwX(0f) * SwX(16f)), SwF(SwX(0f) * SwX(16f)),
                 SwF(SwX(RsGt(SwX(gz), SwX(0f)) ? 1f : -1f) * SwX(16f)));
             var hit = new MoveCheck();
@@ -95,8 +95,8 @@ namespace HP1.UEScript
                     // 0x103f3e1d: Velocity = (Location − OldLocation)/dt unless teleported.
                     if (!RsTeleported(actor))
                     {
-                        Vector3 l = RsLoc(actor), o = UEInterpreter.AsVector3(actor.GetProp(PK.OldLocation));
-                        actor.Props["Velocity"] = DivByFloat(new Vector3(SwF(SwX(l.x) - SwX(o.x)), SwF(SwX(l.y) - SwX(o.y)), SwF(SwX(l.z) - SwX(o.z))), dt);
+                        Vector3 l = RsLoc(actor), o = actor.GetV(PK.OldLocation);
+                        actor.Props.Put("Velocity", DivByFloat(new Vector3(SwF(SwX(l.x) - SwX(o.x)), SwF(SwX(l.y) - SwX(o.y)), SwF(SwX(l.z) - SwX(o.z))), dt));
                     }
                     return;
                 }
@@ -118,7 +118,7 @@ namespace HP1.UEScript
                     if (RsLt(SwX(hit.Time), SwX(1f)))
                     {
                         RsHitWall(interp, actor, hit);
-                        if (UEInterpreter.ToBool(actor.GetProp(PK.bBounce)))
+                        if (actor.GetZ(PK.bBounce))
                         {
                             if (bounces < 2)
                                 remaining = SwF(SwR(SwR(SwX(1f) - SwX(hit.Time)) * SwX(tick)) + SwX(remaining));
@@ -154,13 +154,13 @@ namespace HP1.UEScript
                 RsMove(interp, actor, down, RsRot(actor, PK.Rotation), hit);
                 float downTime = hit.Time, floorZ = hit.Normal.z;
                 zone = RsZone(actor);
-                float groundF = UEInterpreter.AsFloat(zone.GetProp(PK.ZoneGroundFriction));
+                float groundF = zone.GetF(PK.ZoneGroundFriction);
                 if (RsLt(SwX(downTime), SwX(1f)) && RsLt(SwX(floorZ), SwX(1f))
                     && RsLt(SwR(SwX(floorZ) * SwX(groundF)), SwX(3.3f)))
                 {
                     // 0x103f386f..0x103f3a8d: on a slope, slide by gravity·dt²/(2·max(GF, 0.5)) along the floor.
                     X87Ext g = RsLt(SwX(0.5f), SwX(groundF)) ? SwX(groundF) : SwX(0.5f);
-                    Vector3 grav = UEInterpreter.AsVector3(zone.GetProp(PK.ZoneGravity));
+                    Vector3 grav = zone.GetV(PK.ZoneGravity);
                     float gxf = SwF(t * SwX(grav.x)), gyf = SwF(t * SwX(grav.y)), gzf = SwF(t * SwX(grav.z));
                     X87Ext inv = X87Ext.Div64(SwX(1f), SwR(g + g));
                     var s = new Vector3(SwF(SwX(SwF(inv * SwX(gxf))) * t), SwF(SwX(SwF(inv * SwX(gyf))) * t),
@@ -199,10 +199,10 @@ namespace HP1.UEScript
                 if (RsPhysics(actor) == 2)
                 {
                     if (!RsTeleported(actor) && RsGt(SwX(dt), SwX(remaining)))
-                        actor.Props["Velocity"] = RsFallVelocity(actor, dt, remaining, registerZ: true);
+                        actor.Props.Put("Velocity", RsFallVelocity(actor, dt, remaining, registerZ: true));
                     Vector3 v = RsVel(actor);
                     v.z = 0f;
-                    actor.Props["Velocity"] = v;
+                    actor.Props.Put("Velocity", v);
                     if (RsGt(SwX(remaining), SwX(0.005f))) PhysFalling(interp, actor, remaining, iterations);
                     return;
                 }
@@ -223,14 +223,14 @@ namespace HP1.UEScript
             foreach (Vector3 d in FloorProbeDirs)
             {
                 Vector3 ext = GetCylinderExtent(actor);
-                float msh = UEInterpreter.AsFloat(actor.GetProp(PK.MaxStepHeight));
+                float msh = actor.GetF(PK.MaxStepHeight);
                 Vector3 l = RsLoc(actor);
                 var end = new Vector3(SwF(SwX(l.x) - SwX(SwF(SwX(msh) * SwX(d.x)))), SwF(SwX(l.y) - SwX(SwF(SwX(msh) * SwX(d.y)))),
                     SwF(SwX(l.z) - SwX(SwF(SwX(msh) * SwX(d.z)))));
                 hit.FromTrace(SingleLineCheck(interp, null, null, l, end, ext, 6));
                 if (RsLt(SwX(hit.Time), SwX(1f)))
                 {
-                    actor.Props["Floor"] = hit.Normal;
+                    actor.Props.Put("Floor", hit.Normal);
                     return true;
                 }
             }
@@ -247,7 +247,7 @@ namespace HP1.UEScript
                 }
                 Vector3 v = RsVel(actor);
                 v.z = vz;
-                actor.Props["Velocity"] = v;
+                actor.Props.Put("Velocity", v);
                 if (RsGt(SwX(remaining), SwX(0.005f))) PhysFalling(interp, actor, remaining, iterations);
             }
             return false;
@@ -256,9 +256,9 @@ namespace HP1.UEScript
         // −Floor·(MaxStepHeight + 4): the floor stick move (the sum in the register).
         static Vector3 SpiderFloorDown(UEObject actor, out Vector3 negFloor)
         {
-            Vector3 f = UEInterpreter.AsVector3(actor.GetProp(PK.Floor));
+            Vector3 f = actor.GetV(PK.Floor);
             negFloor = new Vector3(SwF(SwX(f.x) * SwX(-1f)), SwF(SwX(f.y) * SwX(-1f)), SwF(SwX(f.z) * SwX(-1f)));
-            X87Ext m = SwR(SwX(UEInterpreter.AsFloat(actor.GetProp(PK.MaxStepHeight))) + SwX(4f));
+            X87Ext m = SwR(SwX(actor.GetF(PK.MaxStepHeight)) + SwX(4f));
             return new Vector3(SwF(SwX(negFloor.x) * m), SwF(SwX(negFloor.y) * m), SwF(SwX(negFloor.z) * m));
         }
 
@@ -277,55 +277,55 @@ namespace HP1.UEScript
         {
             UEObject zone = RsZone(actor);
             X87Ext t = SwX(dt);
-            Vector3 a = UEInterpreter.AsVector3(actor.GetProp(PK.Acceleration));
+            Vector3 a = actor.GetV(PK.Acceleration);
             Vector3 v0 = RsVel(actor);
             Vector3 accDir;   // [ebp-0x3c]
             if (RsEq(SwX(a.x), SwX(0f)) && RsEq(SwX(a.y), SwX(0f)) && RsEq(SwX(a.z), SwX(0f)))
             {
                 // 0x103f4a72: V −= 2V·dt·GF (Z in the register); reversed -> V = Acceleration.
                 accDir = a;
-                X87Ext gf = SwX(UEInterpreter.AsFloat(zone.GetProp(PK.ZoneGroundFriction)));
+                X87Ext gf = SwX(zone.GetF(PK.ZoneGroundFriction));
                 float y = SwF(SwX(SwF(SwX(SwF(SwX(v0.y) + SwX(v0.y))) * t)) * gf);
                 float x = SwF(SwX(SwF(SwX(SwF(SwX(v0.x) + SwX(v0.x))) * t)) * gf);
                 X87Ext z = SwR(SwR(SwR(SwX(v0.z) + SwX(v0.z)) * t) * gf);
                 var v = new Vector3(SwF(SwX(v0.x) - SwX(x)), SwF(SwX(v0.y) - SwX(y)), SwF(SwX(v0.z) - z));
-                actor.Props["Velocity"] = v;
+                actor.Props.Put("Velocity", v);
                 X87Ext dot = SwR(SwR(SwR(SwX(v0.y) * SwX(v.y)) + SwR(SwX(v0.z) * SwX(v.z))) + SwR(SwX(v0.x) * SwX(v.x)));
-                if (RsLt(dot, SwX(0f))) actor.Props["Velocity"] = a;
+                if (RsLt(dot, SwX(0f))) actor.Props.Put("Velocity", a);
             }
             else
             {
                 // 0x103f4b55: clamp Acceleration to AccelRate, turn V toward it: V −= (V − accDir·|V|)·dt·GF.
                 accDir = a.normalized;
                 X87Ext size = Vector3.Size64Ext(v0.x, v0.y, v0.z);
-                float rate = UEInterpreter.AsFloat(actor.GetProp(PK.AccelRate));
+                float rate = actor.GetF(PK.AccelRate);
                 if (RsLt(SwR(SwX(rate) * SwX(rate)), Vector3.SizeSquared64(a.x, a.y, a.z)))
                     actor.Props["Acceleration"] = new Vector3(SwF(SwX(accDir.x) * SwX(rate)),
                         SwF(SwX(accDir.y) * SwX(rate)), SwF(SwX(accDir.z) * SwX(rate)));
-                X87Ext gf = SwX(UEInterpreter.AsFloat(zone.GetProp(PK.ZoneGroundFriction)));
+                X87Ext gf = SwX(zone.GetF(PK.ZoneGroundFriction));
                 float y = SwF(SwX(SwF(SwX(SwF(SwX(v0.y) - SwX(SwF(SwX(accDir.y) * size)))) * t)) * gf);
                 float x = SwF(SwX(SwF(SwX(SwF(SwX(v0.x) - SwX(SwF(SwX(accDir.x) * size)))) * t)) * gf);
                 X87Ext z = SwR(SwR(SwR(SwX(v0.z) - SwR(SwX(accDir.z) * size)) * t) * gf);
-                actor.Props["Velocity"] = new Vector3(SwF(SwX(v0.x) - SwX(x)), SwF(SwX(v0.y) - SwX(y)), SwF(SwX(v0.z) - z));
+                actor.Props.Put("Velocity", new Vector3(SwF(SwX(v0.x) - SwX(x)), SwF(SwX(v0.y) - SwX(y)), SwF(SwX(v0.z) - z)));
             }
             // 0x103f4cae: V += dt·A (Z in the register), clamped to GroundSpeed·DesiredSpeed.
-            a = UEInterpreter.AsVector3(actor.GetProp(PK.Acceleration));
+            a = actor.GetV(PK.Acceleration);
             Vector3 vel = RsVel(actor);
             vel = new Vector3(SwF(SwX(SwF(t * SwX(a.x))) + SwX(vel.x)), SwF(SwX(SwF(t * SwX(a.y))) + SwX(vel.y)),
                 SwF(SwR(t * SwX(a.z)) + SwX(vel.z)));
-            actor.Props["Velocity"] = vel;
-            float maxSpeed = SwF(SwX(UEInterpreter.AsFloat(actor.GetProp(PK.GroundSpeed)))
-                * SwX(UEInterpreter.AsFloat(actor.GetProp(PK.DesiredSpeed))));
+            actor.Props.Put("Velocity", vel);
+            float maxSpeed = SwF(SwX(actor.GetF(PK.GroundSpeed))
+                * SwX(actor.GetF(PK.DesiredSpeed)));
             iterations++;
             if (SpiderOverSpeed(vel, maxSpeed, UEGameProfile.Current.Game == UEEdition.Game.HP2))
             {
                 Vector3 n = vel.normalized;
                 vel = new Vector3(SwF(SwX(maxSpeed) * SwX(n.x)), SwF(SwX(maxSpeed) * SwX(n.y)), SwF(SwX(maxSpeed) * SwX(n.z)));
-                actor.Props["Velocity"] = vel;
+                actor.Props.Put("Velocity", vel);
             }
             // 0x103f4d67: zone flow only when ZoneVelocity² > 90000 (ordered).
             zone = RsZone(actor);
-            Vector3 zv = UEInterpreter.AsVector3(zone.GetProp(PK.ZoneVelocity));
+            Vector3 zv = zone.GetV(PK.ZoneVelocity);
             Vector3 flow = RsGt(Vector3.SizeSquared64(zv.x, zv.y, zv.z), SwX(90000f)) ? zv : Vector3.zero;
             // 0x103f4ddf: |V + flow| with X in the register times its float copy; dir = (V + flow)·(1/|..|), the float
             // copy of the reciprocal for X and Y, the register for Z.
@@ -336,11 +336,11 @@ namespace HP1.UEScript
             X87Ext inv = X87Ext.Div64(SwX(1f), SwX(size2));
             float invF = inv.ToFloat();
             var dir = new Vector3(SwF(SwX(invF) * SwX(tx)), SwF(SwX(invF) * SwX(ty)), SwF(inv * SwX(tz)));
-            Vector3 floor = UEInterpreter.AsVector3(actor.GetProp(PK.Floor));
+            Vector3 floor = actor.GetV(PK.Floor);
             bool floorZero = RsTiny(floor);
             var hit = new MoveCheck();
             Vector3 floorDown = SpiderFloorDown(actor, out Vector3 negFloor);
-            actor.Props["DesiredRotation"] = RsRot(actor, PK.Rotation);
+            actor.Props.Put("DesiredRotation", RsRot(actor, PK.Rotation));
             bool found = false;
             if (!floorZero)
             {
@@ -357,20 +357,20 @@ namespace HP1.UEScript
                 floorDown = SpiderFloorDown(actor, out negFloor);
             }
             // 0x103f511d: DesiredRotation = Floor.Rotation() with Pitch − 0x4000, Roll 0.
-            floor = UEInterpreter.AsVector3(actor.GetProp(PK.Floor));
+            floor = actor.GetV(PK.Floor);
             UERotator fr = UEValue.RotatorFromVector(floor);
-            actor.Props["DesiredRotation"] = new UERotator(unchecked(fr.Pitch + -0x4000), fr.Yaw, 0);
+            actor.Props.Put("DesiredRotation", new UERotator(unchecked(fr.Pitch + -0x4000), fr.Yaw, 0));
             // HP2 [0x1040166b..0x10401699]: on a floor of exactly (0, 0, 1) (X and Y compare equal to 0 — C3, a NaN too — Z
             // the bits of 1.0f) the yaw is kept: DesiredRotation.Yaw = Rotation.Yaw.
             if (UEGameProfile.Current.Game == UEEdition.Game.HP2 && SpiderKeepsYaw(floor))
-                actor.Props["DesiredRotation"] = new UERotator(unchecked(fr.Pitch + -0x4000), RsRot(actor, PK.Rotation).Yaw, 0);
+                actor.Props.Put("DesiredRotation", new UERotator(unchecked(fr.Pitch + -0x4000), RsRot(actor, PK.Rotation).Yaw, 0));
             Vector3 dirOrig = dir;   // [ebp-0x30]
             X87Ext dotAF = SwR(SwR(SwR(SwX(accDir.y) * SwX(floor.y)) + SwR(SwX(accDir.z) * SwX(floor.z)))
                 + SwR(SwX(accDir.x) * SwX(floor.x)));
             // 0x103f5181: Floor.Z < 0.6 and accDir·Floor > 0.9 (both against doubles): let go of the floor.
             if (RsLt(SwX(floor.z), X87Ext.From(0.6)) && RsGt(dotAF, X87Ext.From(0.9)))
             {
-                actor.Props["Floor"] = Vector3.zero;
+                actor.Props.Put("Floor", Vector3.zero);
                 RsEvent(interp, actor, "Falling");
                 SetPhysics(interp, actor, 2, null);
                 PhysFalling(interp, actor, dt, iterations);
@@ -380,8 +380,8 @@ namespace HP1.UEScript
             X87Ext dd = SwR(SwR(SwR(SwX(dir.z) * SwX(floor.z)) + SwR(SwX(dir.y) * SwX(floor.y))) + SwR(SwX(dir.x) * SwX(floor.x)));
             dir = new Vector3(SwF(SwX(dir.x) - SwX(SwF(dd * SwX(floor.x)))), SwF(SwX(dir.y) - SwX(SwF(dd * SwX(floor.y)))),
                 SwF(SwX(dir.z) - SwX(SwF(dd * SwX(floor.z))))).normalized;
-            actor.Props["OldLocation"] = RsLoc(actor);
-            actor.Props["bJustTeleported"] = false;
+            actor.Props.Put("OldLocation", RsLoc(actor));
+            actor.Props.Put("bJustTeleported", false);
             float remaining = dt;
             var spiderVel = new Vector3(SwF(SwX(dir.x) * SwX(size2)), SwF(SwX(dir.y) * SwX(size2)), SwF(SwX(dir.z) * SwX(size2)));
             while (RsGt(SwX(remaining), SwX(0f)) && iterations < 8)
@@ -401,7 +401,7 @@ namespace HP1.UEScript
                     if (RsLt(SwX(hit.Time), SwX(1f)))
                     {
                         Vector3 n = hit.Normal;
-                        floor = UEInterpreter.AsVector3(actor.GetProp(PK.Floor));
+                        floor = actor.GetV(PK.Floor);
                         bool facing = !RsLt(SwR(SwR(SwR(SwX(dirOrig.x) * SwX(n.x)) + SwR(SwX(dirOrig.z) * SwX(n.z)))
                             + SwR(SwX(n.y) * SwX(dirOrig.y))), SwX(0f));
                         X87Ext dirFloor = SwR(SwR(SwR(SwX(dirOrig.z) * SwX(floor.z)) + SwR(SwX(dirOrig.y) * SwX(floor.y)))
@@ -419,10 +419,10 @@ namespace HP1.UEScript
                                 {
                                     float vz = RsVel(actor).z;
                                     if (!RsTeleported(actor) && RsGt(t, SwX(remaining)))
-                                        actor.Props["Velocity"] = RsFallVelocity(actor, dt, remaining, registerZ: false);
+                                        actor.Props.Put("Velocity", RsFallVelocity(actor, dt, remaining, registerZ: false));
                                     Vector3 v = RsVel(actor);
                                     v.z = vz;
-                                    actor.Props["Velocity"] = v;
+                                    actor.Props.Put("Velocity", v);
                                     if (RsGt(SwX(remaining), SwX(0.005f))) PhysFalling(interp, actor, remaining, iterations);
                                     return;
                                 }
@@ -445,7 +445,7 @@ namespace HP1.UEScript
                         }
                         if (newFloor)
                         {
-                            actor.Props["Floor"] = hit.Normal;
+                            actor.Props.Put("Floor", hit.Normal);
                             floorDown = SpiderFloorDown(actor, out negFloor);
                         }
                         // 0x103f56bc: stepUp along −Floor with the rest of the substep.
@@ -463,17 +463,17 @@ namespace HP1.UEScript
                 RsMove(interp, actor, floorDown, RsRot(actor, PK.Rotation), hit);
                 if (RsEq(SwX(hit.Time), SwX(1f)))
                 {
-                    if (!FindNewFloor(interp, actor, UEInterpreter.AsVector3(actor.GetProp(PK.OldLocation)), dt, remaining,
+                    if (!FindNewFloor(interp, actor, actor.GetV(PK.OldLocation), dt, remaining,
                             iterations)) return;
                     // operator*(float) with MaxStepHeight + 4 stored as float.
-                    Vector3 f = UEInterpreter.AsVector3(actor.GetProp(PK.Floor));
+                    Vector3 f = actor.GetV(PK.Floor);
                     negFloor = new Vector3(SwF(SwX(f.x) * SwX(-1f)), SwF(SwX(f.y) * SwX(-1f)), SwF(SwX(f.z) * SwX(-1f)));
-                    float m = SwF(SwX(UEInterpreter.AsFloat(actor.GetProp(PK.MaxStepHeight))) + SwX(4f));
+                    float m = SwF(SwX(actor.GetF(PK.MaxStepHeight)) + SwX(4f));
                     floorDown = new Vector3(SwF(SwX(negFloor.x) * SwX(m)), SwF(SwX(negFloor.y) * SwX(m)), SwF(SwX(negFloor.z) * SwX(m)));
                 }
                 else
                 {
-                    actor.Props["Floor"] = hit.Normal;
+                    actor.Props.Put("Floor", hit.Normal);
                     if (!ReferenceEquals(hit.Actor, actor.GetProp(PK.Base) as UEObject)
                         && !UEInterpreter.ClassIsA(hit.Actor.Class, "Pawn"))
                         SetBase(interp, actor, hit.Actor, true);
@@ -481,8 +481,8 @@ namespace HP1.UEScript
             }
             if (!RsTeleported(actor))
             {
-                Vector3 l = RsLoc(actor), o = UEInterpreter.AsVector3(actor.GetProp(PK.OldLocation));
-                actor.Props["Velocity"] = DivByFloat(new Vector3(SwF(SwX(l.x) - SwX(o.x)), SwF(SwX(l.y) - SwX(o.y)), SwF(SwX(l.z) - SwX(o.z))), dt);
+                Vector3 l = RsLoc(actor), o = actor.GetV(PK.OldLocation);
+                actor.Props.Put("Velocity", DivByFloat(new Vector3(SwF(SwX(l.x) - SwX(o.x)), SwF(SwX(l.y) - SwX(o.y)), SwF(SwX(l.z) - SwX(o.z))), dt));
             }
         }
     }

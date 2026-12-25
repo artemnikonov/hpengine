@@ -200,9 +200,9 @@ namespace HP1.UEScript
             {
                 UEObject self = Self(frame);
                 UEObject c = SkinColor(self);
-                c.Props["R"] = ArgByte(args, 0, c, "R"); c.Props["G"] = ArgByte(args, 1, c, "G");
-                c.Props["B"] = ArgByte(args, 2, c, "B"); c.Props["A"] = ArgByte(args, 3, c, "A");
-                self.Props["bUseSkinColorMod"] = true;
+                c.Props.Put("R", ArgByte(args, 0, c, "R")); c.Props.Put("G", ArgByte(args, 1, c, "G"));
+                c.Props.Put("B", ArgByte(args, 2, c, "B")); c.Props.Put("A", ArgByte(args, 3, c, "A"));
+                self.Props.Put("bUseSkinColorMod", true);
                 try { CheckColorModifier(self, interp, level); }
                 catch (NotSupportedException e) { interp.Natives.OnUnknownNative(0, "SetSkinColor: " + e.Message, self.Class?.Name); }
                 return null;
@@ -227,7 +227,7 @@ namespace HP1.UEScript
                 {
                     FSphere s = RenderBoundingSphere(level.Views.Octree(self), interp);
                     var r = new UEObject(UEPropLayout.ForStructName("Sphere")) { IsStruct = true };
-                    r.Props["X"] = s.X; r.Props["Y"] = s.Y; r.Props["Z"] = s.Z; r.Props["W"] = s.W;
+                    r.Props.Put("X", s.X); r.Props.Put("Y", s.Y); r.Props.Put("Z", s.Z); r.Props.Put("W", s.W);
                     return r;
                 }
                 catch (NotSupportedException e) { interp.Natives.OnUnknownNative(0, "GetRenderBoundingSphere: " + e.Message, self.Class?.Name); return null; }
@@ -242,7 +242,7 @@ namespace HP1.UEScript
                 UEObject self = Self(frame);
                 UELib.Core.UClass cls = (args.Length > 0 ? args[0] as UELib.Core.UClass : null) ?? HP1.Core.UEClassRegistry.Shared.Find("Engine", "Actor");
                 float radius = UEInterpreter.AsFloat(args[2]);
-                Vector3 loc = args.Length > 3 && args[3] is not null ? UEInterpreter.AsVector3(args[3]) : UEInterpreter.AsVector3(self.GetProp("Location"));
+                Vector3 loc = args.Length > 3 && args[3] is not null ? UEInterpreter.AsVector3(args[3]) : self.GetV("Location");
                 interp.PendingIterator = new UEHp3Level.Walk(() => level.Actors.Count, i => level.Actors[i], 0, cls, a => InRadius(level.Views.Octree(a), loc, radius));
                 return null;
             });
@@ -269,7 +269,7 @@ namespace HP1.UEScript
             {
                 UEObject self = Self(frame);
                 byte netMode = UEHp3View.B(self.GetProp("Level") as UEObject ?? throw new NotSupportedException("AActor::execPlayerCanSeeMe of an actor without a Level"), K_NetMode);
-                return UEInterpreter.Box(PlayerCanSeeMe(netMode, level.TimeSeconds, UEValue.AsFloat(self.GetProp("LastRenderTime"))));
+                return UEInterpreter.Box(PlayerCanSeeMe(netMode, level.TimeSeconds, self.GetF("LastRenderTime")));
             });
         }
 
@@ -461,7 +461,7 @@ namespace HP1.UEScript
             {
                 if (viewport.GetProp(UE2GuiViewport.SizeX) is null || viewport.GetProp(UE2GuiViewport.SizeY) is null)
                     throw new NotSupportedException("HP3 ConsoleCommand(\"GETCURRENTRES\"): the viewport has no size (no frame host set SizeX / SizeY)");
-                return $"{UEValue.ToInt(viewport.GetProp(UE2GuiViewport.SizeX))}x{UEValue.ToInt(viewport.GetProp(UE2GuiViewport.SizeY))}";
+                return $"{viewport.GetI(UE2GuiViewport.SizeX)}x{viewport.GetI(UE2GuiViewport.SizeY)}";
             }
             StopOnWords(WindowsViewportWordsAfter, cmd, w => (w == "SETRES" && UEConsoleCommand.ParseCommand(cmd, "SETRES", out string tail)
                     && Run(() => (SetResExec ?? throw new NotSupportedException($"HP3 ConsoleCommand(\"{cmd}\"): no game viewport window"))(tail)))
@@ -775,7 +775,7 @@ namespace HP1.UEScript
             IUE2MeshInstance Inst() => (UEHp3AnimNatives.SkeletalMeshOf(mesh) is { } sk ? (IUE2MeshInstance)UEHp3AnimNatives.MeshGetInstance(o, sk, interp)
                 : UEHp3AnimNatives.VertMeshOf(mesh) is { } vm ? UEHp3AnimNatives.MeshGetInstance(o, vm, interp) : null)
                 ?? throw new NotSupportedException($"the instance of a Mesh that is neither a SkeletalMesh nor a VertMesh ({mesh})");
-            IUE2MeshInstance inst = UEInterpreter.ToInt(o.GetProp("DrawType")) == 2 && mesh is not null ? Inst() : null;
+            IUE2MeshInstance inst = o.GetI("DrawType") == 2 && mesh is not null ? Inst() : null;
             float[] m = inst switch
             {
                 UE2SkeletalMeshInstance sk => sk.MeshToWorldMatrix(sk.Owner.PoseActor),
@@ -831,14 +831,14 @@ namespace HP1.UEScript
         {
             if (self.GetProp("SkinColorModifier") is UEObject c) return c;
             var z = new UEObject(UEPropLayout.ForStructName("Color")) { IsStruct = true };
-            self.Props["SkinColorModifier"] = z;
+            self.Props.Put("SkinColorModifier", z);
             return z;
         }
         static byte ArgByte(object[] args, int i, UEObject c, string m) => (byte)UEInterpreter.ToInt(i < args.Length && args[i] is not null ? args[i] : c.GetProp(m) ?? 0);
         static UEObject CopyColor(UEObject c)
         {
             var z = new UEObject(UEPropLayout.ForStructName("Color")) { IsStruct = true };
-            foreach (string m in new[] { "B", "G", "R", "A" }) z.Props[m] = (byte)UEInterpreter.ToInt(c.GetProp(m) ?? 0);
+            foreach (string m in new[] { "B", "G", "R", "A" }) z.Props.Put(m, (byte)UEInterpreter.ToInt(c.GetProp(m) ?? 0));
             return z;
         }
 
@@ -858,7 +858,7 @@ namespace HP1.UEScript
             if (self.GetProp("Skins") is List<object> l) return l;
             if (self.GetProp("Skins") is System.Collections.IList other) { l = new List<object>(other.Cast<object>()); }
             else l = new List<object>();
-            self.Props["Skins"] = l;
+            self.Props.Put("Skins", l);
             return l;
         }
         // a skin as an object: the loader keeps a map actor's references unresolved
@@ -873,7 +873,7 @@ namespace HP1.UEScript
         // tools/hp3/event_sweep.py) reaches it through SetOpacity. Any other DrawType: a GLog line, return.
         static void MakeSkins(UEObject self, UEHp3Level level, UEInterpreter interp)
         {
-            int dt = UEInterpreter.ToInt(self.GetProp("DrawType"));
+            int dt = self.GetI("DrawType");
             if (dt == 8)
             {
                 if (self.GetProp("StaticMesh") is null) { HP1.Core.UETrace.Log($"AActor::MakeSkins -- no static mesh for {self.GetProp("Name")}"); return; }
@@ -894,7 +894,7 @@ namespace HP1.UEScript
         // Original: Engine.dll ?CheckColorModifier@AActor@@QAEXXZ [HP3 0x103e5b10]
         static void CheckColorModifier(UEObject self, UEInterpreter interp, UEHp3Level level)
         {
-            if (!UEInterpreter.ToBool(self.GetProp("bUseSkinColorMod"))) return;
+            if (!self.GetZ("bUseSkinColorMod")) return;
             UEObject color = SkinColor(self);
             byte alpha = (byte)UEInterpreter.ToInt(color.GetProp("A") ?? 0);
             if (alpha != 0xff) { SetOpacity(self, (float)(alpha * (double)0.003921569f), interp, level); return; }
@@ -907,9 +907,9 @@ namespace HP1.UEScript
                 if (skin is null) continue;
                 string name = $"{self.GetProp("Name")}_TGCM_{i}";
                 UEObject cm = Find(level, "ColorModifier", name);
-                if (cm is null) { cm = Construct(interp, level, "ColorModifier", name); cm.Props["Material"] = skin; }
+                if (cm is null) { cm = Construct(interp, level, "ColorModifier", name); cm.Props.Put("Material", skin); }
                 skins[i] = cm;
-                cm.Props["Color"] = CopyColor(color);
+                cm.Props.Put("Color", CopyColor(color));
             }
         }
 
@@ -935,14 +935,14 @@ namespace HP1.UEScript
                 if (fb is null)
                 {
                     fb = Construct(interp, level, "FinalBlend", fbName);
-                    fb.Props["FrameBufferBlending"] = (byte)2;
-                    fb.Props["AlphaTest"] = true;
-                    fb.Props["AlphaRef"] = (byte)0;
+                    fb.Props.Put("FrameBufferBlending", (byte)2);
+                    fb.Props.Put("AlphaTest", true);
+                    fb.Props.Put("AlphaRef", (byte)0);
                     cm = Find(level, "ColorModifier", cmName);
-                    if (cm is null) { cm = Construct(interp, level, "ColorModifier", cmName); cm.Props["Material"] = skin; }
-                    cm.Props["RenderTwoSided"] = false;
-                    cm.Props["AlphaBlend"] = true;
-                    fb.Props["Material"] = cm;
+                    if (cm is null) { cm = Construct(interp, level, "ColorModifier", cmName); cm.Props.Put("Material", skin); }
+                    cm.Props.Put("RenderTwoSided", false);
+                    cm.Props.Put("AlphaBlend", true);
+                    fb.Props.Put("Material", cm);
                     skins[i] = fb;
                 }
                 else
@@ -954,13 +954,13 @@ namespace HP1.UEScript
                 UEObject c = CopyColor(SkinColor(self));
                 // appRound [Core HP3 0x10118cb0]: (double)f + 0.5 through msvcr70 floor
                 int r = (int)Math.Floor((double)(op * 255.0f) + 0.5);
-                c.Props["A"] = (byte)(r < 0 ? 0 : r > 254 ? 255 : r);
-                cm.Props["Color"] = c;
+                c.Props.Put("A", (byte)(r < 0 ? 0 : r > 254 ? 255 : r));
+                cm.Props.Put("Color", c);
             }
             // the pointer is a struct of one int here; the Core never makes the render data, so it is NULL (zero)
             if (self.GetProp("ActorRenderData") is UEObject rd && UEInterpreter.ToInt(rd.GetProp("Ptr") ?? 0) != 0)
                 throw new NotSupportedException("ActorRenderData set: the renderer's object is not modelled");
-            self.Props["OpacityInitted"] = true;
+            self.Props.Put("OpacityInitted", true);
         }
 
         public static bool InRadius(UEOctreeActor a, Vector3 loc, float radius)

@@ -139,7 +139,7 @@ namespace HP1.UEScript
             if (pawn?.GetProp("CurrVendorManager") is not UEObject vm
                 || !string.Equals(vm.CurrentStateName, "VendorTransaction", StringComparison.OrdinalIgnoreCase)
                 || vm.GetProp("VendorCanvas") is not UEObject canvas || console?.GetProp("Root") is not UEObject root) return null;
-            float gui = UEInterpreter.AsFloat(root.GetProp("GUIScale"));
+            float gui = root.GetF("GUIScale");
             if (!(gui > 0f)) return null;   // no Root scale yet (RenderUWindow not run)
             float s = UEInterpreter.AsFloat(Call(interp, canvas, "GetHudScaleFactor"));
             float barX = UEInterpreter.AsFloat(Call(interp, vm, "GetVendorBarX", canvas)), barY = UEInterpreter.AsFloat(Call(interp, vm, "GetVendorBarY", canvas));
@@ -178,8 +178,8 @@ namespace HP1.UEScript
             if (OpenComboList(root) is UEObject list) { ListStep(interp, console, pawn, list, dir); return; }
             if ((dir == 1 || dir == 3) && _navTarget is UEObject t && UEInterpreter.ClassIsA(t.Class, "UWindowHSliderControl")
                 && MenuTargets(interp, root).Find(c => ReferenceEquals(c.W, t)) is var at && at.W is not null
-                && Math.Abs(at.X - UEInterpreter.AsFloat(console.GetProp("MouseX"))) < 0.5f
-                && Math.Abs(at.Y - UEInterpreter.AsFloat(console.GetProp("MouseY"))) < 0.5f)
+                && Math.Abs(at.X - console.GetF("MouseX")) < 0.5f
+                && Math.Abs(at.Y - console.GetF("MouseY")) < 0.5f)
             {
                 Call(interp, t, "KeyDown", dir == 3 ? 37 : 39, 0f, 0f);   // IK_Left / IK_Right
                 return;
@@ -202,19 +202,19 @@ namespace HP1.UEScript
         void ShowListItem(UEInterpreter interp, UEObject console, UEObject pawn, UEObject list, int count, int at)
         {
             UEObject sb = list.GetProp("VertSB") as UEObject;
-            int visible = Math.Min(count, UEInterpreter.ToInt(list.GetProp("MaxVisible")));
-            float pos = sb is null ? 0f : UEInterpreter.AsFloat(sb.GetProp("Pos"));
+            int visible = Math.Min(count, list.GetI("MaxVisible"));
+            float pos = sb is null ? 0f : sb.GetF("Pos");
             if (sb is not null && at < pos) Call(interp, sb, "Scroll", at - pos);
             else if (sb is not null && at > pos + visible - 1) Call(interp, sb, "Scroll", at - (pos + visible - 1));
-            pos = sb is null ? 0f : UEInterpreter.AsFloat(sb.GetProp("Pos"));
+            pos = sb is null ? 0f : sb.GetF("Pos");
             var (ox, oy) = Origin(list);
-            float itemH = UEInterpreter.AsFloat(list.GetProp("ItemHeight")), hb = UEInterpreter.AsFloat(list.GetProp("HBorder"));
-            float w = UEInterpreter.AsFloat(list.GetProp("WinWidth")) - 2f * hb
-                - (sb is not null && UEInterpreter.ToBool(sb.GetProp("bWindowVisible")) ? UEInterpreter.AsFloat(sb.GetProp("WinWidth")) : 0f);
-            float x = ox + hb + w / 2f, y = oy + UEInterpreter.AsFloat(list.GetProp("VBorder")) + itemH * (at - pos) + itemH / 2f;
+            float itemH = list.GetF("ItemHeight"), hb = list.GetF("HBorder");
+            float w = list.GetF("WinWidth") - 2f * hb
+                - (sb is not null && sb.GetZ("bWindowVisible") ? sb.GetF("WinWidth") : 0f);
+            float x = ox + hb + w / 2f, y = oy + list.GetF("VBorder") + itemH * (at - pos) + itemH / 2f;
             // A scroll that leaves the cursor where it was gets no MouseMove from Root.MoveMouse (it fires on a moved
             // cursor only), so the list's own hover step runs here: UWindowComboList.MouseMove -> SetSelected.
-            if (Math.Abs(x - UEInterpreter.AsFloat(console.GetProp("MouseX"))) < 0.5f && Math.Abs(y - UEInterpreter.AsFloat(console.GetProp("MouseY"))) < 0.5f)
+            if (Math.Abs(x - console.GetF("MouseX")) < 0.5f && Math.Abs(y - console.GetF("MouseY")) < 0.5f)
                 Call(interp, list, "MouseMove", x - ox, y - oy);
             else MoveCursor(interp, console, pawn, x, y);
         }
@@ -231,7 +231,7 @@ namespace HP1.UEScript
         {
             float x = 0f, y = 0f;
             for (; w is not null && w.GetProp("ParentWindow") is UEObject; w = w.GetProp("ParentWindow") as UEObject)
-            { x += UEInterpreter.AsFloat(w.GetProp("WinLeft")); y += UEInterpreter.AsFloat(w.GetProp("WinTop")); }
+            { x += w.GetF("WinLeft"); y += w.GetF("WinTop"); }
             return (x, y);
         }
 
@@ -251,7 +251,7 @@ namespace HP1.UEScript
             if (down == false) { _tapUp = true; return; }
             if (!MenuActive(console) || console.GetProp("Root") is not UEObject root) return;
             if (down is null && _tapPhase == 0) return;
-            float scale = UEInterpreter.AsFloat(root.GetProp("GUIScale"));
+            float scale = root.GetF("GUIScale");
             if (!(scale > 0f)) return;
             MoveCursor(interp, console, pawn, canvasX / scale, canvasY / scale);
             if (down == true) { _tapPhase = 1; _tapUp = false; }
@@ -268,9 +268,9 @@ namespace HP1.UEScript
         // The cursor moves only as a mouse moves it: MouseX/MouseY axis events through the console.
         void MoveCursor(UEInterpreter interp, UEObject console, UEObject pawn, float x, float y)
         {
-            float scale = UEInterpreter.AsFloat(console.GetProp("MouseScale"));
+            float scale = console.GetF("MouseScale");
             if (scale == 0f) return;
-            float mx = UEInterpreter.AsFloat(console.GetProp("MouseX")), my = UEInterpreter.AsFloat(console.GetProp("MouseY"));
+            float mx = console.GetF("MouseX"), my = console.GetF("MouseY");
             IReadOnlyList<string> names = KeyNamesByIndex();
             float ax = (x - mx) / scale, ay = -(y - my) / scale;   // MouseY -= MouseScale*Delta
             if (ax != 0f) InputEvent(interp, console, pawn, names[0xe4], InputAction.Axis, ax);
@@ -280,7 +280,7 @@ namespace HP1.UEScript
         void MenuNavigate(UEInterpreter interp, UEObject console, UEObject pawn, int dir)
         {
             if (console?.GetProp("Root") is not UEObject root) return;
-            float mx = UEInterpreter.AsFloat(console.GetProp("MouseX")), my = UEInterpreter.AsFloat(console.GetProp("MouseY"));
+            float mx = console.GetF("MouseX"), my = console.GetF("MouseY");
             List<(UEObject W, float X, float Y)> found = MenuTargets(interp, root);
             int pick = -1;
             if (_navTarget is null || !found.Exists(c => ReferenceEquals(c.W, _navTarget)))
@@ -338,7 +338,7 @@ namespace HP1.UEScript
 
         // Half the window's extent across a vertical (its width) or horizontal (its height) move; spans overlap when their
         // centres are closer than the half extents together (touching edges do not overlap).
-        internal static float HalfSpan(UEObject w, bool vertical) => UEInterpreter.AsFloat(w.GetProp(vertical ? "WinWidth" : "WinHeight")) / 2f;
+        internal static float HalfSpan(UEObject w, bool vertical) => w.GetF(vertical ? "WinWidth" : "WinHeight") / 2f;
         internal static bool InLane(float at, float half, float c, float cHalf) => Math.Abs(c - at) < half + cHalf;
 
         // The clickable controls of the shown UWindow tree with their centres in Root coordinates (rules in the header).
@@ -347,14 +347,14 @@ namespace HP1.UEScript
             var found = new List<(UEObject, float, float)>();
             UFunction under = interp.FindGlobalFunction(root, "FindWindowUnder")
                 ?? throw new InvalidOperationException("menu navigation: Root has no FindWindowUnder");
-            float rootW = UEInterpreter.AsFloat(root.GetProp("WinWidth")), rootH = UEInterpreter.AsFloat(root.GetProp("WinHeight"));
+            float rootW = root.GetF("WinWidth"), rootH = root.GetF("WinHeight");
             void Walk(UEObject parent, float left, float top)
             {
                 for (UEObject w = parent.GetProp("FirstChildWindow") as UEObject; w is not null; w = w.GetProp("NextSiblingWindow") as UEObject)
                 {
-                    float x = left + UEInterpreter.AsFloat(w.GetProp("WinLeft")), y = top + UEInterpreter.AsFloat(w.GetProp("WinTop"));
-                    float cx = x + UEInterpreter.AsFloat(w.GetProp("WinWidth")) / 2f, cy = y + UEInterpreter.AsFloat(w.GetProp("WinHeight")) / 2f;
-                    if (HandlesClick(interp, w) && !UEInterpreter.ToBool(w.GetProp("bDisabled"))
+                    float x = left + w.GetF("WinLeft"), y = top + w.GetF("WinTop");
+                    float cx = x + w.GetF("WinWidth") / 2f, cy = y + w.GetF("WinHeight") / 2f;
+                    if (HandlesClick(interp, w) && !w.GetZ("bDisabled")
                         && (!IsNotifyOnlyButton(interp, w) || (NotifiedWindowReadsIt(w) && ButtonDraws(interp, w)))
                         && !PaintsNothing(interp, w)
                         && cx >= 0f && cy >= 0f && cx <= rootW && cy <= rootH
@@ -365,11 +365,11 @@ namespace HP1.UEScript
             }
             // A visible modal window (the condition of UWindowWindow.WaitModal, read without its write) blocks clicks to the
             // book and its pages (FEBook.WindowEvent, baseFEPage.WindowEvent: only Paint passes): only its own tree is walked.
-            if (root.GetProp("ModalWindow") is UEObject modal && UEInterpreter.ToBool(modal.GetProp("bWindowVisible")))
+            if (root.GetProp("ModalWindow") is UEObject modal && modal.GetZ("bWindowVisible"))
             {
                 float ox = 0f, oy = 0f;
                 for (UEObject w = modal; w is not null && !ReferenceEquals(w, root); w = w.GetProp("ParentWindow") as UEObject)
-                { ox += UEInterpreter.AsFloat(w.GetProp("WinLeft")); oy += UEInterpreter.AsFloat(w.GetProp("WinTop")); }
+                { ox += w.GetF("WinLeft"); oy += w.GetF("WinTop"); }
                 Walk(modal, ox, oy);
             }
             else Walk(root, 0f, 0f);

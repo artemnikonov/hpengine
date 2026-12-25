@@ -120,6 +120,8 @@ namespace HP1.UEScript
         // Allocation only: MultiLineCheck's hit list and a result a missed check filled (never returned), reused per thread.
         [ThreadStatic] static List<UEOctreeCheckResult> t_hits;
         [ThreadStatic] static UEOctreeCheckResult t_spare;
+        // A level travel (UEHp3Travel.LoadMap): the spare is a result a missed check filled; Fresh resets it when it is taken.
+        internal static void LevelGone() { if (t_spare is { } r) { r.Next = null; r.Actor = null; r.Primitive = null; r.Material = null; } }
         static readonly int ResultFields = typeof(UEOctreeCheckResult).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).Length;
         // a new result's values (the spare taken, or a new one)
         static UEOctreeCheckResult Fresh()

@@ -343,9 +343,9 @@ namespace HP1.UEScript.Render
             bool owned = false;
             for (UEObject a = o; a != null; a = a.GetProp(PK.Owner) as UEObject) if (ReferenceEquals(a, F.ViewActor)) { owned = true; break; }
             byte detail = (o.GetProp(PK.Level) as UEObject)?.GetProp(PK.DetailMode) is { } d ? Convert.ToByte(d) : (byte)0;
-            return UE2FrameProjectors.Filter(UE2BspDrawList.IsWire(F.Model, F.RendMap), owned, UEValue.ToBool(o.GetProp(PK.bOwnerNoSee)),
-                F.ViewportActor != null && UEValue.ToBool(F.ViewportActor.GetProp(PK.bBehindView)), UEValue.ToBool(o.GetProp(PK.bOnlyOwnerSee)),
-                UEValue.ToBool(o.GetProp(PK.bHighDetail)), UEValue.ToBool(o.GetProp(PK.bSuperHighDetail)), detail);
+            return UE2FrameProjectors.Filter(UE2BspDrawList.IsWire(F.Model, F.RendMap), owned, o.GetZ(PK.bOwnerNoSee),
+                F.ViewportActor != null && F.ViewportActor.GetZ(PK.bBehindView), o.GetZ(PK.bOnlyOwnerSee),
+                o.GetZ(PK.bHighDetail), o.GetZ(PK.bSuperHighDetail), detail);
         }
 
         // ATerrainInfo::Render's arguments at 0x104bfec9..0x104bfee4: this scene node, the zone's FVisibilityInterface (the
@@ -476,8 +476,8 @@ namespace HP1.UEScript.Render
             float scale = 1f, fogR = 0f, fogG = 0f, fogB = 0f;
             if (vc.ScreenFlashes)
             {
-                scale = UEValue.AsVector3(vc.Actor.GetProp(PK.FlashScale)).x;
-                var fog = UEValue.AsVector3(vc.Actor.GetProp(PK.FlashFog));
+                scale = vc.Actor.GetV(PK.FlashScale).x;
+                var fog = vc.Actor.GetV(PK.FlashFog);
                 fogR = fog.x; fogG = fog.y; fogB = fog.z;
             }
             static float Clamp01(float v) => v >= 0f ? (v >= 1f ? 1f : v) : 0f;   // `0 <= v` else 0 (NaN: 0), then `1 <= v`
@@ -520,7 +520,7 @@ namespace HP1.UEScript.Render
         public static string GameDraw(UE2RenderList ri, UE2LevelFrame f, UEInterpreter interp, UEObject pc, Func<Vector3, int> zoneNumberAt, UE2ViewportCanvas vc,
             bool precache = false, UEObject levelInfo = null, Action<string> log = null)
         {
-            float F(string n) => UEValue.AsFloat(pc.GetProp(n));
+            float F(string n) => pc.GetF(n);
             f.FogState = new UE2FogState
             {
                 LastDistanceFogColor = ColorOf(pc.GetProp(PK.LastDistanceFogColor)),
@@ -565,9 +565,9 @@ namespace HP1.UEScript.Render
         // FLevelSceneNode::Render's blend state back into the PlayerController; null (no refusal)
         static string WriteFogState(UEObject pc, UE2FogState s)
         {
-            pc.Props["LastDistanceFogColor"] = ColorObject(s.LastDistanceFogColor); pc.Props["LastDistanceFogStart"] = s.LastDistanceFogStart;
-            pc.Props["LastDistanceFogEnd"] = s.LastDistanceFogEnd; pc.Props["CurrentDistanceFogEnd"] = s.CurrentDistanceFogEnd;
-            pc.Props["TimeSinceLastFogChange"] = s.TimeSinceLastFogChange; pc.Props["LastZone"] = s.LastZone;
+            pc.Props.Put("LastDistanceFogColor", ColorObject(s.LastDistanceFogColor)); pc.Props.Put("LastDistanceFogStart", s.LastDistanceFogStart);
+            pc.Props.Put("LastDistanceFogEnd", s.LastDistanceFogEnd); pc.Props.Put("CurrentDistanceFogEnd", s.CurrentDistanceFogEnd);
+            pc.Props.Put("TimeSinceLastFogChange", s.TimeSinceLastFogChange); pc.Props.Put("LastZone", s.LastZone);
             return null;
         }
 
@@ -590,11 +590,12 @@ namespace HP1.UEScript.Render
         // here is the normal path's without Draw's Clear and the audio update (Render's precache).
         // NOT ORIGINAL (render scheduling, CLAUDE.md section 1): the original presents both renders (two Locks); the port's
         // frame carries the second (the one left on screen), the first is rendered into a list the frontend never gets.
+        static readonly bool PrecacheMaterialsOn = Environment.GetEnvironmentVariable("HP3_PRECACHE_MATERIALS") != "0";
         static void Precache(UE2RenderList ri, UE2LevelFrame f, (Vector3 Loc, UERotator Rot, float Fov) cam, Func<Vector3, int> zoneNumberAt, int effects,
             UE2ViewportCanvas vc, UEObject levelInfo, UEInterpreter interp, Action<string> log)
         {
             object action = levelInfo.GetProp(PK.LevelAction);
-            levelInfo.Props["LevelAction"] = (byte)4;
+            levelInfo.Props.Put("LevelAction", (byte)4);
             try
             {
                 log?.Invoke($"Precaching: {UEInterpreter.ObjectPathName(levelInfo)}");
@@ -605,11 +606,32 @@ namespace HP1.UEScript.Render
                 Render(new UE2RenderList { Binder = ri.Binder }, f, cam.Loc, cam.Rot, cam.Fov, zoneNumberAt, false, effects, vc, precache: true);
                 (levelInfo.GetProp(PK.PrecacheStaticMeshes) as List<object>)?.Clear();
                 Render(ri, f, cam.Loc, cam.Rot, cam.Fov, zoneNumberAt, false, effects, vc, precache: true);
+                // The original's loop over PrecacheMaterials precaches each on the device (RI +0x3c, the header above). The set
+                // is the script's (the FillPrecacheMaterialsArray event above; HP3_Adv1Express: 292 materials, 125 textures,
+                // 66 of them drawn by neither precache render). Which of a material's textures the original's device
+                // uploads there is not read from D3DDrv: the port takes every texture node the material's graph reaches
+                // (render scheduling, CLAUDE.md section 1: a texture made early draws the same).
+                // HP3_PRECACHE_MATERIALS=0: without (a bench's before).
+                if (PrecacheMaterialsOn && levelInfo.GetProp(PK.PrecacheMaterials) is List<object> pm)
+                {
+                    var seen = new HashSet<UEMaterialNode>(ReferenceEqualityComparer.Instance);
+                    void Walk(UEMaterialNode n)
+                    {
+                        if (n is null || !seen.Add(n)) return;
+                        if (n.IsA("Texture")) ri.PrecacheTextures.Add(n);
+                        foreach (var kv in n.R) Walk(kv.Value);
+                    }
+                    foreach (object m in pm) if (m is not null) Walk(ri.Binder.Node(m));
+                    int ofScript = ri.PrecacheTextures.Count, reach = 0;
+                    // NOT ORIGINAL: the reach list's materials (UE2RenderList.ReachMaterials), by the same walk
+                    if (ri.ReachMaterials is { } more) foreach (object m in more()) { reach++; Walk(ri.Binder.Node(m)); }
+                    log?.Invoke($"Precache materials: {pm.Count}, their textures {ofScript}; the reach list's {reach}, textures added {ri.PrecacheTextures.Count - ofScript}");
+                }
                 (levelInfo.GetProp(PK.PrecacheMaterials) as List<object>)?.Clear();
                 log?.Invoke($"Finished precaching geometry in {sw.Elapsed.TotalSeconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)} seconds");
                 f.NoVisibility = false;
             }
-            finally { levelInfo.Props["LevelAction"] = action; }
+            finally { levelInfo.Props.Put("LevelAction", action); }
         }
 
         // APlayerController::GetViewTarget [HP3 0x103ff930] (PlayerController vtable 0x10661598 +0x1a0), its RealViewTarget-None
@@ -622,8 +644,8 @@ namespace HP1.UEScript.Render
             if (pc.GetProp(PK.RealViewTarget) is UEObject) throw new NotSupportedException("GetViewTarget with a RealViewTarget [0x103ff968] is not ported");
             if (pc.GetProp(PK.ViewTarget) is not UEObject vt)
             {
-                vt = pc.GetProp(PK.Pawn) is UEObject p && !UEValue.ToBool(p.GetProp(PK.bDeleteMe)) && !UEValue.ToBool(p.GetProp(PK.bPendingDelete)) ? p : pc;
-                pc.Props["ViewTarget"] = vt;
+                vt = pc.GetProp(PK.Pawn) is UEObject p && !p.GetZ(PK.bDeleteMe) && !p.GetZ(PK.bPendingDelete) ? p : pc;
+                pc.Props.Put("ViewTarget", vt);
             }
             var vol = vt.GetProp(PK.PhysicsVolume) as UEObject;
             if (UEInterpreter.ClassIsA(vt.Class, "Pawn")) vol = vt.GetProp(PK.HeadVolume) as UEObject;
@@ -632,10 +654,10 @@ namespace HP1.UEScript.Render
 
         static UE2FogSource Fog(UEObject v) => v is null ? null : new UE2FogSource
         {
-            DistanceFog = UEValue.ToBool(v.GetProp(PK.bDistanceFog)),
+            DistanceFog = v.GetZ(PK.bDistanceFog),
             Color = ColorOf(v.GetProp(PK.DistanceFogColor)),
-            Start = UEValue.AsFloat(v.GetProp(PK.DistanceFogStart)),
-            End = UEValue.AsFloat(v.GetProp(PK.DistanceFogEnd)),
+            Start = v.GetF(PK.DistanceFogStart),
+            End = v.GetF(PK.DistanceFogEnd),
         };
 
         static uint ColorOf(object c)
@@ -648,7 +670,7 @@ namespace HP1.UEScript.Render
         static UEObject ColorObject(uint c)
         {
             var z = new UEObject(UEPropLayout.ForStructName("Color")) { IsStruct = true };
-            z.Props["B"] = (byte)c; z.Props["G"] = (byte)(c >> 8); z.Props["R"] = (byte)(c >> 16); z.Props["A"] = (byte)(c >> 24);
+            z.Props.Put("B", (byte)c); z.Props.Put("G", (byte)(c >> 8)); z.Props.Put("R", (byte)(c >> 16)); z.Props.Put("A", (byte)(c >> 24));
             return z;
         }
     }
@@ -708,8 +730,8 @@ namespace HP1.UEScript.Render
         public void NewFrame() => zones.Clear();
         int Id(UEObject o) => o == null ? 0 : ids.TryGetValue(o, out int i) ? i : ids[o] = ids.Count + 1;
 
-        static bool Bit(UEObject o, int k) => UEValue.ToBool(o.GetProp(k));
-        static float Float(UEObject o, int k) => UEValue.AsFloat(o.GetProp(k));
+        static bool Bit(UEObject o, int k) => o.GetZ(k);
+        static float Float(UEObject o, int k) => o.GetF(k);
         static uint Color(UEObject o, string n)   // FColor as a dword: B, G, R, A bytes
         {
             if (o.GetProp(n) is not UEObject c) return 0;
@@ -739,8 +761,8 @@ namespace HP1.UEScript.Render
                 SkyZone = Id(sky),
                 SkyZoneNumber = region == null ? 0 : Convert.ToByte(region.GetProp(PK.ZoneNumber) ?? (byte)0),
                 Warp = UEInterpreter.ClassIsA(o.Class, "WarpZoneInfo"),
-                Location = UEValue.AsVector3(o.GetProp(PK.Location)),
-                Rotation = UEValue.AsRotator(o.GetProp(PK.Rotation)),
+                Location = o.GetV(PK.Location),
+                Rotation = o.GetR(PK.Rotation),
                 TerrainInverted = terrains == null ? Array.Empty<bool>() : terrains.Cast<object>().Select(t => t is UEObject to && Bit(to, PK.Inverted)).ToArray(),
             };
             return zones[zone] = z;
@@ -753,7 +775,7 @@ namespace HP1.UEScript.Render
         public void SkyZoneRendered(int skyZoneActor)
         {
             var o = ids.First(p => p.Value == skyZoneActor).Key;
-            o.Props["LastRenderTime"] = UEValue.AsFloat(LevelInfo.GetProp(PK.TimeSeconds));
+            o.Props.Put("LastRenderTime", LevelInfo.GetF(PK.TimeSeconds));
         }
     }
 }

@@ -39,10 +39,10 @@ namespace HP1.UEScript
     public sealed partial class UELevelRuntime
     {
         static bool PropBool(UEObject actor, string name)
-            => UEInterpreter.ToBool(actor?.GetProp(name));
+            => UEP.Z(actor, name);
 
         static Vector3 ActorLocation(UEObject actor)
-            => UEInterpreter.AsVector3(actor?.GetProp(PK.Location));
+            => UEP.V(actor, PK.Location);
 
         static bool IsPawn(UEObject actor)
             => actor?.Class is not null
@@ -61,7 +61,7 @@ namespace HP1.UEScript
         static Vector3 ActorForward(UEObject actor, string rotationProp)
         {
             UERotator rotation =
-                UEInterpreter.AsRotator(actor.GetProp(rotationProp));
+                actor.GetR(rotationProp);
             BrushCoords coords = BrushCoords.Identity;
             coords.DivRotator(rotation.Pitch, rotation.Yaw, rotation.Roll);
             return coords.X;
@@ -80,7 +80,7 @@ namespace HP1.UEScript
             // CanSee call ALTERNATES bLOSflag, which later decides both the
             // far-range gate and which corner probe is skipped.
             if (againstEnemy) checkFov = false;
-            else if (checkFov) self.Props["bLOSflag"] = !PropBool(self, "bLOSflag");
+            else if (checkFov) self.Props.Put("bLOSflag", !PropBool(self, "bLOSflag"));
 
             Vector3 selfLocation = ActorLocation(self);
             Vector3 otherLocation = ActorLocation(other);
@@ -92,7 +92,7 @@ namespace HP1.UEScript
             // rangeSq stays on the x87 stack until the far-range half compare (0x103da5fa); the CanSee half stores
             // it as float first (0x103da1ab), the LineOfSightTo half never does (0x103da4f2..0x103da58f).
             HP1.Core.X87Ext rangeSq = LosRangeSq(checkFov, otherIsPawn, selfIsPlayer, otherIsPawn ? VisibilityOf(other) : 0,
-                UEInterpreter.AsFloat(self.GetProp(PK.SightRadius)));
+                self.GetF(PK.SightRadius));
             float effectiveDistSq;
 
             // fld distSq; fcomp rangeSq; test ah,0x41; jne goes on (0x103da1d9..0x103da1e4, 0x103da58f..0x103da599): false
@@ -106,8 +106,8 @@ namespace HP1.UEScript
                 // value (0x103da2e5). Nothing observes the object between the two stores, so the port keeps the
                 // final value only.
                 float stimulus = LosStimulus(ActorForward(self, "Rotation"), direction,
-                    UEInterpreter.AsFloat(self.GetProp(PK.PeripheralVision)));
-                self.Props["Stimulus"] = stimulus;
+                    self.GetF(PK.PeripheralVision));
+                self.Props.Put("Stimulus", stimulus);
                 // `fcomp 0.0f; test ah,0x41; je goes on` (0x103da2f1..0x103da2fc): only a Stimulus above 0 goes on; NaN is false.
                 if (!(stimulus > 0f)) return false;
 
@@ -115,13 +115,13 @@ namespace HP1.UEScript
                 // and the whole distance is divided by Stimulus^2: a
                 // sharper-facing, more skilled pawn sees further.
                 effectiveDistSq = LosEffectiveDistSq(otherLocation.z, selfLocation.z,
-                    UEInterpreter.AsFloat(self.GetProp(PK.Skill)), stimulus, distSq);
+                    self.GetF(PK.Skill), stimulus, distSq);
                 if (rangeSq.ToFloat() < effectiveDistSq) return false;
-                self.Props["Stimulus"] = 1f;
+                self.Props.Put("Stimulus", 1f);
             }
 
             Vector3 eye = selfLocation;
-            eye.z += UEInterpreter.AsFloat(self.GetProp(PK.BaseEyeHeight));
+            eye.z += self.GetF(PK.BaseEyeHeight);
 
             if (againstEnemy)
             {
@@ -129,8 +129,8 @@ namespace HP1.UEScript
                     || SightLineClear(otherLocation, selfLocation))
                 {
                     // Both writes happen ONLY on a successful enemy sighting.
-                    self.Props["LastSeeingPos"] = selfLocation;
-                    self.Props["LastSeenPos"] = ActorLocation(enemy);
+                    self.Props.Put("LastSeeingPos", selfLocation);
+                    self.Props.Put("LastSeenPos", ActorLocation(enemy));
                     return true;
                 }
                 if (effectiveDistSq > 1000000f) return false;
@@ -164,14 +164,14 @@ namespace HP1.UEScript
             if (!checkFov || !PropBool(self, "bLOSflag"))
             {
                 var top = new Vector3(otherLocation.x, otherLocation.y,
-                    LosTopZ(otherLocation.z, UEInterpreter.AsFloat(other.GetProp(PK.CollisionHeight))));
+                    LosTopZ(otherLocation.z, other.GetF(PK.CollisionHeight)));
                 if (SightLineClear(top, eye)) return true;
             }
 
             if (effectiveDistSq > 250000f) return false;
             if (!otherIsPawn) return false;
 
-            float radius = UEInterpreter.AsFloat(other.GetProp(PK.CollisionRadius));
+            float radius = other.GetF(PK.CollisionRadius);
             var corners = new Vector3[4]
             {
                 new(otherLocation.x - radius, otherLocation.y + radius, otherLocation.z),
@@ -213,7 +213,7 @@ namespace HP1.UEScript
             if (self is null) return null;
             float loudness = args.Length > 0 ? UEInterpreter.AsFloat(args[0]) : 0f;
             UEObject level = interp.GetLevelInfo();
-            if (UEInterpreter.ToInt(level?.GetProp(PK.NetMode)) == 3) return null;
+            if (UEP.I(level, PK.NetMode) == 3) return null;
             CheckNoiseHearing(interp, self, loudness);
             return null;
         }
@@ -349,24 +349,24 @@ namespace HP1.UEScript
             // Both `test ah,1; je skip` (0x103db02f..0x103db03a / 0x103db070..0x103db081, slot 2 0x103db0a7 / 0x103db0ec):
             // unordered (a NaN spot or noise Location) counts as below.
             bool Suppresses(string time, string spot, string loud)
-                => (Fcom(nowMinus02, X87(UEInterpreter.AsFloat(noisePawn.GetProp(time)))) & HP1.Core.X87Ext.C0) != 0
-                   && (Fcom(DistSq87(UEInterpreter.AsVector3(noisePawn.GetProp(spot)), noiseLoc), X87(2500f))
+                => (Fcom(nowMinus02, X87(noisePawn.GetF(time))) & HP1.Core.X87Ext.C0) != 0
+                   && (Fcom(DistSq87(noisePawn.GetV(spot), noiseLoc), X87(2500f))
                         & HP1.Core.X87Ext.C0) != 0
-                   && LoudSuppresses(UEInterpreter.AsFloat(noisePawn.GetProp(loud)), loudness);
+                   && LoudSuppresses(noisePawn.GetF(loud), loudness);
             if (Suppresses("noise1time", "noise1spot", "noise1loudness")) return;
             if (Suppresses("noise2time", "noise2spot", "noise2loudness")) return;
 
             void Record(string slot)
             {
-                noisePawn.Props[slot + "time"] = now;
-                noisePawn.Props[slot + "spot"] = noiseLoc;
-                noisePawn.Props[slot + "loudness"] = loudness;
+                noisePawn.Props.Put(slot + "time", now);
+                noisePawn.Props.Put(slot + "spot", noiseLoc);
+                noisePawn.Props.Put(slot + "loudness", loudness);
                 Journal?.Invoke($"noise source={self.GetProp(PK.Name)} "
                     + $"instigator={noisePawn.GetProp(PK.Name)} slot={slot} "
                     + $"loudness={loudness:R} time={now:R} location={noiseLoc}");
             }
-            float noise1Time = UEInterpreter.AsFloat(noisePawn.GetProp(PK.noise1time));
-            float noise2Time = UEInterpreter.AsFloat(noisePawn.GetProp(PK.noise2time));
+            float noise1Time = noisePawn.GetF(PK.noise1time);
+            float noise2Time = noisePawn.GetF(PK.noise2time);
             // Asymmetric on purpose (Engine.dll.c:90654-90693): slot 2 is only
             // ever overwritten when IT is the stale one; every other path lands
             // on slot 1, and one path writes nothing at all. The staleness test
@@ -381,11 +381,11 @@ namespace HP1.UEScript
             // proximity `fcomp 2500; test ah,1; je` (0x103db1fb..0x103db20c): unordered counts as near.
             if ((Fcom(nowMinus018, X87(noise1Time)) & C0C3) == 0) Record("noise1");
             else if ((Fcom(nowMinus018, X87(noise2Time)) & C0C3) == 0) Record("noise2");
-            else if ((Fcom(DistSq87(UEInterpreter.AsVector3(noisePawn.GetProp(PK.noise1spot)), noiseLoc), X87(2500f))
+            else if ((Fcom(DistSq87(noisePawn.GetV(PK.noise1spot), noiseLoc), X87(2500f))
                          & HP1.Core.X87Ext.C0) != 0
-                     && NotLouder(UEInterpreter.AsFloat(noisePawn.GetProp(PK.noise1loudness))))
+                     && NotLouder(noisePawn.GetF(PK.noise1loudness)))
                 Record("noise1");
-            else if (NotLouder(UEInterpreter.AsFloat(noisePawn.GetProp(PK.noise2loudness))))
+            else if (NotLouder(noisePawn.GetF(PK.noise2loudness)))
                 Record("noise1");
 
             // Two delivery loops over the same PawnList. Which one runs depends
@@ -440,8 +440,8 @@ namespace HP1.UEScript
                 && PropBool(other, "bIsPlayer")
                 && listener.GetProp(PK.PlayerReplicationInfo) is UEObject mine
                 && other.GetProp(PK.PlayerReplicationInfo) is UEObject theirs
-                && UEInterpreter.ToInt(mine.GetProp(PK.Team))
-                   == UEInterpreter.ToInt(theirs.GetProp(PK.Team)))
+                && mine.GetI(PK.Team)
+                   == theirs.GetI(PK.Team))
             {
                 // Team-mates: a far wider range, and NO Stimulus write.
                 reject = LoudSqBelow(loudness, 16000000f, distSq);
@@ -457,8 +457,8 @@ namespace HP1.UEScript
                 // [ebp+0x18]`, then `fld dword [ebp+0x18]`); the sum
                 // alert·Alertness + scale·L is one chain, `fst dword` into
                 // Stimulus, while the threshold is compared with the UNrounded sum.
-                float alertness = UEInterpreter.AsFloat(listener.GetProp(PK.Alertness));
-                float threshold = UEInterpreter.AsFloat(listener.GetProp(PK.HearingThreshold));
+                float alertness = listener.GetF(PK.Alertness);
+                float threshold = listener.GetF(PK.HearingThreshold);
                 HP1.Core.X87Ext quotient = HP1.Core.X87Ext.Div64(X87(1200000f), X87(distSq));
                 float scale, alert;
                 if (quotient.CompareTo(X87(2f)) > 0) { scale = 2f; alert = 0.5f; }
@@ -470,7 +470,7 @@ namespace HP1.UEScript
                 if (!float.IsFinite(loudness) || !float.IsFinite(alertness))
                 {
                     double wide = (double)alert * alertness + (double)scale * loudness;
-                    listener.Props["Stimulus"] = (float)wide;
+                    listener.Props.Put("Stimulus", (float)wide);
                     reject = !(wide >= threshold);
                 }
                 else
@@ -478,7 +478,7 @@ namespace HP1.UEScript
                     HP1.Core.X87Ext stimulus = R64(R64(X87(alert) * X87(alertness))
                                                  + R64(X87(scale) * X87(loudness)));
                     // The SAME field the sight queries write.
-                    listener.Props["Stimulus"] = stimulus.ToFloat();
+                    listener.Props.Put("Stimulus", stimulus.ToFloat());
                     // `fcomp HearingThreshold; test ah,1` (via 0x103dadc7): C0 = reject.
                     reject = stimulus.CompareTo(X87(threshold)) < 0;
                 }
@@ -514,20 +514,20 @@ namespace HP1.UEScript
         internal void PawnSightTick(UEInterpreter interp, UEObject pawn, float dt)
         {
             string key = UEObject.PropKey(pawn.Class, "Pawn", "SightCounter");
-            float counter = UEInterpreter.AsFloat(pawn.GetProp(key));
+            float counter = pawn.GetF(key);
             if (X87Below(counter, 0f)) counter += 0.2f;
             counter -= dt;
-            pawn.Props[key] = counter;
+            pawn.Props.Put(key, counter);
 
             if (UEInterpreter.ToBool(pawn.GetDeclared("Pawn", "bIsPlayer"))
                 && !UEInterpreter.ToBool(pawn.GetDeclared("Actor", "bHidden")))
                 ShowSelf(interp, pawn);
 
-            if (X87Below(UEInterpreter.AsFloat(pawn.GetProp(key)), 0f)
+            if (X87Below(pawn.GetF(key), 0f)
                 && UEInterpreter.IsProbing(pawn, "EnemyNotVisible"))
             {
                 CheckEnemyVisible(interp, pawn);
-                pawn.Props[key] = 0.1f;
+                pawn.Props.Put(key, 0.1f);
             }
         }
 
@@ -548,7 +548,7 @@ namespace HP1.UEScript
                  other = other.GetDeclared("Pawn", "nextPawn") as UEObject)
             {
                 if (ReferenceEquals(other, self)) continue;
-                if (!X87Below(UEInterpreter.AsFloat(other.GetDeclared("Pawn", "SightCounter")), 0f)) continue;
+                if (!X87Below(other.GetDeclaredF("Pawn", "SightCounter"), 0f)) continue;
                 if (!UEInterpreter.IsProbing(other, "SeePlayer")) continue;
                 if (!PawnLineOfSightTo(other, self, checkFov: true)) continue;
                 UELifecycle.CallEvent(interp, other, "SeePlayer", self);
@@ -571,7 +571,7 @@ namespace HP1.UEScript
         }
 
         static int VisibilityOf(UEObject actor)
-            => UEInterpreter.ToInt(actor.GetProp(PK.Visibility)) & 0xff;
+            => actor.GetI(PK.Visibility) & 0xff;
 
         // FVector::SafeNormal — one authority, UEVector.normalized (a float32 copy
         // would differ: Core.dll keeps the square sum and the reciprocal
@@ -608,7 +608,7 @@ namespace HP1.UEScript
             //    + X.z·dz and dot² in the register against dist²·0.25f (fmul dword 0.25 —
             //    exact); exit when 0.25·dist² > dot² (NaN passes on).
             Vector3 selfLoc = ActorLocation(self), playerLoc = ActorLocation(player);
-            float radius = UEInterpreter.AsFloat(self.GetProp(PK.CollisionRadius));
+            float radius = self.GetF(PK.CollisionRadius);
             Vector3 delta = selfLoc - playerLoc;
             Vector3 f = ActorForward(player, "ViewRotation");
             bool behind = PropBool(player, "bBehindView");
@@ -645,7 +645,7 @@ namespace HP1.UEScript
             UEObject self = frame.Context ?? frame.Object;
             if (self is null) return false;
             UEObject level = interp.GetLevelInfo();
-            int netMode = UEInterpreter.ToInt(level?.GetProp(PK.NetMode));
+            int netMode = UEP.I(level, PK.NetMode);
             if (netMode != 0)
                 throw new NotSupportedException(
                     "PlayerCanSeeMe: shipped walks the PawnList only for NetMode!=0 "
@@ -712,7 +712,7 @@ namespace HP1.UEScript
                  pawn is not null; pawn = pawn.GetProp(PK.nextPawn) as UEObject)
             {
                 if (ReferenceEquals(pawn, self)) continue;
-                if (UEInterpreter.ToInt(pawn.GetProp(PK.Health)) <= 0) continue;
+                if (pawn.GetI(PK.Health) <= 0) continue;
                 if (!PropBool(pawn, "bProjTarget")) continue;
                 if (SameTeam(level, self, pawn)) continue;
                 ConsiderTarget(self, pawn, fireDir, projStart,
@@ -734,8 +734,8 @@ namespace HP1.UEScript
             if (other.GetProp(PK.PlayerReplicationInfo) is not UEObject theirs) return false;
             if (level?.GetProp(PK.Game) is not UEObject game) return false;
             if (!PropBool(game, "bTeamGame")) return false;
-            return UEInterpreter.ToInt(mine.GetProp(PK.Team))
-                == UEInterpreter.ToInt(theirs.GetProp(PK.Team));
+            return mine.GetI(PK.Team)
+                == theirs.GetI(PK.Team);
         }
 
         public object PickAnyTargetNative(

@@ -26,6 +26,8 @@ nonisolated(unsafe) var current: Process?
 final class AppDelegate: NSObject, NSApplicationDelegate {
   func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
   func applicationWillTerminate(_ n: Notification) {
+    // a move of the data folder: cancelled (it removes what it copied; the old folder stays in use), not killed
+    if let m = dataMoveProcess, m.isRunning { try? dataMoveInput?.write(contentsOf: Data("cancel\n".utf8)); m.waitUntilExit() }
     guard let p = current, p.isRunning else { return }
     p.terminate()
     p.waitUntilExit()
@@ -63,6 +65,11 @@ final class LineReader: @unchecked Sendable {
   @Published var hp3Error: String?   // HP3 (preview, Hp3Release): its own banner, run error and run journals
   @Published var hp3RunError: String?
   @Published var launcherError: String?
+  @Published var dataOpen = false   // the Data folder page in place of Settings (dataView)
+  @Published var dataMove: (step: String, percent: Int)?   // a move of the data folder in progress (changeData)
+  var dataBytes: Int64 = 0
+  var shownLocation = Launcher.location   // what the Settings row and the page show (--render-states: a fixed one)
+  var dataInput: FileHandle?   // the running move's stdin: the line "cancel" stops it
   var hp3RunLogsBefore: [String]?
   // A disc with several languages (as launcher/Desktop/Logic.cs DiscLanguage): the setup's LANGUAGE lines, then the player's
   // choice for the next run (--language).
@@ -101,7 +108,13 @@ final class LineReader: @unchecked Sendable {
   var forcedLooks: [String: Int] = [:]   // --render-states only: target id -> 1 hover, 2 pressed (the look without a pointer)
 
   static let home = NSHomeDirectory()
-  static let dataURL = URL(fileURLWithPath: home + "/Library/Application Support/HPEngine")
+  // Where the data lives (issue #28; the owner of the rules: hpengine/packaging/DataLocation.cs): portable.txt next to the
+  // app, else the folder the player chose (data-dir.txt in the per-user folder), else the per-user folder. Resolved once at
+  // start; a change restarts the Launcher (changeData). Every path below is derived from dataURL.
+  nonisolated static let launcherDir: String = { let b = Bundle.main.bundleURL; return (b.pathExtension == "app" ? b.deletingLastPathComponent() : b).path }()
+  nonisolated static let defaultDataURL = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/HPEngine")
+  static let location = DataLocation.start(launcherDir: launcherDir, defaultRoot: defaultDataURL.path) { Launcher.dataTool($0) }
+  static let dataURL = URL(fileURLWithPath: location.root)
   static let defaultGameURL = dataURL.appendingPathComponent("game")  // HP2's data and its install root are beside it
   // HP1's install root (game data, Save/, HPEngineData/: settings, logs): the folder the player chose ("Install location…",
   // issue #17) kept in hp1-dir.txt beside hp2-root.txt, else defaultGameURL. As launcher/Desktop/Logic.cs DataDir.Hp1.
@@ -111,13 +124,14 @@ final class LineReader: @unchecked Sendable {
   static var gameURL = chosenGameURL()
   static func chosenGameURL() -> URL { chosenDir(hp1DirFile, else: defaultGameURL) }
   static func chosenDir(_ file: URL, else d: URL) -> URL {
-    let p = (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
-    return p.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : d } ?? d
+    URL(fileURLWithPath: DataLocation.readDir(file: file.path, root: file.deletingLastPathComponent().path, fallback: d.path))
   }
   static var savesURL: URL { gameURL.appendingPathComponent("Save") }
   static var settingsURL: URL { gameURL.appendingPathComponent("HPEngineData") }
   static var logsURL: URL { settingsURL.appendingPathComponent("logs") }
-  static let launchLogURL = URL(fileURLWithPath: home + "/Library/Logs/HPEngine.log")
+  // The capture of a run's console output: Library/Logs of the home folder in the per-user layout (as before 1.4.6), else in the data folder
+  // (a chosen or portable folder keeps everything, and a portable one writes nothing to the user's Library).
+  static let launchLogURL = location.mode == "default" ? URL(fileURLWithPath: home + "/Library/Logs/HPEngine.log") : dataURL.appendingPathComponent("HPEngine.log")
   // Per game: the capture of a run's console output (HPEngine.log, HPEngine-HP2.log) and the run logs HPEngine writes.
   static func launchLog(hp2: Bool) -> URL { URL(fileURLWithPath: GameScope.consoleLog(launchLogURL.path, hp2: hp2)) }
   static func logsDir(hp2: Bool) -> URL { URL(fileURLWithPath: GameScope.logsDir((hp2 ? defaultGameURL : gameURL).path, hp2: hp2)) }
@@ -154,7 +168,7 @@ final class LineReader: @unchecked Sendable {
     guard !running, !playing, p.runModal() == .OK, let u = p.url else { return }
     let hp2 = hp2Tab, hp3 = hp3Tab
     do { try FileManager.default.createDirectory(at: Launcher.dataURL, withIntermediateDirectories: true)
-         try u.path.write(to: hp3 ? Launcher.hp3DirFile : hp2 ? Launcher.hp2DirFile : Launcher.hp1DirFile, atomically: true, encoding: .utf8)
+         try DataLocation.dirText(u.path, root: Launcher.dataURL.path).write(to: hp3 ? Launcher.hp3DirFile : hp2 ? Launcher.hp2DirFile : Launcher.hp1DirFile, atomically: true, encoding: .utf8)
          if !hp2 && !hp3 { Launcher.gameURL = u }; setupError(nil) }
     catch { setupError(tr("Could not save the install location: %@", error.localizedDescription)) }
     if hp3 { edition = Launcher.installedEdition(Launcher.hp3GameURL); hp3RootPath = Launcher.hp3Root }
@@ -296,8 +310,6 @@ final class LineReader: @unchecked Sendable {
     let p = Process()
     p.executableURL = Launcher.runtimeURL.appendingPathComponent("HPEngine")
     p.arguments = Launcher.playArguments(game: Launcher.gameURL, map: startMap)
-    // HP1 only: workstation GC (DECISIONS 2026-12-22 "HP1 keeps workstation GC"); a value the user set wins.
-    p.environment = ProcessInfo.processInfo.environment.merging(["DOTNET_gcServer": "0"]) { cur, _ in cur }
     p.currentDirectoryURL = Launcher.gameURL
     if let log = FileHandle(forWritingAtPath: Launcher.launchLogURL.path) { p.standardOutput = log; p.standardError = log }
     p.standardInput = FileHandle.nullDevice
@@ -2142,6 +2154,62 @@ enum Tr {
     "The game stopped with an error (code %@).": "Игра остановилась с ошибкой (код %@).",
     "The mod %@ is on, but its folder is gone. Turn off %@ or put its folder back into Mods.": "Мод %@ включён, но его папки нет. Выключите %@ или верните его папку в Mods.",
     "The mods %@ are on, but their folders are gone. Turn off %@ or put their folders back into Mods.": "Моды %@ включены, но их папок нет. Выключите %@ или верните их папки в Mods.",
+    // the data folder and portable mode (issue #28)
+    "Data Folder": "Папка данных",
+    "Data folder": "Папка данных",
+    "Default": "По умолчанию",
+    "Custom": "Своя",
+    "Portable": "Переносной",
+    "Location": "Расположение",
+    "Portable mode": "Переносной режим",
+    "Games, saves and settings are kept in your user folder:": "Игры, сохранения и настройки хранятся в папке пользователя:",
+    "Games, saves and settings are kept in the folder you chose:": "Игры, сохранения и настройки хранятся в выбранной вами папке:",
+    "Games, saves and settings are kept next to the launcher:": "Игры, сохранения и настройки хранятся рядом с лаунчером:",
+    "Open Data Folder": "Открыть папку данных",
+    "Change Folder…": "Изменить папку…",
+    "Use the Default Folder…": "Вернуть папку по умолчанию…",
+    "Keeps games, saves and settings in a folder next to the launcher, so HPEngine runs from a USB stick or an external drive.": "Игры, сохранения и настройки хранятся в папке рядом с лаунчером, поэтому HPEngine можно запускать с флешки или внешнего диска.",
+    "Turn On Portable Mode…": "Включить переносной режим…",
+    "Turn Off Portable Mode…": "Выключить переносной режим…",
+    "Where to keep games, saves and settings": "Где хранить игры, сохранения и настройки",
+    "Move your data?": "Перенести данные?",
+    "From: %@\nTo: %@\nSize: %@\n\nMove copies everything, checks the copy, and only then removes the old files. Start Empty leaves your data where it is and starts fresh in the new folder. The launcher restarts afterwards.": "Откуда: %@\nКуда: %@\nРазмер: %@\n\n«Перенести» копирует всё, проверяет копию и только потом удаляет старые файлы. «Начать с пустой» оставляет данные на месте и начинает с чистой новой папки. После этого лаунчер перезапустится.",
+    "Move": "Перенести",
+    "Start Empty": "Начать с пустой",
+    "Use the data in this folder?": "Использовать данные из этой папки?",
+    "%@ already holds HPEngine data. HPEngine will use it as it is. Your current data stays in %@. The launcher restarts afterwards.": "В папке %@ уже есть данные HPEngine. HPEngine будет использовать их как есть. Текущие данные останутся в %@. После этого лаунчер перезапустится.",
+    "Use this folder?": "Использовать эту папку?",
+    "HPEngine will keep games, saves and settings in %@. The launcher restarts afterwards.": "HPEngine будет хранить игры, сохранения и настройки в %@. После этого лаунчер перезапустится.",
+    "Use This Folder": "Использовать эту папку",
+    "Moving data": "Перенос данных",
+    "Copying… %@ of %@": "Копирование… %@ из %@",
+    "Checking the copy… %@ of %@": "Проверка копии… %@ из %@",
+    "Removing the old copy…": "Удаление старой копии…",
+    "Not enough free space for %@: %@ needed, %@ free.": "Недостаточно свободного места для %@: нужно %@, свободно %@.",
+    "HPEngine can't write to %@. Choose a folder you can change.": "HPEngine не может записывать в %@. Выберите папку, которую вам разрешено изменять.",
+    "%@ is inside a game folder. HPEngine keeps its data out of game folders. Choose another folder.": "%@ находится внутри папки игры. HPEngine не хранит свои данные в папках игр. Выберите другую папку.",
+    "%@ is inside HPEngine's own program files, which an update replaces. Choose another folder.": "%@ находится внутри программных файлов HPEngine, которые заменяются при обновлении. Выберите другую папку.",
+    "%@ already has other files in it. Choose an empty folder.": "В папке %@ уже есть другие файлы. Выберите пустую папку.",
+    "The new folder can't be inside the current data folder or contain it. Choose another folder.": "Новая папка не может находиться внутри текущей папки данных или содержать её. Выберите другую папку.",
+    "macOS is running HPEngine from a temporary place because it was opened straight from the download. In Finder, move HPEngine to another folder, open it from there, then turn on portable mode.": "macOS запускает HPEngine из временного места, потому что программа открыта прямо из загрузки. Переместите HPEngine в Finder в другую папку, откройте оттуда и затем включите переносной режим.",
+    "%@ can't hold the links your Mods folder uses. Your data was not moved.": "%@ не поддерживает ссылки, которые используются в вашей папке Mods. Данные не перенесены.",
+    "The move stopped: %@. Nothing was lost: your data is still in %@.": "Перенос остановлен: %@. Ничего не потеряно: данные по-прежнему в %@.",
+    "a copied file did not match its original": "скопированный файл не совпал с оригиналом",
+    "Data moved": "Данные перенесены",
+    "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "Данные теперь в %@. Часть старых файлов не удалось удалить из %@; их можно удалить вручную.",
+    "Data folder not found": "Папка данных не найдена",
+    "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "HPEngine хранит игры, сохранения и настройки в %@, но эта папка сейчас недоступна. Если она на внешнем диске, подключите диск и нажмите «Повторить».",
+    "Try Again": "Повторить",
+    "Locate Folder…": "Указать папку…",
+    "HPEngine can't read %@, the file that names your data folder. Your data has not been touched. Choose Locate Folder… and pick the folder that has the file .hpengine-data in it.": "HPEngine не может прочитать %@ — файл, в котором записана папка данных. Ваши данные не тронуты. Нажмите «Указать папку…» и выберите папку, в которой лежит файл .hpengine-data.",
+    "A game is running from %@. Quit the game, then try again.": "Из папки %@ запущена игра. Закройте игру и повторите.",
+    "Use the default folder?": "Использовать папку по умолчанию?",
+    "HPEngine will use %@. Nothing in the other folder is deleted; choose it again in Settings to go back to it.": "HPEngine будет использовать %@. В другой папке ничего не удаляется; чтобы вернуться к ней, выберите её снова в настройках.",
+    "Use Default Folder": "Использовать по умолчанию",
+    "%@ is not an HPEngine data folder. Choose the folder that has the file .hpengine-data in it.": "%@ — не папка данных HPEngine. Выберите папку, в которой лежит файл .hpengine-data.",
+    "Portable data can't be written": "Не удаётся записать переносные данные",
+    "HPEngine is in portable mode but can't write to %@. Check that the drive is not write-protected, then choose Try Again.": "HPEngine работает в переносном режиме, но не может записывать в %@. Проверьте, что диск не защищён от записи, и нажмите «Повторить».",
+    "Quit": "Выйти",
   ]
   static let fr: [String: String] = [   // French
     // tabs, footer, banners
@@ -2214,6 +2282,62 @@ enum Tr {
     "The game stopped with an error (code %@).": "Le jeu s'est arrêté sur une erreur (code %@).",
     "The mod %@ is on, but its folder is gone. Turn off %@ or put its folder back into Mods.": "Le mod %@ est activé, mais son dossier a disparu. Désactivez %@ ou remettez son dossier dans Mods.",
     "The mods %@ are on, but their folders are gone. Turn off %@ or put their folders back into Mods.": "Les mods %@ sont activés, mais leurs dossiers ont disparu. Désactivez %@ ou remettez leurs dossiers dans Mods.",
+    // the data folder and portable mode (issue #28)
+    "Data Folder": "Dossier des données",
+    "Data folder": "Dossier des données",
+    "Default": "Par défaut",
+    "Custom": "Personnalisé",
+    "Portable": "Portable",
+    "Location": "Emplacement",
+    "Portable mode": "Mode portable",
+    "Games, saves and settings are kept in your user folder:": "Les jeux, les sauvegardes et les paramètres sont conservés dans votre dossier utilisateur :",
+    "Games, saves and settings are kept in the folder you chose:": "Les jeux, les sauvegardes et les paramètres sont conservés dans le dossier que vous avez choisi :",
+    "Games, saves and settings are kept next to the launcher:": "Les jeux, les sauvegardes et les paramètres sont conservés à côté du lanceur :",
+    "Open Data Folder": "Ouvrir le dossier des données",
+    "Change Folder…": "Changer de dossier…",
+    "Use the Default Folder…": "Utiliser le dossier par défaut…",
+    "Keeps games, saves and settings in a folder next to the launcher, so HPEngine runs from a USB stick or an external drive.": "Conserve les jeux, les sauvegardes et les paramètres dans un dossier à côté du lanceur : HPEngine fonctionne ainsi depuis une clé USB ou un disque externe.",
+    "Turn On Portable Mode…": "Activer le mode portable…",
+    "Turn Off Portable Mode…": "Désactiver le mode portable…",
+    "Where to keep games, saves and settings": "Où conserver les jeux, les sauvegardes et les paramètres",
+    "Move your data?": "Déplacer vos données ?",
+    "From: %@\nTo: %@\nSize: %@\n\nMove copies everything, checks the copy, and only then removes the old files. Start Empty leaves your data where it is and starts fresh in the new folder. The launcher restarts afterwards.": "De : %@\nVers : %@\nTaille : %@\n\nDéplacer copie tout, vérifie la copie, puis seulement supprime les anciens fichiers. Démarrer à vide laisse vos données où elles sont et repart de zéro dans le nouveau dossier. Le lanceur redémarre ensuite.",
+    "Move": "Déplacer",
+    "Start Empty": "Démarrer à vide",
+    "Use the data in this folder?": "Utiliser les données de ce dossier ?",
+    "%@ already holds HPEngine data. HPEngine will use it as it is. Your current data stays in %@. The launcher restarts afterwards.": "%@ contient déjà des données HPEngine. HPEngine les utilisera telles quelles. Vos données actuelles restent dans %@. Le lanceur redémarre ensuite.",
+    "Use this folder?": "Utiliser ce dossier ?",
+    "HPEngine will keep games, saves and settings in %@. The launcher restarts afterwards.": "HPEngine conservera les jeux, les sauvegardes et les paramètres dans %@. Le lanceur redémarre ensuite.",
+    "Use This Folder": "Utiliser ce dossier",
+    "Moving data": "Déplacement des données",
+    "Copying… %@ of %@": "Copie… %@ sur %@",
+    "Checking the copy… %@ of %@": "Vérification de la copie… %@ sur %@",
+    "Removing the old copy…": "Suppression de l'ancienne copie…",
+    "Not enough free space for %@: %@ needed, %@ free.": "Espace libre insuffisant pour %@ : %@ nécessaires, %@ libres.",
+    "HPEngine can't write to %@. Choose a folder you can change.": "HPEngine ne peut pas écrire dans %@. Choisissez un dossier que vous pouvez modifier.",
+    "%@ is inside a game folder. HPEngine keeps its data out of game folders. Choose another folder.": "%@ se trouve dans un dossier de jeu. HPEngine ne conserve pas ses données dans les dossiers de jeu. Choisissez un autre dossier.",
+    "%@ is inside HPEngine's own program files, which an update replaces. Choose another folder.": "%@ se trouve dans les fichiers du programme HPEngine, qu'une mise à jour remplace. Choisissez un autre dossier.",
+    "%@ already has other files in it. Choose an empty folder.": "%@ contient déjà d'autres fichiers. Choisissez un dossier vide.",
+    "The new folder can't be inside the current data folder or contain it. Choose another folder.": "Le nouveau dossier ne peut pas se trouver dans le dossier des données actuel ni le contenir. Choisissez un autre dossier.",
+    "macOS is running HPEngine from a temporary place because it was opened straight from the download. In Finder, move HPEngine to another folder, open it from there, then turn on portable mode.": "macOS exécute HPEngine depuis un emplacement temporaire, car il a été ouvert directement depuis le téléchargement. Dans le Finder, déplacez HPEngine dans un autre dossier, ouvrez-le de là, puis activez le mode portable.",
+    "%@ can't hold the links your Mods folder uses. Your data was not moved.": "%@ ne peut pas contenir les liens utilisés par votre dossier Mods. Vos données n'ont pas été déplacées.",
+    "The move stopped: %@. Nothing was lost: your data is still in %@.": "Le déplacement s'est arrêté : %@. Rien n'a été perdu : vos données sont toujours dans %@.",
+    "a copied file did not match its original": "un fichier copié ne correspond pas à l'original",
+    "Data moved": "Données déplacées",
+    "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "Vos données sont maintenant dans %@. Certains anciens fichiers n'ont pas pu être supprimés de %@ ; vous pouvez les supprimer vous-même.",
+    "Data folder not found": "Dossier des données introuvable",
+    "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "HPEngine conserve vos jeux, vos sauvegardes et vos paramètres dans %@, et ce dossier n'est pas disponible. S'il se trouve sur un disque externe, connectez le disque et choisissez Réessayer.",
+    "Try Again": "Réessayer",
+    "Locate Folder…": "Localiser le dossier…",
+    "HPEngine can't read %@, the file that names your data folder. Your data has not been touched. Choose Locate Folder… and pick the folder that has the file .hpengine-data in it.": "HPEngine ne peut pas lire %@, le fichier qui indique votre dossier de données. Vos données n'ont pas été modifiées. Choisissez Localiser le dossier… et sélectionnez le dossier qui contient le fichier .hpengine-data.",
+    "A game is running from %@. Quit the game, then try again.": "Un jeu est en cours d'exécution depuis %@. Quittez le jeu, puis réessayez.",
+    "Use the default folder?": "Utiliser le dossier par défaut ?",
+    "HPEngine will use %@. Nothing in the other folder is deleted; choose it again in Settings to go back to it.": "HPEngine utilisera %@. Rien n'est supprimé dans l'autre dossier ; choisissez-le à nouveau dans les Réglages pour y revenir.",
+    "Use Default Folder": "Utiliser le dossier par défaut",
+    "%@ is not an HPEngine data folder. Choose the folder that has the file .hpengine-data in it.": "%@ n'est pas un dossier de données HPEngine. Choisissez le dossier qui contient le fichier .hpengine-data.",
+    "Portable data can't be written": "Impossible d'écrire les données portables",
+    "HPEngine is in portable mode but can't write to %@. Check that the drive is not write-protected, then choose Try Again.": "HPEngine est en mode portable mais ne peut pas écrire dans %@. Vérifiez que le disque n'est pas protégé en écriture, puis choisissez Réessayer.",
+    "Quit": "Quitter",
   ]
   static let de: [String: String] = [   // German
     // tabs, footer, banners
@@ -2286,6 +2410,62 @@ enum Tr {
     "The game stopped with an error (code %@).": "Das Spiel wurde mit einem Fehler beendet (Code %@).",
     "The mod %@ is on, but its folder is gone. Turn off %@ or put its folder back into Mods.": "Der Mod %@ ist aktiv, aber sein Ordner fehlt. Schalte %@ aus oder lege seinen Ordner wieder in Mods ab.",
     "The mods %@ are on, but their folders are gone. Turn off %@ or put their folders back into Mods.": "Die Mods %@ sind aktiv, aber ihre Ordner fehlen. Schalte %@ aus oder lege ihre Ordner wieder in Mods ab.",
+    // the data folder and portable mode (issue #28)
+    "Data Folder": "Datenordner",
+    "Data folder": "Datenordner",
+    "Default": "Standard",
+    "Custom": "Eigener",
+    "Portable": "Portabel",
+    "Location": "Speicherort",
+    "Portable mode": "Portabler Modus",
+    "Games, saves and settings are kept in your user folder:": "Spiele, Spielstände und Einstellungen liegen in Ihrem Benutzerordner:",
+    "Games, saves and settings are kept in the folder you chose:": "Spiele, Spielstände und Einstellungen liegen in dem von Ihnen gewählten Ordner:",
+    "Games, saves and settings are kept next to the launcher:": "Spiele, Spielstände und Einstellungen liegen neben dem Launcher:",
+    "Open Data Folder": "Datenordner öffnen",
+    "Change Folder…": "Ordner ändern…",
+    "Use the Default Folder…": "Standardordner verwenden…",
+    "Keeps games, saves and settings in a folder next to the launcher, so HPEngine runs from a USB stick or an external drive.": "Legt Spiele, Spielstände und Einstellungen in einem Ordner neben dem Launcher ab, sodass HPEngine von einem USB-Stick oder einer externen Festplatte läuft.",
+    "Turn On Portable Mode…": "Portablen Modus einschalten…",
+    "Turn Off Portable Mode…": "Portablen Modus ausschalten…",
+    "Where to keep games, saves and settings": "Wo Spiele, Spielstände und Einstellungen liegen sollen",
+    "Move your data?": "Daten verschieben?",
+    "From: %@\nTo: %@\nSize: %@\n\nMove copies everything, checks the copy, and only then removes the old files. Start Empty leaves your data where it is and starts fresh in the new folder. The launcher restarts afterwards.": "Von: %@\nNach: %@\nGröße: %@\n\n„Verschieben“ kopiert alles, prüft die Kopie und löscht erst dann die alten Dateien. „Leer beginnen“ lässt Ihre Daten, wo sie sind, und beginnt im neuen Ordner von vorn. Danach startet der Launcher neu.",
+    "Move": "Verschieben",
+    "Start Empty": "Leer beginnen",
+    "Use the data in this folder?": "Daten in diesem Ordner verwenden?",
+    "%@ already holds HPEngine data. HPEngine will use it as it is. Your current data stays in %@. The launcher restarts afterwards.": "%@ enthält bereits HPEngine-Daten. HPEngine verwendet sie unverändert. Ihre aktuellen Daten bleiben in %@. Danach startet der Launcher neu.",
+    "Use this folder?": "Diesen Ordner verwenden?",
+    "HPEngine will keep games, saves and settings in %@. The launcher restarts afterwards.": "HPEngine legt Spiele, Spielstände und Einstellungen in %@ ab. Danach startet der Launcher neu.",
+    "Use This Folder": "Diesen Ordner verwenden",
+    "Moving data": "Daten werden verschoben",
+    "Copying… %@ of %@": "Kopieren… %@ von %@",
+    "Checking the copy… %@ of %@": "Kopie wird geprüft… %@ von %@",
+    "Removing the old copy…": "Alte Kopie wird entfernt…",
+    "Not enough free space for %@: %@ needed, %@ free.": "Nicht genug freier Speicher für %@: %@ benötigt, %@ frei.",
+    "HPEngine can't write to %@. Choose a folder you can change.": "HPEngine kann nicht in %@ schreiben. Wählen Sie einen Ordner, den Sie ändern dürfen.",
+    "%@ is inside a game folder. HPEngine keeps its data out of game folders. Choose another folder.": "%@ liegt in einem Spielordner. HPEngine legt seine Daten nicht in Spielordnern ab. Wählen Sie einen anderen Ordner.",
+    "%@ is inside HPEngine's own program files, which an update replaces. Choose another folder.": "%@ liegt in den Programmdateien von HPEngine, die ein Update ersetzt. Wählen Sie einen anderen Ordner.",
+    "%@ already has other files in it. Choose an empty folder.": "%@ enthält bereits andere Dateien. Wählen Sie einen leeren Ordner.",
+    "The new folder can't be inside the current data folder or contain it. Choose another folder.": "Der neue Ordner darf nicht im aktuellen Datenordner liegen oder ihn enthalten. Wählen Sie einen anderen Ordner.",
+    "macOS is running HPEngine from a temporary place because it was opened straight from the download. In Finder, move HPEngine to another folder, open it from there, then turn on portable mode.": "macOS führt HPEngine von einem temporären Ort aus, weil es direkt aus dem Download geöffnet wurde. Bewegen Sie HPEngine im Finder in einen anderen Ordner, öffnen Sie es von dort und schalten Sie dann den portablen Modus ein.",
+    "%@ can't hold the links your Mods folder uses. Your data was not moved.": "%@ unterstützt die Verknüpfungen nicht, die Ihr Mods-Ordner verwendet. Ihre Daten wurden nicht verschoben.",
+    "The move stopped: %@. Nothing was lost: your data is still in %@.": "Das Verschieben wurde abgebrochen: %@. Nichts ging verloren: Ihre Daten liegen weiterhin in %@.",
+    "a copied file did not match its original": "eine kopierte Datei stimmt nicht mit dem Original überein",
+    "Data moved": "Daten verschoben",
+    "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "Ihre Daten liegen jetzt in %@. Einige alte Dateien konnten nicht aus %@ entfernt werden; Sie können sie selbst löschen.",
+    "Data folder not found": "Datenordner nicht gefunden",
+    "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "HPEngine legt Ihre Spiele, Spielstände und Einstellungen in %@ ab, und dieser Ordner ist nicht verfügbar. Liegt er auf einem externen Laufwerk, schließen Sie es an und wählen Sie „Erneut versuchen“.",
+    "Try Again": "Erneut versuchen",
+    "Locate Folder…": "Ordner suchen…",
+    "HPEngine can't read %@, the file that names your data folder. Your data has not been touched. Choose Locate Folder… and pick the folder that has the file .hpengine-data in it.": "HPEngine kann %@ nicht lesen, die Datei, die Ihren Datenordner nennt. Ihre Daten wurden nicht verändert. Wählen Sie „Ordner suchen…“ und dann den Ordner, der die Datei .hpengine-data enthält.",
+    "A game is running from %@. Quit the game, then try again.": "Aus %@ läuft gerade ein Spiel. Beenden Sie das Spiel und versuchen Sie es erneut.",
+    "Use the default folder?": "Standardordner verwenden?",
+    "HPEngine will use %@. Nothing in the other folder is deleted; choose it again in Settings to go back to it.": "HPEngine verwendet %@. Im anderen Ordner wird nichts gelöscht; wählen Sie ihn in den Einstellungen erneut, um zu ihm zurückzukehren.",
+    "Use Default Folder": "Standardordner verwenden",
+    "%@ is not an HPEngine data folder. Choose the folder that has the file .hpengine-data in it.": "%@ ist kein HPEngine-Datenordner. Wählen Sie den Ordner, der die Datei .hpengine-data enthält.",
+    "Portable data can't be written": "Portable Daten können nicht geschrieben werden",
+    "HPEngine is in portable mode but can't write to %@. Check that the drive is not write-protected, then choose Try Again.": "HPEngine ist im portablen Modus, kann aber nicht in %@ schreiben. Prüfen Sie, ob das Laufwerk schreibgeschützt ist, und wählen Sie dann „Erneut versuchen“.",
+    "Quit": "Beenden",
   ]
   static let it: [String: String] = [   // Italian
     // tabs, footer, banners
@@ -2358,6 +2538,62 @@ enum Tr {
     "The game stopped with an error (code %@).": "Il gioco si è interrotto con un errore (codice %@).",
     "The mod %@ is on, but its folder is gone. Turn off %@ or put its folder back into Mods.": "La mod %@ è attiva, ma la sua cartella non c'è più. Disattiva %@ o rimetti la sua cartella in Mods.",
     "The mods %@ are on, but their folders are gone. Turn off %@ or put their folders back into Mods.": "Le mod %@ sono attive, ma le loro cartelle non ci sono più. Disattiva %@ o rimetti le loro cartelle in Mods.",
+    // the data folder and portable mode (issue #28)
+    "Data Folder": "Cartella dei dati",
+    "Data folder": "Cartella dei dati",
+    "Default": "Predefinita",
+    "Custom": "Personalizzata",
+    "Portable": "Portatile",
+    "Location": "Posizione",
+    "Portable mode": "Modalità portatile",
+    "Games, saves and settings are kept in your user folder:": "Giochi, salvataggi e impostazioni si trovano nella tua cartella utente:",
+    "Games, saves and settings are kept in the folder you chose:": "Giochi, salvataggi e impostazioni si trovano nella cartella che hai scelto:",
+    "Games, saves and settings are kept next to the launcher:": "Giochi, salvataggi e impostazioni si trovano accanto al launcher:",
+    "Open Data Folder": "Apri la cartella dei dati",
+    "Change Folder…": "Cambia cartella…",
+    "Use the Default Folder…": "Usa la cartella predefinita…",
+    "Keeps games, saves and settings in a folder next to the launcher, so HPEngine runs from a USB stick or an external drive.": "Tiene giochi, salvataggi e impostazioni in una cartella accanto al launcher, così HPEngine funziona da una chiavetta USB o da un disco esterno.",
+    "Turn On Portable Mode…": "Attiva la modalità portatile…",
+    "Turn Off Portable Mode…": "Disattiva la modalità portatile…",
+    "Where to keep games, saves and settings": "Dove tenere giochi, salvataggi e impostazioni",
+    "Move your data?": "Spostare i dati?",
+    "From: %@\nTo: %@\nSize: %@\n\nMove copies everything, checks the copy, and only then removes the old files. Start Empty leaves your data where it is and starts fresh in the new folder. The launcher restarts afterwards.": "Da: %@\nA: %@\nDimensione: %@\n\nSposta copia tutto, controlla la copia e solo dopo rimuove i vecchi file. Inizia da vuota lascia i dati dove sono e riparte da zero nella nuova cartella. Poi il launcher si riavvia.",
+    "Move": "Sposta",
+    "Start Empty": "Inizia da vuota",
+    "Use the data in this folder?": "Usare i dati in questa cartella?",
+    "%@ already holds HPEngine data. HPEngine will use it as it is. Your current data stays in %@. The launcher restarts afterwards.": "%@ contiene già dati di HPEngine. HPEngine li userà così come sono. I dati attuali restano in %@. Poi il launcher si riavvia.",
+    "Use this folder?": "Usare questa cartella?",
+    "HPEngine will keep games, saves and settings in %@. The launcher restarts afterwards.": "HPEngine terrà giochi, salvataggi e impostazioni in %@. Poi il launcher si riavvia.",
+    "Use This Folder": "Usa questa cartella",
+    "Moving data": "Spostamento dei dati",
+    "Copying… %@ of %@": "Copia… %@ di %@",
+    "Checking the copy… %@ of %@": "Controllo della copia… %@ di %@",
+    "Removing the old copy…": "Rimozione della vecchia copia…",
+    "Not enough free space for %@: %@ needed, %@ free.": "Spazio libero insufficiente per %@: servono %@, liberi %@.",
+    "HPEngine can't write to %@. Choose a folder you can change.": "HPEngine non può scrivere in %@. Scegli una cartella che puoi modificare.",
+    "%@ is inside a game folder. HPEngine keeps its data out of game folders. Choose another folder.": "%@ si trova dentro la cartella di un gioco. HPEngine non tiene i suoi dati nelle cartelle dei giochi. Scegli un'altra cartella.",
+    "%@ is inside HPEngine's own program files, which an update replaces. Choose another folder.": "%@ si trova tra i file di programma di HPEngine, che un aggiornamento sostituisce. Scegli un'altra cartella.",
+    "%@ already has other files in it. Choose an empty folder.": "%@ contiene già altri file. Scegli una cartella vuota.",
+    "The new folder can't be inside the current data folder or contain it. Choose another folder.": "La nuova cartella non può trovarsi dentro la cartella dei dati attuale né contenerla. Scegli un'altra cartella.",
+    "macOS is running HPEngine from a temporary place because it was opened straight from the download. In Finder, move HPEngine to another folder, open it from there, then turn on portable mode.": "macOS sta eseguendo HPEngine da una posizione temporanea perché è stato aperto direttamente dal download. Nel Finder sposta HPEngine in un'altra cartella, aprilo da lì e poi attiva la modalità portatile.",
+    "%@ can't hold the links your Mods folder uses. Your data was not moved.": "%@ non può contenere i collegamenti usati dalla tua cartella Mods. I dati non sono stati spostati.",
+    "The move stopped: %@. Nothing was lost: your data is still in %@.": "Lo spostamento si è interrotto: %@. Non è andato perso nulla: i dati sono ancora in %@.",
+    "a copied file did not match its original": "un file copiato non corrisponde all'originale",
+    "Data moved": "Dati spostati",
+    "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "I dati sono ora in %@. Alcuni vecchi file non sono stati rimossi da %@; puoi eliminarli tu.",
+    "Data folder not found": "Cartella dei dati non trovata",
+    "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "HPEngine tiene giochi, salvataggi e impostazioni in %@, e quella cartella non è disponibile. Se si trova su un disco esterno, collegalo e scegli Riprova.",
+    "Try Again": "Riprova",
+    "Locate Folder…": "Individua cartella…",
+    "HPEngine can't read %@, the file that names your data folder. Your data has not been touched. Choose Locate Folder… and pick the folder that has the file .hpengine-data in it.": "HPEngine non riesce a leggere %@, il file che indica la cartella dei dati. I tuoi dati non sono stati toccati. Scegli Individua cartella… e seleziona la cartella che contiene il file .hpengine-data.",
+    "A game is running from %@. Quit the game, then try again.": "Un gioco è in esecuzione da %@. Chiudi il gioco e riprova.",
+    "Use the default folder?": "Usare la cartella predefinita?",
+    "HPEngine will use %@. Nothing in the other folder is deleted; choose it again in Settings to go back to it.": "HPEngine userà %@. Nell'altra cartella non viene eliminato nulla; sceglila di nuovo nelle Impostazioni per tornarci.",
+    "Use Default Folder": "Usa la cartella predefinita",
+    "%@ is not an HPEngine data folder. Choose the folder that has the file .hpengine-data in it.": "%@ non è una cartella dei dati di HPEngine. Scegli la cartella che contiene il file .hpengine-data.",
+    "Portable data can't be written": "Impossibile scrivere i dati portatili",
+    "HPEngine is in portable mode but can't write to %@. Check that the drive is not write-protected, then choose Try Again.": "HPEngine è in modalità portatile ma non può scrivere in %@. Controlla che il disco non sia protetto da scrittura, poi scegli Riprova.",
+    "Quit": "Esci",
   ]
   static let es: [String: String] = [   // Spanish
     // tabs, footer, banners
@@ -2430,6 +2666,62 @@ enum Tr {
     "The game stopped with an error (code %@).": "El juego se detuvo con un error (código %@).",
     "The mod %@ is on, but its folder is gone. Turn off %@ or put its folder back into Mods.": "El mod %@ está activado, pero su carpeta ya no está. Desactiva %@ o vuelve a poner su carpeta en Mods.",
     "The mods %@ are on, but their folders are gone. Turn off %@ or put their folders back into Mods.": "Los mods %@ están activados, pero sus carpetas ya no están. Desactiva %@ o vuelve a poner sus carpetas en Mods.",
+    // the data folder and portable mode (issue #28)
+    "Data Folder": "Carpeta de datos",
+    "Data folder": "Carpeta de datos",
+    "Default": "Predeterminada",
+    "Custom": "Personalizada",
+    "Portable": "Portátil",
+    "Location": "Ubicación",
+    "Portable mode": "Modo portátil",
+    "Games, saves and settings are kept in your user folder:": "Los juegos, las partidas guardadas y los ajustes están en tu carpeta de usuario:",
+    "Games, saves and settings are kept in the folder you chose:": "Los juegos, las partidas guardadas y los ajustes están en la carpeta que elegiste:",
+    "Games, saves and settings are kept next to the launcher:": "Los juegos, las partidas guardadas y los ajustes están junto al lanzador:",
+    "Open Data Folder": "Abrir la carpeta de datos",
+    "Change Folder…": "Cambiar carpeta…",
+    "Use the Default Folder…": "Usar la carpeta predeterminada…",
+    "Keeps games, saves and settings in a folder next to the launcher, so HPEngine runs from a USB stick or an external drive.": "Guarda los juegos, las partidas guardadas y los ajustes en una carpeta junto al lanzador, para que HPEngine funcione desde una memoria USB o un disco externo.",
+    "Turn On Portable Mode…": "Activar el modo portátil…",
+    "Turn Off Portable Mode…": "Desactivar el modo portátil…",
+    "Where to keep games, saves and settings": "Dónde guardar los juegos, las partidas guardadas y los ajustes",
+    "Move your data?": "¿Mover tus datos?",
+    "From: %@\nTo: %@\nSize: %@\n\nMove copies everything, checks the copy, and only then removes the old files. Start Empty leaves your data where it is and starts fresh in the new folder. The launcher restarts afterwards.": "De: %@\nA: %@\nTamaño: %@\n\nMover copia todo, comprueba la copia y solo entonces elimina los archivos antiguos. Empezar vacía deja tus datos donde están y empieza de cero en la carpeta nueva. Después el lanzador se reinicia.",
+    "Move": "Mover",
+    "Start Empty": "Empezar vacía",
+    "Use the data in this folder?": "¿Usar los datos de esta carpeta?",
+    "%@ already holds HPEngine data. HPEngine will use it as it is. Your current data stays in %@. The launcher restarts afterwards.": "%@ ya contiene datos de HPEngine. HPEngine los usará tal como están. Tus datos actuales se quedan en %@. Después el lanzador se reinicia.",
+    "Use this folder?": "¿Usar esta carpeta?",
+    "HPEngine will keep games, saves and settings in %@. The launcher restarts afterwards.": "HPEngine guardará los juegos, las partidas guardadas y los ajustes en %@. Después el lanzador se reinicia.",
+    "Use This Folder": "Usar esta carpeta",
+    "Moving data": "Moviendo los datos",
+    "Copying… %@ of %@": "Copiando… %@ de %@",
+    "Checking the copy… %@ of %@": "Comprobando la copia… %@ de %@",
+    "Removing the old copy…": "Eliminando la copia antigua…",
+    "Not enough free space for %@: %@ needed, %@ free.": "No hay suficiente espacio libre para %@: se necesitan %@, hay %@ libres.",
+    "HPEngine can't write to %@. Choose a folder you can change.": "HPEngine no puede escribir en %@. Elige una carpeta que puedas modificar.",
+    "%@ is inside a game folder. HPEngine keeps its data out of game folders. Choose another folder.": "%@ está dentro de una carpeta de juego. HPEngine no guarda sus datos en carpetas de juego. Elige otra carpeta.",
+    "%@ is inside HPEngine's own program files, which an update replaces. Choose another folder.": "%@ está dentro de los archivos de programa de HPEngine, que una actualización reemplaza. Elige otra carpeta.",
+    "%@ already has other files in it. Choose an empty folder.": "%@ ya contiene otros archivos. Elige una carpeta vacía.",
+    "The new folder can't be inside the current data folder or contain it. Choose another folder.": "La carpeta nueva no puede estar dentro de la carpeta de datos actual ni contenerla. Elige otra carpeta.",
+    "macOS is running HPEngine from a temporary place because it was opened straight from the download. In Finder, move HPEngine to another folder, open it from there, then turn on portable mode.": "macOS está ejecutando HPEngine desde una ubicación temporal porque se abrió directamente desde la descarga. En el Finder, mueve HPEngine a otra carpeta, ábrelo desde allí y luego activa el modo portátil.",
+    "%@ can't hold the links your Mods folder uses. Your data was not moved.": "%@ no admite los enlaces que usa tu carpeta Mods. Tus datos no se movieron.",
+    "The move stopped: %@. Nothing was lost: your data is still in %@.": "El traslado se detuvo: %@. No se perdió nada: tus datos siguen en %@.",
+    "a copied file did not match its original": "un archivo copiado no coincide con el original",
+    "Data moved": "Datos movidos",
+    "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "Tus datos están ahora en %@. Algunos archivos antiguos no se pudieron eliminar de %@; puedes borrarlos tú.",
+    "Data folder not found": "No se encontró la carpeta de datos",
+    "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "HPEngine guarda tus juegos, partidas guardadas y ajustes en %@, y esa carpeta no está disponible. Si está en un disco externo, conéctalo y elige Reintentar.",
+    "Try Again": "Reintentar",
+    "Locate Folder…": "Buscar carpeta…",
+    "HPEngine can't read %@, the file that names your data folder. Your data has not been touched. Choose Locate Folder… and pick the folder that has the file .hpengine-data in it.": "HPEngine no puede leer %@, el archivo que indica tu carpeta de datos. Tus datos no se han tocado. Elige Buscar carpeta… y selecciona la carpeta que contiene el archivo .hpengine-data.",
+    "A game is running from %@. Quit the game, then try again.": "Hay un juego en ejecución desde %@. Cierra el juego y vuelve a intentarlo.",
+    "Use the default folder?": "¿Usar la carpeta predeterminada?",
+    "HPEngine will use %@. Nothing in the other folder is deleted; choose it again in Settings to go back to it.": "HPEngine usará %@. No se elimina nada de la otra carpeta; elígela de nuevo en Ajustes para volver a ella.",
+    "Use Default Folder": "Usar la predeterminada",
+    "%@ is not an HPEngine data folder. Choose the folder that has the file .hpengine-data in it.": "%@ no es una carpeta de datos de HPEngine. Elige la carpeta que contiene el archivo .hpengine-data.",
+    "Portable data can't be written": "No se pueden escribir los datos portátiles",
+    "HPEngine is in portable mode but can't write to %@. Check that the drive is not write-protected, then choose Try Again.": "HPEngine está en modo portátil pero no puede escribir en %@. Comprueba que el disco no esté protegido contra escritura y elige Reintentar.",
+    "Quit": "Salir",
   ]
   static let pt: [String: String] = [   // Portuguese (Brazil)
     // tabs, footer, banners
@@ -2502,6 +2794,62 @@ enum Tr {
     "The game stopped with an error (code %@).": "O jogo parou com um erro (código %@).",
     "The mod %@ is on, but its folder is gone. Turn off %@ or put its folder back into Mods.": "O mod %@ está ativado, mas a pasta dele sumiu. Desative %@ ou coloque a pasta de volta em Mods.",
     "The mods %@ are on, but their folders are gone. Turn off %@ or put their folders back into Mods.": "Os mods %@ estão ativados, mas as pastas deles sumiram. Desative %@ ou coloque as pastas de volta em Mods.",
+    // the data folder and portable mode (issue #28)
+    "Data Folder": "Pasta de dados",
+    "Data folder": "Pasta de dados",
+    "Default": "Padrão",
+    "Custom": "Personalizada",
+    "Portable": "Portátil",
+    "Location": "Local",
+    "Portable mode": "Modo portátil",
+    "Games, saves and settings are kept in your user folder:": "Os jogos, os saves e as configurações ficam na sua pasta de usuário:",
+    "Games, saves and settings are kept in the folder you chose:": "Os jogos, os saves e as configurações ficam na pasta que você escolheu:",
+    "Games, saves and settings are kept next to the launcher:": "Os jogos, os saves e as configurações ficam ao lado do launcher:",
+    "Open Data Folder": "Abrir a pasta de dados",
+    "Change Folder…": "Alterar pasta…",
+    "Use the Default Folder…": "Usar a pasta padrão…",
+    "Keeps games, saves and settings in a folder next to the launcher, so HPEngine runs from a USB stick or an external drive.": "Mantém os jogos, os saves e as configurações em uma pasta ao lado do launcher, para que o HPEngine funcione a partir de um pendrive ou de um disco externo.",
+    "Turn On Portable Mode…": "Ativar o modo portátil…",
+    "Turn Off Portable Mode…": "Desativar o modo portátil…",
+    "Where to keep games, saves and settings": "Onde manter os jogos, os saves e as configurações",
+    "Move your data?": "Mover seus dados?",
+    "From: %@\nTo: %@\nSize: %@\n\nMove copies everything, checks the copy, and only then removes the old files. Start Empty leaves your data where it is and starts fresh in the new folder. The launcher restarts afterwards.": "De: %@\nPara: %@\nTamanho: %@\n\nMover copia tudo, confere a cópia e só então remove os arquivos antigos. Começar vazia deixa seus dados onde estão e começa do zero na nova pasta. Depois o launcher reinicia.",
+    "Move": "Mover",
+    "Start Empty": "Começar vazia",
+    "Use the data in this folder?": "Usar os dados desta pasta?",
+    "%@ already holds HPEngine data. HPEngine will use it as it is. Your current data stays in %@. The launcher restarts afterwards.": "%@ já contém dados do HPEngine. O HPEngine vai usá-los como estão. Seus dados atuais ficam em %@. Depois o launcher reinicia.",
+    "Use this folder?": "Usar esta pasta?",
+    "HPEngine will keep games, saves and settings in %@. The launcher restarts afterwards.": "O HPEngine vai manter os jogos, os saves e as configurações em %@. Depois o launcher reinicia.",
+    "Use This Folder": "Usar esta pasta",
+    "Moving data": "Movendo os dados",
+    "Copying… %@ of %@": "Copiando… %@ de %@",
+    "Checking the copy… %@ of %@": "Conferindo a cópia… %@ de %@",
+    "Removing the old copy…": "Removendo a cópia antiga…",
+    "Not enough free space for %@: %@ needed, %@ free.": "Não há espaço livre suficiente para %@: são necessários %@, há %@ livres.",
+    "HPEngine can't write to %@. Choose a folder you can change.": "O HPEngine não consegue gravar em %@. Escolha uma pasta que você possa alterar.",
+    "%@ is inside a game folder. HPEngine keeps its data out of game folders. Choose another folder.": "%@ está dentro de uma pasta de jogo. O HPEngine não guarda seus dados em pastas de jogos. Escolha outra pasta.",
+    "%@ is inside HPEngine's own program files, which an update replaces. Choose another folder.": "%@ está dentro dos arquivos de programa do HPEngine, que uma atualização substitui. Escolha outra pasta.",
+    "%@ already has other files in it. Choose an empty folder.": "%@ já contém outros arquivos. Escolha uma pasta vazia.",
+    "The new folder can't be inside the current data folder or contain it. Choose another folder.": "A nova pasta não pode estar dentro da pasta de dados atual nem contê-la. Escolha outra pasta.",
+    "macOS is running HPEngine from a temporary place because it was opened straight from the download. In Finder, move HPEngine to another folder, open it from there, then turn on portable mode.": "O macOS está executando o HPEngine de um local temporário porque ele foi aberto direto do download. No Finder, mova o HPEngine para outra pasta, abra-o de lá e então ative o modo portátil.",
+    "%@ can't hold the links your Mods folder uses. Your data was not moved.": "%@ não aceita os links que a sua pasta Mods usa. Seus dados não foram movidos.",
+    "The move stopped: %@. Nothing was lost: your data is still in %@.": "A movimentação parou: %@. Nada foi perdido: seus dados continuam em %@.",
+    "a copied file did not match its original": "um arquivo copiado não confere com o original",
+    "Data moved": "Dados movidos",
+    "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "Seus dados agora estão em %@. Alguns arquivos antigos não puderam ser removidos de %@; você pode apagá-los.",
+    "Data folder not found": "Pasta de dados não encontrada",
+    "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "O HPEngine mantém seus jogos, saves e configurações em %@, e essa pasta não está disponível. Se ela estiver em um disco externo, conecte o disco e escolha Tentar de novo.",
+    "Try Again": "Tentar de novo",
+    "Locate Folder…": "Localizar pasta…",
+    "HPEngine can't read %@, the file that names your data folder. Your data has not been touched. Choose Locate Folder… and pick the folder that has the file .hpengine-data in it.": "O HPEngine não consegue ler %@, o arquivo que indica sua pasta de dados. Seus dados não foram alterados. Escolha Localizar pasta… e selecione a pasta que contém o arquivo .hpengine-data.",
+    "A game is running from %@. Quit the game, then try again.": "Há um jogo em execução a partir de %@. Feche o jogo e tente novamente.",
+    "Use the default folder?": "Usar a pasta padrão?",
+    "HPEngine will use %@. Nothing in the other folder is deleted; choose it again in Settings to go back to it.": "O HPEngine vai usar %@. Nada na outra pasta é apagado; escolha-a de novo nas Configurações para voltar a ela.",
+    "Use Default Folder": "Usar a pasta padrão",
+    "%@ is not an HPEngine data folder. Choose the folder that has the file .hpengine-data in it.": "%@ não é uma pasta de dados do HPEngine. Escolha a pasta que contém o arquivo .hpengine-data.",
+    "Portable data can't be written": "Não é possível gravar os dados portáteis",
+    "HPEngine is in portable mode but can't write to %@. Check that the drive is not write-protected, then choose Try Again.": "O HPEngine está em modo portátil, mas não consegue gravar em %@. Verifique se o disco não está protegido contra gravação e escolha Tentar de novo.",
+    "Quit": "Sair",
   ]
   static let pl: [String: String] = [   // Polish
     // tabs, footer, banners
@@ -2574,6 +2922,62 @@ enum Tr {
     "The game stopped with an error (code %@).": "Gra zatrzymała się z błędem (kod %@).",
     "The mod %@ is on, but its folder is gone. Turn off %@ or put its folder back into Mods.": "Mod %@ jest włączony, ale jego folderu nie ma. Wyłącz %@ albo przywróć jego folder do Mods.",
     "The mods %@ are on, but their folders are gone. Turn off %@ or put their folders back into Mods.": "Mody %@ są włączone, ale ich folderów nie ma. Wyłącz %@ albo przywróć ich foldery do Mods.",
+    // the data folder and portable mode (issue #28)
+    "Data Folder": "Folder danych",
+    "Data folder": "Folder danych",
+    "Default": "Domyślny",
+    "Custom": "Własny",
+    "Portable": "Przenośny",
+    "Location": "Lokalizacja",
+    "Portable mode": "Tryb przenośny",
+    "Games, saves and settings are kept in your user folder:": "Gry, zapisy i ustawienia są przechowywane w folderze użytkownika:",
+    "Games, saves and settings are kept in the folder you chose:": "Gry, zapisy i ustawienia są przechowywane w wybranym przez ciebie folderze:",
+    "Games, saves and settings are kept next to the launcher:": "Gry, zapisy i ustawienia są przechowywane obok launchera:",
+    "Open Data Folder": "Otwórz folder danych",
+    "Change Folder…": "Zmień folder…",
+    "Use the Default Folder…": "Użyj folderu domyślnego…",
+    "Keeps games, saves and settings in a folder next to the launcher, so HPEngine runs from a USB stick or an external drive.": "Przechowuje gry, zapisy i ustawienia w folderze obok launchera, dzięki czemu HPEngine działa z pendrive'a lub dysku zewnętrznego.",
+    "Turn On Portable Mode…": "Włącz tryb przenośny…",
+    "Turn Off Portable Mode…": "Wyłącz tryb przenośny…",
+    "Where to keep games, saves and settings": "Gdzie przechowywać gry, zapisy i ustawienia",
+    "Move your data?": "Przenieść dane?",
+    "From: %@\nTo: %@\nSize: %@\n\nMove copies everything, checks the copy, and only then removes the old files. Start Empty leaves your data where it is and starts fresh in the new folder. The launcher restarts afterwards.": "Z: %@\nDo: %@\nRozmiar: %@\n\n„Przenieś” kopiuje wszystko, sprawdza kopię i dopiero potem usuwa stare pliki. „Zacznij od pustego” zostawia dane tam, gdzie są, i zaczyna od zera w nowym folderze. Potem launcher uruchomi się ponownie.",
+    "Move": "Przenieś",
+    "Start Empty": "Zacznij od pustego",
+    "Use the data in this folder?": "Użyć danych z tego folderu?",
+    "%@ already holds HPEngine data. HPEngine will use it as it is. Your current data stays in %@. The launcher restarts afterwards.": "%@ zawiera już dane HPEngine. HPEngine użyje ich bez zmian. Obecne dane zostaną w %@. Potem launcher uruchomi się ponownie.",
+    "Use this folder?": "Użyć tego folderu?",
+    "HPEngine will keep games, saves and settings in %@. The launcher restarts afterwards.": "HPEngine będzie przechowywać gry, zapisy i ustawienia w %@. Potem launcher uruchomi się ponownie.",
+    "Use This Folder": "Użyj tego folderu",
+    "Moving data": "Przenoszenie danych",
+    "Copying… %@ of %@": "Kopiowanie… %@ z %@",
+    "Checking the copy… %@ of %@": "Sprawdzanie kopii… %@ z %@",
+    "Removing the old copy…": "Usuwanie starej kopii…",
+    "Not enough free space for %@: %@ needed, %@ free.": "Za mało wolnego miejsca dla %@: potrzeba %@, wolne %@.",
+    "HPEngine can't write to %@. Choose a folder you can change.": "HPEngine nie może zapisywać w %@. Wybierz folder, który możesz zmieniać.",
+    "%@ is inside a game folder. HPEngine keeps its data out of game folders. Choose another folder.": "%@ znajduje się w folderze gry. HPEngine nie przechowuje swoich danych w folderach gier. Wybierz inny folder.",
+    "%@ is inside HPEngine's own program files, which an update replaces. Choose another folder.": "%@ znajduje się w plikach programu HPEngine, które zastępuje aktualizacja. Wybierz inny folder.",
+    "%@ already has other files in it. Choose an empty folder.": "%@ zawiera już inne pliki. Wybierz pusty folder.",
+    "The new folder can't be inside the current data folder or contain it. Choose another folder.": "Nowy folder nie może znajdować się w obecnym folderze danych ani go zawierać. Wybierz inny folder.",
+    "macOS is running HPEngine from a temporary place because it was opened straight from the download. In Finder, move HPEngine to another folder, open it from there, then turn on portable mode.": "macOS uruchamia HPEngine z tymczasowego miejsca, ponieważ został otwarty prosto z pobranego pliku. W Finderze przenieś HPEngine do innego folderu, otwórz go stamtąd, a potem włącz tryb przenośny.",
+    "%@ can't hold the links your Mods folder uses. Your data was not moved.": "%@ nie obsługuje dowiązań używanych w folderze Mods. Dane nie zostały przeniesione.",
+    "The move stopped: %@. Nothing was lost: your data is still in %@.": "Przenoszenie zostało przerwane: %@. Nic nie zginęło: dane nadal są w %@.",
+    "a copied file did not match its original": "skopiowany plik różni się od oryginału",
+    "Data moved": "Dane przeniesione",
+    "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "Dane są teraz w %@. Niektórych starych plików nie udało się usunąć z %@; możesz usunąć je samodzielnie.",
+    "Data folder not found": "Nie znaleziono folderu danych",
+    "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "HPEngine przechowuje gry, zapisy i ustawienia w %@, a ten folder jest niedostępny. Jeśli znajduje się na dysku zewnętrznym, podłącz dysk i wybierz Spróbuj ponownie.",
+    "Try Again": "Spróbuj ponownie",
+    "Locate Folder…": "Wskaż folder…",
+    "HPEngine can't read %@, the file that names your data folder. Your data has not been touched. Choose Locate Folder… and pick the folder that has the file .hpengine-data in it.": "HPEngine nie może odczytać %@ — pliku, który wskazuje folder danych. Twoje dane nie zostały naruszone. Wybierz „Wskaż folder…” i wskaż folder zawierający plik .hpengine-data.",
+    "A game is running from %@. Quit the game, then try again.": "Z folderu %@ uruchomiona jest gra. Zamknij grę i spróbuj ponownie.",
+    "Use the default folder?": "Użyć folderu domyślnego?",
+    "HPEngine will use %@. Nothing in the other folder is deleted; choose it again in Settings to go back to it.": "HPEngine użyje %@. W drugim folderze nic nie jest usuwane; wybierz go ponownie w Ustawieniach, aby do niego wrócić.",
+    "Use Default Folder": "Użyj domyślnego",
+    "%@ is not an HPEngine data folder. Choose the folder that has the file .hpengine-data in it.": "%@ nie jest folderem danych HPEngine. Wybierz folder zawierający plik .hpengine-data.",
+    "Portable data can't be written": "Nie można zapisać danych przenośnych",
+    "HPEngine is in portable mode but can't write to %@. Check that the drive is not write-protected, then choose Try Again.": "HPEngine działa w trybie przenośnym, ale nie może zapisywać w %@. Sprawdź, czy dysk nie jest chroniony przed zapisem, a potem wybierz Spróbuj ponownie.",
+    "Quit": "Zakończ",
   ]
 }
 // The UI text of an English string (Tr.t), with %@ arguments.
@@ -2637,6 +3041,289 @@ enum Shots {
   }
 }
 
+// ── The data folder and portable mode (issue #28, DECISIONS 2026-12-23). The owner of the rules — the three modes, the checks
+// of a chosen folder, the move (copy, read-back compare, switch, removal of the old copy by list) — is
+// hpengine/packaging/DataLocation.cs, run through HP1Setup --data; here only what the Launcher needs before any tool can
+// run: the mode at start. MIRROR of DataLocation.cs Resolve / Writable / ReadDir / DirText (launcher/test_update.sh compares
+// --data-location with HP1Setup --data resolve, and --data-start with HP1Setup --data recover).
+enum DataLocation {
+  struct Resolved { let mode: String; let root: String; let problem: String? }   // mode: default, custom, portable; problem: missing, pointer (root: the pointer file), readonly
+  static let portableMarker = "portable.txt", portableDir = "PortableData", pointerFile = "data-dir.txt", rootMarker = ".hpengine-data", journal = ".hpengine-move"
+
+  // The Launcher's start: a move that was killed is settled before the folder is used. The owner does it (HP1Setup --data
+  // recover: DataLocation.cs Recover, the journals in the folder in use, the per-user folder and the portable folder); it is
+  // asked only when one of those folders holds a journal. tool: HP1Setup --data <arguments>, its output lines.
+  static func start(launcherDir: String, defaultRoot: String, tool: ([String]) -> [String]) -> Resolved {
+    let r = resolve(launcherDir: launcherDir, defaultRoot: defaultRoot)
+    let dirs = (r.problem == nil ? [r.root] : []) + [defaultRoot, launcherDir + "/" + portableDir]
+    guard dirs.contains(where: { FileManager.default.fileExists(atPath: $0 + "/" + journal) }) else { return r }
+    for l in tool(["recover", launcherDir, defaultRoot]) where l.hasPrefix("LOG ") { FileHandle.standardError.write(Data((l.dropFirst(4) + "\n").utf8)) }
+    return resolve(launcherDir: launcherDir, defaultRoot: defaultRoot)
+  }
+  // A change ended (HP1Setup --data move / fresh exited): the Launcher restarts when the change was reported done, and also
+  // when it was not but the pointer names another folder than the one this session uses — the move has happened, and the
+  // session must not go on writing to the old folder.
+  static func restarts(done: Bool, from: String, launcherDir: String, defaultRoot: String) -> Bool {
+    done || resolve(launcherDir: launcherDir, defaultRoot: defaultRoot).root != from
+  }
+
+  static func resolve(launcherDir: String, defaultRoot: String) -> Resolved {
+    let fm = FileManager.default
+    if fm.fileExists(atPath: launcherDir + "/" + portableMarker) {
+      let root = launcherDir + "/" + portableDir
+      return Resolved(mode: "portable", root: root, problem: writable(root) ? nil : "readonly")
+    }
+    let pointer = defaultRoot + "/" + pointerFile
+    guard fm.fileExists(atPath: pointer) else { return Resolved(mode: "default", root: defaultRoot, problem: nil) }
+    // a pointer that is there but names no folder (unreadable, empty, not an absolute path) is said, with the file named
+    guard let p = (try? String(contentsOfFile: pointer, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines), p.hasPrefix("/") else {
+      return Resolved(mode: "custom", root: pointer, problem: "pointer")
+    }
+    return Resolved(mode: "custom", root: p, problem: fm.fileExists(atPath: p + "/" + rootMarker) ? nil : "missing")
+  }
+
+  // The folder can be written: a probe file is created in it (the folder too, when missing) and removed; the folders the
+  // probe created are removed again.
+  static func writable(_ dir: String) -> Bool {
+    let fm = FileManager.default
+    var made: String?
+    var d = (dir as NSString).standardizingPath
+    while d != "/" && !fm.fileExists(atPath: d) { made = d; d = (d as NSString).deletingLastPathComponent }
+    defer {
+      if let made {
+        var x = (dir as NSString).standardizingPath
+        while x.hasPrefix(made) {
+          if let c = try? fm.contentsOfDirectory(atPath: x), c.isEmpty { try? fm.removeItem(atPath: x) } else if fm.fileExists(atPath: x) { break }
+          if x == made { break }
+          x = (x as NSString).deletingLastPathComponent
+        }
+      }
+    }
+    guard (try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)) != nil else { return false }
+    let probe = dir + "/.hpengine-probe-" + String(UUID().uuidString.prefix(8))
+    guard fm.createFile(atPath: probe, contents: nil) else { return false }
+    try? fm.removeItem(atPath: probe)
+    return true
+  }
+
+  // macOS App Translocation: a quarantined app opened where it was unpacked runs from a random read-only mount, so "next to
+  // the app" is not the folder the player sees.
+  static func translocated(_ launcherDir: String) -> Bool { launcherDir.contains("/AppTranslocation/") }
+
+  // A pointer file's folder ("Install location…"): absolute as written, "./<relative>" below the data folder; else the fallback.
+  static func readDir(file: String, root: String, fallback: String) -> String {
+    guard let p = (try? String(contentsOfFile: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) else { return fallback }
+    if p.hasPrefix("./") && !p.contains("..") { return root + "/" + p.dropFirst(2) }
+    return p.hasPrefix("/") ? p : fallback
+  }
+  static func dirText(_ dir: String, root: String) -> String {
+    let d = (dir as NSString).standardizingPath, r = (root as NSString).standardizingPath
+    return d.lowercased().hasPrefix(r.lowercased() + "/") ? "./" + d.dropFirst(r.count + 1) : dir
+  }
+}
+
+// What the Launcher says about the data folder. MIRROR: launcher/Desktop/Logic.cs DataTexts (launcher/test_update.sh
+// compares --data-texts).
+enum DataTexts {
+  static func size(_ bytes: Int64) -> String {
+    bytes >= 1 << 30 ? String(format: "%.1f GB", Double(bytes) / Double(1 << 30)) : "\(max(1, bytes >> 20)) MB"
+  }
+  static func mode(_ m: String) -> String { m == "portable" ? "Portable" : m == "custom" ? "Custom" : "Default" }
+  static func where_(_ m: String) -> String {
+    m == "portable" ? "Games, saves and settings are kept next to the launcher:"
+      : m == "custom" ? "Games, saves and settings are kept in the folder you chose:" : "Games, saves and settings are kept in your user folder:"
+  }
+  static func error(code: String, path: String, detail: String?, from: String) -> String {
+    switch code {
+    case "no_space":
+      let n = (detail ?? "").components(separatedBy: "\t")
+      return tr("Not enough free space for %@: %@ needed, %@ free.", path, size(Int64(n.first ?? "") ?? 0), size(n.count > 1 ? Int64(n[1]) ?? 0 : 0))
+    case "read_only": return tr("HPEngine can't write to %@. Choose a folder you can change.", path)
+    case "inside_original": return tr("%@ is inside a game folder. HPEngine keeps its data out of game folders. Choose another folder.", path)
+    case "inside_app": return tr("%@ is inside HPEngine's own program files, which an update replaces. Choose another folder.", path)
+    case "not_empty": return tr("%@ already has other files in it. Choose an empty folder.", path)
+    case "nested": return tr("The new folder can't be inside the current data folder or contain it. Choose another folder.")
+    case "translocated": return tr("macOS is running HPEngine from a temporary place because it was opened straight from the download. In Finder, move HPEngine to another folder, open it from there, then turn on portable mode.")
+    case "game_running": return tr("A game is running from %@. Quit the game, then try again.", path)
+    case "link": return tr("%@ can't hold the links your Mods folder uses. Your data was not moved.", path)
+    case "verify": return tr("The move stopped: %@. Nothing was lost: your data is still in %@.", tr("a copied file did not match its original"), from)
+    default: return tr("The move stopped: %@. Nothing was lost: your data is still in %@.", (detail ?? "").isEmpty ? code : detail!, from)
+    }
+  }
+  // A running move: its line and its bar (the copy fills the first half, the read-back check the second).
+  static func status(step: String, percent: Int, bytes: Int64) -> String {
+    let done = size(bytes * Int64(percent) / 100), all = size(bytes)
+    return step == "verify" ? tr("Checking the copy… %@ of %@", done, all) : step == "clean" || step == "switch" ? tr("Removing the old copy…") : tr("Copying… %@ of %@", done, all)
+  }
+  static func bar(step: String, percent: Int) -> Double { step == "copy" ? 0.005 * Double(percent) : step == "verify" ? 0.5 + 0.005 * Double(percent) : 1 }
+  // launcher/test_update.sh --data-texts (and launcher/Desktop.Tests, the same lines), in English.
+  static func dump() -> [String] {
+    var o: [String] = []
+    for b: Int64 in [0, 1, 1048575, 1048576, 123456789, 1073741823, 1073741824, 3865470566, 1099511627776] { o.append("size \(b)\t" + size(b)) }
+    for m in ["default", "custom", "portable"] { o.append("mode \(m)\t" + mode(m) + "\t" + where_(m)) }
+    for (code, detail) in [("no_space", "4000000000\t1000000"), ("read_only", nil), ("inside_original", nil), ("inside_app", nil), ("not_empty", nil), ("nested", nil),
+                           ("translocated", nil), ("game_running", nil), ("link", nil), ("verify", nil), ("copy", "disk unplugged"), ("copy", nil)] as [(String, String?)] {
+      o.append("error \(code)\t" + error(code: code, path: "/Volumes/USB/Data", detail: detail, from: "/Profile/Application Support/HPEngine"))
+    }
+    return o
+  }
+}
+
+nonisolated(unsafe) var dataMoveProcess: Process?   // a running move (HP1Setup --data move): quitting cancels it first (AppDelegate)
+nonisolated(unsafe) var dataMoveInput: FileHandle?
+
+extension Launcher {
+  func closeData() { guard dataMove == nil else { return }; dataOpen = false; settingsOpen = true; padFocus = nil }
+
+  // HP1Setup --data <args>: its output lines.
+  nonisolated static func dataTool(_ args: [String]) -> [String] {
+    let p = Process()
+    p.executableURL = runtimeURL.appendingPathComponent("HP1Setup"); p.arguments = ["--data"] + args
+    p.standardInput = FileHandle.nullDevice
+    let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+    do { try p.run() } catch { return ["ERROR copy\t\t\(error.localizedDescription)"] }
+    let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+    return String(decoding: d, as: UTF8.self).split(separator: "\n").map(String.init)
+  }
+  // <verb> <launcher dir> <default root> <mode> [<folder>] and the player's own game folders (never a place for the data).
+  nonisolated static func dataArguments(_ verb: String, mode: String, target: String?, originals: [String]) -> [String] {
+    [verb, launcherDir, defaultDataURL.path, mode] + (target.map { [$0] } ?? []) + originals.flatMap { ["--original", $0] }
+  }
+  // "ERROR <code>\t<path>\t<detail>" in the player's words.
+  nonisolated static func dataError(_ line: String, from: String) -> String {
+    let f = line.dropFirst("ERROR ".count).split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+    return DataTexts.error(code: f.first ?? "copy", path: f.count > 1 ? f[1] : "", detail: f.count > 2 ? f[2] : nil, from: from)
+  }
+  nonisolated static func relaunch() {
+    let b = Bundle.main.bundleURL
+    if b.pathExtension == "app" {
+      let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-n", b.path]
+      try? p.run()
+    }
+    DispatchQueue.main.async { NSApp.terminate(nil) }
+  }
+
+  func chooseDataFolder() {
+    let p = NSOpenPanel()
+    p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
+    p.message = tr("Where to keep games, saves and settings")
+    guard !running, !playing, dataMove == nil, p.runModal() == .OK, let u = p.url else { return }
+    changeData(mode: "custom", target: u.path)
+  }
+
+  // The folder is checked (nothing is changed), the change confirmed with both folders and the size named, then carried
+  // out by HP1Setup with its progress shown; at the end the Launcher restarts and derives every path from the new folder.
+  func changeData(mode: String, target: String?) {
+    guard !running, !playing, !updating, dataMove == nil else { return }
+    let from = Launcher.location.root
+    if mode == "portable" && DataLocation.translocated(Launcher.launcherDir) { launcherError = DataTexts.error(code: "translocated", path: "", detail: nil, from: from); return }
+    guard unquarantine() else { return }
+    let originals = [hp2RootPath, hp3RootPath].compactMap { $0 }
+    guard let plan = Launcher.dataTool(Launcher.dataArguments("check", mode: mode, target: target, originals: originals)).last else { return }
+    guard plan.hasPrefix("PLAN ") else { launcherError = Launcher.dataError(plan, from: from); return }
+    let f = plan.dropFirst("PLAN ".count).split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+    guard f.count == 5 else { return }
+    let a = NSAlert()
+    var move = false
+    if f[0] == "move" {
+      a.messageText = tr("Move your data?")
+      a.informativeText = tr("From: %@\nTo: %@\nSize: %@\n\nMove copies everything, checks the copy, and only then removes the old files. Start Empty leaves your data where it is and starts fresh in the new folder. The launcher restarts afterwards.", f[1], f[2], DataTexts.size(Int64(f[3]) ?? 0))
+      a.addButton(withTitle: tr("Move")); a.addButton(withTitle: tr("Start Empty")); a.addButton(withTitle: tr("Cancel"))
+      let r = a.runModal()
+      guard r == .alertFirstButtonReturn || r == .alertSecondButtonReturn else { return }
+      move = r == .alertFirstButtonReturn
+    } else {
+      a.messageText = tr(f[0] == "adopt" ? "Use the data in this folder?" : "Use this folder?")
+      a.informativeText = f[0] == "adopt" ? tr("%@ already holds HPEngine data. HPEngine will use it as it is. Your current data stays in %@. The launcher restarts afterwards.", f[2], f[1])
+        : tr("HPEngine will keep games, saves and settings in %@. The launcher restarts afterwards.", f[2])
+      a.addButton(withTitle: tr("Use This Folder")); a.addButton(withTitle: tr("Cancel"))
+      guard a.runModal() == .alertFirstButtonReturn else { return }
+    }
+    launcherError = nil; dataBytes = Int64(f[3]) ?? 0; dataMove = (step: "copy", percent: 0)
+    let p = Process()
+    p.executableURL = Launcher.runtimeURL.appendingPathComponent("HP1Setup")
+    p.arguments = ["--data"] + Launcher.dataArguments(move ? "move" : "fresh", mode: mode, target: target, originals: originals)
+    let input = Pipe(), pipe = Pipe(); p.standardInput = input; p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+    var done = false, left = 0, failed: String?
+    let reader = LineReader { line in
+      DispatchQueue.main.async { MainActor.assumeIsolated {
+        if line.hasPrefix("STEP ") { self.dataMove = (step: String(line.dropFirst(5)), percent: 0) }
+        else if line.hasPrefix("PROGRESS "), let n = Int(line.dropFirst(9)) { self.dataMove?.percent = n }
+        else if line.hasPrefix("DONE ") { done = true } else if line.hasPrefix("LEFT ") { left += 1 } else if line.hasPrefix("ERROR ") { failed = line }
+      } }
+    }
+    pipe.fileHandleForReading.readabilityHandler = { h in
+      let d = h.availableData
+      if d.isEmpty { h.readabilityHandler = nil; return }
+      reader.feed(d)
+    }
+    p.terminationHandler = { _ in
+      DispatchQueue.main.async { MainActor.assumeIsolated {   // after the queued output lines
+        dataMoveProcess = nil; dataMoveInput = nil; self.dataInput = nil
+        if DataLocation.restarts(done: done, from: from, launcherDir: Launcher.launcherDir, defaultRoot: Launcher.defaultDataURL.path) {
+          if done && left > 0 {
+            let n = NSAlert(); n.messageText = tr("Data moved")
+            n.informativeText = tr("Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.", f[2], f[1])
+            n.runModal()
+          }
+          Launcher.relaunch(); return
+        }
+        self.dataMove = nil
+        if let failed, !failed.hasPrefix("ERROR cancelled") { self.launcherError = Launcher.dataError(failed, from: from) }
+      } }
+    }
+    do { try p.run(); dataInput = input.fileHandleForWriting; dataMoveProcess = p; dataMoveInput = dataInput }
+    catch { dataMove = nil; launcherError = DataTexts.error(code: "copy", path: "", detail: error.localizedDescription, from: from) }
+  }
+  func cancelDataMove() { try? dataInput?.write(contentsOf: Data("cancel\n".utf8)) }
+}
+
+// Shown INSTEAD of the Launcher when the data folder cannot be used at start (its drive is not connected; a portable drive
+// is write-protected): it says so and offers Try Again / Locate / the default folder. Nothing is created anywhere.
+struct DataProblemView: View {
+  let loc: DataLocation.Resolved
+  @State var error: String?
+  let p = Palette.hp1
+  func use(mode: String, target: String?, mustAdopt: Bool) {
+    let check = Launcher.dataTool(Launcher.dataArguments("check", mode: mode, target: target, originals: [])).last ?? "ERROR copy"
+    guard check.hasPrefix("PLAN ") else { error = Launcher.dataError(check, from: loc.root); return }
+    if mustAdopt && !check.hasPrefix("PLAN adopt") { error = tr("%@ is not an HPEngine data folder. Choose the folder that has the file .hpengine-data in it.", target ?? ""); return }
+    let done = Launcher.dataTool(Launcher.dataArguments("fresh", mode: mode, target: target, originals: []))
+    if let e = done.first(where: { $0.hasPrefix("ERROR ") }) { error = Launcher.dataError(e, from: loc.root); return }
+    Launcher.relaunch()
+  }
+  var body: some View {
+    let portable = loc.mode == "portable"
+    VStack(alignment: .leading, spacing: 14) {
+      Text(tr(portable ? "Portable data can't be written" : "Data folder not found")).font(.system(size: 20, weight: .semibold)).foregroundStyle(p.text)
+      Text(portable ? tr("HPEngine is in portable mode but can't write to %@. Check that the drive is not write-protected, then choose Try Again.", loc.root)
+           : loc.problem == "pointer" ? tr("HPEngine can't read %@, the file that names your data folder. Your data has not been touched. Choose Locate Folder… and pick the folder that has the file .hpengine-data in it.", loc.root)
+           : tr("HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.", loc.root))
+        .font(.system(size: 14)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+      if let error { Text(error).font(.system(size: 14)).foregroundStyle(p.err).fixedSize(horizontal: false, vertical: true) }
+      HStack(spacing: 8) {
+        Spacer()
+        if portable { Button(tr("Quit")) { NSApp.terminate(nil) }.buttonStyle(SecondaryButtonStyle()) }
+        else {
+          Button(tr("Use the Default Folder…")) {
+            let a = NSAlert(); a.messageText = tr("Use the default folder?")
+            a.informativeText = tr("HPEngine will use %@. Nothing in the other folder is deleted; choose it again in Settings to go back to it.", Launcher.defaultDataURL.path)
+            a.addButton(withTitle: tr("Use Default Folder")); a.addButton(withTitle: tr("Cancel"))
+            if a.runModal() == .alertFirstButtonReturn { use(mode: "default", target: nil, mustAdopt: false) }
+          }.buttonStyle(SecondaryButtonStyle())
+          Button(tr("Locate Folder…")) {
+            let o = NSOpenPanel(); o.canChooseDirectories = true; o.canChooseFiles = false; o.message = tr("Data folder")
+            if o.runModal() == .OK, let u = o.url { use(mode: "custom", target: u.path, mustAdopt: true) }
+          }.buttonStyle(SecondaryButtonStyle())
+        }
+        Button(tr("Try Again")) { Launcher.relaunch() }.buttonStyle(SecondaryButtonStyle()).keyboardShortcut(.defaultAction)
+      }
+      .padding(.top, 6)
+    }
+    .padding(24).frame(width: 560).background(p.popup).environment(\.palette, p)
+  }
+}
+
 // ── Settings (the page of cards; DECISIONS 2026-12-17 direction A, the Menu's items moved there) and the tab's game state the
 // card rows read. Every row on every tab (author 2026-12-13 "the launcher is the same for all games"); HP3 has no Mods page
 // (DECISIONS 2026-12-16).
@@ -2647,6 +3334,8 @@ extension Launcher {
   // Settings opens with the focus on its primary (Back); closing it gives the focus back to where it was (as a list does).
   func toggleSettings() {
     popup = nil
+    if dataMove != nil { return }
+    if dataOpen { dataOpen = false; closeSettings(); return }
     if settingsOpen { closeSettings(); return }
     focusBeforeSettings = padFocus; settingsOpen = true; modsOpen = false; padFocus = nil
   }
@@ -2683,6 +3372,7 @@ extension Launcher {
     }
     g.append(SettingsGroup(key: "launcher", title: tr("Launcher"), rows: [
       SettingsRow(id: "uilanguage", title: tr("Launcher language")) {},
+      SettingsRow(id: "datafolder", title: tr("Data Folder"), chevron: true) { self.settingsOpen = false; self.dataOpen = true; self.padFocus = nil },
       SettingsRow(id: "updates", title: tr("Check for Updates")) { self.checkForUpdate(manual: true) },
       SettingsRow(id: "about", title: tr("About HPEngine Launcher")) { self.about() },
     ]))
@@ -3047,7 +3737,7 @@ struct MainView: View {
   var version: String { (Bundle.main.object(forInfoDictionaryKey: "HPEngineVersion") as? String).map { " " + $0 } ?? "" }
   // A page of the whole width: Settings, Mods, HP2's New / Load Game; else the game page with the shot.
   var subPage: Bool {
-    b.settingsOpen || (b.modsOpen && !b.hp3Tab && !(b.hp2Tab ? hp2Setup : setup)) || (b.hp2Tab && !hp2Setup && b.hp2Page != "Main")
+    b.settingsOpen || b.dataOpen || (b.modsOpen && !b.hp3Tab && !(b.hp2Tab ? hp2Setup : setup)) || (b.hp2Tab && !hp2Setup && b.hp2Page != "Main")
   }
 
   var body: some View {
@@ -3098,7 +3788,8 @@ struct MainView: View {
 
   // The selected tab's page.
   @ViewBuilder var page: some View {
-    if b.settingsOpen { settingsView }
+    if b.dataOpen { dataView }
+    else if b.settingsOpen { settingsView }
     else if b.hp3Tab { if hp3Setup { setupView } else { hp3View } }
     else if b.hp2Tab { if hp2Setup { setupView } else if b.modsOpen { modsView } else { hp2View } }
     else if setup { setupView } else if b.modsOpen { modsView } else { installedView }
@@ -3266,9 +3957,9 @@ struct MainView: View {
   var topBar: some View {
     let on = Hp2Release.available
     // a setup runs on the selected tab only: the tabs do not switch while it runs
-    let hp1 = { guard !b.running else { return }; b.switchTo(hp2: false); b.modsOpen = false },
-        hp2 = { guard Hp2Release.available, !b.running else { return }; b.switchTo(hp2: true); b.modsOpen = false; b.hp2Page = "Main"; b.hp2Scan() },
-        hp3 = { guard !b.running else { return }; b.switchTo(hp2: false, hp3: true); b.modsOpen = false; b.hp3RootPath = Launcher.hp3Root }
+    let hp1 = { guard !b.running, b.dataMove == nil else { return }; b.switchTo(hp2: false); b.modsOpen = false },
+        hp2 = { guard Hp2Release.available, !b.running, b.dataMove == nil else { return }; b.switchTo(hp2: true); b.modsOpen = false; b.hp2Page = "Main"; b.hp2Scan() },
+        hp3 = { guard !b.running, b.dataMove == nil else { return }; b.switchTo(hp2: false, hp3: true); b.modsOpen = false; b.hp3RootPath = Launcher.hp3Root }
     let settings = { b.toggleSettings() }
     return HStack(spacing: 6) {
       gameTab(tr("Harry Potter 1"), on: !b.hp2Tab && !b.hp3Tab, hp1)
@@ -3280,7 +3971,7 @@ struct MainView: View {
         .padTarget("tab3", radius: 10, hp3).keyboardShortcut("3", modifiers: .command)
       Spacer()
       Button(action: settings) { Label(tr("Settings"), systemImage: "gearshape") }
-        .buttonStyle(SecondaryButtonStyle(held: b.settingsOpen)).padTarget("menu", settings)
+        .buttonStyle(SecondaryButtonStyle(held: b.settingsOpen || b.dataOpen)).padTarget("menu", settings)
         .keyboardShortcut(",", modifiers: .command)
     }
     .padding(.horizontal, 28).padding(.top, 18).frame(height: 64, alignment: .center)
@@ -3692,6 +4383,40 @@ struct MainView: View {
     }
   }
 
+  // ── The Data folder page (issue #28; launcher/Desktop MainWindow.Data.cs has the same): where the data is, Open / Change /
+  // back to the default, portable mode on or off; a running move in place of the cards, with its progress and a Cancel.
+  var dataView: some View {
+    let loc = b.shownLocation, busy = b.running || b.playing
+    return VStack(alignment: .leading, spacing: 0) {
+      pageHeader(tr("Data folder"), primary: true) { b.closeData() }
+      if let m = b.dataMove {
+        VStack(alignment: .leading, spacing: 0) {
+          Text(tr("Moving data")).font(.system(size: 14, weight: .semibold)).foregroundStyle(p.text).padding(.bottom, 6)
+          Text(DataTexts.status(step: m.step, percent: m.percent, bytes: b.dataBytes)).font(.system(size: 14)).foregroundStyle(p.text)
+          ProgressView(value: DataTexts.bar(step: m.step, percent: m.percent)).tint(p.accent).padding(.top, 10).padding(.bottom, 14)
+          if m.step == "copy" || m.step == "verify" {
+            Button(tr("Cancel")) { b.cancelDataMove() }.buttonStyle(SecondaryButtonStyle()).padTarget("data:cancel", primary: true) { b.cancelDataMove() }
+          }
+        }
+        .padding(16).frame(maxWidth: .infinity, alignment: .leading).panel(p)
+      } else {
+        HStack(alignment: .top, spacing: 16) {
+          card(tr("Location"), note: tr(DataTexts.where_(loc.mode))) {
+            Text(loc.root).font(.system(size: 14)).foregroundStyle(p.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+              .padding(.horizontal, 16).padding(.bottom, 10)
+            line(false, actionRow("data:open", tr("Open Data Folder"), chevron: true) { b.open(Launcher.dataURL) })
+            line(false, actionRow("data:change", tr("Change Folder…"), chevron: true, enabled: !busy) { b.chooseDataFolder() })
+            if loc.mode == "custom" { line(false, actionRow("data:default", tr("Use the Default Folder…"), enabled: !busy) { b.changeData(mode: "default", target: nil) }) }
+          }
+          card(tr("Portable mode"), note: tr("Keeps games, saves and settings in a folder next to the launcher, so HPEngine runs from a USB stick or an external drive.")) {
+            line(false, actionRow("data:portable", tr(loc.mode == "portable" ? "Turn Off Portable Mode…" : "Turn On Portable Mode…"), enabled: !busy) {
+              b.changeData(mode: loc.mode == "portable" ? "default" : "portable", target: nil) })
+          }
+        }
+      }
+    }
+  }
+
   func settingsCard(_ grp: Launcher.SettingsGroup) -> some View {
     card(grp.title) {
       ForEach(Array(grp.rows.enumerated()), id: \.offset) { i, r in
@@ -3701,6 +4426,15 @@ struct MainView: View {
               Tr.choices.map { c in PopItem(title: Tr.choiceLabel(c), checked: c == b.uiLanguage) { b.setUILanguage(c) } }
             }
           })
+        } else if r.id == "datafolder" {
+          line(i == 0, Button(action: r.run) {
+            HStack(spacing: 8) {
+              Text(r.title).lineLimit(1)
+              Spacer()
+              Text(tr(DataTexts.mode(b.shownLocation.mode))).foregroundStyle(p.dim).font(.system(size: 13))
+              Image(systemName: "chevron.right").foregroundStyle(p.dim)
+            }
+          }.buttonStyle(RowButtonStyle()).padTarget("set:" + r.id, radius: 0, r.run))
         } else {
           line(i == 0, actionRow("set:" + r.id, r.title, chevron: r.chevron, enabled: r.enabled, danger: r.destructive, r.run))
         }
@@ -3823,6 +4557,22 @@ struct MainView: View {
     b.modsNotice = ["Slot 2 was saved with other mods: loading it restarts its level with the progress you had when you entered it."]
     b.error = Launcher.errorBanner(["[Crash] Missing package \"HP_Menu\"."], code: 1)
     b.runError = b.error
+  }
+  // the data folder and portable mode (issue #28): the page (this run's own location), a move in progress
+  let user = DataLocation.Resolved(mode: "default", root: "~/Library/Application Support/HPEngine", problem: nil)
+  let external = DataLocation.Resolved(mode: "custom", root: "/Volumes/Games/HPEngine", problem: nil)
+  shot("data_default") { b in b.dataOpen = true; b.shownLocation = user }
+  shot("data_custom") { b in b.dataOpen = true; b.shownLocation = external }
+  shot("data_portable") { b in b.dataOpen = true; b.shownLocation = DataLocation.Resolved(mode: "portable", root: "/Volumes/USB STICK/HPEngine/PortableData", problem: nil) }
+  shot("data_moving") { b in b.dataOpen = true; b.shownLocation = user; b.dataBytes = 3865470566; b.dataMove = (step: "copy", percent: 39) }
+  for (name, loc) in [("data_missing", DataLocation.Resolved(mode: "custom", root: external.root, problem: "missing")),
+                      ("data_readonly", DataLocation.Resolved(mode: "portable", root: "/Volumes/USB STICK/HPEngine/PortableData", problem: "readonly"))] {
+    let v = NSHostingView(rootView: DataProblemView(loc: loc))
+    v.appearance = NSAppearance(named: .darkAqua); v.frame = NSRect(origin: .zero, size: v.fittingSize); v.layoutSubtreeIfNeeded()
+    let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+    v.cacheDisplay(in: v.bounds, to: rep)
+    let out = URL(fileURLWithPath: dir).appendingPathComponent(prefix + name + ".png")
+    do { try rep.representation(using: .png, properties: [:])!.write(to: out); print(out.path) } catch { print("FAIL \(out.path): \(error)") }
   }
   shot("hp1_settings_multilingual") { b in b.edition = "UK 1.1: modified"; b.languageList = multi; b.mods = mods; b.settingsOpen = true }
   shot("hp1_mods", modsOpen: true) { b in
@@ -4084,6 +4834,43 @@ struct MainView: View {
       // The UI tables, the plurals and the gaps (Tr.dump), as launcher/Desktop.Tests --ui-strings prints them from Tr.cs.
       for l in Tr.dump() { print(l) }
       exit(0)
+    case "--data-location" where a.count == 4:
+      // <launcher dir> <default root>: the mode at start, as HP1Setup --data resolve prints it (launcher/test_update.sh).
+      let r = DataLocation.resolve(launcherDir: a[2], defaultRoot: a[3])
+      print("\(r.mode)\t\(r.root)\t\(r.problem ?? "-")"); exit(0)
+    case "--data-start" where a.count >= 5:
+      // <launcher dir> <default root> <HP1Setup command...>: the mode after the start's recovery, as HP1Setup --data recover
+      // prints it (launcher/test_update.sh; the Launcher itself runs the HP1Setup beside it).
+      let r = DataLocation.start(launcherDir: a[2], defaultRoot: a[3]) { args in
+        let p = Process(); p.executableURL = URL(fileURLWithPath: a[4]); p.arguments = Array(a[5...]) + ["--data"] + args
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { return [] }
+        let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+        print("recover asked")
+        return String(decoding: d, as: UTF8.self).split(separator: "\n").map(String.init)
+      }
+      print("\(r.mode)\t\(r.root)\t\(r.problem ?? "-")"); exit(0)
+    case "--data-ended" where a.count == 6:
+      // <done 0|1> <the folder this session uses> <launcher dir> <default root>: what the Launcher does when a change ended
+      print(DataLocation.restarts(done: a[2] == "1", from: a[3], launcherDir: a[4], defaultRoot: a[5]) ? "restart" : "stay"); exit(0)
+    case "--data-paths" where a.count == 2:
+      // THIS Launcher's own data folder (its place and its user), and what it passes to HP1Setup and to the engine for each
+      // game: every path a run reads or writes (the end-to-end check of issue #28).
+      MainActor.assumeIsolated {
+        let l = Launcher.location
+        print("mode\t\(l.mode)\nroot\t\(l.root)\nproblem\t\(l.problem ?? "-")\nconsole\t\(Launcher.launchLogURL.path)")
+        print("hp1 setup\t" + Launcher.setupArguments(hp2: false, inputs: []).joined(separator: "\t"))
+        print("hp1 play\t" + Launcher.playArguments(game: Launcher.gameURL, map: nil).joined(separator: "\t"))
+        print("hp2 setup\t" + Launcher.setupArguments(hp2: true, inputs: []).joined(separator: "\t"))
+        print("hp2 play\t" + Hp2FrontEnd.playArgs(Launcher.hp2GameURL.path, Launcher.hp2SaveDir, "").joined(separator: "\t"))
+        print("hp3 setup\t" + Launcher.setupArguments(hp2: false, hp3: true, inputs: []).joined(separator: "\t"))
+        print("hp3 play\t" + Hp3Scope.playArgs(Launcher.hp3GameURL.path, Launcher.defaultGameURL.path).joined(separator: "\t"))
+      }
+      exit(0)
+    case "--data-texts" where a.count == 2:
+      Tr.lang = "en"
+      for l in DataTexts.dump() { print(l) }
+      exit(0)
     case "--runtime-path" where a.count == 2:
       print(Launcher.runtimeURL.path); exit(0)
     default:
@@ -4098,6 +4885,7 @@ struct LauncherApp: App {
   @StateObject var b = Launcher()
   init() { Tr.apply(Launcher.savedUILanguage()); registerTitleFont() }
   var body: some Scene {
-    WindowGroup { MainView(b: b) }.windowResizability(.contentSize)
+    // The data folder cannot be used (its drive is not connected): said, never replaced by an empty one (DataProblemView).
+    WindowGroup { if Launcher.location.problem != nil { DataProblemView(loc: Launcher.location) } else { MainView(b: b) } }.windowResizability(.contentSize)
   }
 }

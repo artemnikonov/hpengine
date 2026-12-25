@@ -45,7 +45,7 @@ namespace HP1.UEScript
             Vector3 delta = GetRootMovement(actor);
             if (delta == Vector3.zero) return;
 
-            UERotator rotation = UEInterpreter.AsRotator(actor.GetProp(PK.Rotation));
+            UERotator rotation = actor.GetR(PK.Rotation);
             var hit = new MoveCheck();
             MoveActor(interp, actor, delta, rotation,
                 bTest: false, bIgnorePawns: false, bIgnoreBases: false, bNoFail: false, hit);
@@ -72,7 +72,7 @@ namespace HP1.UEScript
             if (MeshCatalog is null)
                 throw new InvalidOperationException(
                     $"bAnimMove without a mesh catalog actor={actor.GetProp(PK.Name)}");
-            float frame = UEInterpreter.AsFloat(actor.GetProp(PK.AnimFrame));
+            float frame = actor.GetF(PK.AnimFrame);
             // Shipped has NO negative-AnimFrame tween phase (AActor::PlayAnim
             // starts at 0 and TweenAlpha ramps separately; Engine.dll.c:73780,
             // disasm 0x103b3a37). A negative frame here means the anim state
@@ -132,7 +132,7 @@ namespace HP1.UEScript
         // coords before it, so an actor that only moved does not redo the two rotations).
         static BrushCoords WithLocation(BrushCoords coords, UEObject actor)
         {
-            Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+            Vector3 loc = actor.GetV(PK.Location);
             coords.Origin = new Vector3(coords.Origin.x + loc.x, coords.Origin.y + loc.y, coords.Origin.z + loc.z);
             return coords;
         }
@@ -148,8 +148,8 @@ namespace HP1.UEScript
             Hp1MeshHashFields mesh = MeshHashFieldsHook is not null
                 ? MeshHashFieldsHook(meshRef)
                 : _meshBounds.GetHashFields(meshRef.Name, meshRef.ObjectPath);
-            float drawScale = UEInterpreter.AsFloat(actor.GetProp(PK.DrawScale));
-            float wideness = UEInterpreter.ToInt(actor.GetProp(PK.Wideness)) * 0.0078125f;
+            float drawScale = actor.GetF(PK.DrawScale);
+            float wideness = actor.GetI(PK.Wideness) * 0.0078125f;
             float sx = drawScale * mesh.Scale.x * wideness;
             float sy = -(drawScale * mesh.Scale.y * wideness);
             float sz = drawScale * mesh.Scale.z;
@@ -161,14 +161,14 @@ namespace HP1.UEScript
                 Z = new Vector3(0f, 0f, sz),
             };
             coords.DivRotator(mesh.RotPitch, mesh.RotYaw, mesh.RotRoll);
-            Vector3 prePivot = UEInterpreter.AsVector3(actor.GetProp(PK.PrePivot));
+            Vector3 prePivot = actor.GetV(PK.PrePivot);
             // GetMeshCoords — the USkeletalMesh body: the mesh here is always skeletal.
             float shiftZ = AlignBottomActive(actor) ? SkeletalAlignShiftZ(actor, mesh) : 0f;
             float pivotZ = shiftZ + prePivot.z;
-            if (UEGameProfile.Current.Game == UEEdition.Game.HP2) pivotZ += UEInterpreter.AsFloat(actor.GetProp("SavedPrePivotZ"));
+            if (UEGameProfile.Current.Game == UEEdition.Game.HP2) pivotZ += actor.GetF("SavedPrePivotZ");
             coords.Origin = new Vector3(coords.Origin.x + prePivot.x, coords.Origin.y + prePivot.y,
                 coords.Origin.z + pivotZ);
-            UERotator actorRotation = UEInterpreter.AsRotator(actor.GetProp(PK.Rotation));
+            UERotator actorRotation = actor.GetR(PK.Rotation);
             coords.DivRotator(actorRotation.Pitch, actorRotation.Yaw, actorRotation.Roll);
             return coords;
         }
@@ -209,11 +209,11 @@ namespace HP1.UEScript
         // caller).
         static bool AlignBottomActive(UEObject actor)
         {
-            if (UEGameProfile.Current.Game == UEEdition.Game.HP2 && UEInterpreter.ToBool(actor.GetProp("bAlignBottomAlways"))) return true;
-            if (!UEInterpreter.ToBool(actor.GetProp(PK.bAlignBottom))
-                || !UEInterpreter.ToBool(actor.GetProp(PK.bCollideWorld))) return false;
-            if (UEInterpreter.ToInt(actor.GetProp(PK.Physics)) == 0) return false;
-            if (UEInterpreter.ToInt(actor.GetProp(PK.CollideType)) == 3) return false;
+            if (UEGameProfile.Current.Game == UEEdition.Game.HP2 && actor.GetZ("bAlignBottomAlways")) return true;
+            if (!actor.GetZ(PK.bAlignBottom)
+                || !actor.GetZ(PK.bCollideWorld)) return false;
+            if (actor.GetI(PK.Physics) == 0) return false;
+            if (actor.GetI(PK.CollideType) == 3) return false;
             return true;
         }
 
@@ -227,7 +227,7 @@ namespace HP1.UEScript
             // (the same projection as in WorldFrameProjector.Project).
             float drawScale = actor.GetProp(PK.DrawScale) is { } ds
                 ? UEInterpreter.AsFloat(ds) : 1f;
-            float height = UEInterpreter.AsFloat(actor.GetProp(PK.CollisionHeight));
+            float height = actor.GetF(PK.CollisionHeight);
             if (UEWorldFrameProducer.FastMathWindow)
                 return (mesh.Origin.z - mesh.BoundMin.z) * mesh.Scale.z * drawScale
                        - (height + 2.5f);

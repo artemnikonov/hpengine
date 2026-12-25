@@ -124,7 +124,12 @@ namespace HP1.UEScript
             // tick (Steam Deck). The room is taken beforehand and none runs; without the room (false) as before.
             if (!System.Runtime.GCSettings.IsServerGC && NoCollections(SaveRoomBytes))
                 try { return SaveGameBody(interp, mods); }
-                finally { if (System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion) GC.EndNoGCRegion(); }   // else more than the room was used: it has ended
+                finally
+                {
+                    // More than the room was used: the region has ended by itself, possibly between this test and the call.
+                    if (System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion)
+                        try { GC.EndNoGCRegion(); } catch (InvalidOperationException) { }
+                }
             var mode = System.Runtime.GCSettings.LatencyMode;
             System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.LowLatency;
             try { return SaveGameBody(interp, mods); }
@@ -155,7 +160,7 @@ namespace HP1.UEScript
             // "HPDialog") — present in every edition's hpdialog.<lang> [all]). Disasm 0x103a2379-0x103a2382: LevelAction = 2, then this->PaintProgress()
             // (vtbl+0xc0 = 0x10302419): a Core frame with its script and game RNG, BEFORE SavePackage;
             // the frontend only decides whether to show PendingProgressFrame.
-            level.Props["LevelAction"] = (byte)2;
+            level.Props.Put("LevelAction", (byte)2);
             long t = System.Diagnostics.Stopwatch.GetTimestamp();
             void Phase(string name) { UESlow.Note("save", name, t); t = System.Diagnostics.Stopwatch.GetTimestamp(); }   // the slow-tick log only
             bool hp2 = UEGameProfile.Current.Game == UEEdition.Game.HP2;
@@ -169,7 +174,7 @@ namespace HP1.UEScript
                     for (int i = 0; i < Actors.Count; i++)
                         if (Actors[i] is UEObject a) UELifecycle.CallEvent(interp, a, "PreSaveGame");
                 Phase("events");
-                if (!hp2 || !(Viewport?.GetProp(PK.Actor) is UEObject vpa && UEInterpreter.ToBool(vpa.GetProp("bShowLoadingScreen"))))
+                if (!hp2 || !(Viewport?.GetProp(PK.Actor) is UEObject vpa && vpa.GetZ("bShowLoadingScreen")))
                     PaintProgress(interp);
                 Phase("progress frame");
                 // 0x103a23af-0x103a23c5: delete Level->BrushTracker; = 0 — BEFORE
@@ -187,17 +192,17 @@ namespace HP1.UEScript
                 // every Mover in the actor list gets SavedPos = (-1,-1,-1).
                 foreach (UEObject a in Actors)
                     if (a is not null && !a.Destroyed && UEInterpreter.ClassIsA(a.Class, "Mover"))
-                        a.Props["SavedPos"] = new Vector3(-1f, -1f, -1f);
+                        a.Props.Put("SavedPos", new Vector3(-1f, -1f, -1f));
                 // 0x103a2616-0x103a2628: Level->BrushTracker = GNewBrushTracker(Level)
                 // (SetupActorBrush, then Update(0): SavedPos/SavedRot = Location/Rotation).
                 CreateBrushTracker();
                 Phase("brush tracker");
                 // 0x103a26b2: LevelAction = 0, then 0x103a26b9: GCache.Flush(0, ~0, 0).
-                level.Props["LevelAction"] = (byte)0;
+                level.Props.Put("LevelAction", (byte)0);
                 FlushGCache();
                 return saved;
             }
-            finally { level.Props["LevelAction"] = (byte)0; }
+            finally { level.Props.Put("LevelAction", (byte)0); }
         }
 
         // HP2 UGameEngine::SaveGame's tail after GCache.Flush [HP2 0x103ab90d..0x103ab94f]: SavePersistentActorCache, the
@@ -258,7 +263,7 @@ namespace HP1.UEScript
                 if (!bag.Props.TryGetValue(key, out object v) || v is null) continue;
                 if (objRef)
                 {
-                    if (v is UEObject u && !u.IsStruct && u.Destroyed) bag.Props[key] = null;
+                    if (v is UEObject u && !u.IsStruct && u.Destroyed) bag.Props.Put(key, null);
                     else if (v is UEObject[] arr)
                     { for (int i = 0; i < arr.Length; i++) if (arr[i] is { Destroyed: true }) arr[i] = null; }
                     else if (v is System.Collections.IList list && v is not string)
@@ -338,9 +343,9 @@ namespace HP1.UEScript
             if (Viewport?.GetProp(PK.Actor) is not UEObject player || FrameProducer is null) return;
             UEObject level = interp.GetLevelInfo();
             object savedFog = player.GetProp(PK.FlashFog);
-            player.Props["FlashFog"] = new UEPlane(0f, 0.1f, 0.25f, 0.2f);
+            player.Props.Put("FlashFog", new UEPlane(0f, 0.1f, 0.25f, 0.2f));
             try { PendingProgressFrame = RunEngineFrame(interp, NextInsideTickFrameNumber(), "paint_progress"); }
-            finally { player.Props["FlashFog"] = savedFog; }
+            finally { player.Props.Put("FlashFog", savedFog); }
             Log($"paint_progress level_action={level?.GetProp("LevelAction")}");
             // Presented BEFORE SavePackage: shipped draws the frame and only then
             // writes the package. A host able to show the frame synchronously (the Core
@@ -465,7 +470,7 @@ namespace HP1.UEScript
             if (!save) return ms.ToArray();
             Log($"savegame_entry_travel {EntryTravelText(LevelEntryTravel)}");
             Log($"savegame map={Path.GetFileName(LoadedMapPath)} actors={actorCount} objects={table.Count} bytes={ms.Length} "
-                + $"clock={_clockFixed} time={UEInterpreter.AsFloat(level.GetProp(PK.TimeSeconds))} "
+                + $"clock={_clockFixed} time={level.GetF(PK.TimeSeconds)} "
                 + $"player={PlayerPawn?.GetProp(PK.Name)} at={PlayerPawn?.GetProp(PK.Location)} state={PlayerPawn?.CurrentStateName}");
             return ms.ToArray();
         }
@@ -983,7 +988,7 @@ namespace HP1.UEScript
                             cursorIsCodeOffset: ver >= 3);
                     }
                     var props = ReadProps(r, table, interp, $"{clsName}#{i}");
-                    foreach (var kv in props) table[i].Props[kv.Key] = kv.Value;
+                    foreach (var kv in props) table[i].Props.Put(kv.Key, kv.Value);
                     // After the properties: the frame's sleep slot writes LatentFloat (UEFrame.SleepTimeLeft); a save from
                     // before it became the property carries LatentFloat 0 in its properties and the remaining time here.
                     restoreFrame?.Invoke();
@@ -1031,12 +1036,12 @@ namespace HP1.UEScript
                 // level like any other (ResetWorld). Without it a travel after a save load took the saved LevelInfo as
                 // the bootstrap of the next map (its Game, NetMode) and a failed save load left it bound.
                 NoteBoundWorldLevelInfo(interp, level);
-                level.Props["TimeSeconds"] = savedTime ?? 0f;
-                if (savedGame is UEObject g) { level.Props["Game"] = g; g.Props["Level"] = level; }
+                level.Props.Put("TimeSeconds", savedTime ?? 0f);
+                if (savedGame is UEObject g) { level.Props.Put("Game", g); g.Props.Put("Level", level); }
                 // UGameEngine::LoadMap, bBegunPlay branch (disasm 0x1039e17b..0x1039e19b):
                 // GLevel->TimeSeconds(FTime) = _ftol(LevelInfo.TimeSeconds · 2^32) —
                 // from the SAVED float, not the exact FTime: fractions below float ULP are lost.
-                RestoreLevelClock(level, checked((long)((double)UEInterpreter.AsFloat(level.GetProp(PK.TimeSeconds)) * 4294967296.0)));
+                RestoreLevelClock(level, checked((long)((double)level.GetF(PK.TimeSeconds) * 4294967296.0)));
                 // LoadMap of a save — the same UpdateTime call (0x1039d868).
                 UpdateTime(level);
                 // Names of restored objects are claimed in the level package just as
@@ -1054,18 +1059,18 @@ namespace HP1.UEScript
                 var entries = new List<UEActorGraphLoader.ActorEntry>();
                 foreach (UEObject a in actors)
                 {
-                    int export = UEInterpreter.ToInt(a.GetProp(PK.ExportIndex));
+                    int export = a.GetI(PK.ExportIndex);
                     if (export <= 0) continue;
                     entries.Add(new UEActorGraphLoader.ActorEntry(export, a.GetProp(PK.Name)?.ToString(),
                         a.Class?.Name?.ToString(), null, a));
                 }
                 UEObject savedPlayer = null;
                 foreach (UEObject a in actors)
-                    if (a is not null && !a.Destroyed && UEInterpreter.ClassIsA(a.Class, "PlayerPawn") && UEInterpreter.ToBool(a.GetProp(PK.bIsPlayer)))
+                    if (a is not null && !a.Destroyed && UEInterpreter.ClassIsA(a.Class, "PlayerPawn") && a.GetZ(PK.bIsPlayer))
                     { savedPlayer = a; break; }
                 Log($"loadgame map={Path.GetFileName(mapPath)} actors={actorCount} objects={total} placed={entries.Count} "
                     + $"packages_raised={(raised.Count == 0 ? "-" : string.Join(",", raised))} "
-                    + $"clock={_clockFixed} file_clock={fileClockFixed} time={UEInterpreter.AsFloat(level.GetProp(PK.TimeSeconds))} "
+                    + $"clock={_clockFixed} file_clock={fileClockFixed} time={level.GetF(PK.TimeSeconds)} "
                     + $"player={savedPlayer?.GetProp(PK.Name)} at={savedPlayer?.GetProp(PK.Location)} state={savedPlayer?.CurrentStateName}");
                 return entries;
             }
@@ -1143,7 +1148,7 @@ namespace HP1.UEScript
                     {
                         string cls = r.ReadString();
                         var s = new UEObject { Class = cls.Length == 0 ? null : UEClassRegistry.Shared.Find(cls), Interp = interp, IsStruct = true };
-                        foreach (var kv in ReadProps(r, table, interp, where, classIn, tolerant)) s.Props[kv.Key] = kv.Value;
+                        foreach (var kv in ReadProps(r, table, interp, where, classIn, tolerant)) s.Props.Put(kv.Key, kv.Value);
                         return s;
                     }
                 case V.ObjRef:
@@ -1465,7 +1470,7 @@ namespace HP1.UEScript
                     // Port format mechanism, not a shipped body: LoadMap 246649-246660
                     // zeroes Player only on Viewport.Actor of the old level, and .usa
                     // does not store the transient viewport. See IsRuntimeOwned.
-                    a.Props["Player"] = null;
+                    a.Props.Put("Player", null);
             // Music after the load is the original's (D-43): PostLogin -> ClientSetMusic(Level.Song = None, MTRAN_Fade), the
             // song playing before the load fades out. The save's own song is not restarted (D-49 withdrawn, author 2026-11-09).
             UEObject pawn = SpawnPlayActorThenBrushTracker(interp, cfg); // 0x1039e541..0x1039e5ab
@@ -1559,10 +1564,10 @@ namespace HP1.UEScript
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 using var w = new BinaryWriter(File.Create(path));
-                w.Write(UEInterpreter.ToInt(info.GetProp(PK.numBeans)));
-                w.Write(UEInterpreter.ToInt(info.GetProp(PK.numStars)));
-                w.Write(UEInterpreter.ToInt(info.GetProp(PK.numPoints)));
-                w.Write(UEInterpreter.ToInt(info.GetProp(PK.savePointID)));
+                w.Write(info.GetI(PK.numBeans));
+                w.Write(info.GetI(PK.numStars));
+                w.Write(info.GetI(PK.numPoints));
+                w.Write(info.GetI(PK.savePointID));
                 WriteFString(w, info.GetProp(PK.currentLevelString)?.ToString() ?? "");
                 return true;
             }
@@ -1668,11 +1673,11 @@ namespace HP1.UEScript
         {
             if (info is null || !File.Exists(path)) return false;
             var r = new ShippedFileReader(File.ReadAllBytes(path));
-            info.Props["numBeans"] = r.Int(UEInterpreter.ToInt(info.GetProp(PK.numBeans)));
-            info.Props["numStars"] = r.Int(UEInterpreter.ToInt(info.GetProp(PK.numStars)));
-            info.Props["numPoints"] = r.Int(UEInterpreter.ToInt(info.GetProp(PK.numPoints)));
-            info.Props["savePointID"] = r.Int(UEInterpreter.ToInt(info.GetProp(PK.savePointID)));
-            info.Props["currentLevelString"] = ReadFString(r, info.GetProp(PK.currentLevelString)?.ToString() ?? "", path);
+            info.Props.Put("numBeans", r.Int(info.GetI(PK.numBeans)));
+            info.Props.Put("numStars", r.Int(info.GetI(PK.numStars)));
+            info.Props.Put("numPoints", r.Int(info.GetI(PK.numPoints)));
+            info.Props.Put("savePointID", r.Int(info.GetI(PK.savePointID)));
+            info.Props.Put("currentLevelString", ReadFString(r, info.GetProp(PK.currentLevelString)?.ToString() ?? "", path));
             return true;
         }
 

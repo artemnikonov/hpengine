@@ -32,7 +32,8 @@ namespace HPEngine
 
         // Runs `f` on the window thread and returns its result; the calling Core thread waits, handing Core to the window
         // thread for that time. On the window thread itself: a direct call.
-        public static T Invoke<T>(Func<T> f)
+        public static T Invoke<T>(Func<T> f) => Invoke(f, f.Method.Name);
+        static T Invoke<T>(Func<T> f, string name)   // name: the request, for PlayBudget's `cinv`
         {
             if (OnMain) return f();
             T result = default; ExceptionDispatchInfo error = null;
@@ -45,12 +46,14 @@ namespace HPEngine
                 try { result = f(); } catch (Exception e) { error = ExceptionDispatchInfo.Capture(e); }
                 done.Set();
             });
+            long w0 = PlayBudget.On ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             done.Wait();
+            if (PlayBudget.On) PlayBudget.CoreInvoked(System.Diagnostics.Stopwatch.GetElapsedTime(w0).TotalMilliseconds, name);
             UECoreOwner.SetOwner(me);
             error?.Throw();
             return result;
         }
-        public static void Invoke(Action a) => Invoke<bool>(() => { a(); return true; });
+        public static void Invoke(Action a) => Invoke<bool>(() => { a(); return true; }, a.Method.Name);
 
         // Without waiting (window-only effects Core does not read back).
         public static void Post(Action a) { if (OnMain) a(); else Enqueue(a); }

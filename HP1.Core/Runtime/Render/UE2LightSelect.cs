@@ -109,9 +109,9 @@ namespace HP1.UEScript.Render
         public List<UE2DynamicLight> Select(UEObject actor, FSphere sphere, List<UE2DynamicLight> picked, double now,
             Func<UEVector, UEVector, bool> lineClear, Func<UEObject, UE2DynamicLight> light, bool showLightStats)
         {
-            bool B(UEObject o, string n) => UEValue.ToBool(o.GetProp(n));
+            bool B(UEObject o, string n) => o.GetZ(n);
             void Bright(UE2DynamicLight l)
-                => Brightness(l, sphere, (byte)IntOr0(l.Actor.GetProp(PK.LightEffect)), UEValue.AsFloat(l.Actor.GetProp(PK.LightBrightness)),
+                => Brightness(l, sphere, (byte)IntOr0(l.Actor.GetProp(PK.LightEffect)), l.Actor.GetF(PK.LightBrightness),
                               (byte)IntOr0(l.Actor.GetProp(PK.LightCone)));
             int transition = B(actor, "bNoLightTransitionEffect") ? 1 : 0;   // +0x70 bit 0x80
             if (!_caches.TryGetValue(actor, out var cache)) { _caches[actor] = cache = new Cache(); transition = 1; }

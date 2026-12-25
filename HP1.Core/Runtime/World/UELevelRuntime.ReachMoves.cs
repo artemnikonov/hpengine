@@ -56,7 +56,7 @@ namespace HP1.UEScript
         // Shipped passes (1,1,0,0) for params 10-13 at every step call site.
         ReachHit ReachMoveActor(UEInterpreter interp, UEObject pawn, Vector3 delta, MoveCheck rec)
         {
-            MoveActor(interp, pawn, delta, UEInterpreter.AsRotator(pawn.GetProp(PK.Rotation)),
+            MoveActor(interp, pawn, delta, pawn.GetR(PK.Rotation),
                 bTest: true, bIgnorePawns: true, bIgnoreBases: false, bNoFail: false, rec);
             return new ReachHit(rec.Time, rec.Normal, rec.Actor);
         }
@@ -90,9 +90,9 @@ namespace HP1.UEScript
         {
             ReachHit hit;
             ReachStepCountForTest++;
-            Vector3 entry = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+            Vector3 entry = pawn.GetV(PK.Location);
             float down = DownSign(pawn);
-            float step = UEInterpreter.AsFloat(pawn.GetProp(PK.MaxStepHeight));
+            float step = pawn.GetF(PK.MaxStepHeight);
 
             // The vertical component of the request is DISCARDED (139733).
             delta = new Vector3(delta.x, delta.y, 0f);
@@ -124,7 +124,7 @@ namespace HP1.UEScript
 
             // Ledge probe: reach one step (plus 2) further down and see whether
             // anything is there (139778-139795).
-            Vector3 beforeDescent = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+            Vector3 beforeDescent = pawn.GetV(PK.Location);
             hit = ReachMoveActor(interp, pawn,
                 new Vector3(0f, 0f, (step + 2f) * down), rec);
 
@@ -144,7 +144,7 @@ namespace HP1.UEScript
             {
                 // Landed on walkable ground: it only counts as a step if the
                 // pawn actually covered minProgress (139797-139806).
-                Vector3 now = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+                Vector3 now = pawn.GetV(PK.Location);
                 if (!ReachProgressed(now, entry, minProgress))
                 {
                     if (bRestoreToEntry)
@@ -165,8 +165,8 @@ namespace HP1.UEScript
             UEObject target, float minProgress, bool bRestoreOnFail)
         {
             ReachStepCountForTest++;
-            Vector3 entry = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
-            float step = UEInterpreter.AsFloat(pawn.GetProp(PK.MaxStepHeight));
+            Vector3 entry = pawn.GetV(PK.Location);
+            float step = pawn.GetF(PK.MaxStepHeight);
 
             // A fresh FCheckResult(1.0) per call (Engine.dll.c:92968-92972).
             var rec = new MoveCheck();
@@ -183,7 +183,7 @@ namespace HP1.UEScript
                 if (TouchedTarget(hit, target)) return 5;
             }
 
-            Vector3 now = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+            Vector3 now = pawn.GetV(PK.Location);
             if (ReachProgressed(now, entry, minProgress)) return 1;
 
             if (bRestoreOnFail) FarMove(interp, pawn, entry, bTest: true, bNoCheck: true);
@@ -196,8 +196,8 @@ namespace HP1.UEScript
             UEObject target, float minProgress, bool bRestoreOnFail)
         {
             ReachStepCountForTest++;
-            Vector3 entry = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
-            float step = UEInterpreter.AsFloat(pawn.GetProp(PK.MaxStepHeight));
+            Vector3 entry = pawn.GetV(PK.Location);
+            float step = pawn.GetF(PK.MaxStepHeight);
 
             // A fresh FCheckResult(1.0) per call (Engine.dll.c:133629-133633).
             var rec = new MoveCheck();
@@ -210,7 +210,7 @@ namespace HP1.UEScript
                 // is NEVER a successful step, and the position is NOT restored.
                 // swimReachable is what notices the zone change and switches
                 // mode (133645-133659).
-                Vector3 surfaced = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+                Vector3 surfaced = pawn.GetV(PK.Location);
                 Vector3 line = surfaced;
                 FindWaterLine(pawn, entry, ref line);
                 // Shipped compares componentwise and EXACTLY, with no epsilon.
@@ -227,7 +227,7 @@ namespace HP1.UEScript
                 if (TouchedTarget(hit, target)) return 5;
             }
 
-            Vector3 now = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+            Vector3 now = pawn.GetV(PK.Location);
             if (ReachProgressed(now, entry, minProgress)) return 1;
 
             if (bRestoreOnFail) FarMove(interp, pawn, entry, bTest: true, bNoCheck: true);
@@ -249,7 +249,7 @@ namespace HP1.UEScript
                 SwF(SwX(SwF(SwX(start.y) + SwX(end.y))) * SwX(0.5f)), SwF(SwR(SwX(start.z) + SwX(end.z)) * SwX(0.5f)));
             UEObject midZone = ResolveRegion(mid, pawn.GetProp(PK.Level) as UEObject).Zone;
             bool midMatchesPawn =
-                UEInterpreter.ToBool(midZone?.GetProp(PK.bWaterZone))
+                UEP.Z(midZone, PK.bWaterZone)
                 == UEInterpreter.ToBool(ZoneOf(pawn, "Region")?.GetProp(PK.bWaterZone));
 
             if (midMatchesPawn) end = mid;

@@ -250,8 +250,8 @@ namespace HP1.UEScript
             // NOT ORIGINAL (author 2026-11-22, DECISIONS 2026-11-22, issue #7; improvement): a new cache of a channel-mode actor
             // starts in the mesh reference pose instead of the leftovers (NewChannelCache), so GetFrame / GetBoneCoords /
             // the render box read defined places; everything the body writes is the original's.
-            bool channelMode = UEInterpreter.ToInt(actor.GetProp(PK.AnimBone)) != 0
-                && UEInterpreter.ToInt(actor.GetProp(PK.Physics)) != 11;
+            bool channelMode = actor.GetI(PK.AnimBone) != 0
+                && actor.GetI(PK.Physics) != 11;
 
             Hp1SkeletalMesh skel = MeshCatalog.Get(meshRef);
             int n = skel.Bones.Length;
@@ -278,18 +278,18 @@ namespace HP1.UEScript
                 return cache;
             }
 
-            float frame = UEInterpreter.AsFloat(actor.GetProp(PK.AnimFrame));
-            float alpha = UEInterpreter.AsFloat(actor.GetProp(PK.TweenAlpha));
+            float frame = actor.GetF(PK.AnimFrame);
+            float alpha = actor.GetF(PK.TweenAlpha);
             bool memo = SameName(cache.Seq, seq) && cache.Frame == frame && cache.Alpha == alpha;
             cache.Repeats = true;
             if (!memo)
             {
                 cache.Writes++;
                 // SampleBones: no blend with the old places (wOld 0) and no root block, so the places depend on the inputs only.
-                cache.Repeats = !UEInterpreter.ToBool(actor.GetProp(PK.bAnimMove))
-                    && (!cache.HasPose || alpha == 1f || UEInterpreter.AsFloat(actor.GetProp(PK.TweenRate)) == 0f);
+                cache.Repeats = !actor.GetZ(PK.bAnimMove)
+                    && (!cache.HasPose || alpha == 1f || actor.GetF(PK.TweenRate) == 0f);
                 if (actor.GetProp(PK.SkelAnim) is not UEResourceRef && skel.AnimObject is not null)
-                    actor.Props["SkelAnim"] = DefaultAnimationRef(meshRef, skel);
+                    actor.Props.Put("SkelAnim", DefaultAnimationRef(meshRef, skel));
                 IReadOnlyDictionary<string, Hp1AnimSequence> anim = AnimationOf(actor, skel);
                 Hp1AnimSequence sequence = anim is not null && anim.TryGetValue(seq, out Hp1AnimSequence found) ? found : null;
                 int count = rootOnly ? 1 : n;
@@ -340,8 +340,8 @@ namespace HP1.UEScript
                 {
                     UEObject ch = channels[i].Object;
                     OverlayChannel(ch, meshRef, skel, places);
-                    if (!UEInterpreter.ToBool(ch.GetProp(PK.bAnimTransient)) || UEInterpreter.ToBool(ch.GetProp(PK.bAnimLoop))
-                        || UEInterpreter.AsFloat(ch.GetProp(PK.AnimLast)) > UEInterpreter.AsFloat(ch.GetProp(PK.AnimFrame)))
+                    if (!ch.GetZ(PK.bAnimTransient) || ch.GetZ(PK.bAnimLoop)
+                        || ch.GetF(PK.AnimLast) > ch.GetF(PK.AnimFrame))
                         continue;
                     DestroyActor(actor.Interp ?? throw new InvalidOperationException(
                         $"ApplyAnim: removing channel {ch.GetProp(PK.Name)} — owner {actor.GetProp(PK.Name)} has no interpreter"), ch);
@@ -461,10 +461,10 @@ namespace HP1.UEScript
         {
             float trackTime = sequence.Movement.TrackTime;
             float t = Math.Min(frame, 1f) * trackTime;
-            float tweenRate = UEInterpreter.AsFloat(actor.GetProp(PK.TweenRate));
+            float tweenRate = actor.GetF(PK.TweenRate);
             // fStack_38 = (+0x14 && TweenRate≠0) ? 1 − TweenAlpha : 0 (142186-142191).
             float wOld = cache.HasPose && tweenRate != 0f ? 1f - alpha : 0f;
-            bool animMove = UEInterpreter.ToBool(actor.GetProp(PK.bAnimMove));
+            bool animMove = actor.GetZ(PK.bAnimMove);
             int[] tracks = TrackMapOf(sequence.Movement, mesh.Bones);
             for (int i = 0; i < count; i++)
             {
@@ -687,7 +687,7 @@ namespace HP1.UEScript
         void OverlayChannel(UEObject channel, UEResourceRef meshRef, Hp1SkeletalMesh mesh, BonePlace[] ownerLocal)
         {
             if (channel is null || channel.Destroyed) return;
-            int root = UEInterpreter.ToInt(channel.GetProp(PK.AnimBone));
+            int root = channel.GetI(PK.AnimBone);
             // A channel at bone 0 (AnimBone 0: cStack_1d clear) runs the FULL body on the channel — its own cache, memo,
             // tween, reference pose for bones without a track, the StartBone walk, its own header and AuxAnims — with the
             // owner's header as param_2: every place it writes is copied to the owner. Campaign channel roots are
@@ -702,7 +702,7 @@ namespace HP1.UEScript
             // DefaultAnimation (0x1041bcc7), the sequence comes from it, and only a missing sequence (GetAnimSeq null)
             // returns without writing; TrackTime 0 still samples key 0.
             if (channel.GetProp(PK.SkelAnim) is not UEResourceRef && mesh.AnimObject is not null)
-                channel.Props["SkelAnim"] = DefaultAnimationRef(meshRef, mesh);
+                channel.Props.Put("SkelAnim", DefaultAnimationRef(meshRef, mesh));
             string seqName = SequenceNameOf(channel);
             IReadOnlyDictionary<string, Hp1AnimSequence> anim = AnimationOf(channel, mesh);
             if (anim is null || !anim.TryGetValue(seqName, out Hp1AnimSequence sequence)) return;
@@ -710,13 +710,13 @@ namespace HP1.UEScript
             int n = ownerLocal.Length;
             if (!_skelCache.TryGetValue(channel, out SkelCache cache) || cache.Places.Length != n)
                 _skelCache[channel] = cache = NewChannelCache(mesh);
-            float tweenRate = UEInterpreter.AsFloat(channel.GetProp(PK.TweenRate));
-            float tweenAlpha = UEInterpreter.AsFloat(channel.GetProp(PK.TweenAlpha));
+            float tweenRate = channel.GetF(PK.TweenRate);
+            float tweenAlpha = channel.GetF(PK.TweenAlpha);
             float wOld = cache.HasPose && tweenRate != 0f ? 1f - tweenAlpha : 0f;   // 0x1041bf0c..0x1041bf1a
             BonePlace[] written = cache.Places;
             cache.Writes++;
 
-            float t = Math.Min(UEInterpreter.AsFloat(channel.GetProp(PK.AnimFrame)), 1f);
+            float t = Math.Min(channel.GetF(PK.AnimFrame), 1f);
             // `AnimBone <= i && i <= Bones[AnimBone].NumChildren + AnimBone` [HP2 0x1042a81d..0x1042a83b]: Bones[AnimBone] is read only
             // for a bone index i >= AnimBone, so an AnimBone past the mesh's bones writes nothing.
             int last = root < n ? Math.Min(n - 1, root + mesh.Bones[root].NumChildren) : -1;
@@ -736,7 +736,7 @@ namespace HP1.UEScript
             // The tail runs on the channel's header as well (0x1041d571..): HasPose, Seq, Frame, Alpha, then the
             // channel's own AuxAnims into its own buffer (not copied to the owner).
             cache.HasPose = true; cache.Seq = seqName;
-            cache.Frame = UEInterpreter.AsFloat(channel.GetProp(PK.AnimFrame));
+            cache.Frame = channel.GetF(PK.AnimFrame);
             cache.Alpha = tweenAlpha;
             OverlayChannelsOf(channel, meshRef, mesh, written);
         }
@@ -800,7 +800,7 @@ namespace HP1.UEScript
             }
             int frameVerts = mesh.Lod?.FrameVerts ?? throw new InvalidDataException($"GetFrame: mesh {mesh.Name} has no FrameVerts (+0xf0)");
             int n = Math.Min(lodRequest, frameVerts), groups = mesh.WeightStart.Length;
-            var result = new Vector3[n];
+            Vector3[] result = _poseSet?.Points(n, clear: true) ?? new Vector3[n];
             static X87Ext X(float v) => X87Ext.From(v);
             bool pc24 = UEWorldFrameProducer.FastMathWindow;
             static X87Ext M(float a, float b) => X87Ext.From(a) * X87Ext.From(b);   // a float product is exact in 64 bits
@@ -876,7 +876,7 @@ namespace HP1.UEScript
         // No carriers in the campaign: no class defaults bAnimByOwner=True (--dumpdefaults over 812 classes), no write in
         // .uc, no name in .unr (only the declaration in Engine.u).
         static UEObject AnimSourceOf(UEObject actor)
-            => UEInterpreter.ToBool(actor.GetProp(PK.bAnimByOwner)) && actor.GetProp(PK.Owner) is UEObject owner ? owner : actor;
+            => actor.GetZ(PK.bAnimByOwner) && actor.GetProp(PK.Owner) is UEObject owner ? owner : actor;
 
         // ── BONE IN THE WORLD: USkeletalMesh::GetBoneCoords (Engine.dll.c:77972-78050)
         //
@@ -1245,7 +1245,15 @@ namespace HP1.UEScript
         // (ViewSet unset): UEWorldFrameProducer merges the draws into per-actor parts.
         // frame — Frame->Coords of the FSceneNode drawing the actor (the GetFrame coords and the weapon point's frame).
         public void DrawMeshActor(UEObject o, bool identity, BrushCoords frame, List<UEObject> drawn) => DrawMeshActor(o, identity, frame, drawn, null, _ => -1);
+        // The frame set the poses of the running DrawMeshActor go into (UEFrameSets.Building; null: allocated).
+        UEFrameSet _poseSet;
         public void DrawMeshActor(UEObject o, bool identity, BrushCoords frame, List<UEObject> drawn, List<MeshPose> poses, Func<UEObject, int> request)
+        {
+            _poseSet = poses is null ? null : FrameProducer?.Sets.Building;
+            try { DrawMeshActorBody(o, identity, frame, drawn, poses, request); }
+            finally { _poseSet = null; }
+        }
+        void DrawMeshActorBody(UEObject o, bool identity, BrushCoords frame, List<UEObject> drawn, List<MeshPose> poses, Func<UEObject, int> request)
         {
             drawn.Add(o);
             bool weapon = RenderMeshFrame(o, identity, request(o), out SkelCache cache, out Vector3[] lodPoints, out int level);
@@ -1255,8 +1263,8 @@ namespace HP1.UEScript
                     lodPoints ?? PosePointsFromCache(SkeletalMeshOf(o), cache), new[] { new MeshLodPart(level, -1) }, latePass));
             if (!weapon || !UEInterpreter.ClassIsA(o.Class, "Pawn")) return;
             RenderWeaponCoords(o, cache, frame, out Vector3 wloc, out UERotator wrot);
-            o.Props["WeaponRot"] = wrot;
-            o.Props["WeaponLoc"] = wloc;
+            o.Props.Put("WeaponRot", wrot);
+            o.Props.Put("WeaponLoc", wloc);
             if (DrawWeaponLogActor is not null && string.Equals(o.GetProp(PK.Name)?.ToString(), DrawWeaponLogActor, StringComparison.OrdinalIgnoreCase))
             {
                 // HP2_BOOT_DRAWWEAPON=<Actor> (the host's HP2_LEVEL_DRAWWEAPON): each draw's frame coords, the weapon bone's
@@ -1271,14 +1279,14 @@ namespace HP1.UEScript
 
             if (o.GetProp(PK.Weapon) is UEObject w
                 && w.GetProp(PK.ThirdPersonMesh) is UEResourceRef
-                && !UEInterpreter.ToBool(w.GetProp(PK.bHidden)))
+                && !w.GetZ(PK.bHidden))
             {
                 WeaponThirdPersonDraws++;
                 object mesh = w.GetProp(PK.Mesh), tpMesh = w.GetProp(PK.ThirdPersonMesh);
                 object scale = w.GetProp(PK.DrawScale), tpScale = w.GetProp(PK.ThirdPersonScale);
-                w.Props["ThirdPersonMesh"] = mesh; w.Props["Mesh"] = tpMesh;
-                w.Props["ThirdPersonScale"] = scale; w.Props["DrawScale"] = tpScale;
-                w.Props["Rotation"] = new UERotator(0, 0, 0);
+                w.Props.Put("ThirdPersonMesh", mesh); w.Props.Put("Mesh", tpMesh);
+                w.Props.Put("ThirdPersonScale", scale); w.Props.Put("DrawScale", tpScale);
+                w.Props.Put("Rotation", new UERotator(0, 0, 0));
                 // FUN_10b338f0 — polygon flags, a pure function; the weapon DrawMesh
                 // with the same identity: RendMap and URender+0x3c are the same.
                 drawn.Add(w);
@@ -1286,7 +1294,7 @@ namespace HP1.UEScript
                 if (poses is not null)
                 {
                     Vector3[] pts = wLod ?? PosePointsFromCache(SkeletalMeshOf(w), wc);
-                    Vector3 wl = UEInterpreter.AsVector3(w.GetProp(PK.Location));
+                    Vector3 wl = w.GetV(PK.Location);
                     var ax = UEValue.GetAxes(wrot);
                     for (int i = 0; i < pts.Length; i++)
                     {
@@ -1299,19 +1307,19 @@ namespace HP1.UEScript
                 }
                 mesh = w.GetProp(PK.Mesh); tpMesh = w.GetProp(PK.ThirdPersonMesh);
                 scale = w.GetProp(PK.DrawScale); tpScale = w.GetProp(PK.ThirdPersonScale);
-                w.Props["ThirdPersonMesh"] = mesh; w.Props["Mesh"] = tpMesh;
-                w.Props["ThirdPersonScale"] = scale; w.Props["DrawScale"] = tpScale;
-                bool steady = UEInterpreter.ToBool(w.GetProp(PK.bSteadyFlash3rd));
-                if (steady) w.Props["bSteadyToggle"] = !UEInterpreter.ToBool(w.GetProp(PK.bSteadyToggle));
-                bool flash = (steady && (!UEInterpreter.ToBool(w.GetProp(PK.bToggleSteadyFlash))
-                                         || UEInterpreter.ToBool(w.GetProp(PK.bSteadyToggle))))
-                    || (!UEInterpreter.ToBool(w.GetProp(PK.bFirstFrame))
-                        && UEInterpreter.ToInt(w.GetProp(PK.FlashCount)) != UEInterpreter.ToInt(w.GetProp(PK.OldFlashCount)));
+                w.Props.Put("ThirdPersonMesh", mesh); w.Props.Put("Mesh", tpMesh);
+                w.Props.Put("ThirdPersonScale", scale); w.Props.Put("DrawScale", tpScale);
+                bool steady = w.GetZ(PK.bSteadyFlash3rd);
+                if (steady) w.Props.Put("bSteadyToggle", !w.GetZ(PK.bSteadyToggle));
+                bool flash = (steady && (!w.GetZ(PK.bToggleSteadyFlash)
+                                         || w.GetZ(PK.bSteadyToggle)))
+                    || (!w.GetZ(PK.bFirstFrame)
+                        && w.GetI(PK.FlashCount) != w.GetI(PK.OldFlashCount));
                 if (flash && w.GetProp(PK.MuzzleFlashMesh) is not null)
                     throw new NotSupportedException(
                         $"DrawActorSprite: third-person muzzle flash (MuzzleFlashMesh, Render.dll 0x10b33103-0x10b332c1) not ported weapon={w.GetProp(PK.Name)}");
-                w.Props["bFirstFrame"] = false;
-                w.Props["OldFlashCount"] = (byte)UEInterpreter.ToInt(w.GetProp(PK.FlashCount));
+                w.Props.Put("bFirstFrame", false);
+                w.Props.Put("OldFlashCount", (byte)w.GetI(PK.FlashCount));
             }
             if (o.GetProp(PK.PlayerReplicationInfo) is UEObject pri && pri.GetProp(PK.HasFlag) is UEObject)
                 throw new NotSupportedException(
@@ -1328,7 +1336,7 @@ namespace HP1.UEScript
         {
             if (self.GetProp(PK.Mesh) is not UEResourceRef meshRef
                 || !meshRef.Class.Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase))
-                return UEInterpreter.AsVector3(self.GetProp(PK.Location));
+                return self.GetV(PK.Location);
             if (MeshCatalog is null)
                 throw new InvalidOperationException($"BonePos {self.GetProp(PK.Name)}: skeletal mesh {meshRef.ObjectPath} but the runtime has no mesh catalog");
             Hp1SkeletalMesh mesh = MeshCatalog.Get(meshRef);
@@ -1344,7 +1352,7 @@ namespace HP1.UEScript
         {
             if (self.GetProp(PK.Mesh) is not UEResourceRef meshRef
                 || !meshRef.Class.Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase))
-                return UEValue.AsRotator(self.GetProp(PK.Rotation));
+                return self.GetR(PK.Rotation);
             if (MeshCatalog is null)
                 throw new InvalidOperationException($"BoneRot {self.GetProp(PK.Name)}: skeletal mesh {meshRef.ObjectPath} but the runtime has no mesh catalog");
             Hp1SkeletalMesh mesh = MeshCatalog.Get(meshRef);

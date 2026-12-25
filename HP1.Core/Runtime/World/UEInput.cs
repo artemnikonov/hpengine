@@ -181,10 +181,10 @@ namespace HP1.UEScript
             {
                 string name = p.Name?.ToString();
                 if (name is null) continue;
-                float v = UEInterpreter.AsFloat(pawn.GetProp(name));
+                float v = pawn.GetF(name);
                 float r = hp3 ? (X87Ext.From(scale3) * X87Ext.From(v)).ToFloat() : X87Ext.Round64(scale * X87Ext.From(v)).ToFloat();
                 // HP3: an unchanged value is not written (the same bits; a write would only materialize a default slot)
-                if (!hp3 || BitConverter.SingleToInt32Bits(r) != BitConverter.SingleToInt32Bits(v)) pawn.Props[name] = r;
+                if (!hp3 || BitConverter.SingleToInt32Bits(r) != BitConverter.SingleToInt32Bits(v)) pawn.Props.Put(name, r);
             }
         }
 
@@ -194,7 +194,7 @@ namespace HP1.UEScript
         // SetMouseCapture (WinDrv FUN_11109280, WinDrv.dll.c:11541): Viewport bit0 = !Capture (bWindowsMouseAvailable).
         public static void SetMouseCapture(UEObject console, bool captured)
         {
-            if (console?.GetProp("Viewport") is UEObject vp) vp.Props["bWindowsMouseAvailable"] = !captured;
+            if (console?.GetProp("Viewport") is UEObject vp) vp.Props.Put("bWindowsMouseAvailable", !captured);
         }
 
         // UGameEngine::MousePosition (Engine.dll.c:134790): Viewport+0x3c/+0x40 = WindowsMouseX/Y, the client position of the
@@ -203,8 +203,8 @@ namespace HP1.UEScript
         public static void MousePosition(UEObject console, float x, float y)
         {
             if (console?.GetProp("Viewport") is not UEObject vp) return;
-            vp.Props["WindowsMouseX"] = x;
-            vp.Props["WindowsMouseY"] = y;
+            vp.Props.Put("WindowsMouseX", x);
+            vp.Props.Put("WindowsMouseY", y);
         }
 
         // ── Device side of UWindowsViewport (WinDrv), owned here ────────────
@@ -245,7 +245,13 @@ namespace HP1.UEScript
         // POVCTS): axes in winmm units (0..65535, centre 32768), dwButtons bit i = button i+1, dwPOV in hundredths of a
         // degree clockwise from forward or JOY_POVCENTERED (0xFFFF). The frontend fills it from the raw device; the meaning
         // is all here.
-        public struct JoyInfo { public uint X, Y, Z, R, U, V, Buttons, Pov; }
+        public struct JoyInfo
+        {
+            public uint X, Y, Z, R, U, V, Buttons, Pov;
+            // NOT ORIGINAL (D-75 addition, author 2026-12-22, issue #24): a gamepad's d-pad directions held together, bit 0 =
+            // JoyPovUp, 1 = Down, 2 = Left, 3 = Right. 0 for a joystick: its POV is the one angle above.
+            public uint PovHeld;
+        }
         // JOYCAPS fields shipped reads: wNumButtons (Client+0x1c4 = 0x188+0x3c) and wCaps (Client+0x1e8 = 0x188+0x60;
         // JOYCAPS_HASZ 1, HASR 2, HASU 4, HASV 8, POV4DIR 0x20, POVCTS 0x40).
         public struct JoyCaps { public uint NumButtons, Caps; }
@@ -349,6 +355,18 @@ namespace HP1.UEScript
             if ((_joyCaps.Caps & 4) != 0) InputEvent(interp, console, pawn, names[0xe8], InputAction.Axis, JoystickAxis(j.U, _scaleRUV, _deadZoneRUV));
             if ((_joyCaps.Caps & 8) != 0) InputEvent(interp, console, pawn, names[0xe9], InputAction.Axis, JoystickAxis(j.V, vScale, _deadZoneRUV));
             if ((_joyCaps.Caps & 0x60) == 0) return;
+            // NOT ORIGINAL (D-75 addition, issue #24): a gamepad's d-pad presses every direction held, so two bound to movement
+            // work together (forward + turn). A joystick's POV hat is one angle: a diagonal (4500...) presses none, below.
+            if (j.PovHeld != 0)
+            {
+                for (int d = 0; d < 4; d++)
+                {
+                    if ((j.PovHeld & (1u << d)) == 0) continue;
+                    if (!_down.Contains(names[0xf0 + d])) InputEvent(interp, console, pawn, names[0xf0 + d], InputAction.Press, 0f);
+                    _handled[0xf0 + d] = true;
+                }
+                return;
+            }
             int pov = j.Pov switch { 0 => 0xf0, 18000 => 0xf1, 27000 => 0xf2, 9000 => 0xf3, _ => -1 };
             if (pov < 0) return;
             if (!_down.Contains(names[pov])) InputEvent(interp, console, pawn, names[pov], InputAction.Press, 0f);
@@ -409,8 +427,8 @@ namespace HP1.UEScript
                     if (!p.PropertyFlags.HasFlag(UELib.Flags.PropertyFlag.Input)) continue;
                     string name = p.Name?.ToString();
                     if (name is null) continue;
-                    if (p is UByteProperty) pawn.Props[name] = (byte)0;
-                    else if (p is UFloatProperty) pawn.Props[name] = 0f;
+                    if (p is UByteProperty) pawn.Props.Put(name, (byte)0);
+                    else if (p is UFloatProperty) pawn.Props.Put(name, 0f);
                 }
         }
 
@@ -668,14 +686,14 @@ namespace HP1.UEScript
                     : IsButtonProp(actor.Class, prop) ? actor
                     : actor.GetProp("Pawn") is UEObject pawn && IsButtonProp(pawn.Class, prop) ? pawn : null;
                 if (holder is null) return Bad("Button");
-                if (action == InputAction.Press) holder.Props[prop] = (byte)1;
-                else if (button && action == InputAction.Release && UEInterpreter.ToInt(holder.GetProp(prop)) != 0) holder.Props[prop] = (byte)0;
+                if (action == InputAction.Press) holder.Props.Put(prop, (byte)1);
+                else if (button && action == InputAction.Release && holder.GetI(prop) != 0) holder.Props.Put(prop, (byte)0);
                 return true;
             }
             if (string.Equals(head, "TOGGLE", StringComparison.OrdinalIgnoreCase))
             {
                 if (actor is null || prop is null || !IsButtonProp(actor.Class, prop)) return Bad("Toggle");
-                if (action == InputAction.Press) actor.Props[prop] = (byte)(UEInterpreter.ToInt(actor.GetProp(prop)) ^ 0x80);
+                if (action == InputAction.Press) actor.Props.Put(prop, (byte)(actor.GetI(prop) ^ 0x80));
                 return true;
             }
             if (string.Equals(head, "AXIS", StringComparison.OrdinalIgnoreCase))
@@ -684,25 +702,25 @@ namespace HP1.UEScript
                 // Parse SPEED= (1.0), SPEEDBASE= (0.0), INVERT= (int, 1), DEADZONE= (0.0) [0x1042ad7e..0x1042ade7]
                 double speed = ParseFloatOption(rest, "SPEED=", 1.0f), speedBase = ParseFloatOption(rest, "SPEEDBASE=", 0.0f);
                 double invert = ParseIntOption(rest, "INVERT=", 1), deadZone = ParseFloatOption(rest, "DEADZONE=", 0.0f);
-                double cur = UEInterpreter.AsFloat(actor.GetProp(prop));
+                double cur = actor.GetF(prop);
                 if (speedBase <= 0.0)
                 {
                     // Axis: fld Delta; fimul Invert; fmul Speed; fmul 0.01f; fadd; fstp. Hold: the same without 0.01. Others: nothing.
-                    if (action == InputAction.Axis) actor.Props[prop] = (float)(delta * invert * speed * (double)0.01f + cur);
-                    else if (action == InputAction.Hold) actor.Props[prop] = (float)(delta * invert * speed + cur);
+                    if (action == InputAction.Axis) actor.Props.Put(prop, (float)(delta * invert * speed * (double)0.01f + cur));
+                    else if (action == InputAction.Hold) actor.Props.Put(prop, (float)(delta * invert * speed + cur));
                     return true;
                 }
                 // SpeedBase > 0 [0x1042adfc..0x1042ae6a]: the original reads Speed (not Delta) here, for every action: |Speed| <=
                 // DeadZone -> nothing; else Invert * SpeedBase * +-((|Speed| - DeadZone) / (1 - DeadZone)) added.
                 if (Math.Abs(speed) <= deadZone) return true;
                 double f = speed > 0.0 ? (speed - deadZone) / (1.0 - deadZone) : -((-speed - deadZone) / (1.0 - deadZone));
-                actor.Props[prop] = (float)(invert * speedBase * f + cur);
+                actor.Props.Put(prop, (float)(invert * speedBase * f + cur));
                 return true;
             }
             if (string.Equals(head, "COUNT", StringComparison.OrdinalIgnoreCase))
             {
                 if (actor is null || prop is null || !IsButtonProp(actor.Class, prop)) return Bad("Count");
-                actor.Props[prop] = (byte)(UEInterpreter.ToInt(actor.GetProp(prop)) + 1);   // inc byte ptr [eax]
+                actor.Props.Put(prop, (byte)(actor.GetI(prop) + 1));   // inc byte ptr [eax]
                 return true;
             }
             // KEYNAME [0x1042af46]: Ar.Log(GetKeyName(appAtoi(rest))) (vtable +0x88, HP3 body 0x1042b690: the name without its
@@ -764,16 +782,16 @@ namespace HP1.UEScript
             {
                 string prop = FirstToken(rest);
                 if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Button_command"); _ar?.Invoke("Bad Button command"); return true; }
-                if (action == InputAction.Press) pawn.Props[prop] = (byte)1;
+                if (action == InputAction.Press) pawn.Props.Put(prop, (byte)1);
                 else if (action == InputAction.Release
-                      && UEInterpreter.ToInt(pawn.GetProp(prop)) != 0) pawn.Props[prop] = (byte)0;
+                      && pawn.GetI(prop) != 0) pawn.Props.Put(prop, (byte)0);
                 return true;
             }
             else if (string.Equals(head, "PULSE", StringComparison.OrdinalIgnoreCase))
             {
                 string prop = FirstToken(rest);
                 if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Button_command"); _ar?.Invoke("Bad Button command"); return true; }
-                if (action == InputAction.Press) pawn.Props[prop] = (byte)1;
+                if (action == InputAction.Press) pawn.Props.Put(prop, (byte)1);
                 return true;
             }
             else if (string.Equals(head, "TOGGLE", StringComparison.OrdinalIgnoreCase))
@@ -781,7 +799,7 @@ namespace HP1.UEScript
                 string prop = FirstToken(rest);
                 if (prop is null || !IsButtonProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Toggle_command"); _ar?.Invoke("Bad Toggle command"); return true; }
                 if (action == InputAction.Press)
-                    pawn.Props[prop] = (byte)(UEInterpreter.ToInt(pawn.GetProp(prop)) ^ 0x80);
+                    pawn.Props.Put(prop, (byte)(pawn.GetI(prop) ^ 0x80));
                 return true;
             }
             else if (string.Equals(head, "AXIS", StringComparison.OrdinalIgnoreCase))
@@ -790,11 +808,11 @@ namespace HP1.UEScript
                 if (prop is null || !IsAxisProp(pawn.Class, prop)) { Log($"input_bad command=\"{command}\" reason=Bad_Axis_command"); _ar?.Invoke("Bad Axis command"); return true; }
                 float speed = ParseFloatOption(rest, "SPEED=", 1.0f);
                 float speedBase = ParseFloatOption(rest, "SPEEDBASE=", 0.0f);
-                float current = UEInterpreter.AsFloat(pawn.GetProp(prop));
+                float current = pawn.GetF(prop);
                 // Chains in an x87 register, one fstp store (disasm 0x103a547b..0x103a54bd).
-                if (speedBase > 0f) pawn.Props[prop] = X87.MulMulAdd(delta, speedBase, speed, current);
-                else if (action == InputAction.Axis) pawn.Props[prop] = X87.MulMulAdd(delta, speed, 0.01f, current);
-                else if (action == InputAction.Hold) pawn.Props[prop] = X87.MulMulAdd(delta, speed, 1f, current);
+                if (speedBase > 0f) pawn.Props.Put(prop, X87.MulMulAdd(delta, speedBase, speed, current));
+                else if (action == InputAction.Axis) pawn.Props.Put(prop, X87.MulMulAdd(delta, speed, 0.01f, current));
+                else if (action == InputAction.Hold) pawn.Props.Put(prop, X87.MulMulAdd(delta, speed, 1f, current));
                 return true;
             }
 

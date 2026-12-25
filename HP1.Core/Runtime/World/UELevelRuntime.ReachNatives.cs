@@ -56,13 +56,13 @@ namespace HP1.UEScript
             // Water WINS over physics: a pawn whose own Region zone is water
             // swims regardless of its Physics value (102980).
             UEObject myZone = ZoneOf(self, "Region");
-            if (UEInterpreter.ToBool(myZone?.GetProp(PK.bWaterZone)))
+            if (UEP.Z(myZone, PK.bWaterZone))
                 return SwimReachable(interp, self, dest, tolerance, 0, target);
 
             // PHYS_Walking (1) and PHYS_Falling (3) both walk; PHYS_Flying (4)
             // flies; EVERY other physics value is "unreachable" with no
             // computation at all (102998).
-            switch (UEInterpreter.ToInt(self.GetProp(PK.Physics)))
+            switch (self.GetI(PK.Physics))
             {
                 case 1:
                 case 3: return WalkReachable(interp, self, dest, tolerance, 0, target);
@@ -76,7 +76,7 @@ namespace HP1.UEScript
             bool bKnowVisible)
         {
             if (self is null) return 0;
-            Vector3 loc = UEInterpreter.AsVector3(self.GetProp(PK.Location));
+            Vector3 loc = self.GetV(PK.Location);
 
             // Range gate — HORIZONTAL ONLY, Z is not part of the distance
             // (73865). Shipped also passes when GIsEditor != 0; the port has no
@@ -89,13 +89,13 @@ namespace HP1.UEScript
             // Water gate: refuse only when I am not ALREADY in water, cannot
             // swim, and the destination is water (73873).
             if (!UEInterpreter.ToBool(ZoneOf(self, "Region")?.GetProp(PK.bWaterZone))
-                && !UEInterpreter.ToBool(self.GetProp(PK.bCanSwim))
-                && UEInterpreter.ToBool(destZone?.GetProp(PK.bWaterZone)))
+                && !self.GetZ(PK.bCanSwim)
+                && UEP.Z(destZone, PK.bWaterZone))
                 return 0;
 
             // Pain gate — reads FootRegion, NOT Region (73876).
             if (!UEInterpreter.ToBool(ZoneOf(self, "FootRegion")?.GetProp(PK.bPainZone))
-                && UEInterpreter.ToBool(destZone?.GetProp(PK.bPainZone))
+                && UEP.Z(destZone, PK.bPainZone)
                 && !SameDamageType(destZone, self))
                 return 0;
 
@@ -104,7 +104,7 @@ namespace HP1.UEScript
             if (!bKnowVisible)
             {
                 Vector3 eye = new Vector3(loc.x, loc.y,
-                    loc.z + UEInterpreter.AsFloat(self.GetProp(PK.BaseEyeHeight)));
+                    loc.z + self.GetF(PK.BaseEyeHeight));
                 if (Bsp is null)
                     throw new System.InvalidOperationException("pointReachable: level BSP not loaded — the shipped visibility check would be skipped silently (§8)");
                 if (!Bsp.FastLineCheckClear(dest, eye)) return 0;
@@ -114,7 +114,7 @@ namespace HP1.UEScript
             // adopts the spot actually REACHED, then puts the pawn back.
             if (FarMove(interp, self, dest, bTest: true, bNoCheck: false))
             {
-                dest = UEInterpreter.AsVector3(self.GetProp(PK.Location));
+                dest = self.GetV(PK.Location);
                 FarMove(interp, self, loc, bTest: true, bNoCheck: true);
             }
 
@@ -127,8 +127,8 @@ namespace HP1.UEScript
         {
             if (self is null || target is null) return 0;
 
-            Vector3 loc = UEInterpreter.AsVector3(self.GetProp(PK.Location));
-            Vector3 targetLoc = UEInterpreter.AsVector3(target.GetProp(PK.Location));
+            Vector3 loc = self.GetV(PK.Location);
+            Vector3 targetLoc = target.GetV(PK.Location);
             Vector3 delta = targetLoc - loc;
             // 0x103dbac4..0x103dbb1a: differences and (dx² + dy²) + dz² in the register, one fstp dword. FULL 3D here.
             float dist2 = DistSq87(targetLoc, loc).ToFloat();
@@ -139,7 +139,7 @@ namespace HP1.UEScript
                 // Pawn targets: pain read from the TARGET's FootRegion, and the
                 // 800-unit range gate is SKIPPED entirely (62500-62508).
                 UEObject footZone = ZoneOf(target, "FootRegion");
-                if (UEInterpreter.ToBool(footZone?.GetProp(PK.bPainZone))
+                if (UEP.Z(footZone, PK.bPainZone)
                     && !SameDamageType(footZone, self))
                     return 0;
             }
@@ -150,7 +150,7 @@ namespace HP1.UEScript
                 // GIsEditor == 0, which always holds in the game runtime.
                 if (dist2 > ReachMaxRangeSquared) return 0;
                 UEObject regionZone = ZoneOf(target, "Region");
-                if (UEInterpreter.ToBool(regionZone?.GetProp(PK.bPainZone))
+                if (UEP.Z(regionZone, PK.bPainZone)
                     && !SameDamageType(regionZone, self))
                     return 0;
             }
@@ -159,7 +159,7 @@ namespace HP1.UEScript
             // "I am already in water" disjunct — being in water does not excuse
             // a non-swimmer here.
             if (UEInterpreter.ToBool(ZoneOf(target, "Region")?.GetProp(PK.bWaterZone))
-                && !UEInterpreter.ToBool(self.GetProp(PK.bCanSwim)))
+                && !self.GetZ(PK.bCanSwim))
                 return 0;
 
             // Line probe from the EYES (62527-62541). Shipped runs the ACTOR-AWARE
@@ -171,7 +171,7 @@ namespace HP1.UEScript
             if (!bKnowVisible)
             {
                 Vector3 eye = new Vector3(loc.x, loc.y,
-                    loc.z + UEInterpreter.AsFloat(self.GetProp(PK.BaseEyeHeight)));
+                    loc.z + self.GetF(PK.BaseEyeHeight));
                 // Shipped passes `this` as the chain root (62533). The walk goes
                 // UPWARDS — self, self.Owner, self.Owner.Owner … — and a candidate
                 // is skipped only when it appears IN that chain. So this excludes
@@ -194,9 +194,9 @@ namespace HP1.UEScript
                 // `fst dword [ebp+0xc]` (0x103dbd35) without fistp/_ftol.
                 // Inside the envelope the answer is a bare 1 — the dispatcher is
                 // never consulted (62556).
-                if (ActorReachMelee(UEInterpreter.AsFloat(self.GetProp(PK.CollisionRadius)),
-                        UEInterpreter.AsFloat(self.GetProp(PK.MeleeRange)),
-                        UEInterpreter.AsFloat(target.GetProp(PK.CollisionRadius)), dist2, out tolerance))
+                if (ActorReachMelee(self.GetF(PK.CollisionRadius),
+                        self.GetF(PK.MeleeRange),
+                        target.GetF(PK.CollisionRadius), dist2, out tolerance))
                     return 1;
 
                 // Far Pawn targets restate the goal as "get within 800 units"
@@ -211,15 +211,15 @@ namespace HP1.UEScript
                 // `fstp dword [ebp+0xc]` (0x103dbee2), no truncation.
                 if (UEInterpreter.ClassIsA(target.Class, "Inventory")
                     || UEInterpreter.ClassIsA(target.Class, "Trigger"))
-                    tolerance = (float)(((double)UEInterpreter.AsFloat(target.GetProp(PK.CollisionRadius))
-                        + UEInterpreter.AsFloat(self.GetProp(PK.CollisionRadius))) - 2.0);
+                    tolerance = (float)(((double)target.GetF(PK.CollisionRadius)
+                        + self.GetF(PK.CollisionRadius)) - 2.0);
             }
 
             // Probe-and-restore, identical to pointReachable (62571-62583).
             Vector3 dest = targetLoc;
             if (FarMove(interp, self, targetLoc, bTest: true, bNoCheck: false))
             {
-                dest = UEInterpreter.AsVector3(self.GetProp(PK.Location));
+                dest = self.GetV(PK.Location);
                 FarMove(interp, self, loc, bTest: true, bNoCheck: true);
             }
 
@@ -228,7 +228,7 @@ namespace HP1.UEScript
             // WarpZoneMarker (62612-62618).
             UEObject dispatchTarget = target;
             if (!targetIsPawn
-                && !UEInterpreter.ToBool(target.GetProp(PK.bBlockActors))
+                && !target.GetZ(PK.bBlockActors)
                 && !UEInterpreter.ClassIsA(target.Class, "WarpZoneMarker"))
                 dispatchTarget = null;
 
@@ -339,14 +339,14 @@ namespace HP1.UEScript
             float tolerance, int flags, UEObject target)
         {
             flags |= ReachFlagWalk;
-            Vector3 savedLoc = UEInterpreter.AsVector3(self.GetProp(PK.Location));
-            Vector3 savedVel = UEInterpreter.AsVector3(self.GetProp(PK.Velocity));
+            Vector3 savedLoc = self.GetV(PK.Location);
+            Vector3 savedVel = self.GetV(PK.Velocity);
 
             // Probe step. Shipped uses a flat 16 in the editor; the game path is
             // CollisionRadius, widened to at least 128 for a jumper (149014).
-            float radius = UEInterpreter.AsFloat(self.GetProp(PK.CollisionRadius));
+            float radius = self.GetF(PK.CollisionRadius);
             float step = radius;
-            bool canJump = UEInterpreter.ToBool(self.GetProp(PK.bCanJump));
+            bool canJump = self.GetZ(PK.bCanJump);
             if (canJump && step < 128f) step = 128f;
             // The step square is computed ONCE, before the loop (`fstp dword [ebp-0x80]`,
             // 0x103dd0ff — the only store to this slot). Clamping the step to
@@ -356,10 +356,10 @@ namespace HP1.UEScript
 
             // Height tolerance takes the LARGER of the two collision heights
             // when a target is named (149027).
-            float heightTol = UEInterpreter.AsFloat(self.GetProp(PK.CollisionHeight));
+            float heightTol = self.GetF(PK.CollisionHeight);
             if (target is not null)
             {
-                float t = UEInterpreter.AsFloat(target.GetProp(PK.CollisionHeight));
+                float t = target.GetF(PK.CollisionHeight);
                 if (t > heightTol) heightTol = t;
             }
 
@@ -375,7 +375,7 @@ namespace HP1.UEScript
             var localHit = new MoveCheck();
             for (int budget = ReachMaxSteps; stepResult == 1 && budget >= 0; budget--)
             {
-                Vector3 loc = UEInterpreter.AsVector3(self.GetProp(PK.Location));
+                Vector3 loc = self.GetV(PK.Location);
                 float dx = dest.x - loc.x, dy = dest.y - loc.y, dz = dest.z - loc.z;
                 // HORIZONTAL only; slope gate (too high for the horizontal run available, 149053), arrival and
                 // step size from one register chain (WalkReachCompares).
@@ -405,7 +405,7 @@ namespace HP1.UEScript
                     // heightTol (0x103dd5a3-0x103dd5bf: `je` to success when
                     // radius*tan + CollisionHeight > -dz).
                     if (dz < 0f
-                        && WalkRampBelowFits(radius, tan, UEInterpreter.AsFloat(self.GetProp(PK.CollisionHeight)), dz))
+                        && WalkRampBelowFits(radius, tan, self.GetF(PK.CollisionHeight), dz))
                     {
                         success = true;
                         break;
@@ -415,7 +415,7 @@ namespace HP1.UEScript
                     // radius decides (0x103dd5c1-0x103dd636). A target no wider than
                     // the pawn — failure (0x103dd5d5-0x103dd5e3).
                     float otherRadius = target is not null
-                        ? UEInterpreter.AsFloat(target.GetProp(PK.CollisionRadius))
+                        ? target.GetF(PK.CollisionRadius)
                         : 46f;                                  // shipped default
                     if (radius >= otherRadius) continue;
                     if (!WalkRampWideFits(otherRadius, radius, tan, heightTol, dz)) continue;
@@ -446,7 +446,7 @@ namespace HP1.UEScript
                     {
                         stepResult = 0;                         // outside the zones
                     }
-                    else if (UEInterpreter.ToBool(self.GetProp(PK.bCanFly)))
+                    else if (self.GetZ(PK.bCanFly))
                     {
                         flags = FlyReachable(interp, self, dest, tolerance, flags, target);
                         success = flags != 0;
@@ -458,7 +458,7 @@ namespace HP1.UEScript
                         // — this, not a fall, is why a pawn stops at a ledge. The
                         // retry is exactly the `iVar5 = 1` at 149133; without a
                         // shrink the loop ends here.
-                        float maxStep = UEInterpreter.AsFloat(self.GetProp(PK.MaxStepHeight));
+                        float maxStep = self.GetF(PK.MaxStepHeight);
                         if (result == -1 && maxStep < step) { step = maxStep; stepResult = 1; }
                     }
                     else
@@ -473,7 +473,7 @@ namespace HP1.UEScript
                         // always normalises flat — a ULP divergence; FindBestJump does not
                         // read the vector, FindJumpUp does.
                         Vector3 jumpVec = SafeNormal(flat)
-                            * UEInterpreter.AsFloat(self.GetProp(PK.GroundSpeed));
+                            * self.GetF(PK.GroundSpeed);
                         // Restore flag 1 at this call site — the pawn KEEPS the
                         // ground it gained and the loop walks on from the
                         // landing spot (disassembly 0x103dd353 `push 1`; the
@@ -499,11 +499,11 @@ namespace HP1.UEScript
                 // comes before the bCanSwim check; swimming only for a swimmer outside
                 // a foreign pain zone (149152).
                 UEObject zone = ZoneOf(self, "Region");
-                if (UEInterpreter.ToBool(zone?.GetProp(PK.bWaterZone)))
+                if (UEP.Z(zone, PK.bWaterZone))
                 {
                     stepResult = 0;
-                    if (UEInterpreter.ToBool(self.GetProp(PK.bCanSwim))
-                        && (!UEInterpreter.ToBool(zone.GetProp(PK.bPainZone))
+                    if (self.GetZ(PK.bCanSwim)
+                        && (!zone.GetZ(PK.bPainZone)
                             || SameDamageType(zone, self)))
                     {
                         flags = SwimReachable(interp, self, dest, tolerance, flags, target);
@@ -535,17 +535,17 @@ namespace HP1.UEScript
             float tolerance, int flags, UEObject target)
         {
             flags |= ReachFlagFly;
-            Vector3 savedLoc = UEInterpreter.AsVector3(self.GetProp(PK.Location));
-            Vector3 savedVel = UEInterpreter.AsVector3(self.GetProp(PK.Velocity));
+            Vector3 savedLoc = self.GetV(PK.Location);
+            Vector3 savedVel = self.GetV(PK.Velocity);
 
-            float step = UEInterpreter.AsFloat(self.GetProp(PK.CollisionRadius));
+            float step = self.GetF(PK.CollisionRadius);
             if (step < 200f) step = 200f;
-            float height = UEInterpreter.AsFloat(self.GetProp(PK.CollisionHeight));
+            float height = self.GetF(PK.CollisionHeight);
 
             bool success = false, running = true;
             for (int budget = ReachMaxSteps; running && budget >= 0; budget--)
             {
-                Vector3 loc = UEInterpreter.AsVector3(self.GetProp(PK.Location));
+                Vector3 loc = self.GetV(PK.Location);
                 Vector3 delta = dest - loc;
                 if (ReachArrived(dest, loc, tolerance * tolerance, height, out float d2))   // FULL 3D here
                 {
@@ -567,10 +567,10 @@ namespace HP1.UEScript
                 // In water flight ALWAYS stops — `xor edi, edi`
                 // (0x103dc820) comes before the bCanSwim check (124766-124772).
                 UEObject zone = ZoneOf(self, "Region");
-                if (UEInterpreter.ToBool(zone?.GetProp(PK.bWaterZone)))
+                if (UEP.Z(zone, PK.bWaterZone))
                 {
-                    if (UEInterpreter.ToBool(self.GetProp(PK.bCanSwim))
-                        && (!UEInterpreter.ToBool(zone.GetProp(PK.bPainZone))
+                    if (self.GetZ(PK.bCanSwim)
+                        && (!zone.GetZ(PK.bPainZone)
                             || SameDamageType(zone, self)))
                     {
                         flags = SwimReachable(interp, self, dest, tolerance, flags, target);
@@ -619,18 +619,18 @@ namespace HP1.UEScript
             float tolerance, int flags, UEObject target)
         {
             flags |= ReachFlagSwim;
-            Vector3 savedLoc = UEInterpreter.AsVector3(self.GetProp(PK.Location));
-            Vector3 savedVel = UEInterpreter.AsVector3(self.GetProp(PK.Velocity));
+            Vector3 savedLoc = self.GetV(PK.Location);
+            Vector3 savedVel = self.GetV(PK.Velocity);
 
-            float step = UEInterpreter.AsFloat(self.GetProp(PK.CollisionRadius));
+            float step = self.GetF(PK.CollisionRadius);
             if (step < 200f) step = 200f;
-            float height = UEInterpreter.AsFloat(self.GetProp(PK.CollisionHeight));
+            float height = self.GetF(PK.CollisionHeight);
 
             bool success = false;
             int stepResult = 1;                 // shipped fVar6, seeded non-zero
             for (int budget = ReachMaxSteps; stepResult != 0 && budget >= 0; budget--)
             {
-                Vector3 loc = UEInterpreter.AsVector3(self.GetProp(PK.Location));
+                Vector3 loc = self.GetV(PK.Location);
                 Vector3 delta = dest - loc;
                 if (ReachArrived(dest, loc, tolerance * tolerance, height, out float d2))
                 {
@@ -660,12 +660,12 @@ namespace HP1.UEScript
                 }
 
                 UEObject zone = ZoneOf(self, "Region");
-                if (!UEInterpreter.ToBool(zone?.GetProp(PK.bWaterZone)))
+                if (!UEP.Z(zone, PK.bWaterZone))
                 {
                     // Surfaced. A flier just switches mode; a walker only does so
                     // when the destination sits within a step band overhead AND
                     // an upward probe finds nothing in the way (11876-11900).
-                    if (UEInterpreter.ToBool(self.GetProp(PK.bCanFly)))
+                    if (self.GetZ(PK.bCanFly))
                     {
                         flags = FlyReachable(interp, self, dest, tolerance, flags, target);
                         success = flags != 0;
@@ -675,13 +675,13 @@ namespace HP1.UEScript
                     // (`fadd dword [esi+0x104]` 0x103dccab, `fsub dword
                     // [esi+0x104]` 0x103dcd0d; 11876-11887), not from the `loc`
                     // of the iteration start.
-                    float nowZ = UEInterpreter.AsVector3(self.GetProp(PK.Location)).z;
-                    if (UEInterpreter.ToBool(self.GetProp(PK.bCanWalk))
-                        && dest.z < UEInterpreter.AsFloat(self.GetProp(PK.MaxStepHeight))
+                    float nowZ = self.GetV(PK.Location).z;
+                    if (self.GetZ(PK.bCanWalk)
+                        && dest.z < self.GetF(PK.MaxStepHeight)
                                     + nowZ + 50f)
                     {
                         float zExtent = height
-                            + UEInterpreter.AsFloat(self.GetProp(PK.MaxStepHeight));
+                            + self.GetF(PK.MaxStepHeight);
                         if (dest.z - nowZ > zExtent) zExtent = dest.z - nowZ;
                         // A fresh FCheckResult(1.0) right before the probe (Engine.dll.c:11878-11882).
                         ReachHit probe = ReachMoveActor(interp, self,
@@ -699,7 +699,7 @@ namespace HP1.UEScript
                 }
 
                 // Still in water: a pain zone we are not immune to ends it.
-                if (UEInterpreter.ToBool(zone.GetProp(PK.bPainZone))
+                if (zone.GetZ(PK.bPainZone)
                     && !SameDamageType(zone, self))
                 {
                     success = false;
@@ -723,7 +723,7 @@ namespace HP1.UEScript
                     target.GetProp(PK.markedWarpZone) as UEObject);
 
             FarMove(interp, self, savedLoc, bTest: true, bNoCheck: true);
-            self.Props["Velocity"] = savedVel;
+            self.Props.Put("Velocity", savedVel);
             return success ? flags : 0;
         }
 
@@ -735,8 +735,8 @@ namespace HP1.UEScript
         // UELevelRuntime.Jump.cs.
         int FindJumpUp(UEInterpreter interp, UEObject self, Vector3 jumpVec)
         {
-            float saved = UEInterpreter.AsFloat(self.GetProp(PK.MaxStepHeight));
-            self.Props["MaxStepHeight"] = 48f;
+            float saved = self.GetF(PK.MaxStepHeight);
+            self.Props.Put("MaxStepHeight", 48f);
             try
             {
                 // Its own hit record — deliberately discarded, so it cannot
@@ -748,7 +748,7 @@ namespace HP1.UEScript
                 // this arm never runs in the original.
                 return result == 5 ? 1 : result;
             }
-            finally { self.Props["MaxStepHeight"] = saved; }
+            finally { self.Props.Put("MaxStepHeight", saved); }
         }
 
         // FVector::SafeNormal. UEVector.normalized is the single authority: Core.dll keeps the

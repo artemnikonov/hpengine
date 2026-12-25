@@ -92,9 +92,9 @@ namespace HP1.UEScript
             X87Ext R(X87Ext v) => pc24 ? X87Ext.Round24(v) : X87Ext.Round64(v);
             static X87Ext E(float v) => X87Ext.From(v);
 
-            Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-            Vector3 pre = UEInterpreter.AsVector3(actor.GetProp(PK.PrePivot));
-            UERotator rot = UEInterpreter.AsRotator(actor.GetProp(PK.Rotation));
+            Vector3 loc = actor.GetV(PK.Location);
+            Vector3 pre = actor.GetV(PK.PrePivot);
+            UERotator rot = actor.GetR(PK.Rotation);
             float ds = actor.GetProp(PK.DrawScale) is { } dsv ? UEInterpreter.AsFloat(dsv) : 1f;
             BrushCoords cc = coords;
             float Less(float o, float p, float l) => R(E(o) - R(E(p) + E(l))).ToFloat();
@@ -106,7 +106,7 @@ namespace HP1.UEScript
             UEObject animActor = AnimSourceOf(actor);
             string seqName = (animActor.GetProp(PK.AnimSequence) is UEName sn ? sn.ToString() : animActor.GetProp(PK.AnimSequence)?.ToString()) ?? "None";
             Hp1AnimSequence seq = MeshCatalog.FindSequence(meshRef, seqName);
-            float af = UEInterpreter.AsFloat(animActor.GetProp(PK.AnimFrame));
+            float af = animActor.GetF(PK.AnimFrame);
             Vector3[] pool = vm.Verts;
             Vector3 Pool(int at)
             {
@@ -114,7 +114,7 @@ namespace HP1.UEScript
                     throw new InvalidDataException($"UMesh::GetFrame: vertex {at} outside the pool [{pool.Length}] of {vm.Name} (the original reads past it)");
                 return pool[at];
             }
-            var result = new Vector3[n];
+            Vector3[] result = _poseSet?.Points(n, clear: true) ?? new Vector3[n];
             Vector3 Out(Vector3 p)
             {
                 float dx = p.x - vm.Origin.x, dy = p.y - vm.Origin.y, dz = p.z - vm.Origin.z;
@@ -207,10 +207,10 @@ namespace HP1.UEScript
             }
 
             BrushCoords coords = BrushCoords.Identity;
-            Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-            Vector3 pre = UEInterpreter.AsVector3(actor.GetProp(PK.PrePivot));
+            Vector3 loc = actor.GetV(PK.Location);
+            Vector3 pre = actor.GetV(PK.PrePivot);
             coords.Origin = new Vector3(-(pre.x + loc.x), -(pre.y + loc.y), -(pre.z + loc.z));
-            UERotator rot = UEInterpreter.AsRotator(actor.GetProp(PK.Rotation));
+            UERotator rot = actor.GetR(PK.Rotation);
             coords.MulRotator(rot.Pitch, rot.Yaw, rot.Roll);
             coords.MulRotator(vm.RotPitch, vm.RotYaw, vm.RotRoll);
             float ds = actor.GetProp(PK.DrawScale) is { } dsv ? UEInterpreter.AsFloat(dsv) : 1f;
@@ -223,7 +223,7 @@ namespace HP1.UEScript
             UEObject animActor = AnimSourceOf(actor);
             string seqName = (animActor.GetProp(PK.AnimSequence) is UEName sn ? sn.ToString() : animActor.GetProp(PK.AnimSequence)?.ToString()) ?? "None";
             Hp1AnimSequence seq = MeshCatalog.FindSequence(meshRef, seqName);
-            float animFrame = UEInterpreter.AsFloat(animActor.GetProp(PK.AnimFrame));
+            float animFrame = animActor.GetF(PK.AnimFrame);
             Vector3[] pool = vm.Verts;
             int full = Math.Min(vm.SpecialVerts + request, n), cnt = full;
 
@@ -281,7 +281,7 @@ namespace HP1.UEScript
                 c.PrevFrame = animFrame;
             }
 
-            var result = new Vector3[n];
+            Vector3[] result = _poseSet?.Points(n, clear: true) ?? new Vector3[n];
             for (int k = 0; k < n; k++) result[k] = coords.TransformPoint(c.Verts[k]);
             return result;
         }

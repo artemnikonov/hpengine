@@ -17,7 +17,11 @@ namespace HPEngine
         public static void Show(string bmpPath, bool hidden = false)
         {
             if (!SDL_Init(SDL_InitFlags.SDL_INIT_VIDEO)) throw new InvalidOperationException("splash: " + SDL_GetError());
-            SDL_Surface* image = SDL_LoadBMP(bmpPath);
+            // The file is read here, not by SDL: on Windows SDL opens a path as it is given, which fails beyond 260 characters
+            // (a data folder chosen deep in a tree), while .NET's own file calls handle such a path.
+            byte[] bytes = System.IO.File.ReadAllBytes(bmpPath);
+            SDL_Surface* image;
+            fixed (byte* p = bytes) image = SDL_LoadBMP_IO(SDL_IOFromConstMem((nint)p, (nuint)bytes.Length), true);
             if (image == null) throw new InvalidOperationException($"splash: LoadFileToBitmap failed for '{bmpPath}': {SDL_GetError()}");
             try
             {

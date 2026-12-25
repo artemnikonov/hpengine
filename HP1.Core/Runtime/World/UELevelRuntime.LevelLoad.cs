@@ -46,7 +46,7 @@ namespace HP1.UEScript
             // pass already sees the bit).
             static bool Eligible(UEObject actor) =>
                 actor is not null && !actor.Destroyed
-                && !UEInterpreter.ToBool(actor.GetProp(PK.bScriptInitialized));
+                && !actor.GetZ(PK.bScriptInitialized);
             void EventSweep(string phase)
             {
                 Log($"phase {phase} begin");
@@ -57,7 +57,7 @@ namespace HP1.UEScript
                     if (!Eligible(actor)) continue;
                     UFunction fn = interp.FindEventFunction(actor, phase);
                     if (fn is null) continue;
-                    int export = UEInterpreter.ToInt(actor.GetProp(PK.ExportIndex));
+                    int export = actor.GetI(PK.ExportIndex);
                     Log($"event {phase} actor={export}:{actor.GetProp(PK.Name)}:{actor.Class?.Name} "
                         + $"begin candidates={LifecycleCandidatesHook?.Invoke(fn)}");
                     interp.Invoke(actor, fn);
@@ -97,8 +97,8 @@ namespace HP1.UEScript
             {
                 UEObject actor = Actors[i];
                 if (actor is null || actor.Destroyed
-                    || UEInterpreter.ToBool(actor.GetProp(PK.bScriptInitialized))) continue;
-                SetActorZone(interp, actor, UEInterpreter.AsVector3(actor.GetProp(PK.Location)),
+                    || actor.GetZ(PK.bScriptInitialized)) continue;
+                SetActorZone(interp, actor, actor.GetV(PK.Location),
                     bTest: true, bForceRefresh: true);
             }
             Log("phase SetActorZone end");

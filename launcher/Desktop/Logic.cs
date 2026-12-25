@@ -614,18 +614,16 @@ public static class DataDir
     public static string Hp1(string dataGame) => Chosen(Hp1File(dataGame), dataGame);
     public static string Hp2(string dataGame) => Chosen(Hp2File(dataGame), Path.Combine(Path.GetDirectoryName(Hp2FrontEnd.SaveDir(dataGame)), "game"));
     public static string Hp3(string dataGame) => Chosen(Hp3File(dataGame), Path.Combine(Hp3Scope.Data(dataGame), "game"));
-    static string Chosen(string file, string fallback)
-    {
-        try { var p = File.ReadAllText(file).Trim(); return Path.IsPathRooted(p) ? p : fallback; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return fallback; }
-    }
+    // A folder inside the data folder is kept as "./<relative>" (it moves with the data folder, and a portable folder names
+    // nothing absolute): HPEngine.Packaging.DataLocation.ReadDir / DirText.
+    static string Chosen(string file, string fallback) => HPEngine.Packaging.DataLocation.ReadDir(file, Path.GetDirectoryName(file), fallback);
     public static void SetHp1(string dataGame, string dir) => Save(Hp1File(dataGame), dir);
     public static void SetHp2(string dataGame, string dir) => Save(Hp2File(dataGame), dir);
     public static void SetHp3(string dataGame, string dir) => Save(Hp3File(dataGame), dir);
     static void Save(string file, string dir)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(file));
-        File.WriteAllText(file, dir);
+        File.WriteAllText(file, HPEngine.Packaging.DataLocation.DirText(dir, Path.GetDirectoryName(file)));
     }
 
     // The release archive unpacked INTO the player's game folder: the Launcher sits next to System/ and Maps/, and that
@@ -1077,4 +1075,51 @@ public static class Hp2Options
         (Client, "WindowedViewportX", width.ToString(CultureInfo.InvariantCulture)),
         (Client, "WindowedViewportY", height.ToString(CultureInfo.InvariantCulture)),
     };
+}
+
+// The data folder and portable mode (issue #28; the owner of the rules: hpengine/packaging/DataLocation.cs): what the
+// Launcher says about them. MIRROR: launcher/Launcher.swift DataTexts (launcher/test_update.sh compares --data-texts).
+public static class DataTexts
+{
+    // "3.4 GB" from 1 GB up, else whole MB (at least 1): the same text on every system and in every language.
+    public static string Size(long bytes) => bytes >= 1L << 30
+        ? (bytes / (double)(1L << 30)).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " GB"
+        : Math.Max(1, bytes >> 20) + " MB";
+
+    // The Settings row's value and the Location card's sentence above the path.
+    public static string Mode(HPEngine.Packaging.DataMode m) => m == HPEngine.Packaging.DataMode.Portable ? "Portable" : m == HPEngine.Packaging.DataMode.Custom ? "Custom" : "Default";
+    public static string Where(HPEngine.Packaging.DataMode m) => m == HPEngine.Packaging.DataMode.Portable ? "Games, saves and settings are kept next to the launcher:"
+        : m == HPEngine.Packaging.DataMode.Custom ? "Games, saves and settings are kept in the folder you chose:" : "Games, saves and settings are kept in your user folder:";
+
+    // launcher/test_update.sh --data-texts (launcher/Launcher.swift DataTexts.dump prints the same lines), in English.
+    public static IEnumerable<string> Dump()
+    {
+        foreach (long b in new[] { 0, 1, 1048575, 1048576, 123456789, 1073741823, 1073741824, 3865470566, 1099511627776 }) yield return $"size {b}\t{Size(b)}";
+        foreach (var m in new[] { HPEngine.Packaging.DataMode.Default, HPEngine.Packaging.DataMode.Custom, HPEngine.Packaging.DataMode.Portable })
+            yield return $"mode {m.ToString().ToLowerInvariant()}\t{Mode(m)}\t{Where(m)}";
+        foreach (var (code, detail) in new (string, string)[] { ("no_space", "4000000000\t1000000"), ("read_only", null), ("inside_original", null), ("inside_app", null), ("not_empty", null),
+            ("nested", null), ("translocated", null), ("game_running", null), ("link", null), ("verify", null), ("copy", "disk unplugged"), ("copy", null) })
+            yield return $"error {code}\t" + Error(code, "/Volumes/USB/Data", detail, "/Profile/Application Support/HPEngine");
+    }
+
+    // A refused or failed change (DataLocationException's code, path, detail) in the player's words; from: the folder in use.
+    public static string Error(string code, string path, string detail, string from)
+    {
+        switch (code)
+        {
+            case "no_space":
+                var n = (detail ?? "").Split('\t');
+                return Tr.F("Not enough free space for %@: %@ needed, %@ free.", path, Size(n.Length > 0 && long.TryParse(n[0], out var need) ? need : 0), Size(n.Length > 1 && long.TryParse(n[1], out var free) ? free : 0));
+            case "read_only": return Tr.F("HPEngine can't write to %@. Choose a folder you can change.", path);
+            case "inside_original": return Tr.F("%@ is inside a game folder. HPEngine keeps its data out of game folders. Choose another folder.", path);
+            case "inside_app": return Tr.F("%@ is inside HPEngine's own program files, which an update replaces. Choose another folder.", path);
+            case "not_empty": return Tr.F("%@ already has other files in it. Choose an empty folder.", path);
+            case "nested": return Tr.T("The new folder can't be inside the current data folder or contain it. Choose another folder.");
+            case "translocated": return Tr.T("macOS is running HPEngine from a temporary place because it was opened straight from the download. In Finder, move HPEngine to another folder, open it from there, then turn on portable mode.");
+            case "game_running": return Tr.F("A game is running from %@. Quit the game, then try again.", path);
+            case "link": return Tr.F("%@ can't hold the links your Mods folder uses. Your data was not moved.", path);
+            case "verify": return Tr.F("The move stopped: %@. Nothing was lost: your data is still in %@.", Tr.T("a copied file did not match its original"), from);
+            default: return Tr.F("The move stopped: %@. Nothing was lost: your data is still in %@.", string.IsNullOrEmpty(detail) ? code : detail, from);
+        }
+    }
 }

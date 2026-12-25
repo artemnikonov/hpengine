@@ -109,6 +109,7 @@ namespace HPEngine.Audio
             Mixer.Mix(_frame, n);
             AL?.MixAdd(_frame, n);
             MixedFrames += n;
+            if (s_hashMix) { ulong h = MixHash; foreach (float v in _frame.AsSpan(0, 2 * n)) h = (h ^ BitConverter.SingleToUInt32Bits(v)) * 0x100000001b3UL; MixHash = h; }
             for (int k = 0; k < 2 * n; k += 2)
                 if (_frame[k] != 0f || _frame[k + 1] != 0f) SoundingFrames++;
             _queue.Push(_frame, 2 * n);
@@ -137,6 +138,10 @@ namespace HPEngine.Audio
         public double MixedSeconds; public int CallStopsApplied;
         // What the frame clock mixed into the queue: stereo frames, and those not silent (audit/hp2_audio_check.sh).
         public long MixedFrames, SoundingFrames;
+        // HPENGINE_TEST_AUDIO_HASH=1 (a check's aid): FNV-1a over the bits of every sample the frames mixed, in order.
+        static readonly bool s_hashMix = Environment.GetEnvironmentVariable("HPENGINE_TEST_AUDIO_HASH") == "1";
+        public ulong MixHash = 0xcbf29ce484222325UL;
+        public string MixHashText => s_hashMix ? $", mix hash {MixHash:x16}" : "";
 
         public void Apply(int tick, IReadOnlyList<UEGalaxyAudio.Playback> channels, int resumeSerial, ReverbState reverb, IAudioWorld world)
         {

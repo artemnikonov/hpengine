@@ -59,14 +59,29 @@ namespace HP1.UEScript
     {
         public static int Key(string name) => UEPropKeys.Id(name);
         public static object Get(UEObject o, int k) => o.Props.Get(k);
-        public static Vector3 V(UEObject o, int k) => Get(o, k) is { } v ? UEValue.AsVector3(v) : default;
-        public static UERotator R(UEObject o, int k) => UEValue.AsRotator(Get(o, k));
-        public static float F(UEObject o, int k) => Get(o, k) is { } v ? UEValue.AsFloat(v) : 0f;
-        public static int I(UEObject o, int k) => Get(o, k) is { } v ? UEValue.ToInt(v) : 0;
+        // typed reads and writes of the bag (UEProps.F / I / V / R / Put): no box for a value only typed code touches
+        public static Vector3 V(UEObject o, int k) => o.Props.V(k);
+        public static UERotator R(UEObject o, int k) => o.Props.R(k);
+        public static float F(UEObject o, int k) => o.Props.F(k);
+        public static int I(UEObject o, int k) => o.Props.I(k);
         public static byte B(UEObject o, int k) => (byte)I(o, k);
         public static bool Z(UEObject o, int k) => Get(o, k) is { } v && UEValue.ToBool(v);
         public static bool NotNone(UEObject o, int k) => Get(o, k) is { } v && !(v is UEName n && (string.IsNullOrEmpty(n.Value) || n.Value.Equals("None", StringComparison.OrdinalIgnoreCase)));
         public static void Set(UEObject o, int k, object v) => o.Props.Set(k, v);
+        public static void Set(UEObject o, int k, float v) => o.Props.Put(k, v);
+        public static void Set(UEObject o, int k, int v) => o.Props.Put(k, v);
+        public static void Set(UEObject o, int k, Vector3 v) => o.Props.Put(k, v);
+        public static void Set(UEObject o, int k, UERotator v) => o.Props.Put(k, v);
+        public static void Set(UEObject o, int k, byte v) => o.Props.Put(k, v);
+        // the other primitive types keep their own box (C# would otherwise convert them to one of the overloads above)
+        public static void Set(UEObject o, int k, double v) => o.Props.Set(k, v);
+        public static void Set(UEObject o, int k, long v) => o.Props.Set(k, v);
+        public static void Set(UEObject o, int k, ulong v) => o.Props.Set(k, v);
+        public static void Set(UEObject o, int k, uint v) => o.Props.Set(k, v);
+        public static void Set(UEObject o, int k, short v) => o.Props.Set(k, v);
+        public static void Set(UEObject o, int k, ushort v) => o.Props.Set(k, v);
+        public static void Set(UEObject o, int k, sbyte v) => o.Props.Set(k, v);
+        public static void Set(UEObject o, int k, char v) => o.Props.Set(k, v);
         // a bool field: the shared boxes (UEProps compares values, not boxes)
         public static void Set(UEObject o, int k, bool v) => o.Props.Set(k, v ? UEInterpreter.BoxTrue : UEInterpreter.BoxFalse);
         public static UEObject Obj(UEOctreeActor v) => v is null ? null : v.Obj ?? throw new InvalidOperationException($"{v.Name}: an unbound view stored into a bound actor");
@@ -182,8 +197,8 @@ namespace HP1.UEScript
             for (int p = 0; p < 4; p++)
             {
                 var plane = new UEObject(UEPropLayout.ForStructName("Plane")) { IsStruct = true };
-                for (int a = 0; a < 4; a++) plane.Props[Axes[a]] = v is null ? 0f : v[p * 4 + a];
-                m.Props[Planes[p]] = plane;
+                for (int a = 0; a < 4; a++) plane.Props.Put(Axes[a], v is null ? 0f : v[p * 4 + a]);
+                m.Props.Put(Planes[p], plane);
             }
             Set(o, k, m);
         }

@@ -235,7 +235,7 @@ namespace HP1.UEScript
         static float MenuLookFraction => 8f / DefaultLookSpeed;
 
         // The console's UWindow (menu) is up; a test seam for the menu layout without running the menu script.
-        internal static Func<UEObject, bool> MenuActive = c => c is not null && UEInterpreter.ToBool(c.GetProp(PK.bUWindowActive));
+        internal static Func<UEObject, bool> MenuActive = c => c is not null && c.GetZ(PK.bUWindowActive);
 
         GamepadRead _gamepad;
         bool _padRead;   // this poll's read; _padConnected follows it at the end of UpdateInput
@@ -370,7 +370,7 @@ namespace HP1.UEScript
         // does not move the cursor, so both can be bound.
         bool _dpadCaptured;
         bool ControlsCapturing() => _controlsPad && _controlsPage is not null
-            && UEInterpreter.ToBool(_controlsPage.GetProp("bPolling")) && UEInterpreter.ToBool(_controlsPage.GetProp("bWindowVisible"));
+            && _controlsPage.GetZ("bPolling") && _controlsPage.GetZ("bWindowVisible");
 
         // Before the joystick block: the virtual keys and the right stick, then the JoyInfo the ported block consumes.
         bool PollGamepad(UEInterpreter interp, UEObject console, UEObject pawn, out JoyInfo j)
@@ -446,6 +446,7 @@ namespace HP1.UEScript
             j.Buttons = joy;
             j.X = j.Y = j.Z = j.R = j.U = j.V = 32768;
             j.Pov = Has(PadDPadUp) ? 0u : Has(PadDPadRight) ? 9000u : Has(PadDPadDown) ? 18000u : Has(PadDPadLeft) ? 27000u : 0xFFFFu;
+            j.PovHeld = (Has(PadDPadUp) ? 1u : 0) | (Has(PadDPadDown) ? 2u : 0) | (Has(PadDPadLeft) ? 4u : 0) | (Has(PadDPadRight) ? 8u : 0);
             return true;
         }
 
@@ -459,7 +460,7 @@ namespace HP1.UEScript
             if (pawn is null) return 1f;
             float def = UEInterpreter.AsFloat(UEObject.ClassDefaultScalar(pawn.Class, "MouseSensitivity")
                 ?? throw new InvalidOperationException($"gamepad: {pawn.Class?.Name} has no MouseSensitivity default"));
-            return UEInterpreter.AsFloat(pawn.GetProp("MouseSensitivity")) / def;
+            return pawn.GetF("MouseSensitivity") / def;
         }
 
         // HP1 BOSS STRAFE TOGGLE ON LS — NOT ORIGINAL (pad proposals P5, author 2026-12-16 by the coordinator's recommendation;

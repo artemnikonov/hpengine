@@ -96,12 +96,12 @@ namespace HP1.UEScript
                     // at tween end, end of a non-looping animation, or a loop
                     // wrap while waiting. Core owns the bit (TickAnimation), so
                     // there is no player to ask.
-                    if (!UEInterpreter.ToBool(actor.GetProp(PK.bAnimFinished))) goto PollPending;
+                    if (!actor.GetZ(PK.bAnimFinished)) goto PollPending;
                     break;
                 case LatentRunState.FinishInterpolation:
                     // execPollFinishInterpolation (Engine.dll.c:143153): wait until
                     // the physMovingBrush integrator clears bInterpolating.
-                    if (UEInterpreter.ToBool(actor.GetProp(PK.bInterpolating))) goto PollPending;
+                    if (actor.GetZ(PK.bInterpolating)) goto PollPending;
                     break;
                 case LatentRunState.MoveTo:
                     // execPollMoveTo (Engine.dll.c:38490) — only steering and the

@@ -396,6 +396,15 @@ namespace HP1.UEScript
         static readonly object[] NoValues = Array.Empty<object>();
         static readonly int[] NoOrder = Array.Empty<int>();
 
+        // A float, int, vector or rotator written by a typed Put (below) is kept in the slot's cell, not in a box: _v holds
+        // Unboxed for it until someone asks for the value as an object (GetSlot makes the box once and keeps it in _v; the
+        // cell stays equal to it). A typed read (F / I / V / R) of such a slot reads the cell. Whatever _v holds that is
+        // not Unboxed is the slot's value and the cell is not read. No allocation for a value that only typed code touches.
+        static readonly object Unboxed = new object();
+        const byte KFloat = 1, KInt = 2, KVector = 3, KRotator = 4;
+        struct Cell { public int A, B, C; public byte Kind; }
+        Cell[] _c;                 // slot -> cell (null until the first typed write; as long as _v from then on)
+
         UEPropLayout _layout;
         object[] _v = NoValues;    // slot -> value
         int[] _order = NoOrder;    // present slots in insertion order
@@ -427,6 +436,8 @@ namespace HP1.UEScript
         // Clear, CopyFrom, Rebind always): a cache keyed by it is exact for anything computed from this bag's own values,
         // except SetUnversioned slots. What a value refers to (another bag, an array) is not covered.
         internal int Version => _valueVersion;
+        // A value this bag holds changed inside itself (a struct value written in place: UEObject.StoreRegion).
+        internal void Touch() => _valueVersion++;
 
         // Layout change (the object was assigned a class): values move over by key in the
         // previous insertion order.
@@ -434,15 +445,39 @@ namespace HP1.UEScript
         {
             layout ??= UEPropLayout.Loose;
             if (ReferenceEquals(layout, _layout)) return;
-            if (_n == 0) { _layout = layout; _v = NoValues; return; }
-            var old = _layout; var ov = _v; var oo = _order; int on = _n;
-            _layout = layout; _v = NoValues; _order = NoOrder; _n = 0; _version++; _valueVersion++;
+            if (_n == 0) { _layout = layout; _v = NoValues; _c = null; return; }
+            var old = _layout; var ov = _v; var oo = _order; int on = _n; var oc = _c;
+            _layout = layout; _v = NoValues; _c = null; _order = NoOrder; _n = 0; _version++; _valueVersion++;
             for (int i = 0; i < on; i++)
             {
                 int s = oo[i];
                 object v = ov[s];
+                if (ReferenceEquals(v, Unboxed)) v = BoxOf(oc[s]);
                 SetSlot(layout.SlotForKey(old.KeyIdAt(s)), ReferenceEquals(v, PresentNull) ? null : v);
             }
+        }
+
+        static object BoxOf(in Cell c) => c.Kind switch
+        {
+            KFloat => BitConverter.Int32BitsToSingle(c.A),
+            KInt => UEInterpreter.Box(c.A),
+            KVector => new UEVector(BitConverter.Int32BitsToSingle(c.A), BitConverter.Int32BitsToSingle(c.B), BitConverter.Int32BitsToSingle(c.C)),
+            KRotator => new UERotator(c.A, c.B, c.C),
+            _ => throw new InvalidOperationException("UEProps: an unboxed slot without a cell"),
+        };
+        // the slot's value as an object: the box of an unboxed cell is made here, once, and kept
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        object Materialize(object[] v, int slot)
+        {
+            object box = BoxOf(_c[slot]);
+            v[slot] = box;
+            return box;
+        }
+        // _v[slot] for the bag's own walks (never Unboxed; PresentNull and null as stored)
+        object Raw(int slot)
+        {
+            object o = _v[slot];
+            return ReferenceEquals(o, Unboxed) ? Materialize(_v, slot) : o;
         }
 
         // ── By slot of the current layout ─────────────────────────────────
@@ -452,6 +487,7 @@ namespace HP1.UEScript
             object[] v = _v;
             object o = (uint)slot < (uint)v.Length ? v[slot] : null;
             if (o is null) { value = null; return false; }
+            if (ReferenceEquals(o, Unboxed)) o = Materialize(v, slot);
             value = ReferenceEquals(o, PresentNull) ? null : o;
             return true;
         }
@@ -461,6 +497,7 @@ namespace HP1.UEScript
         {
             object[] v = _v;
             object o = (uint)slot < (uint)v.Length ? v[slot] : null;
+            if (ReferenceEquals(o, Unboxed)) return Materialize(v, slot);
             return ReferenceEquals(o, PresentNull) ? null : o;
         }
 
@@ -474,21 +511,14 @@ namespace HP1.UEScript
                 var nv = new object[Math.Max(slot + 1, _layout.SlotCount)];
                 Array.Copy(v, nv, v.Length);
                 _v = v = nv;
+                if (_c is not null) Array.Resize(ref _c, nv.Length);
             }
-            if (v[slot] is null)
-            {
-                if (_n == _order.Length)
-                {
-                    var no = new int[_n == 0 ? Math.Max(8, _layout.SlotCount) : _n * 2];   // first growth: the layout's size (allocation only)
-                    Array.Copy(_order, no, _n);
-                    _order = no;
-                }
-                _order[_n++] = slot;
-            }
+            if (v[slot] is null) Present(slot);
             object old = v[slot], stored = value ?? PresentNull;
             v[slot] = stored;
             _version++;
-            if (!versioned || SameValue(old, stored)) return;
+            if (!versioned) return;
+            if (ReferenceEquals(old, Unboxed) ? SameCell(_c[slot], stored) : SameValue(old, stored)) return;
             byte marks = _layout.MarksAt(slot);
             if ((marks & UEPropLayout.VersionBlind) == 0) _valueVersion++;
             if ((marks & UEPropLayout.Link) != 0 && Of is not null)
@@ -497,6 +527,167 @@ namespace HP1.UEScript
                 else if (value is UEObject[] list) foreach (UEObject t in list) t?.HeldBy(Of);
             }
         }
+
+        // a slot becomes present: its place in the insertion order
+        void Present(int slot)
+        {
+            if (_n == _order.Length)
+            {
+                var no = new int[_n == 0 ? Math.Max(8, _layout.SlotCount) : _n * 2];   // first growth: the layout's size (allocation only)
+                Array.Copy(_order, no, _n);
+                _order = no;
+            }
+            _order[_n++] = slot;
+        }
+
+        // SameValue of an unboxed cell and a stored object
+        static bool SameCell(in Cell c, object b) => c.Kind switch
+        {
+            KFloat => b is float g && c.A == BitConverter.SingleToInt32Bits(g),
+            KInt => b is int j && c.A == j,
+            KVector => b is UEVector w && c.A == BitConverter.SingleToInt32Bits(w.x) && c.B == BitConverter.SingleToInt32Bits(w.y) && c.C == BitConverter.SingleToInt32Bits(w.z),
+            KRotator => b is UERotator t && c.A == t.Pitch && c.B == t.Yaw && c.C == t.Roll,
+            _ => false,
+        };
+        // SameValue of what a slot holds (a box or an unboxed cell) and a typed value's cell
+        bool SameAs(object old, int slot, byte kind, int a, int b, int c)
+        {
+            if (ReferenceEquals(old, Unboxed)) { ref Cell o = ref _c[slot]; return o.Kind == kind && o.A == a && o.B == b && o.C == c; }
+            switch (kind)
+            {
+                case KFloat: return old is float g && BitConverter.SingleToInt32Bits(g) == a;
+                case KInt: return old is int j && j == a;
+                case KVector: return old is UEVector w && BitConverter.SingleToInt32Bits(w.x) == a && BitConverter.SingleToInt32Bits(w.y) == b && BitConverter.SingleToInt32Bits(w.z) == c;
+                default: return old is UERotator t && t.Pitch == a && t.Yaw == b && t.Roll == c;
+            }
+        }
+
+        // The typed SetSlot: the same presence, order, Version and write count as SetSlot of the value's box, without the
+        // box. Every write drops the slot's box (SetSlot stored a new one each time: the next object read makes a new one).
+        void SetCell(int slot, byte kind, int a, int b, int c, bool versioned = true)
+        {
+            object[] v = _v;
+            if ((uint)slot >= (uint)v.Length)
+            {
+                var nv = new object[Math.Max(slot + 1, _layout.SlotCount)];
+                Array.Copy(v, nv, v.Length);
+                _v = v = nv;
+                if (_c is not null) Array.Resize(ref _c, nv.Length);
+            }
+            object old = v[slot];
+            if (old is null) Present(slot);
+            _version++;
+            bool same = old is not null && SameAs(old, slot, kind, a, b, c);
+            Cell[] cells = _c ??= new Cell[v.Length];
+            ref Cell cell = ref cells[slot];
+            cell.A = a; cell.B = b; cell.C = c; cell.Kind = kind;
+            v[slot] = Unboxed;
+            if (!same && versioned && (_layout.MarksAt(slot) & UEPropLayout.VersionBlind) == 0) _valueVersion++;
+        }
+
+        // ── Typed access: Put(key, value) is this[key] = value, and F / I / Z / V / R (key) are UEValue.AsFloat / ToInt /
+        // ToBool / AsVector3 / AsRotator of Get(key), for every value - without a box where the slot holds a cell.
+        // The overloads for the other primitive types keep C#'s choice from converting them (a char or a short would
+        // otherwise go to Put(int), a long to Put(float)): they store the value's own box, as this[key] = value does.
+        public void Put(int keyId, float v) => SetCell(_layout.SlotForKey(keyId), KFloat, BitConverter.SingleToInt32Bits(v), 0, 0);
+        public void Put(int keyId, int v) => SetCell(_layout.SlotForKey(keyId), KInt, v, 0, 0);
+        public void Put(int keyId, UEVector v) => SetCell(_layout.SlotForKey(keyId), KVector, BitConverter.SingleToInt32Bits(v.x), BitConverter.SingleToInt32Bits(v.y), BitConverter.SingleToInt32Bits(v.z));
+        public void Put(int keyId, UERotator v) => SetCell(_layout.SlotForKey(keyId), KRotator, v.Pitch, v.Yaw, v.Roll);
+        public void Put(int keyId, bool v) => SetSlot(_layout.SlotForKey(keyId), UEInterpreter.Box(v));
+        public void Put(int keyId, byte v) => SetSlot(_layout.SlotForKey(keyId), UEInterpreter.Box(v));
+        public void Put(int keyId, object v) => SetSlot(_layout.SlotForKey(keyId), v);
+        public void Put(int keyId, double v) => Put(keyId, (object)v);
+        public void Put(int keyId, long v) => Put(keyId, (object)v);
+        public void Put(int keyId, ulong v) => Put(keyId, (object)v);
+        public void Put(int keyId, uint v) => Put(keyId, (object)v);
+        public void Put(int keyId, short v) => Put(keyId, (object)v);
+        public void Put(int keyId, ushort v) => Put(keyId, (object)v);
+        public void Put(int keyId, sbyte v) => Put(keyId, (object)v);
+        public void Put(int keyId, char v) => Put(keyId, (object)v);
+        public void Put(string key, float v) => Put(UEPropKeys.Id(key), v);
+        public void Put(string key, int v) => Put(UEPropKeys.Id(key), v);
+        public void Put(string key, UEVector v) => Put(UEPropKeys.Id(key), v);
+        public void Put(string key, UERotator v) => Put(UEPropKeys.Id(key), v);
+        public void Put(string key, bool v) => Put(UEPropKeys.Id(key), v);
+        public void Put(string key, byte v) => Put(UEPropKeys.Id(key), v);
+        public void Put(string key, object v) => Put(UEPropKeys.Id(key), v);
+        public void Put(string key, double v) => Put(UEPropKeys.Id(key), (object)v);
+        public void Put(string key, long v) => Put(UEPropKeys.Id(key), (object)v);
+        public void Put(string key, ulong v) => Put(UEPropKeys.Id(key), (object)v);
+        public void Put(string key, uint v) => Put(UEPropKeys.Id(key), (object)v);
+        public void Put(string key, short v) => Put(UEPropKeys.Id(key), (object)v);
+        public void Put(string key, ushort v) => Put(UEPropKeys.Id(key), (object)v);
+        public void Put(string key, sbyte v) => Put(UEPropKeys.Id(key), (object)v);
+        public void Put(string key, char v) => Put(UEPropKeys.Id(key), (object)v);
+        // The slot's value as the VM's tagged value (UEVal): a cell is read as it is, without making its box (GetSlot makes
+        // and keeps one); any other stored value is the same value GetSlot returns. An absent slot and a present null: Null.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public UEVal GetSlotVal(int slot)
+        {
+            object[] v = _v;
+            object o = (uint)slot < (uint)v.Length ? v[slot] : null;
+            if (ReferenceEquals(o, Unboxed))
+            {
+                ref Cell c = ref _c[slot];
+                return new UEVal { T = c.Kind == KFloat ? UEValTag.Float : c.Kind == KInt ? UEValTag.Int : c.Kind == KVector ? UEValTag.Vector : UEValTag.Rotator, A = c.A, B = c.B, C = c.C };
+            }
+            if (o is null || ReferenceEquals(o, PresentNull)) return default;
+            return UEVal.FromObject(o);
+        }
+        // SetSlot(slot, v.ToObject()) without the box: an int / float / vector / rotator goes to the slot's cell (the typed
+        // write above: the same presence, order, Version and write count), a bool / byte is its shared box, a reference
+        // is stored as it is.
+        public void SetSlotVal(int slot, in UEVal v)
+        {
+            switch (v.T)
+            {
+                case UEValTag.Null: SetSlot(slot, null); break;
+                case UEValTag.Ref: SetSlot(slot, v.O); break;
+                case UEValTag.Bool: SetSlot(slot, UEInterpreter.Box(v.A != 0)); break;
+                case UEValTag.Byte: SetSlot(slot, UEInterpreter.Box((byte)v.A)); break;
+                case UEValTag.Int: SetCell(slot, KInt, v.A, 0, 0); break;
+                case UEValTag.Float: SetCell(slot, KFloat, v.A, 0, 0); break;
+                case UEValTag.Vector: SetCell(slot, KVector, v.A, v.B, v.C); break;
+                default: SetCell(slot, KRotator, v.A, v.B, v.C); break;
+            }
+        }
+        // Get(keyId) / Get(key) / Set(keyId, value) / this[key] = value with a tagged value.
+        public UEVal GetVal(int keyId) { int s = _layout.FindSlot(keyId); return s < 0 ? default : GetSlotVal(s); }
+        public UEVal GetVal(string key) { int id = UEPropKeys.Find(key); return id < 0 ? default : GetVal(id); }
+        public void SetVal(int keyId, in UEVal v) => SetSlotVal(_layout.SlotForKey(keyId), v);
+        public void SetVal(string key, in UEVal v) => SetSlotVal(_layout.SlotForKey(UEPropKeys.Id(key)), v);
+        // SetUnversioned of an int (the octree's CollisionTag)
+        internal void PutUnversioned(int keyId, int v) => SetCell(_layout.SlotForKey(keyId), KInt, v, 0, 0, versioned: false);
+
+        // the slot's cell when the slot holds one of that kind
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        bool CellAt(int keyId, byte kind, out int slot)
+        {
+            slot = _layout.FindSlot(keyId);
+            object[] v = _v;
+            return (uint)slot < (uint)v.Length && ReferenceEquals(v[slot], Unboxed) && _c[slot].Kind == kind;
+        }
+        public float F(int keyId) => CellAt(keyId, KFloat, out int s) ? BitConverter.Int32BitsToSingle(_c[s].A) : s < 0 ? UEValue.AsFloat(null) : UEValue.AsFloat(GetSlot(s));
+        public int I(int keyId) => CellAt(keyId, KInt, out int s) ? _c[s].A : s < 0 ? UEValue.ToInt(null) : UEValue.ToInt(GetSlot(s));
+        public bool Z(int keyId) { int s = _layout.FindSlot(keyId); return s < 0 ? UEValue.ToBool(null) : UEValue.ToBool(GetSlot(s)); }
+        public UEVector V(int keyId)
+        {
+            if (!CellAt(keyId, KVector, out int s)) return s < 0 ? UEValue.AsVector3(null) : UEValue.AsVector3(GetSlot(s));
+            ref Cell c = ref _c[s];
+            return new UEVector(BitConverter.Int32BitsToSingle(c.A), BitConverter.Int32BitsToSingle(c.B), BitConverter.Int32BitsToSingle(c.C));
+        }
+        public UERotator R(int keyId)
+        {
+            if (!CellAt(keyId, KRotator, out int s)) return s < 0 ? UEValue.AsRotator(null) : UEValue.AsRotator(GetSlot(s));
+            ref Cell c = ref _c[s];
+            return new UERotator(c.A, c.B, c.C);
+        }
+        // by name: a name that is no key reads as an absent slot (Get(string) returns null)
+        public float F(string key) { int id = UEPropKeys.Find(key); return id < 0 ? UEValue.AsFloat(null) : F(id); }
+        public int I(string key) { int id = UEPropKeys.Find(key); return id < 0 ? UEValue.ToInt(null) : I(id); }
+        public bool Z(string key) { int id = UEPropKeys.Find(key); return id < 0 ? UEValue.ToBool(null) : Z(id); }
+        public UEVector V(string key) { int id = UEPropKeys.Find(key); return id < 0 ? UEValue.AsVector3(null) : V(id); }
+        public UERotator R(string key) { int id = UEPropKeys.Find(key); return id < 0 ? UEValue.AsRotator(null) : R(id); }
 
         // Keys whose value changes do not move Version (every write of them is SetUnversioned): Version's only reader is
         // the frame projection memo (WorldFrameProjector.MemoValid: the actor, its Region and its scale bags), and neither
@@ -623,9 +814,10 @@ namespace HP1.UEScript
             {
                 int s = src._order[i];
                 _order[i] = s;
-                object o = src._v[s];
+                object o = src.Raw(s);
                 _v[s] = ReferenceEquals(o, PresentNull) ? o : (map(o) ?? PresentNull);
             }
+            _c = null;
             _version++; _valueVersion++;
         }
 
@@ -642,7 +834,7 @@ namespace HP1.UEScript
             for (int i = 0; i < src._n; i++)
             {
                 int s = src._order[i];
-                object o = src._v[s];
+                object o = src.Raw(s);
                 SetSlot(s, ReferenceEquals(o, PresentNull) || (uint)s < (uint)over.Length && over[s] is not null ? null : map(o));
             }
         }
@@ -663,7 +855,7 @@ namespace HP1.UEScript
                 if (_ver != _p._version) throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
                 if (_i >= _p._n) { _cur = default; return false; }
                 int s = _p._order[_i++];
-                object o = _p._v[s];
+                object o = _p.Raw(s);
                 _cur = new KeyValuePair<string, object>(_p._layout.KeyAt(s), ReferenceEquals(o, PresentNull) ? null : o);
                 return true;
             }
@@ -684,5 +876,23 @@ namespace HP1.UEScript
             }
             IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
         }
+    }
+}
+
+namespace HP1.UEScript
+{
+    // UEValue.AsFloat / ToInt / ToBool / AsVector3 / AsRotator of o?.GetProp(key): a null object reads as an absent value.
+    public static class UEP
+    {
+        public static float F(UEObject o, int k) => o is null ? UEValue.AsFloat(null) : o.GetF(k);
+        public static float F(UEObject o, string k) => o is null ? UEValue.AsFloat(null) : o.GetF(k);
+        public static int I(UEObject o, int k) => o is null ? UEValue.ToInt(null) : o.GetI(k);
+        public static int I(UEObject o, string k) => o is null ? UEValue.ToInt(null) : o.GetI(k);
+        public static bool Z(UEObject o, int k) => o is null ? UEValue.ToBool(null) : o.GetZ(k);
+        public static bool Z(UEObject o, string k) => o is null ? UEValue.ToBool(null) : o.GetZ(k);
+        public static UEVector V(UEObject o, int k) => o is null ? UEValue.AsVector3(null) : o.GetV(k);
+        public static UEVector V(UEObject o, string k) => o is null ? UEValue.AsVector3(null) : o.GetV(k);
+        public static UERotator R(UEObject o, int k) => o is null ? UEValue.AsRotator(null) : o.GetR(k);
+        public static UERotator R(UEObject o, string k) => o is null ? UEValue.AsRotator(null) : o.GetR(k);
     }
 }

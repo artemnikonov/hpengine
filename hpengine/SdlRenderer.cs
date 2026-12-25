@@ -101,7 +101,8 @@ namespace HPEngine
                 // swapchain holding the window at each refresh is how the present rate is measured (PresentClock), and a
                 // FIFO queue shows a frame drawn a little early or late on its refresh. MAILBOX (Linux/Windows until
                 // 2026-12-12) never waits, so a compositor presenting slower than the mode's refresh was invisible.
-                SDL_SetGPUSwapchainParameters(_dev, Window, SDL_GPUSwapchainComposition.SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPUPresentMode.SDL_GPU_PRESENTMODE_VSYNC);
+                if (!SDL_SetGPUSwapchainParameters(_dev, Window, SDL_GPUSwapchainComposition.SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPUPresentMode.SDL_GPU_PRESENTMODE_VSYNC))
+                    Console.Error.WriteLine($"[GPU] swapchain SDR + VSYNC not set: {SDL_GetError()}");
                 _colorFmt = SDL_GetGPUSwapchainTextureFormat(_dev, Window);
             }
             else
@@ -116,6 +117,18 @@ namespace HPEngine
                 if (SDL_GPUTextureSupportsSampleCount(_dev, _colorFmt, SampleCount(Samples))
                     && SDL_GPUTextureSupportsSampleCount(_dev, SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SampleCount(Samples))) break;
             if (Msaa > 1) Console.WriteLine($"GPU: MSAA {Samples}x in Enhanced (requested {Msaa}: [HPEngine] Msaa, default 8)");
+            // What the device says it supports of what is asked below (issue #29, 2026-12-24: a black picture on an Intel UHD 620
+            // with nothing in the journal): the journal names the formats and sample counts a report comes from.
+            {
+                const SDL_GPUTextureFormat d32 = SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+                string Ok(bool b) => b ? "yes" : "NO";
+                string counts = "";
+                foreach (int n in new[] { 8, 4, 2 })
+                    counts += $", {n}x {Ok(SDL_GPUTextureSupportsSampleCount(_dev, _colorFmt, SampleCount(n)))}/{Ok(SDL_GPUTextureSupportsSampleCount(_dev, d32, SampleCount(n)))}";
+                Console.WriteLine($"GPU: colour {_colorFmt} (target {Ok(SDL_GPUTextureSupportsFormat(_dev, _colorFmt, SDL_GPUTextureType.SDL_GPU_TEXTURETYPE_2D, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER))}), "
+                    + $"depth {d32} (target {Ok(SDL_GPUTextureSupportsFormat(_dev, d32, SDL_GPUTextureType.SDL_GPU_TEXTURETYPE_2D, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))}), "
+                    + $"multisampling colour/depth{counts}");
+            }
             _pipe = _pipe1 = CreatePipelines(1);
             if (Samples > 1) _pipeMs = CreatePipelines(Samples);
             for (int i = 0; Samples > 1 && i < _pipeMs.Length; i++)
@@ -174,12 +187,23 @@ namespace HPEngine
                 sample_count = SampleCount(samples),
             };
             var t = SDL_CreateGPUTexture(_dev, &ci);
+            if (t != null && usage == SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER) { long b = 0; for (int l = 0; l < levels; l++) b += 4L * Math.Max(1, w >> l) * Math.Max(1, h >> l); _texSize[(nint)t] = b; }
             // the backend refused it (issue #23, 2026-12-21: nothing said so): once per kind in the journal
             if (t == null && TexRefusals.Add($"{f} {w}x{h} levels {levels} samples {samples} {usage}"))
                 Console.Error.WriteLine($"[GPU] texture not created: {f} {w}x{h} levels {levels} samples {samples} {usage}: {SDL_GetError()}");
             return t;
         }
         static readonly HashSet<string> TexRefusals = new();
+        // THE [Mem] LINE (LoadSettle.Run): what the texture caches hold now, read at a level load. None of them releases a
+        // texture at a level change (measured 2026-12-24, DECISIONS "Memory over a session": +160-290 MB over a campaign).
+        readonly Dictionary<nint, long> _texSize = new();   // a sampled texture's bytes on the device, by handle (a handle made again replaces its entry)
+        public string TextureMemory()
+        {
+            (int n, long b) Sum(IEnumerable<nint> ts) { var seen = new HashSet<nint>(); long b = 0; foreach (nint t in ts) if (seen.Add(t) && _texSize.TryGetValue(t, out long x)) b += x; return (seen.Count, b); }
+            var (wn, wb) = Sum(_textures.Values); var (hn, hb) = Sum(_hudTex.Values);
+            var (sn, sb) = _src?.CacheSize() ?? default;
+            return FormattableString.Invariant($"device textures: world {wn} / {wb / 1048576.0:F0} MB, canvas {hn} / {hb / 1048576.0:F0} MB; texture source {sn} / {sb / 1048576.0:F0} MB; map packages {HP1.UEScript.HeadlessBspModel.PackagesCached}");
+        }
 
         void EnsureDepth(int w, int h)
         {
@@ -437,6 +461,10 @@ namespace HPEngine
         internal int FirstMip(string path, TexLod lod) => TextureDetail.FirstMip(_src?.Get(path), lod, _texDetail, _skinDetail);
 
         long _texGpuTicks;   // UploadLevels' time since TextureFor began a texture
+        // the paths a world texture was made for, in any variant (PrepareLevel: a texture a level actor or a class look
+        // already draws is not made again under a guessed variant)
+        readonly HashSet<string> _texturePaths = new(StringComparer.Ordinal);
+        public bool HasWorldTexture(string path) => _texturePaths.Contains(path);
         nint TextureFor(string path, TexDraw variant, TexLod lod = TexLod.Client)
         {
             int mip = FirstMip(path, lod);
@@ -446,6 +474,7 @@ namespace HPEngine
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp(); _texGpuTicks = 0;
                 var pt = LoadProc(path);
                 t = pt != null ? (nint)pt : (nint)LoadTexture(_src, path, variant, mip); _textures[key] = t;
+                _texturePaths.Add(path);
                 HP1.UEScript.UESlow.Note(_texGpuTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency > 2 ? "textures (slow upload)" : pt != null ? "procedural textures" : "textures", key, t0);
                 if (t == 0 && TexRefusals.Add(key)) Console.Error.WriteLine($"[GPU] texture not created: {key} (drawn without it)");
             }
@@ -520,7 +549,7 @@ namespace HPEngine
                         Palette = t.Palette,
                         Levels = new[] { (t.USize, t.VSize, t.Mip0) }
                     };
-                    UploadLevels((SDL_GPUTexture*)tex, ExpandP8(one, variant));
+                    UploadLevels((SDL_GPUTexture*)tex, ExpandP8(one, variant), perFrame: true);
                     ScriptedUploads++;
                 }
         }
@@ -579,14 +608,22 @@ namespace HPEngine
             return buf;
         }
 
-        void UploadLevels(SDL_GPUTexture* tex, (int w, int h, byte[] rgba)[] levels, int x = 0, int y = 0)
+        // perFrame: a texture rewritten while it is drawn (fire, water, ice, a ScriptedTexture): the bytes go through the upload
+        // buffer kept across frames (MapUpload) instead of one created and released per call.
+        void UploadLevels(SDL_GPUTexture* tex, (int w, int h, byte[] rgba)[] levels, int x = 0, int y = 0, bool perFrame = false)
         {
             long gpu0 = System.Diagnostics.Stopwatch.GetTimestamp();
             int total = 0;
             foreach (var l in levels) total += l.rgba.Length;
-            var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = (uint)total };
-            var tb = SDL_CreateGPUTransferBuffer(_dev, &tci);
-            byte* map = (byte*)SDL_MapGPUTransferBuffer(_dev, tb, false);
+            perFrame &= !UploadEveryFrame;
+            SDL_GPUTransferBuffer* tb; byte* map;
+            if (perFrame) { map = MapUpload(ref _texUp, ref _texUpCap, (uint)total); tb = _texUp; }
+            else
+            {
+                var tci = new SDL_GPUTransferBufferCreateInfo { usage = SDL_GPUTransferBufferUsage.SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size = (uint)total };
+                tb = SDL_CreateGPUTransferBuffer(_dev, &tci);
+                map = (byte*)SDL_MapGPUTransferBuffer(_dev, tb, false);
+            }
             int off = 0;
             foreach (var l in levels) { l.rgba.CopyTo(new Span<byte>(map + off, l.rgba.Length)); off += l.rgba.Length; }
             SDL_UnmapGPUTransferBuffer(_dev, tb);
@@ -602,9 +639,12 @@ namespace HPEngine
             }
             SDL_EndGPUCopyPass(cp);
             SDL_SubmitGPUCommandBuffer(cmd);
-            SDL_ReleaseGPUTransferBuffer(_dev, tb);
+            if (!perFrame) SDL_ReleaseGPUTransferBuffer(_dev, tb);
             _texGpuTicks += System.Diagnostics.Stopwatch.GetTimestamp() - gpu0;
+            PreparedTextureBytes += off;
         }
+        // Texture bytes sent to the device so far (the prepare line's memory figure: the difference over a level's prepare).
+        public long PreparedTextureBytes;
 
         // Fog atlases (FogScene): one per Core frame (index 0 master, i + 1 WorldFrame.Views[i]) — a surface's fog map is
         // built with the frame that draws it (Core LevelFogMaps); a view samples its own frame's atlas.
@@ -614,6 +654,7 @@ namespace HPEngine
         {
             foreach (nint t in _fogs) SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)t);
             _fogs.Clear();
+            _fogOf = null; _fogUploaded.Clear();
             _fogW = FogScene.W; _fogH = fog.H;
         }
         SDL_GPUTexture* FogTex(int frame)
@@ -629,12 +670,48 @@ namespace HPEngine
         // The atlas of the frame the current view draws.
         SDL_GPUTexture* _fog => FogTex((_curView < _frameOfView.Count ? _frameOfView[_curView] : -1) + 1);
         IReadOnlyList<HashSet<int>> _fogBuilt = Array.Empty<HashSet<int>>();   // FogScene.Built of the last upload
+        // Called per drawn frame; the atlases change only in FogScene.Fill (per tick). An atlas is uploaded when a Fill wrote
+        // to it since its last upload, and then only the rows that Fill wrote (render scheduling only, CLAUDE.md §1: the
+        // texture holds the same bytes as with a full upload per frame; Steam Deck 2026-12-23, HP1 Lev2_fire1: 2 MB per frame
+        // through a transfer buffer created and released each time, 530 page faults and 9-14 ms of the window thread a
+        // frame). HPENGINE_TEST_UPLOAD_EVERY_FRAME=1 (a bench's before / after): every atlas in full every frame, as before.
+        static readonly bool UploadEveryFrame = Environment.GetEnvironmentVariable("HPENGINE_TEST_UPLOAD_EVERY_FRAME") == "1";
+        FogScene _fogOf; readonly List<int> _fogUploaded = new();
         public void UploadFog(FogScene fog)
         {
             _fogBuilt = fog.Built;
             if (fog.Surfaces.Count == 0) return;
-            for (int f = 0; f < fog.Atlases.Count; f++) UploadLevels(FogTex(f), new[] { (_fogW, _fogH, fog.Atlases[f]) });
+            if (UploadEveryFrame) { for (int f = 0; f < fog.Atlases.Count; f++) UploadLevels(FogTex(f), new[] { (_fogW, _fogH, fog.Atlases[f]) }); return; }
+            if (!ReferenceEquals(fog, _fogOf)) { _fogOf = fog; _fogUploaded.Clear(); }
+            for (int f = 0; f < fog.Atlases.Count; f++)
+            {
+                bool made = _fogs.Count <= f;   // a texture FogTex creates here has no contents yet
+                var tex = FogTex(f);
+                while (_fogUploaded.Count <= f) _fogUploaded.Add(-1);
+                if (made) _fogUploaded[f] = -1;
+                if (fog.RowsToUpload(f, _fogUploaded[f]) is not var (y0, y1)) continue;
+                UploadRows(tex, fog.Atlases[f], _fogW, y0, y1);
+                _fogUploaded[f] = fog.Written[f].Version;
+            }
         }
+        // Rows [y0, y1) of a w-wide RGBA image into the same rows of the texture's mip 0, through the kept upload buffer.
+        void UploadRows(SDL_GPUTexture* tex, byte[] rgba, int w, int y0, int y1)
+        {
+            if (y1 <= y0) return;
+            uint size = (uint)((y1 - y0) * w * 4);
+            byte* map = MapUpload(ref _texUp, ref _texUpCap, size);
+            var tb = _texUp;
+            new ReadOnlySpan<byte>(rgba, y0 * w * 4, (int)size).CopyTo(new Span<byte>(map, (int)size));
+            SDL_UnmapGPUTransferBuffer(_dev, tb);
+            var cmd = SDL_AcquireGPUCommandBuffer(_dev);
+            var cp = SDL_BeginGPUCopyPass(cmd);
+            var info = new SDL_GPUTextureTransferInfo { transfer_buffer = tb, pixels_per_row = (uint)w, rows_per_layer = (uint)(y1 - y0) };
+            var reg = new SDL_GPUTextureRegion { texture = tex, x = 0, y = (uint)y0, w = (uint)w, h = (uint)(y1 - y0), d = 1 };
+            SDL_UploadToGPUTexture(cp, &info, &reg, false);
+            SDL_EndGPUCopyPass(cp);
+            SDL_SubmitGPUCommandBuffer(cmd);
+        }
+        SDL_GPUTransferBuffer* _texUp; uint _texUpCap;
 
         public void CreateMoverAtlas(LightmapAtlas atlas)
         {
@@ -732,12 +809,51 @@ namespace HPEngine
         static TexDraw TexDrawOf(ActorDraw d)
         {
             if (d.WorldMode >= 0) return d.AlphaTest ? TexDraw.Masked : TexDraw.Normal;
-            if (d.AlphaTest) return TexDraw.Masked;
-            return d.Blend switch
+            return TexDrawOf(d.AlphaTest, d.Blend, d.OpacityMasked);
+        }
+        internal static TexDraw TexDrawOf(bool alphaTest, ActorBlend blend, bool opacityMasked)
+        {
+            if (alphaTest) return TexDraw.Masked;
+            return blend switch
             {
-                ActorBlend.AlphaBlend => d.OpacityMasked ? TexDraw.OpacityMasked : TexDraw.Opacity,
+                ActorBlend.AlphaBlend => opacityMasked ? TexDraw.OpacityMasked : TexDraw.Opacity,
                 _ => TexDraw.Normal,
             };
+        }
+
+        // ---- the level's prepare list (DECISIONS 2026-12-23, rule 3) ----
+        // A texture the list names, made now (behind the loading picture) under the key its first draw would ask for.
+        // true: it was made here.
+        // A procedural texture (fire, water, ice) is made now too, NOT ORIGINAL in its moment: the original's precache
+        // skips them (URender::Precache [HP1 Render 0x10b1d9ac, 0x10b1dadc]: `test byte ptr [Texture + 0x84], 8`) and
+        // primes one inside the frame that first draws it (PrimeCount steps; 3-9 ms on the Steam Deck). Here it is primed
+        // behind the loading picture and then stands, like a texture drawn once and out of view since, until a frame
+        // draws it. Its steps take numbers from the render-only ring (FractalRandom.Shared), never the game's, so the
+        // pattern of sparks and drops differs from a late start's and nothing else does (CLAUDE.md 1: render random
+        // streams need not be bit-exact). PrepareProcedural = false: left to the first draw.
+        public bool PrepareProcedural = true;
+        public bool PrepareTexture(string path, TexDraw variant, TexLod lod)
+        {
+            if (string.IsNullOrEmpty(path) || path == "None" || !PrepareProcedural && IsProc(path)) return false;
+            int before = _textures.Count;
+            TextureFor(path, variant, lod);
+            return _textures.Count != before;
+        }
+        // A texture of the reach list (UELevelRuntime.Reach.cs): its package data read and decoded now. true: read here.
+        public bool PrepareSource(string path)
+        {
+            if (string.IsNullOrEmpty(path) || _src is null || _src.Has(path)) return false;
+            _src.Get(path);
+            return true;
+        }
+        // The frames of the AnimNext chain of every level surface batch (AnimateWorld asks for the frame Core's tick shows).
+        public int PrepareWorldChains(Func<string, IEnumerable<string>> chain)
+        {
+            int made = 0;
+            foreach (Batch b in _batches)
+                foreach (string frame in chain(b.Material))
+                    if (PrepareTexture(frame, b.AlphaTest ? TexDraw.Masked : TexDraw.Normal, TexLod.Client)) made++;
+            return made;
         }
 
         // Collect vertices/indices of all actor batches into the shared buffer (upload happens in the frame).
@@ -1358,6 +1474,7 @@ namespace HPEngine
         // on the argument (RenderRules.LumosPipe); alpha test by the argument's PF_Masked. Shader (Lumos case): the
         // lightmap branch's alpha = byte / 255 (uvoff.w = 2, screen.w; the uploaded texel alpha of every shipped carrier
         // texture is 255, classic.hlsl). A masked carrier (entry 0's alpha would matter) is not ported: no shipped one.
+        // Original: D3DDrv.dll ?DrawComplexSurface@UD3DRenderDevice@@UAEXPAUFSceneNode@@AAUFSurfaceInfo@@AAUFSurfaceFacet@@KE@Z [HP2 0x10003ac0] (the multitexture pass and the fog map pass of a carrier record)
         void DrawLumos(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, float* fu, SDL_GPUTextureSamplerBinding* samplers, int di, Batch b, nint tex, ref int bound)
         {
             if (_curView >= _lumos.Length || _lumos[_curView] is not { Count: > 0 } list) return;
@@ -1368,30 +1485,29 @@ namespace HPEngine
                     Refuse($"HP2 Lumos carrier surf {surf}: masked (texel alpha of palette entry 0 as D3DDrv uploads it not established) — not ported");
                 int pidx = RenderRules.LumosPipe(pf);
                 bool lumosCase = RenderRules.LumosCase(pf);
-                // D3DDrv takes the multitexture pass unless the record has a fog map [HP2 D3DDrv 0x10003b94..0x10003bbc];
-                // Core decides that per frame (FogScene.Built). Live: Adv8Forest's fog-zone carriers had none at every
-                // point (audit/captures_hp2_2026-11-24/lumosfog, SURF fogmap=0), drawn with the byte.
+                // A fog map does not change the path: D3DDrv takes the multitexture pass when the device has it (+0x9b4), the
+                // record has a lightmap (FSurfaceInfo +0x10) and no MACRO texture (+0x14) [HP2 D3DDrv 0x10003b94..0x10003bbc];
+                // the fog map (+0x1c) only adds its own pass after it. Core decides the fog map per frame (FogScene.Built).
+                // Live (HP2 probe 2026-12-22, audit/captures_hp2_2026-12-22/lumosfogmap: Adv8Forest zone 22 with Harry in the
+                // fog zone, SURF fogmap=1): two DPs per carrier — the multitexture Lumos pass with diffuse alpha = the byte
+                // (255, 100..223), then ONE/INVSRCALPHA.
                 int fi = (_curView < _frameOfView.Count ? _frameOfView[_curView] : -1) + 1;
                 bool fogMap = fogRec >= 0 && fi < _fogBuilt.Count && _fogBuilt[fi].Contains(fogRec);
-                if (fogMap)
-                    Refuse($"HP2 Lumos carrier surf {surf} with a fog map: D3DDrv's single-texture path's lightmap pass (SetBlending(0x40) kept as the Lumos blend by its state cache, factor = lightmap alpha) is not ported and has no live sample — texture and fog passes only");
                 if (pidx != bound) { SDL_BindGPUGraphicsPipeline(pass, _pipe[pidx]); bound = pidx; }
                 bool at = RenderRules.AlphaTest(pf);
                 fu[0] = 0; fu[1] = at ? 1 : 0; fu[2] = Dbg == "red" ? 1 : Dbg == "tex" ? -1 : 0; fu[3] = Dbg == "lm" ? 1 : 0;
                 fu[4] = _uvOff[di * 2]; fu[5] = _uvOff[di * 2 + 1]; fu[6] = b.SpecialLit ? 1 : 0; fu[7] = lumosCase ? 2 : 0;
                 SetClip(fu);
-                // With a fog map: D3DDrv's single-texture path [HP2 D3DDrv 0x10003bbc -> 0x100040b6], diffuse alpha 0xff
-                // [0x100041cb, 0x100042bb], so the factor is the texel alpha as uploaded (255, see above), not the byte; the fog
-                // map is drawn over it below. A fog-pass batch never folds its tile (a record without a fog map this frame
-                // keeps stale tile bytes).
-                fu[15] = lumosCase ? (fogMap ? 1f : alpha / 255f) : 0;
+                // A fog-pass batch never folds its tile (a record without a fog map this frame keeps stale tile bytes): the fog
+                // map is drawn over the carrier below.
+                fu[15] = lumosCase ? alpha / 255f : 0;
                 if (b.FogPass) fu[14] = 1;
                 SDL_PushGPUFragmentUniformData(cmd, 0, (nint)fu, 64);
                 samplers[0] = new SDL_GPUTextureSamplerBinding { texture = (SDL_GPUTexture*)tex, sampler = b.NoSmooth ? _point : World };
                 samplers[1] = new SDL_GPUTextureSamplerBinding { texture = _atlas, sampler = _lmSampler };
                 samplers[2] = new SDL_GPUTextureSamplerBinding { texture = _fog, sampler = _lmSampler };
                 BindSamplers(pass, samplers, 3);
-                if (DrawLog.On) DrawLog.Draw("WORLD", b.Group, pidx, at, pf, b.Material, $"{b.At.x:F0},{b.At.y:F0},{b.At.z:F0}", new[] { surf }, count, fogMap ? "\tlumos=texel" : $"\tlumos={alpha}");
+                if (DrawLog.On) DrawLog.Draw("WORLD", b.Group, pidx, at, pf, b.Material, $"{b.At.x:F0},{b.At.y:F0},{b.At.z:F0}", new[] { surf }, count, $"\tlumos={alpha}");
                 SDL_DrawGPUIndexedPrimitives(pass, count, 1, first, 0, 0);
                 fu[7] = 0; fu[15] = 0;
                 if (!fogMap) continue;
@@ -1482,16 +1598,35 @@ namespace HPEngine
         {
             if (Offscreen) { RenderOffscreen(cam, out _, download: false); return; }
             var cmd = SDL_AcquireGPUCommandBuffer(_dev);
+            if (cmd == null) { FrameNotShown("no command buffer"); return; }
             SDL_GPUTexture* sc; uint w, h;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             // The first half of the acquire below on its own (SDL waits the same fence there: the GPU has finished the frame two
             // back), timed for the hitch record: the rest of the acquire is the wait for the display to release a drawable.
             SDL_WaitForGPUSwapchain(_dev, Window);
             Presents.LastFence = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) / (double)System.Diagnostics.Stopwatch.Frequency;
-            if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, Window, &sc, &w, &h) || sc == null) { SDL_SubmitGPUCommandBuffer(cmd); return; }
+            if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, Window, &sc, &w, &h)) { FrameNotShown("swapchain texture not acquired"); SDL_SubmitGPUCommandBuffer(cmd); return; }
+            if (sc == null) { FrameNotShown("no swapchain texture (a minimised or zero-size window gives none)", error: false); SDL_SubmitGPUCommandBuffer(cmd); return; }
             Presents.Acquired(t0 / (double)System.Diagnostics.Stopwatch.Frequency, System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency);
             Draw(cmd, sc, (int)w, (int)h, cam);
-            SDL_SubmitGPUCommandBuffer(cmd);
+            if (!SDL_SubmitGPUCommandBuffer(cmd)) { FrameNotShown("command buffer not submitted"); return; }
+            if (!_shownSaid)
+            {
+                _shownSaid = true;
+                Console.WriteLine($"[GPU] first frame submitted to the window: {w}x{h} {_colorFmt}, MSAA {Samples}x for the world in Enhanced, brightness pass {(MathF.Abs(GammaExponent - 1f) < 1e-6f ? "off" : "on")}");
+            }
+        }
+
+        // A window frame the device did not take (issue #29, 2026-12-24): SDL keeps such an error to itself unless the device
+        // is in debug mode, so the journal says it here - the first time, then at every tenfold count.
+        bool _shownSaid;
+        readonly Dictionary<string, int> _notShown = new();
+        void FrameNotShown(string what, bool error = true)
+        {
+            _notShown.TryGetValue(what, out int n);
+            _notShown[what] = ++n;
+            if (n == 1 || n == 10 || n == 100 || n == 1000 || n % 10000 == 0)
+                Console.Error.WriteLine($"[GPU] frame not shown ({n}): {what}{(error ? ": " + SDL_GetError() : "")}");
         }
     }
 }

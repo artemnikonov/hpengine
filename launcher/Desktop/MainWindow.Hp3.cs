@@ -33,7 +33,7 @@ public sealed partial class MainWindow
     {
         _tabHp3.Classes.Add("tab");
         _tabHp3.Content = TabContent("Harry Potter 3");
-        _tabHp3.Click += (_, _) => { if (_running) return; SwitchTo(false, true); _modsOpen = false; Refresh(); };
+        _tabHp3.Click += (_, _) => { if (_running || Moving) return; SwitchTo(false, true); _modsOpen = false; Refresh(); };
         return _tabHp3;
     }
 

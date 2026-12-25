@@ -65,6 +65,80 @@ namespace HP1.UEScript
             => fullscreen && UEHp3ActorNatives.DesktopSize?.Invoke() is (int, int) d && d.Item1 > 0 && d.Item2 > 0 ? d : (x, y);
         UEObject worldInfo;                     // UGameEngine +0x1a8 (GWorldInfo): made once by Init after Entry, kept across maps
         UEObject engine;                        // the UGameEngine (Client +0x2c), made once
+        // THE SESSION'S OBJECTS GO ON INTO THE NEW LEVEL. The original has one VM for the process (GNatives, one FFrame code
+        // path), so the objects UGameEngine::LoadMap leaves alone - the engine, GWorldInfo (+0x1a8), the Client, its viewport,
+        // the InteractionMaster with its console and GUI controller, and what those own (pages, components, styles, native
+        // fonts) [HP3 Engine 0x1041c7f0: none of them is touched] - belong to no level. Here each level has its own interpreter
+        // and natives, and an object carries the one it was made under (UEObject.Interp; its state frame the stream arrays of
+        // the interpreter that ran it last): left as made, each of these objects held the whole level it was made in for the
+        // rest of the session (the viewport: the first map; GWorldInfo: Entry; a page: the level it was opened in).
+        // So at the hand-over they are given the new level's interpreter, the way UE2EmitterViews.Rehome and UEHp3Assets.Rehome
+        // give theirs. Reached from the five roots through the properties; an Actor that is not a root is an actor of the level
+        // left (nothing of the new level exists yet) and is neither entered nor changed.
+        // No behaviour hangs on the old value: UEObject.Interp is read at construction (LiveDefaults) and by CreateNativeFont
+        // (the viewport's: its font-name counter goes over with it, UE2Gui.CarryFontUnique); a frame whose arrays belong to another
+        // interpreter takes the running one's at its next token (UEInterpreter.EvalNext).
+        void RehomeSession(UEInterpreter interp, UEHp3Map carry)
+        {
+            if (HP1.Core.UELevelRelease.Hold("session")) return;
+            if (carry?.Viewport?.Interp is { } was && !ReferenceEquals(was, interp)) UE2Gui.CarryFontUnique(was, interp);
+            var seen = new HashSet<UEObject>(UERefComparer<UEObject>.Instance);
+            var work = new Stack<UEObject>();
+            void Root(UEObject o) { if (o is not null && seen.Add(o)) work.Push(o); }
+            void Reach(object v)
+            {
+                switch (v)
+                {
+                    case UEObject u:
+                        if (!seen.Add(u)) return;
+                        if (u.IsPackage) { if (!ReferenceEquals(u.Interp, interp)) u.Interp = interp; return; }   // a level's package object (an Outer): not entered
+                        if (!u.IsStruct && UEInterpreter.ClassIsA(u.Class, "Actor")) return;
+                        work.Push(u); return;
+                    case UEObject[] a: foreach (UEObject u in a) Reach(u); return;
+                    case string: return;
+                    case System.Collections.IList l: foreach (object e in l) Reach(e); return;
+                }
+            }
+            Root(worldInfo); Root(engine); Root(carry?.Viewport); Root(carry?.Client); Root(carry?.Master);
+            while (work.Count > 0)
+            {
+                UEObject o = work.Pop();
+                if (o.Interp is not null && !ReferenceEquals(o.Interp, interp)) o.Interp = interp;
+                if (o.StateFrame is { } sf && !ReferenceEquals(sf.HandlerOwner, interp)) sf.ForgetHandlerOwner();
+                foreach (var kv in o.Props) Reach(kv.Value);
+            }
+        }
+
+        // HPENGINE_TEST_LEVEL_POISON: after LoadMap released the level left, everything the session's objects reach (actors
+        // included: they are the new level's now) must be the new level's; an object or a frame of a released level is reported.
+        internal void CheckSession(UEHp3Map now)
+        {
+            var seen = new HashSet<UEObject>(UERefComparer<UEObject>.Instance);
+            var work = new Stack<(UEObject O, string Path)>();
+            void Reach(object v, string path)
+            {
+                switch (v)
+                {
+                    case UEObject u: if (!u.IsPackage && seen.Add(u)) work.Push((u, path)); return;
+                    case UEObject[] a: foreach (UEObject u in a) Reach(u, path); return;
+                    case string: return;
+                    case System.Collections.IList l: foreach (object e in l) Reach(e, path); return;
+                }
+            }
+            Reach(worldInfo, "GWorldInfo"); Reach(engine, "GameEngine"); Reach(now.Viewport, "Viewport"); Reach(now.Client, "Client"); Reach(now.Master, "InteractionMaster");
+            foreach (UEObject sub in UE2EmitterViews.Subobjects()) if (seen.Add(sub)) work.Push((sub, "class-default emitter " + sub.OuterPath));
+            foreach (UEObject po in UEHp3Assets.Objects()) if (seen.Add(po)) work.Push((po, "package object " + po.OuterPath + "." + po.GetProp("Name")));
+            while (work.Count > 0)
+            {
+                var (o, path) = work.Pop();
+                string at = path.Length > 300 ? path[^300..] : path;
+                if (o.Interp?.ReleasedLevel is { } gone) HP1.Core.UELevelRelease.Holds($"{at} ({o.Class?.Name}) is an object of the released level {gone}");
+                if (o.StateFrame?.HandlerOwner is UEInterpreter { ReleasedLevel: { } goneFrame }) HP1.Core.UELevelRelease.Holds($"{at} ({o.Class?.Name}): its state frame holds the released level {goneFrame}");
+                if (o.Holders is not null) foreach (UEObject h in o.Holders) if (h.Interp?.ReleasedLevel is { } goneHolder) HP1.Core.UELevelRelease.Holds($"{at} ({o.Class?.Name}): its holder list keeps {h.Class?.Name} of the released level {goneHolder}");
+                foreach (var kv in o.Props) Reach(kv.Value, o.IsStruct ? path : path + "." + kv.Key);
+            }
+        }
+
         UEObject NewEngine(UEInterpreter interp)
         {
             var e = new UEObject { Class = Reg.Find("Engine", "GameEngine") ?? throw new InvalidDataException("no Engine.GameEngine class"), Interp = interp };
@@ -246,6 +320,7 @@ namespace HP1.UEScript
             var known = new Dictionary<(string, string), bool>();
             return new UELinkerSim(root)
             {
+                RecordRefs = true,
                 Observed = (pkg, cls) => known.TryGetValue((pkg, cls), out bool v) ? v
                     : known[(pkg, cls)] = reg.Find(pkg, cls) is { } c && UEInterpreter.ClassIsA(c, "ParticleEmitter"),
             };
@@ -296,11 +371,11 @@ namespace HP1.UEScript
                 if (cls is null) { objects[idx] = null; return null; }
                 o = new UEObject { Class = cls, Interp = interp };
                 o.LoadDefaults();
-                o.Props["Name"] = new UEName(e.Name);
+                o.Props.Put("Name", new UEName(e.Name));
                 o.OuterPath = map;
                 // UObject::Outer as script sees it (`Level.Outer`): the map package for an export of outer 0. Not modelled (Outer
                 // stays None): the exports inside a group package (textures) and inside the ULevel object (Matinee actions).
-                if (package is not null && e.OuterIndex == 0) o.Props["Outer"] = package;
+                if (package is not null && e.OuterIndex == 0) o.Props.Put("Outer", package);
                 objects[idx] = o;
                 pending.Enqueue(idx);
                 return o;
@@ -392,6 +467,7 @@ namespace HP1.UEScript
             var natives = m.Natives = new UEHp3PartialNatives(lvl, randState);
             UE2EmitterViews.Rehome(natives.Ticker.EmitterWorld);   // the class-default emitters the levels before used
             UEHp3Assets.Rehome(interp);
+            RehomeSession(interp, carry);
             UE2MaterialBinder.LevelGone(); UEHp3Physics.LevelGone();
             interp.Natives = natives;
 
@@ -446,7 +522,7 @@ namespace HP1.UEScript
             UEObject info = m.Info = actors.Count > 0 ? actors[0] : null;
             if (info is null || !UEInterpreter.ClassIsA(info.Class, "LevelInfo")) throw new InvalidDataException("ULevel::Actors(0) is not a LevelInfo");
             interp.BindWorldLevelInfo(info);
-            foreach (UEObject a in actors) if (a is not null) a.Props["Level"] = info;
+            foreach (UEObject a in actors) if (a is not null) a.Props.Put("Level", info);
             lvl.FluidPostLoad();   // AFluidSurfaceInfo::PostLoad of the loaded fluid actors (their Init)
 
             {
@@ -553,17 +629,17 @@ namespace HP1.UEScript
             // UWindowsViewport::ResizeViewport (the window's open): bWindowsMouseAvailable (+0x3c bit 0) = !(BlitFlags &
             // BLIT_Fullscreen) [HP3 WinDrv 0x11106f60, the write after vtable +0x8c]; a fullscreen viewport also takes
             // SetMouseCapture(1, 1, 0) (the OS cursor hidden, centred and clipped to the client rect: the frontend's).
-            m.Viewport.Props["bWindowsMouseAvailable"] = !UEHp3ActorNatives.ViewportFullscreen();
+            m.Viewport.Props.Put("bWindowsMouseAvailable", !UEHp3ActorNatives.ViewportFullscreen());
             lvl.NativeTransient.Add(m.Viewport);
             // The platform's client: UGameEngine::Init constructs the ViewportManager class (Default.ini: WinDrv.WindowsClient, a
             // native-only class; UClient is intrinsic too, not in Engine.u: the object gets the nearest script class, Core.Object,
             // as the viewport gets Engine.Player) and NewViewport adds the viewport to its Viewports.
             m.Client = new UEObject { Class = Reg.Find("Core", "Object") ?? throw new InvalidDataException("no Core.Object class"), Interp = interp };
             m.Client.LoadDefaults();
-            m.Client.Props[UE2GuiViewport.ClientViewports] = new List<object> { m.Viewport };
+            m.Client.Props.Put(UE2GuiViewport.ClientViewports, new List<object> { m.Viewport });
             // UClient::Init(Engine): Client +0x2c = the engine [HP3 Engine thunk 0x1030d4c7, body 0x103ef120]; the engine object is
             // the boot's one UGameEngine (Engine.GameEngine; only its transient ActiveControllerId is read, by the GUI controller)
-            m.Client.Props[UE2Gui.EngineOfClient] = engine ??= NewEngine(interp);
+            m.Client.Props.Put(UE2Gui.EngineOfClient, engine ??= NewEngine(interp));
             lvl.SetWorldInfo(worldInfo);   // LoadMap [0x1041cdf5]: None for Entry (Init makes it later)
             return m;
         }
@@ -603,6 +679,40 @@ namespace HP1.UEScript
         internal bool SaveLoad; internal List<Action> DeferredPostLoads; internal int SaveLoadSkipped;
         internal Func<float, bool> TravelTick;   // UGameEngine::Tick's travel blocks (UEHp3Game; null: no travel host)
         public string GcLine; public int LoadsAfterGc;
+
+        // THE LEVEL'S REACH LIST, HP3 (rule 3, DECISIONS 2026-12-24; UELevelRuntime.BuildReach is HP1's and HP2's): the Sound
+        // objects the loads so far reference, from the linker replay, and their data read now (UEHp3Sound.Preload: the
+        // original has read it by now too). Reads only; no object, property or stream of the game is touched.
+        public sealed class ReachList
+        {
+            public IReadOnlyList<(string Path, string File, int Export)> Sounds = Array.Empty<(string, string, int)>();
+            public int Read, Failed; public long Bytes; public double Ms;
+        }
+        // The material objects (any class under Engine.Material) the loads reference, for the level's precache Draw.
+        public IReadOnlyList<string> ReachMaterials()
+        {
+            var list = new List<string>();
+            if (Linker is null || Environment.GetEnvironmentVariable("HPENGINE_TEST_PREPARE") == "reach") return list;
+            var isMaterial = new Dictionary<(string, string), bool>();
+            foreach (var (path, cls, _, _, _, clsPackage) in Linker.ReachExports(static c => !c.Equals("Sound", StringComparison.OrdinalIgnoreCase) && !c.Equals("Class", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (clsPackage is null) continue;
+                if (!isMaterial.TryGetValue((clsPackage, cls), out bool m))
+                    isMaterial[(clsPackage, cls)] = m = Boot.Reg.Find(clsPackage, cls) is { } c && UEInterpreter.ClassIsA(c, "Material");
+                if (m) list.Add(path);
+            }
+            return list;
+        }
+        public ReachList BuildReach()
+        {
+            if (Environment.GetEnvironmentVariable("HPENGINE_TEST_PREPARE") != "text") UELocalization.ReadAhead();   // once a process
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var sounds = new List<(string, string, int)>();
+            if (Linker is not null && Environment.GetEnvironmentVariable("HPENGINE_TEST_PREPARE") is not ("sounds" or "reach"))   // the mutants: an empty list
+                foreach (var (path, _, _, file, export, _) in Linker.ReachExports(static c => c.Equals("Sound", StringComparison.OrdinalIgnoreCase))) sounds.Add((path, file, export));
+            var (read, bytes, failed) = UEHp3Sound.Preload(sounds);
+            return new ReachList { Sounds = sounds, Read = read, Bytes = bytes, Failed = failed, Ms = sw.Elapsed.TotalMilliseconds };
+        }
         IUE2GuiScript guiTick;
         UEHp3FrameHost frames;
         public UEHp3Audio Audio;   // Engine->Audio (UGameEngine::Init's InitAudio), null for Entry / Channels 0
@@ -775,7 +885,7 @@ namespace HP1.UEScript
         // Original: not exported: FUN_11108580 [HP3 WinDrv 0x11108580] (UWindowsViewport::ViewportWndProc's body, WM_MOUSEMOVE)
         // The viewport's bWindowsMouseAvailable (ResizeViewport's): false = a fullscreen viewport, its OS cursor captured (the
         // frontend reads it to model the OS cursor; it writes nothing).
-        public bool WindowsMouseAvailable => UEInterpreter.ToBool(Viewport.GetProp("bWindowsMouseAvailable"));
+        public bool WindowsMouseAvailable => Viewport.GetZ("bWindowsMouseAvailable");
         public int WindowMouseMove(int clientX, int clientY)
         {
             if (Client.GetProp(UE2GuiViewport.ClientViewports) is not List<object> vps || !vps.Contains(Viewport)
@@ -783,8 +893,8 @@ namespace HP1.UEScript
             var first = (UEObject)vps[0];
             first.SetProp("WindowsMouseX", (float)clientX);
             first.SetProp("WindowsMouseY", (float)clientY);
-            if (!UEInterpreter.ToBool(Viewport.GetProp("bShowWindowsMouse"))) return -1;
-            int cursor = UEValue.ToInt(Viewport.GetProp("SelectedCursor"));
+            if (!Viewport.GetZ("bShowWindowsMouse")) return -1;
+            int cursor = Viewport.GetI("SelectedCursor");
             return cursor <= 6 ? cursor : -1;
         }
 
@@ -834,10 +944,10 @@ namespace HP1.UEScript
             // the VM; Actor (+0x34) = NULL.
             if (Viewport.GetProp("Actor") is UEObject pc)
             {
-                pc.Props["Player"] = null;
-                int rend = UEValue.ToInt(pc.GetProp("RendMap"));
+                pc.Props.Put("Player", null);
+                int rend = pc.GetI("RendMap");
                 if (rend != 0x14 && rend != 0x15) Level.DestroyActor(pc, true);
-                Viewport.Props["Actor"] = null;
+                Viewport.Props.Put("Actor", null);
             }
             Level.Log?.Invoke("Closed viewport");
         }
@@ -865,8 +975,8 @@ namespace HP1.UEScript
         // NOT ORIGINAL (author 2026-12-14 «Включай гамму и в окне»): the ramp is shown in a window too, so the sliders work in
         // every window mode; the ramp itself is the original's.
         public ushort[] PresentedGammaRamp => UEHp3Settings.DeviceGammaRamp();
-        public int SizeX => UEValue.ToInt(Viewport.GetProp(UE2GuiViewport.SizeX));
-        public int SizeY => UEValue.ToInt(Viewport.GetProp(UE2GuiViewport.SizeY));
+        public int SizeX => Viewport.GetI(UE2GuiViewport.SizeX);
+        public int SizeY => Viewport.GetI(UE2GuiViewport.SizeY);
 
         // The player's mode switch (Alt+Enter) is also the next start's mode: StartupFullscreen through the same SET as the
         // Options pages (UEHp3Settings.StaticSet). NOT ORIGINAL: HP1/HP2's ToggleDisplayMode (author 2026-11-18), extended to HP3
@@ -893,7 +1003,7 @@ namespace HP1.UEScript
                 {
                     var actor = Viewport.GetProp("Actor") as UEObject
                         ?? throw new NotSupportedException("HP3 ToggleFullscreen: the viewport has no Actor (the original reads its ShowFlags)");
-                    if ((UEValue.ToInt(actor.GetProp("ShowFlags")) & 0x200) != 0) return;
+                    if ((actor.GetI("ShowFlags") & 0x200) != 0) return;
                     Level.Log?.Invoke("AttemptFullscreen");
                     TryRenderDeviceFullscreen();
                 }
@@ -1064,10 +1174,10 @@ namespace HP1.UEScript
             Boot.BlitFullscreen = fullscreen;
             var (vx, vy) = UEHp3Boot.ViewportSizeFor(fullscreen, x, newY);   // NOT ORIGINAL: the desktop's size when fullscreen
             Boot.AskedViewport = (vx, vy) != (x, newY) ? (x, newY) : null;
-            Viewport.Props[UE2GuiViewport.SizeX] = vx; Viewport.Props[UE2GuiViewport.SizeY] = vy;
+            Viewport.Props.Put(UE2GuiViewport.SizeX, vx); Viewport.Props.Put(UE2GuiViewport.SizeY, vy);
             if (!fullscreen && was) SetMouseCapture(false);
             if (fullscreen) SetMouseCapture(true);
-            Viewport.Props["bWindowsMouseAvailable"] = !fullscreen;
+            Viewport.Props.Put("bWindowsMouseAvailable", !fullscreen);
             if (saveSize) UEHp3Settings.ClientViewportResized(fullscreen, x, newY);
         }
 
@@ -1146,7 +1256,7 @@ namespace HP1.UEScript
         public (int Seq, int X, int Y) PadCursorRequest { get; private set; }
         void PadCursor(float x, float y)
         {
-            int sx = UEValue.ToInt(Viewport.GetProp(UE2GuiViewport.SizeX)), sy = UEValue.ToInt(Viewport.GetProp(UE2GuiViewport.SizeY));
+            int sx = Viewport.GetI(UE2GuiViewport.SizeX), sy = Viewport.GetI(UE2GuiViewport.SizeY);
             var r = UE2GuiRegion.Of(Master, sx, sy, UE2Gui.InterfaceScale(sy));
             PadCursorRequest = (PadCursorRequest.Seq + 1, (int)(x * r.Scale + r.OffsetX), (int)(y * r.Scale));
         }
@@ -1170,10 +1280,18 @@ namespace HP1.UEScript
             return sb.ToString();
         }
 
+        // LoadMap let this level go (UEHp3Travel.LoadMap; Entry after the start map is up): from here nothing of the session
+        // may use it. Marks only, read by the poison check (HP1.Core.UELevelRelease, HPENGINE_TEST_LEVEL_POISON=1).
+        internal void Release()
+        {
+            Interp.ReleasedLevel = Level.ReleasedLevel = Natives.ReleasedLevel = Name;
+            frames?.Release(Name);
+        }
+
         // The Core frame owner over this level (made on first use).
         public UEHp3FrameHost Frames => frames ??= new UEHp3FrameHost(Boot.Root, Boot.Reg, Reader, Model, i => i > 0 && Objects.TryGetValue(i, out UEObject fo) ? fo : null,
             Entry ? null : UEHp3Boot.Eliminated(Reader, InActors, ClassOf))
-        { SRand = Natives.Ticker.EmitterWorld.SRand };
+        { SRand = Natives.Ticker.EmitterWorld.SRand, ReachMaterials = ReachMaterials };
 
         // Before the first drawn tick, after Play: the frame owner, and the viewport's canvas (UViewport's Canvas +0x6c:
         // Engine.Canvas, UCanvas::Init) with the client's ScreenFlashes for the frame's canvas pass; the viewport gets the
@@ -1185,7 +1303,7 @@ namespace HP1.UEScript
             _ = Frames;
             if (canvas is not null) { canvas.ScreenFlashes = ScreenFlashes(Boot.Ini); return; }
             var reg = Boot.Reg; string ini = Boot.Ini;
-            Viewport.Props[UE2GuiViewport.SizeX] = width; Viewport.Props[UE2GuiViewport.SizeY] = height;
+            Viewport.Props.Put(UE2GuiViewport.SizeX, width); Viewport.Props.Put(UE2GuiViewport.SizeY, height);
             var cv = new UEObject { Class = reg.Find("Engine", "Canvas") ?? throw new InvalidDataException("no Engine.Canvas class"), Interp = Interp };
             cv.LoadDefaults();
             UE2ScriptCanvas.Root = Boot.Root;
@@ -1307,8 +1425,9 @@ namespace HP1.UEScript
             m.Natives.OnFirstUnported = first;
             m.Level.Log = s => log("[HP3] log: " + s);
             UE2Gui.Warn = s => log("[HP3] log: " + s);
-            m.Viewport.Props[UE2GuiViewport.SizeX] = width; m.Viewport.Props[UE2GuiViewport.SizeY] = height;
+            m.Viewport.Props.Put(UE2GuiViewport.SizeX, width); m.Viewport.Props.Put(UE2GuiViewport.SizeY, height);
             m.Play();
+            entry.Release();   // the port keeps nothing of Entry past here (the original's GEntry stays up, unused by a standalone game)
             m.PrepareFrames(width, height);
             // UGameEngine::Init's Browse of the start URL: FURL::StaticInit's [URL] defaults, LastURL the start map's
             UEUrl.StaticInit(k => UEHp3Boot.IniKey(boot.Ini, "URL", k));
@@ -1332,7 +1451,7 @@ namespace HP1.UEScript
             Ticks++;
             if (!ReferenceEquals(before, Map))
             {
-                if (!ReferenceEquals(before.Viewport, Map.Viewport)) { Map.Viewport.Props[UE2GuiViewport.SizeX] = width; Map.Viewport.Props[UE2GuiViewport.SizeY] = height; }
+                if (!ReferenceEquals(before.Viewport, Map.Viewport)) { Map.Viewport.Props.Put(UE2GuiViewport.SizeX, width); Map.Viewport.Props.Put(UE2GuiViewport.SizeY, height); }
                 Map.PrepareFrames(Map.SizeX, Map.SizeY);
                 Bind(Map);
             }

@@ -268,7 +268,7 @@ namespace HP1.UEScript
         public bool CheckAnimFinished(UEHp3TickActor a, int channel) => UEHp3AnimNatives.CheckAnimFinished(AnimActor(a), channel, interp);
         // Original: Engine.dll ULevel vtbl+0xf4 (not exported: FUN_10439da0 [HP3 0x10439da0]): Pauser != NULL and PauseDelay <=
         // TimeSeconds (fld PauseDelay; fcomp qword TimeSeconds; test ah, 0x41; jp -> 0)
-        public bool IsPaused() => Level.Info.GetProp("Pauser") is not null && (double)UEValue.AsFloat(Level.Info.GetProp("PauseDelay")) <= Tick.TimeSeconds;
+        public bool IsPaused() => Level.Info.GetProp("Pauser") is not null && (double)Level.Info.GetF("PauseDelay") <= Tick.TimeSeconds;
         public void HashTick() { }   // FCollisionOctree::Tick: an empty body [HP3 0x1045f810]
         // Original: Engine.dll ?UpdateTime@ULevel@@UAEXPAVALevelInfo@@@Z [HP3 0x1043b570] (ULevel vtbl+0xf0)
         // Core ?appSystemTime@@YAXAAH0000000@Z (Year +0x48c, Month +0x490, DayOfWeek +0x498, Day +0x494, Hour +0x49c, Minute +0x4a0,
@@ -308,7 +308,7 @@ namespace HP1.UEScript
                     {
                         // the dword runs into the low bytes of the vector's X: kept exact only while they are 0 already (bytes are
                         // not modelled inside a float); any other X stops loudly
-                        float x = UEValue.AsVector3(pc.GetProp(g.Name)).x;
+                        float x = pc.GetV(g.Name).x;
                         uint mask = 0xffffffffu >> (8 * (4 - (f.Offset + 4 - g.Offset)));
                         if ((BitConverter.SingleToUInt32Bits(x) & mask) != 0)
                             throw new NotSupportedException($"ULevel::Tick paused pass: the dword 0 at {f.Name} clears low bytes of {g.Name}.X = {x}");

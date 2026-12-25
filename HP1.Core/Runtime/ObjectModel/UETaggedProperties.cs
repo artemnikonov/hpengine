@@ -435,7 +435,7 @@ namespace HP1.Core
 
         static object Put(object container, string key, object v)
         {
-            if (container is UEObject o) { o.Props[key] = v; return o; }
+            if (container is UEObject o) { o.Props.Put(key, v); return o; }
             if (container is Vector3 or UERotator or UEPlane) return UEValue.SetStructMember(container, key, v);
             throw new NotSupportedException($"HP3 tagged properties: write {key} into a {container?.GetType().Name ?? "null"}");
         }

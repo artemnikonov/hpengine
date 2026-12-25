@@ -92,15 +92,15 @@ namespace HP1.UEScript
         // distance over the mode speed × DesiredSpeed. ──
         public static void SetMoveTimer(UEObject pawn, float dist)
         {
-            int physics = UEInterpreter.ToInt(pawn.GetProp(PK.Physics));
+            int physics = pawn.GetI(PK.Physics);
             float speed = physics switch
             {
-                1 or 2 or 10 => UEInterpreter.AsFloat(pawn.GetProp(PK.GroundSpeed)),
-                4 => UEInterpreter.AsFloat(pawn.GetProp(PK.AirSpeed)),
-                3 => UEInterpreter.AsFloat(pawn.GetProp(PK.WaterSpeed)),
+                1 or 2 or 10 => pawn.GetF(PK.GroundSpeed),
+                4 => pawn.GetF(PK.AirSpeed),
+                3 => pawn.GetF(PK.WaterSpeed),
                 _ => 200f
             };
-            pawn.Props["MoveTimer"] = MoveTimerValue(dist, speed, UEInterpreter.AsFloat(pawn.GetProp(PK.DesiredSpeed)));
+            pawn.Props.Put("MoveTimer", MoveTimerValue(dist, speed, pawn.GetF(PK.DesiredSpeed)));
         }
 
         // Disasm 0x103d9689-0x103d96bd: fmul DesiredSpeed; fcom 0.0, `test ah,0x40; je` — equal OR unordered (NaN)
@@ -136,16 +136,16 @@ namespace HP1.UEScript
         // pitch; Spider never turns. ──
         public static bool RotateToward(UEObject pawn, Vector3 focus)
         {
-            int physics = UEInterpreter.ToInt(pawn.GetProp(PK.Physics));
+            int physics = pawn.GetI(PK.Physics);
             if (physics == 10) return true; // Spider
-            Vector3 loc = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+            Vector3 loc = pawn.GetV(PK.Location);
             UERotator dir = UEValue.RotatorFromVector(focus - loc);
             // Walking flattens pitch — unless MoveTarget IS a Pawn (118542-118549,
             // disasm 0x103d9f61 `cmp eax, APawn::PrivateStaticClass`).
             bool towardPawn = pawn.GetProp(PK.MoveTarget) is UEObject mt && UEInterpreter.ClassIsA(mt.Class, "Pawn");
             int pitch = physics == 1 && !towardPawn ? 0 : dir.Pitch;
-            pawn.Props["DesiredRotation"] = new UERotator(pitch, dir.Yaw & 0xffff, 0);
-            int curYaw = UEInterpreter.AsRotator(pawn.GetProp(PK.Rotation)).Yaw & 0xffff;
+            pawn.Props.Put("DesiredRotation", new UERotator(pitch, dir.Yaw & 0xffff, 0));
+            int curYaw = pawn.GetR(PK.Rotation).Yaw & 0xffff;
             int dYaw = Math.Abs((dir.Yaw & 0xffff) - curYaw);
             return dYaw < 100 || dYaw > 65435;
         }
@@ -157,11 +157,11 @@ namespace HP1.UEScript
         // declaration order pins Pawn+0x25c bit 0x200 to bCanStrafe. ──
         public static void SetTurnAcceleration(UEObject pawn)
         {
-            int physics = UEInterpreter.ToInt(pawn.GetProp(PK.Physics));
-            if (UEInterpreter.ToBool(pawn.GetProp(PK.bCanStrafe)) || physics is not (3 or 4)) return;
-            UERotator rotation = UEInterpreter.AsRotator(pawn.GetProp(PK.Rotation));
+            int physics = pawn.GetI(PK.Physics);
+            if (pawn.GetZ(PK.bCanStrafe) || physics is not (3 or 4)) return;
+            UERotator rotation = pawn.GetR(PK.Rotation);
             pawn.Props["Acceleration"] =
-                GMathForward(rotation) * UEInterpreter.AsFloat(pawn.GetProp(PK.AccelRate));
+                GMathForward(rotation) * pawn.GetF(PK.AccelRate);
         }
 
         // ── APawn::moveToward (Engine.dll.c:138978): steer toward the point,
@@ -190,15 +190,15 @@ namespace HP1.UEScript
             bool hp2 = UEGameProfile.Current.Game == UEEdition.Game.HP2;
             bool Done()
             {
-                if (hp2 && UEInterpreter.ToInt(pawn.GetProp(PK.Physics)) == 1)
+                if (hp2 && pawn.GetI(PK.Physics) == 1)
                 {
-                    UERotator d = UEInterpreter.AsRotator(pawn.GetProp(PK.DesiredRotation));
-                    pawn.Props["DesiredRotation"] = new UERotator(d.Pitch, UEInterpreter.AsRotator(pawn.GetProp(PK.Rotation)).Yaw, d.Roll);
+                    UERotator d = pawn.GetR(PK.DesiredRotation);
+                    pawn.Props.Put("DesiredRotation", new UERotator(d.Pitch, pawn.GetR(PK.Rotation).Yaw, d.Roll));
                 }
                 return true;
             }
-            int physics = UEInterpreter.ToInt(pawn.GetProp(PK.Physics));
-            Vector3 loc = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+            int physics = pawn.GetI(PK.Physics);
+            Vector3 loc = pawn.GetV(PK.Location);
             Vector3 dir = point - loc;
             if (physics == 1) dir.z = 0f;
             // PHYS_Falling (Engine.dll.c:138999-139035; disasm 0x103d9789-0x103d987a):
@@ -219,13 +219,13 @@ namespace HP1.UEScript
                     throw new InvalidOperationException(
                         $"moveToward PHYS_Falling on {pawn.GetProp(PK.Name)}: "
                         + (zone is null ? "no Region.Zone" : "no interpreter for the zone class defaults"));
-                float zoneZ = UEInterpreter.AsVector3(zone.GetProp(PK.ZoneGravity)).z;
+                float zoneZ = zone.GetV(PK.ZoneGravity).z;
                 float defZ = UEInterpreter.AsVector3(interp.ClassDefaultVectorNoAlloc(zone.Class, "ZoneGravity")).z;
                 if (!MoveTowardFallingAirControl(zoneZ, defZ)) return false;
                 Vector3 flat = new Vector3(dir.x, dir.y, 0f).normalized;
-                float accelRate = UEInterpreter.AsFloat(pawn.GetProp(PK.AccelRate));
-                pawn.Props["Acceleration"] = new Vector3(flat.x * accelRate, flat.y * accelRate, flat.z * accelRate);
-                if (UEInterpreter.AsVector3(pawn.GetProp(PK.Velocity)).z >= 0f) return false;
+                float accelRate = pawn.GetF(PK.AccelRate);
+                pawn.Props.Put("Acceleration", new Vector3(flat.x * accelRate, flat.y * accelRate, flat.z * accelRate));
+                if (pawn.GetV(PK.Velocity).z >= 0f) return false;
                 return (double)loc.z + 100.0 < point.z && Done();
             }
             // INVENTORY target (139050-139075, disasm 0x103d9779): within the pawn's own
@@ -235,29 +235,29 @@ namespace HP1.UEScript
             if (pawn.GetDeclared("Pawn", "MoveTarget") is UEObject invTarget
                 && UEInterpreter.ClassIsA(invTarget.Class, "Inventory"))
             {
-                Vector3 tl = UEInterpreter.AsVector3(invTarget.GetProp(PK.Location));
-                if (MoveTowardTouchesInventory(loc, tl, UEInterpreter.AsFloat(pawn.GetProp(PK.CollisionHeight)),
-                        UEInterpreter.AsFloat(pawn.GetProp(PK.CollisionRadius))))
+                Vector3 tl = invTarget.GetV(PK.Location);
+                if (MoveTowardTouchesInventory(loc, tl, pawn.GetF(PK.CollisionHeight),
+                        pawn.GetF(PK.CollisionRadius)))
                 {
                     if (interp is not null) UELifecycle.CallEvent(interp, invTarget, "Touch", pawn);
                     else HP1.Core.UETrace.Warn($"[Core] moveToward: inventory target {invTarget.GetProp(PK.Name)} "
                         + $"within reach of {pawn.GetProp(PK.Name)}, Touch not dispatched — entry without an interpreter (139050)");
                 }
             }
-            bool fly3d = !UEInterpreter.ToBool(pawn.GetProp(PK.bCanStrafe))
+            bool fly3d = !pawn.GetZ(PK.bCanStrafe)
                 && (physics == 4 || physics == 3);
             // The speed: HP1 computes it after the Pawn-target test, HP2 before the arrival test; nothing in between writes
             // Velocity.
-            Vector3 vel = UEInterpreter.AsVector3(pawn.GetProp(PK.Velocity));
+            Vector3 vel = pawn.GetV(PK.Velocity);
             float speed = vel.magnitude;
             bool moved = false;
-            if (hp2 ? MoveTowardNearHp2(dir, point, loc, UEInterpreter.AsVector3(pawn.GetProp(PK.OldLocation)), speed, out moved)
+            if (hp2 ? MoveTowardNearHp2(dir, point, loc, pawn.GetV(PK.OldLocation), speed, out moved)
                     : MoveTowardNear2D(dir.x, dir.y))
             {
-                float vtol = Math.Max(UEInterpreter.AsFloat(pawn.GetProp(PK.CollisionHeight)), 48f);
+                float vtol = Math.Max(pawn.GetF(PK.CollisionHeight), 48f);
                 if (Math.Abs(dir.z) < vtol)
                 {
-                    if (!fly3d) pawn.Props["Acceleration"] = Vector3.zero;
+                    if (!fly3d) pawn.Props.Put("Acceleration", Vector3.zero);
                     return Done(); // reached
                 }
             }
@@ -268,14 +268,14 @@ namespace HP1.UEScript
             // non-strafing flyer accelerates where it faces and rotateToward
             // brings the nose around, it does not slide sideways at the goal.
             Vector3 unit = fly3d
-                ? GMathForward(UEInterpreter.AsRotator(pawn.GetProp(PK.Rotation)))
+                ? GMathForward(pawn.GetR(PK.Rotation))
                 : hp2 ? MoveTowardUnitHp2(dir, dist) : MoveTowardUnit(dir, dist);
-            Vector3 accel = unit * UEInterpreter.AsFloat(pawn.GetProp(PK.AccelRate));
-            pawn.Props["Acceleration"] = accel;
+            Vector3 accel = unit * pawn.GetF(PK.AccelRate);
+            pawn.Props.Put("Acceleration", accel);
             // HP2 [0x103e73d6..0x103e73f3]: fld MoveTimer; fld 0.25f; fcomp st(1); `test ah, 0x41; je` keeps MoveTimer only
             // when 0.25 is above it (a NaN MoveTimer becomes 0.25).
-            if (hp2 && !moved && !(0.25f > UEInterpreter.AsFloat(pawn.GetProp(PK.MoveTimer)))) pawn.Props["MoveTimer"] = 0.25f;
-            if (UEInterpreter.AsFloat(pawn.GetProp(PK.MoveTimer)) < 0f) return Done(); // timed out
+            if (hp2 && !moved && !(0.25f > pawn.GetF(PK.MoveTimer))) pawn.Props.Put("MoveTimer", 0.25f);
+            if (pawn.GetF(PK.MoveTimer) < 0f) return Done(); // timed out
             // PAWN target (139166-139177, disasm 0x103d9ae7): completion by approach
             // distance, not by cylinder — MeleeRange·0.8 + MoveTarget.CollisionRadius +
             // CollisionRadius <= dist → keep going, else arrived. Placed BEFORE steering
@@ -283,28 +283,28 @@ namespace HP1.UEScript
             if (pawn.GetDeclared("Pawn", "MoveTarget") is UEObject pawnTarget
                 && UEInterpreter.ClassIsA(pawnTarget.Class, "Pawn"))
             {
-                return MoveTowardPawnReached(dist, UEInterpreter.AsFloat(pawn.GetProp(PK.MeleeRange)),
-                    UEInterpreter.AsFloat(pawnTarget.GetProp(PK.CollisionRadius)),
-                    UEInterpreter.AsFloat(pawn.GetProp(PK.CollisionRadius))) && Done();
+                return MoveTowardPawnReached(dist, pawn.GetF(PK.MeleeRange),
+                    pawnTarget.GetF(PK.CollisionRadius),
+                    pawn.GetF(PK.CollisionRadius)) && Done();
             }
             if (!fly3d && speed > 100f)
             {
                 accel = MoveTowardSteer(accel, unit, vel, speed);
-                pawn.Props["Acceleration"] = accel;
+                pawn.Props.Put("Acceleration", accel);
             }
-            float avg = UEInterpreter.AsFloat(pawn.GetProp(PK.AvgPhysicsTime));
+            float avg = pawn.GetF(PK.AvgPhysicsTime);
             if (MoveTowardSlowdown(dist, avg, speed))
             {
-                if (!UEInterpreter.ToBool(pawn.GetProp(PK.bReducedSpeed)))
+                if (!pawn.GetZ(PK.bReducedSpeed))
                 {
-                    pawn.Props["bReducedSpeed"] = true;
-                    pawn.Props["DesiredSpeed"] = UEInterpreter.AsFloat(pawn.GetProp(PK.DesiredSpeed)) * 0.5f;
+                    pawn.Props.Put("bReducedSpeed", true);
+                    pawn.Props.Put("DesiredSpeed", pawn.GetF(PK.DesiredSpeed) * 0.5f);
                 }
                 if (speed > 0f)
                     // 0x103d9c85..0x103d9ca5 divides in the register and compares DesiredSpeed with the unrounded
                     // quotient; for float operands that is the same value and decision (rounding at 64 bits, then at 24,
                     // is innocuous for a quotient of 24-bit numbers: 64 >= 2·24 + 2).
-                    pawn.Props["DesiredSpeed"] = Math.Min(UEInterpreter.AsFloat(pawn.GetProp(PK.DesiredSpeed)), 200f / speed);
+                    pawn.Props.Put("DesiredSpeed", Math.Min(pawn.GetF(PK.DesiredSpeed), 200f / speed));
                 if (fly3d) return Done();
             }
             return false;
@@ -434,10 +434,10 @@ namespace HP1.UEScript
         {
             // First calcVelocity statement: Friction = Max(Friction, bFluid).
             float effFriction = Math.Max(friction, bFluid ? 1f : 0f);
-            Vector3 vel = UEInterpreter.AsVector3(pawn.GetProp(PK.Velocity));
-            Vector3 accel = UEInterpreter.AsVector3(pawn.GetProp(PK.Acceleration));
+            Vector3 vel = pawn.GetV(PK.Velocity);
+            Vector3 accel = pawn.GetV(PK.Acceleration);
             bool playerPawn = UEInterpreter.ClassIsA(pawn.Class, "PlayerPawn");
-            bool walkingPlayer = playerPawn && UEInterpreter.ToBool(pawn.GetProp(PK.bIsWalking));
+            bool walkingPlayer = playerPawn && pawn.GetZ(PK.bIsWalking);
             if (bBrake && accel == Vector3.zero)
             {
                 Vector3 oldVel = vel, sumVel = Vector3.zero;
@@ -459,30 +459,30 @@ namespace HP1.UEScript
             else
             {
                 float speed = vel.magnitude;
-                float accelRate = UEInterpreter.AsFloat(pawn.GetProp(PK.AccelRate));
+                float accelRate = pawn.GetF(PK.AccelRate);
                 accel = CalcVelAccelLimit(accel, accelDir, accelRate, walkingPlayer);
                 vel -= (vel - accelDir * speed) * dt * effFriction;
                 vel = vel * (1f - (bFluid ? 1f : 0f) * dt * friction) + accel * dt;   // tail LAB_103ebb44
-                pawn.Props["Acceleration"] = accel;
+                pawn.Props.Put("Acceleration", accel);
             }
 
             // Engine.dll.c:53911-53955: DesiredSpeed scales NPCs only. A walking
             // PlayerPawn above 30% of its nominal maximum takes the original
             // frictional walk-speed branch instead of the ordinary hard clamp.
-            if (!playerPawn) maxSpeed *= UEInterpreter.AsFloat(pawn.GetProp(PK.DesiredSpeed));
+            if (!playerPawn) maxSpeed *= pawn.GetF(PK.DesiredSpeed);
             // bBuoyant (disasm 0x103ebbbc-0x103ebc1e): Region.Zone.ZoneGravity (+0x260)
             // · dt · (1 − Buoyancy/Mass).
             if (bBuoyant)
             {
                 UEObject zone = (pawn.GetDeclared("Actor", "Region") as UEObject)?.GetProp(PK.Zone) as UEObject;
-                Vector3 zg = UEInterpreter.AsVector3(zone?.GetProp(PK.ZoneGravity));
+                Vector3 zg = UEP.V(zone, PK.ZoneGravity);
                 // 0x103ebbe1..0x103ebbf6: Buoyancy/Mass stays in the register, 1 − it is stored as float.
-                float buoy = R64(X(1f) - HP1.Core.X87Ext.Div64(X(UEInterpreter.AsFloat(pawn.GetProp(PK.Buoyancy))),
-                    X(UEInterpreter.AsFloat(pawn.GetProp(PK.Mass))))).ToFloat();
+                float buoy = R64(X(1f) - HP1.Core.X87Ext.Div64(X(pawn.GetF(PK.Buoyancy)),
+                    X(pawn.GetF(PK.Mass)))).ToFloat();
                 vel += zg * dt * buoy;
             }
             vel = CalcVelSpeedLimit(vel, maxSpeed, walkingPlayer, effFriction, dt);
-            pawn.Props["Velocity"] = vel;
+            pawn.Props.Put("Velocity", vel);
         }
 
         static bool Finite(Vector3 v) => float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
@@ -538,16 +538,16 @@ namespace HP1.UEScript
             UEInterpreter interp = null)
         {
             self.SetDeclared("Pawn", "MoveTarget", null);
-            self.Props["bReducedSpeed"] = false;
-            self.Props["DesiredSpeed"] = ClampDesiredSpeed(speed, UEInterpreter.AsFloat(self.GetProp(PK.MaxDesiredSpeed)));
+            self.Props.Put("bReducedSpeed", false);
+            self.Props.Put("DesiredSpeed", ClampDesiredSpeed(speed, self.GetF(PK.MaxDesiredSpeed)));
             // Disasm 0x103d85d0-0x103d8661: the differences Dest − Location stay on the
             // x87 stack (not stored as float), (dz² + dy²) + dx², fstp qword,
             // appSqrt (fsqrt PC64), fstp dword — the setMoveTimer argument.
-            Vector3 loc = UEInterpreter.AsVector3(self.GetProp(PK.Location));
+            Vector3 loc = self.GetV(PK.Location);
             SetMoveTimer(self, RegisterSqrtDist(dest.x, loc.x, dest.y, loc.y, dest.z, loc.z, roundDiffs: false));
             InstallLatent(self, frame, LatentRunState.MoveTo);
-            self.Props["Destination"] = dest;
-            self.Props["Focus"] = dest;
+            self.Props.Put("Destination", dest);
+            self.Props.Put("Focus", dest);
             RotateToward(self, dest);
             MoveToward(self, dest, interp);
         }
@@ -565,21 +565,21 @@ namespace HP1.UEScript
             UEInterpreter interp = null)
         {
             if (target is null) return;
-            self.Props["bReducedSpeed"] = false;
-            self.Props["DesiredSpeed"] = ClampDesiredSpeed(speed, UEInterpreter.AsFloat(self.GetProp(PK.MaxDesiredSpeed)));
-            Vector3 dest = UEInterpreter.AsVector3(target.GetProp(PK.Location));
+            self.Props.Put("bReducedSpeed", false);
+            self.Props.Put("DesiredSpeed", ClampDesiredSpeed(speed, self.GetF(PK.MaxDesiredSpeed)));
+            Vector3 dest = target.GetV(PK.Location);
             if (UEInterpreter.ClassIsA(target.Class, "Pawn"))
-                self.Props["MoveTimer"] = 1.2f;
+                self.Props.Put("MoveTimer", 1.2f);
             else
             {
                 // Disasm 0x103d8806-0x103d88d2: the differences ARE stored as float (fstp
                 // dword), then (dz² + dy²) + dx² on the stack, fstp qword, appSqrt, fstp dword.
-                Vector3 loc = UEInterpreter.AsVector3(self.GetProp(PK.Location));
+                Vector3 loc = self.GetV(PK.Location);
                 SetMoveTimer(self, RegisterSqrtDist(dest.x, loc.x, dest.y, loc.y, dest.z, loc.z, roundDiffs: true));
             }
             self.SetDeclared("Pawn", "MoveTarget", target);
-            self.Props["Destination"] = dest;
-            self.Props["Focus"] = dest;
+            self.Props.Put("Destination", dest);
+            self.Props.Put("Focus", dest);
             InstallLatent(self, frame, LatentRunState.MoveToward);
             RotateToward(self, dest);
             MoveToward(self, dest, interp);
@@ -592,12 +592,12 @@ namespace HP1.UEScript
         public static void EnterStrafeTo(UEObject self, UEFrame frame, Vector3 dest, Vector3 focus,
             UEInterpreter interp = null)
         {
-            Vector3 loc = UEInterpreter.AsVector3(self.GetProp(PK.Location));
+            Vector3 loc = self.GetV(PK.Location);
             self.SetDeclared("Pawn", "MoveTarget", null);
             StrafeSpeedAndTimer(self, dest, loc);
             InstallLatent(self, frame, LatentRunState.StrafeTo);
-            self.Props["Destination"] = dest;
-            self.Props["Focus"] = focus;
+            self.Props.Put("Destination", dest);
+            self.Props.Put("Focus", focus);
             RotateToward(self, focus);
             MoveToward(self, dest, interp);
         }
@@ -609,11 +609,11 @@ namespace HP1.UEScript
             UEInterpreter interp = null)
         {
             if (target is null) return;
-            StrafeSpeedAndTimer(self, dest, UEInterpreter.AsVector3(self.GetProp(PK.Location)));
-            self.Props["Destination"] = dest;
-            self.Props["FaceTarget"] = target;
-            Vector3 focus = UEInterpreter.AsVector3(target.GetProp(PK.Location));
-            self.Props["Focus"] = focus;
+            StrafeSpeedAndTimer(self, dest, self.GetV(PK.Location));
+            self.Props.Put("Destination", dest);
+            self.Props.Put("FaceTarget", target);
+            Vector3 focus = target.GetV(PK.Location);
+            self.Props.Put("Focus", focus);
             InstallLatent(self, frame, LatentRunState.StrafeFacing);
             RotateToward(self, focus);
             MoveToward(self, dest, interp);
@@ -623,9 +623,9 @@ namespace HP1.UEScript
         // 0x800 cleared, bIsPlayer (bit 0x2) picks the speed, then (dz² + dy²) + dx² of the unrounded differences.
         static void StrafeSpeedAndTimer(UEObject self, Vector3 dest, Vector3 loc)
         {
-            self.Props["bReducedSpeed"] = false;
-            float max = UEInterpreter.AsFloat(self.GetProp(PK.MaxDesiredSpeed));
-            self.Props["DesiredSpeed"] = UEInterpreter.ToBool(self.GetProp(PK.bIsPlayer)) ? max : max * 0.8f;
+            self.Props.Put("bReducedSpeed", false);
+            float max = self.GetF(PK.MaxDesiredSpeed);
+            self.Props.Put("DesiredSpeed", self.GetZ(PK.bIsPlayer) ? max : max * 0.8f);
             SetMoveTimer(self, RegisterSqrtDist(dest.x, loc.x, dest.y, loc.y, dest.z, loc.z, roundDiffs: false));
         }
 
@@ -636,14 +636,14 @@ namespace HP1.UEScript
         public static bool PollStrafeFacing(UEInterpreter interp, UEObject actor)
         {
             if (actor.GetProp(PK.FaceTarget) is not UEObject ft) return true;
-            Vector3 focus = UEInterpreter.AsVector3(ft.GetProp(PK.Location));
-            actor.Props["Focus"] = focus;
-            Vector3 saved = UEInterpreter.AsVector3(actor.GetProp(PK.Destination));
+            Vector3 focus = ft.GetV(PK.Location);
+            actor.Props.Put("Focus", focus);
+            Vector3 saved = actor.GetV(PK.Destination);
             RotateToward(actor, focus);
-            if (UEInterpreter.ToBool(actor.GetProp(PK.bAdvancedTactics)) && UEInterpreter.ToInt(actor.GetProp(PK.Physics)) == 1)
+            if (actor.GetZ(PK.bAdvancedTactics) && actor.GetI(PK.Physics) == 1)
                 UELifecycle.CallEvent(interp, actor, "AlterDestination");
-            bool arrived = MoveToward(actor, UEInterpreter.AsVector3(actor.GetProp(PK.Destination)), interp);
-            actor.Props["Destination"] = saved;
+            bool arrived = MoveToward(actor, actor.GetV(PK.Destination), interp);
+            actor.Props.Put("Destination", saved);
             return arrived;
         }
 
@@ -652,7 +652,7 @@ namespace HP1.UEScript
         public static void EnterWaitForLanding(UEObject self)
         {
             self.SetProp(PK.LatentFloat, 2.5f);
-            if (UEInterpreter.ToInt(self.GetProp(PK.Physics)) == 2)
+            if (self.GetI(PK.Physics) == 2)
                 (self.StateFrame ?? throw new NotSupportedException(
                     $"WaitForLanding on {self.GetProp(PK.Name)} without a state frame")).LatentState = LatentRunState.WaitForLanding;
         }
@@ -662,7 +662,7 @@ namespace HP1.UEScript
         // is NOT cleared then — it keeps polling (and firing) until the pawn stops falling.
         public static bool PollWaitForLanding(UEInterpreter interp, UEObject actor, UEFrame sf, float dt)
         {
-            if (UEInterpreter.ToInt(actor.GetProp(PK.Physics)) != 2) return true;
+            if (actor.GetI(PK.Physics) != 2) return true;
             sf.SleepTimeLeft -= dt;
             if (sf.SleepTimeLeft < 0f) UELifecycle.CallEvent(interp, actor, "LongFall");
             return false;
@@ -677,9 +677,9 @@ namespace HP1.UEScript
         public static void EnterTurnTo(UEObject self, UEFrame frame, Vector3 focus)
         {
             self.SetDeclared("Pawn", "MoveTarget", null);
-            if (UEGameProfile.Current.Game == UEEdition.Game.HP2 && UEInterpreter.ToInt(self.GetProp(PK.Physics)) == 1)
-                focus.z = UEInterpreter.AsVector3(self.GetProp(PK.Location)).z;
-            self.Props["Focus"] = focus;
+            if (UEGameProfile.Current.Game == UEEdition.Game.HP2 && self.GetI(PK.Physics) == 1)
+                focus.z = self.GetV(PK.Location).z;
+            self.Props.Put("Focus", focus);
             InstallLatent(self, frame, LatentRunState.TurnTo);
             SetTurnAcceleration(self);
             RotateToward(self, focus);
@@ -691,11 +691,11 @@ namespace HP1.UEScript
         public static void EnterTurnToward(UEObject self, UEFrame frame, UEObject target)
         {
             if (target is null) return;
-            self.Props["FaceTarget"] = target;
+            self.Props.Put("FaceTarget", target);
             InstallLatent(self, frame, LatentRunState.TurnToward);
             SetTurnAcceleration(self);
-            Vector3 focus = UEInterpreter.AsVector3(target.GetProp(PK.Location));
-            self.Props["Focus"] = focus;
+            Vector3 focus = target.GetV(PK.Location);
+            self.Props.Put("Focus", focus);
             RotateToward(self, focus);
         }
 
@@ -707,8 +707,8 @@ namespace HP1.UEScript
         // it after.
         public static bool PollMoveTo(UEObject actor, UEInterpreter interp = null)
         {
-            RotateToward(actor, UEInterpreter.AsVector3(actor.GetProp(PK.Focus)));
-            return MoveToward(actor, UEInterpreter.AsVector3(actor.GetProp(PK.Destination)), interp);
+            RotateToward(actor, actor.GetV(PK.Focus));
+            return MoveToward(actor, actor.GetV(PK.Destination), interp);
         }
 
         // execPollMoveToward (Engine.dll.c:88839): re-track the live
@@ -727,40 +727,40 @@ namespace HP1.UEScript
         public static bool PollMoveToward(UEInterpreter interp, UEObject actor)
         {
             if (actor.GetDeclared("Pawn", "MoveTarget") is not UEObject mt) return true;
-            Vector3 mtDest = UEInterpreter.AsVector3(mt.GetProp(PK.Location));
-            int phys = UEInterpreter.ToInt(actor.GetProp(PK.Physics));
+            Vector3 mtDest = mt.GetV(PK.Location);
+            int phys = actor.GetI(PK.Physics);
             bool pawnTarget = UEInterpreter.ClassIsA(mt.Class, "Pawn");
             // Precision — disasm 0x103d8a2b..0x103d8aa1: flying — fld H; fmul 0.7f
             // (0x10477b50); fadd z; one store. Spider — X, Y: the product R·Floor and the
             // difference are stored as float; Z: product in the register, one store of the
             // difference (64-bit mantissa: PollFlyZ/PollSpiderZ).
             if (phys == 4 && pawnTarget)
-                mtDest.z = PollFlyZ(UEInterpreter.AsFloat(mt.GetProp(PK.CollisionHeight)), mtDest.z);
+                mtDest.z = PollFlyZ(mt.GetF(PK.CollisionHeight), mtDest.z);
             else if (phys == 10)
             {
-                float r = UEInterpreter.AsFloat(mt.GetProp(PK.CollisionRadius));
-                Vector3 floor = UEInterpreter.AsVector3(actor.GetProp(PK.Floor));
+                float r = mt.GetF(PK.CollisionRadius);
+                Vector3 floor = actor.GetV(PK.Floor);
                 mtDest = new Vector3(mtDest.x - r * floor.x, mtDest.y - r * floor.y, PollSpiderZ(mtDest.z, r, floor.z));
             }
-            actor.Props["Destination"] = mtDest;
-            actor.Props["Focus"] = mtDest;
+            actor.Props.Put("Destination", mtDest);
+            actor.Props.Put("Focus", mtDest);
             RotateToward(actor, mtDest);
             object savedSpeed = actor.GetProp(PK.DesiredSpeed);
-            bool alterHook = UEInterpreter.ToBool(actor.GetProp(PK.bAdvancedTactics)) && phys == 1;
+            bool alterHook = actor.GetZ(PK.bAdvancedTactics) && phys == 1;
             if (alterHook) UELifecycle.CallEvent(interp, actor, "AlterDestination");
-            bool arrived = MoveToward(actor, UEInterpreter.AsVector3(actor.GetProp(PK.Destination)), interp);
+            bool arrived = MoveToward(actor, actor.GetV(PK.Destination), interp);
             if (alterHook)
             {
-                mtDest = UEInterpreter.AsVector3(mt.GetProp(PK.Location));
-                actor.Props["Destination"] = mtDest;
+                mtDest = mt.GetV(PK.Location);
+                actor.Props.Put("Destination", mtDest);
             }
             if (pawnTarget)
             {
-                actor.Props["DesiredSpeed"] = savedSpeed;
+                actor.Props.Put("DesiredSpeed", savedSpeed);
                 UEObject mtZone = (mt.GetDeclared("Actor", "Region") as UEObject)?.GetProp(PK.Zone) as UEObject;
-                if (!UEInterpreter.ToBool(actor.GetProp(PK.bCanSwim))
-                    && UEInterpreter.ToBool(mtZone?.GetProp(PK.bWaterZone)))
-                    actor.Props["MoveTimer"] = -1f;
+                if (!actor.GetZ(PK.bCanSwim)
+                    && UEP.Z(mtZone, PK.bWaterZone))
+                    actor.Props.Put("MoveTimer", -1f);
             }
             return arrived;
         }
@@ -770,7 +770,7 @@ namespace HP1.UEScript
         public static bool PollTurnTo(UEObject actor)
         {
             SetTurnAcceleration(actor);
-            return RotateToward(actor, UEInterpreter.AsVector3(actor.GetProp(PK.Focus)));
+            return RotateToward(actor, actor.GetV(PK.Focus));
         }
 
         // execPollTurnToward (Engine.dll.c:53949): a lost FaceTarget completes
@@ -781,8 +781,8 @@ namespace HP1.UEScript
         {
             if (actor.GetProp(PK.FaceTarget) is not UEObject ft) return true;
             SetTurnAcceleration(actor);
-            Vector3 focus = UEInterpreter.AsVector3(ft.GetProp(PK.Location));
-            actor.Props["Focus"] = focus;
+            Vector3 focus = ft.GetV(PK.Location);
+            actor.Props.Put("Focus", focus);
             return RotateToward(actor, focus);
         }
 
@@ -800,7 +800,7 @@ namespace HP1.UEScript
         //   Z:   ZV·25f·dt in the register (both products exact) + V.z, one store.
         public static Vector3 WalkingMoveVelocity(UEObject actor, Vector3 zoneVelocity, float dt)
         {
-            Vector3 moveVel = UEInterpreter.AsVector3(actor.GetProp(PK.Velocity));
+            Vector3 moveVel = actor.GetV(PK.Velocity);
             if (UEInterpreter.ClassIsA(actor.Class, "PlayerPawn")
                 || ((double)zoneVelocity.x * zoneVelocity.x + (double)zoneVelocity.y * zoneVelocity.y)
                     + (double)zoneVelocity.z * zoneVelocity.z > 90000.0)
@@ -853,7 +853,7 @@ namespace HP1.UEScript
         public static void FinishWalkingVelocity(UEObject actor, Vector3 startLocation, float dt,
             Vector3 floorNormal)
         {
-            Vector3 disp = UEInterpreter.AsVector3(actor.GetProp(PK.Location)) - startLocation;
+            Vector3 disp = actor.GetV(PK.Location) - startLocation;
             double rv = 1.0 / dt;
             Vector3 vel = new((float)(disp.x * rv), (float)(disp.y * rv), (float)(disp.z * rv));
             double speed = Math.Sqrt(((double)vel.x * vel.x + (double)vel.y * vel.y) + (double)vel.z * vel.z);
@@ -871,7 +871,7 @@ namespace HP1.UEScript
                     vel = new Vector3(vel.x * k, vel.y * k, vel.z * k);
                 }
             }
-            actor.Props["Velocity"] = vel;
+            actor.Props.Put("Velocity", vel);
         }
 
         // ── APawn::performPhysics tail slice shared by all callers
@@ -891,9 +891,9 @@ namespace HP1.UEScript
         // one rounding, same as a float subtraction. ──
         public static void DecrementMoveTimer(UEObject pawn, float dt)
         {
-            pawn.Props["MoveTimer"] = UEInterpreter.AsFloat(pawn.GetProp(PK.MoveTimer)) - dt;
-            pawn.Props["AvgPhysicsTime"] = (float)(
-                (double)UEInterpreter.AsFloat(pawn.GetProp(PK.AvgPhysicsTime)) * 0.8f + (double)dt * 0.2f);
+            pawn.Props.Put("MoveTimer", pawn.GetF(PK.MoveTimer) - dt);
+            pawn.Props.Put("AvgPhysicsTime", (float)(
+                (double)pawn.GetF(PK.AvgPhysicsTime) * 0.8f + (double)dt * 0.2f));
         }
     }
 }

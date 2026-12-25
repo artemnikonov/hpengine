@@ -153,8 +153,8 @@ namespace HP1.UEScript
         public void TickAnimation(UEInterpreter interp, UEObject actor, float elapsed)
         {
             UEObject animator = actor;
-            if (UEInterpreter.ToInt(actor.GetProp(PK.AnimBone)) != 0
-                && UEInterpreter.ToBool(actor.GetProp(PK.bAnimTransient))
+            if (actor.GetI(PK.AnimBone) != 0
+                && actor.GetZ(PK.bAnimTransient)
                 && actor.GetProp(PK.Owner) is UEObject byOwner)
                 animator = byOwner;
 
@@ -163,8 +163,8 @@ namespace HP1.UEScript
                 string sequenceName = actor.GetProp(PK.AnimSequence)?.ToString();
                 bool hasSequence = !string.IsNullOrEmpty(sequenceName)
                     && !sequenceName.Equals("None", StringComparison.OrdinalIgnoreCase);
-                float animRate = UEInterpreter.AsFloat(actor.GetProp(PK.AnimRate));
-                float tweenRate = UEInterpreter.AsFloat(actor.GetProp(PK.TweenRate));
+                float animRate = actor.GetF(PK.AnimRate);
+                float tweenRate = actor.GetF(PK.TweenRate);
                 // AnimRate, TweenRate `test ah,0x40` (0x103b39fa, 0x103b3a0a); dt `test ah,0x41; jne` exit (0x103b3a1e).
                 if (!hasSequence || (AnimZero(animRate) && AnimZero(tweenRate))
                     || !(elapsed > 0f) || iterations > 4)
@@ -172,35 +172,35 @@ namespace HP1.UEScript
 
                 if (tweenRate > 0f)
                 {
-                    float alpha = TweenAlphaStep(UEInterpreter.AsFloat(actor.GetProp(PK.TweenAlpha)), tweenRate, elapsed,
+                    float alpha = TweenAlphaStep(actor.GetF(PK.TweenAlpha), tweenRate, elapsed,
                         out bool tweenEnded);
-                    actor.Props["TweenAlpha"] = alpha;
+                    actor.Props.Put("TweenAlpha", alpha);
                     if (tweenEnded)
                     {
-                        actor.Props["TweenAlpha"] = 1f;
-                        actor.Props["TweenRate"] = 0f;
+                        actor.Props.Put("TweenAlpha", 1f);
+                        actor.Props.Put("TweenRate", 0f);
                         if (animRate == 0f)
                         {
-                            actor.Props["bAnimFinished"] = true;
+                            actor.Props.Put("bAnimFinished", true);
                             UELifecycle.CallEvent(interp, animator, "AnimEnd");
                         }
                     }
                 }
-                float from = UEInterpreter.AsFloat(actor.GetProp(PK.AnimFrame));
+                float from = actor.GetF(PK.AnimFrame);
                 // The do-while back edge rereads AnimRate (0x103b3aae):
                 // an AnimEnd raised by the tween's end may have started a new
                 // animation, and it advances its frame in this same pass.
-                animRate = UEInterpreter.AsFloat(actor.GetProp(PK.AnimRate));
+                animRate = actor.GetF(PK.AnimRate);
                 if (AnimZero(animRate)) continue;   // pure tween: back to the head checks (0x103b3abf, C3)
 
-                float to = AnimFrameAdvance(from, animRate, UEInterpreter.AsFloat(actor.GetProp(PK.AnimMinRate)),
-                    UEInterpreter.AsVector3(animator.GetProp(PK.Velocity)), elapsed);
-                actor.Props["AnimFrame"] = to;
+                float to = AnimFrameAdvance(from, animRate, actor.GetF(PK.AnimMinRate),
+                    animator.GetV(PK.Velocity), elapsed);
+                actor.Props.Put("AnimFrame", to);
 
                 // Notify scan: nearest within (from, to]; the frame jumps to it,
                 // dt is recomputed to the unconsumed remainder, the function is sent
                 // to the ANIMATOR (a silently missing handler is skipped).
-                if (UEInterpreter.ToBool(actor.GetProp(PK.bAnimNotify))
+                if (actor.GetZ(PK.bAnimNotify)
                     && actor.GetProp(PK.Mesh) is not null
                     && AnimSequenceLookup(actor, sequenceName) is UEAnimSequenceInfo sequence)
                 {
@@ -214,7 +214,7 @@ namespace HP1.UEScript
                         { nearestFn = function; nearestTime = time; }
                     if (nearestFn is not null)
                     {
-                        actor.Props["AnimFrame"] = nearestTime;
+                        actor.Props.Put("AnimFrame", nearestTime);
                         elapsed = AnimElapsedRemainder(to, nearestTime, elapsed, from);
                         UFunction fn = interp.FindEventFunction(animator, nearestFn);
                         if (fn is not null) interp.Invoke(animator, fn);
@@ -222,20 +222,20 @@ namespace HP1.UEScript
                     }
                 }
 
-                float animLast = UEInterpreter.AsFloat(actor.GetProp(PK.AnimLast));
-                float frame = UEInterpreter.AsFloat(actor.GetProp(PK.AnimFrame));
+                float animLast = actor.GetF(PK.AnimLast);
+                float frame = actor.GetF(PK.AnimFrame);
                 // mid-animation: exit with unconsumed dt (`test ah,1; jne` exit, 0x103b3c0d: unordered exits too)
                 if ((AnimFcom(frame, animLast) & HP1.Core.X87Ext.C0) != 0) break;
 
-                if (!UEInterpreter.ToBool(actor.GetProp(PK.bAnimLoop)))
+                if (!actor.GetZ(PK.bAnimLoop))
                 {
                     // Non-loop finish: jump to AnimLast, recompute dt, set the
                     // finished flag, AnimEnd to the ANIMATOR. SimAnim replication is not
                     // supported here.
-                    actor.Props["AnimRate"] = 0f;
-                    actor.Props["AnimFrame"] = animLast;
+                    actor.Props.Put("AnimRate", 0f);
+                    actor.Props.Put("AnimFrame", animLast);
                     elapsed = AnimElapsedRemainder(frame, animLast, elapsed, from);
-                    actor.Props["bAnimFinished"] = true;
+                    actor.Props.Put("bAnimFinished", true);
                     UELifecycle.CallEvent(interp, animator, "AnimEnd");
                     continue;
                 }
@@ -244,14 +244,14 @@ namespace HP1.UEScript
                 // latent action check 0x181); AnimEnd is sent to SELF here.
                 if (frame >= 1f)
                 {
-                    actor.Props["AnimFrame"] = 0f;
+                    actor.Props.Put("AnimFrame", 0f);
                     elapsed = AnimElapsedRemainder(frame, 1f, elapsed, from);
                 }
                 else elapsed = 0f;
                 if ((AnimFcom(from, animLast) & HP1.Core.X87Ext.C0) != 0)   // `test ah,1; je` skip (0x103b3c63)
                 {
                     if (actor.StateFrame?.LatentState == LatentRunState.FinishAnim)
-                        actor.Props["bAnimFinished"] = true;
+                        actor.Props.Put("bAnimFinished", true);
                     UELifecycle.CallEvent(interp, actor, "AnimEnd");
                 }
             }

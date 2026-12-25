@@ -24,6 +24,8 @@ namespace HPEngine
         static int Run(string[] args)
         {
             HugePages.Start();
+            JitLog.Start();
+            JitPrepare.Start();
             HarnessEnv.WarnUnread();   // harness probes do not affect the engine: loud
             SdlLog.Install();   // SDL's own errors and warnings (the GPU backends' refusals) into the run journal
             // macOS: a run with no window the player sees (hidden check runs, offscreen frames, shots, video, GPU selftest)
@@ -40,7 +42,9 @@ namespace HPEngine
                 if (!SDL_Init(SDL_InitFlags.SDL_INIT_VIDEO)) { Console.Error.WriteLine(SDL_GetError()); return 2; }
                 var rest = args.Skip(hp3Gpu + 3).ToList();
                 bool standIns = rest.Remove("standins");
-                return Hp3.UE2GpuReplay.Run(args[hp3Gpu + 1], args[hp3Gpu + 2], standIns, rest.Count > 0 ? int.Parse(rest[0]) : 40);
+                HashSet<int> only = null;
+                if (rest.Find(x => x.StartsWith("only=")) is { } ol) { rest.Remove(ol); only = ol[5..].Split(',').Select(int.Parse).ToHashSet(); }
+                return Hp3.UE2GpuReplay.Run(args[hp3Gpu + 1], args[hp3Gpu + 2], standIns, rest.Count > 0 ? int.Parse(rest[0]) : 40, only);
             }
             // macOS: a held key repeats its character (WM_CHAR repeat, as Windows gives the original) instead of opening the
             // system accent menu over the game (held W on a Russian layout showed a numbered popup of its Cyrillic letter). Before the first SDL_Init
@@ -691,6 +695,7 @@ namespace HPEngine
             r.CreateFogAtlas(Fog);
             r.CreateMoverAtlas(Movers.Atlas);
             Cur = new Scene { World = world, Mesh = mesh, Atlas = atlas, Actors = new ActorBuilder(rt), SurfGroup = mesh.SurfGroup };
+            Interp.Facing = mesh.Planes;
             // Sprite providers (Sprites/README.md): size and bMasked are Core metrics, IceTexture is the metrics row
             // class, the AnimNext chain is UETextureAnim, Default.LifeSpan is the Core class default, visibility uses the
             // same gate as meshes.
@@ -723,6 +728,120 @@ namespace HPEngine
             if (mesh.WarpVisiblePortals > 0) Console.Error.WriteLine($"[Warp] STOP: visible warp-zone portals {mesh.WarpVisiblePortals} — the view through them is not ported (drawn as a surface)");
             if (noMetrics.Count > 0) Console.WriteLine($"  no metrics for {noMetrics.Count}: {string.Join(", ", noMetrics.Take(8))}");
             foreach (string m in r.MissingTextures.Take(10)) Console.WriteLine("  no pixels: " + m);
+            PrepareLevel(r, frame);
+        }
+
+        // THE LEVEL'S PREPARE LIST (DECISIONS 2026-12-23, rule 3: nothing is made for the first time in play). Core's
+        // frame of the load tick describes every actor of the level, drawn or not (WorldFrame.Actors: mesh, skins, style,
+        // sprite texture, emitter textures); the frontend makes, behind the loading picture, what each of them is drawn
+        // with by the rules its draws use (ActorBuilder.PrepareMesh, SpriteBuilder / ParticleBuilder flags, the movers'
+        // and the level surfaces' batches) and decides nothing: an actor the list does not hold is not prepared.
+        // HPENGINE_TEST_PREPARE=0: without it (a bench's before / after); =<kind>: without that kind (the census's mutant):
+        // meshes, sprites, emitters, decals, movers, chains, reach (Core's reach list), uses (its textures by referrer), proc (procedural textures), sounds (Core: no sound read ahead); canvas-all (a measurement: every canvas use made).
+        static readonly string PrepareOff = Environment.GetEnvironmentVariable("HPENGINE_TEST_PREPARE") ?? "";
+        static void PrepareLevel(Renderer r, WorldFrame frame)
+        {
+            if (PrepareOff == "0" || frame is null) return;
+            long t0 = Stopwatch.GetTimestamp(), bytes0 = r.PreparedTextureBytes;
+            int meshes = 0, sprites = 0, emitters = 0, made = 0, named = 0;
+            IEnumerable<string> Chain(string head)
+            {
+                int n = Anim.ChainLength(head);
+                if (n <= 1) { yield return head; yield break; }
+                for (int k = 0; k < n; k++) yield return Anim.ChainAt(head, k);
+            }
+            int TexFlags(string path) { Metrics.TryGet(path, out _, out _, out _, out int pf); return pf | frame.PrecacheBitsOf(path); }
+            r.PrepareProcedural = PrepareOff != "proc";
+            void Use(string tex, Renderer.TexDraw variant, TexLod lod) { named++; if (r.PrepareTexture(tex, variant, lod)) made++; }
+            var decalIds = new HashSet<int>(); int decals = 0;
+            foreach (DecalInstance di in frame.Decals) decalIds.Add(di.DecalId);
+            void Actor(in ActorSnapshot a, bool decal)
+            {
+                if (a.Destroyed) return;
+                // an attached decal (shadow, mark): the decal actor's texture, modulated (DecalBuilder)
+                if (decal && a.Style == 4 && !HPEngine.Sprites.SpriteMath.NoTexture(a.TexturePath) && PrepareOff != "decals")
+                {
+                    decals++;
+                    foreach (string f in Chain(a.TexturePath)) Use(f, Renderer.TexDraw.Normal, TextureDetail.OfSprite(HPEngine.Sprites.SpriteKind.Decal));
+                }
+                if (a.DrawType == 2 && PrepareOff != "meshes")   // DT_Mesh
+                {
+                    meshes++;
+                    ActorSnapshot at = a;
+                    Cur.Actors.PrepareMesh(at, Chain, (tex, alphaTest, blend, opacityMasked) => Use(tex, Renderer.TexDrawOf(alphaTest, blend, opacityMasked), TexLod.MeshSkin));
+                }
+                else if (a.DrawType is 1 or 7 && !HPEngine.Sprites.SpriteMath.NoTexture(a.TexturePath) && PrepareOff != "sprites")   // DT_Sprite, DT_SpriteAnimOnce
+                {
+                    sprites++;
+                    foreach (string f in Chain(a.TexturePath))
+                        Use(f, HPEngine.Sprites.SpriteMath.BlendOfFlags(HPEngine.Sprites.SpriteBuilder.FlagsOf(a.Style, TexFlags(f))) == HPEngine.Sprites.SpriteBlend.Masked ? Renderer.TexDraw.Masked : Renderer.TexDraw.Normal,
+                            TextureDetail.OfSprite(HPEngine.Sprites.SpriteKind.Sprite));
+                }
+                if (a.Emitter.Valid && a.Emitter.TexturePaths is { Count: > 0 } et && !HPEngine.Sprites.SpriteMath.NoTexture(et[0]) && PrepareOff != "emitters")
+                {
+                    emitters++;
+                    foreach (string f in Chain(et[0]))
+                        Use(f, HPEngine.Sprites.SpriteMath.BlendOfFlags(HPEngine.Sprites.SpriteMath.StyleFlags(a.Style) | TexFlags(f)) == HPEngine.Sprites.SpriteBlend.Masked ? Renderer.TexDraw.Masked : Renderer.TexDraw.Normal,
+                            TextureDetail.OfSprite(HPEngine.Sprites.SpriteKind.Particle));
+                }
+            }
+            foreach (ActorSnapshot a in frame.Actors) Actor(a, decalIds.Contains(a.ObjectId));
+            int levelNamed = named, levelMade = made;
+            // THE REACH LIST (Core: UELevelRuntime.Reach.cs): the classes the level's loads hold, each as its class defaults
+            // draw it - an actor spawned in play starts as that; then every texture the loads hold, read from its package
+            // now (the read is the long part of a first use: the Deck's storage wakes for 35 ms), with no device texture:
+            // which one it needs (masked, translucent, which mip) is known only to the draw that uses it.
+            LevelReach reach = PrepareOff == "reach" ? null : Host.Runtime.Reach;
+            int looks = 0, read = 0, hud = 0, meshesTaken = 0; double mbWorld = 0, mbCanvas = 0, mbFonts = 0;
+            // what each kind costs at this load, ms: the level's actors, the class looks, the texture reads, the meshes, the uses
+            double msActors = Stopwatch.GetElapsedTime(t0).TotalMilliseconds, msLooks = 0, msRead = 0, msMeshes = 0, msUses = 0;
+            long bytesReach = r.PreparedTextureBytes;
+            if (reach is not null)
+            {
+                long k0 = Stopwatch.GetTimestamp();
+                foreach (ActorSnapshot a in reach.ClassLooks) { looks++; Actor(a, false); }
+                foreach (ActorSnapshot a in reach.DecalLooks) { looks++; Actor(a, true); }
+                msLooks = Stopwatch.GetElapsedTime(k0).TotalMilliseconds; k0 = Stopwatch.GetTimestamp();
+                foreach (string t in reach.Textures) if (r.PrepareSource(t)) read++;
+                msRead = Stopwatch.GetElapsedTime(k0).TotalMilliseconds; k0 = Stopwatch.GetTimestamp();
+                foreach (string m in reach.Meshes) if (Cur.Actors.PrepareMeshData(m)) meshesTaken++;
+                msMeshes = Stopwatch.GetElapsedTime(k0).TotalMilliseconds; k0 = Stopwatch.GetTimestamp();
+                // ... and by who holds the reference: a texture an Actor class's script names (set on a spawned actor or a
+                // particle in play, and drawn by no level actor or class look) as an unmasked and, by the texture's flag, a masked world
+                // texture; a HUD class's as a canvas tile;
+                // a font's page as glyphs. A use these do not guess is made at the draw and counted. The textures of the
+                // other classes (windows, menus: whole-screen pictures, drawn while the game is paused) and the other default
+                // textures of Actor classes (card faces, icons) are not made ahead: measured 2026-12-24, with them and a
+                // canvas copy of every actor texture the list's device textures were 54 MB in Lev_Tut1 and 155 MB in
+                // Grandstaircase_hub, for 1-3 items of 0.1-0.4 ms a minute less
+                // (HPENGINE_TEST_PREPARE=canvas-all makes the canvas ones, for that measurement).
+                if (PrepareOff != "uses")
+                {
+                    long b0 = r.PreparedTextureBytes;
+                    foreach (string t in reach.WorldTextures)
+                    {
+                        if (r.HasWorldTexture(t)) continue;   // a level actor or a class look draws it: its variant is known
+                        Use(t, Renderer.TexDraw.Normal, TexLod.Client);
+                        if ((TexFlags(t) & 2) != 0) Use(t, Renderer.TexDraw.Masked, TexLod.Client);
+                    }
+                    mbWorld = (r.PreparedTextureBytes - b0) / 1048576.0; b0 = r.PreparedTextureBytes;
+                    foreach (string t in reach.CanvasTextures) if (r.PrepareHud(t, glyph: false)) hud++;
+                    if (PrepareOff == "canvas-all")
+                    {
+                        foreach (string t in reach.OtherTextures) if (r.PrepareHud(t, glyph: false)) hud++;
+                        foreach (string t in reach.WorldTextures) if (r.PrepareHud(t, glyph: false)) hud++;
+                    }
+                    mbCanvas = (r.PreparedTextureBytes - b0) / 1048576.0; b0 = r.PreparedTextureBytes;
+                    foreach (string t in reach.FontPages) if (r.PrepareHud(t, glyph: true)) hud++;
+                    mbFonts = (r.PreparedTextureBytes - b0) / 1048576.0;
+                }
+                msUses = Stopwatch.GetElapsedTime(k0).TotalMilliseconds;
+            }
+            int movers = 0;
+            if (PrepareOff != "movers")
+                foreach (Batch b in Movers.Mesh.Batches) { movers++; Use(b.Material, b.AlphaTest ? Renderer.TexDraw.Masked : Renderer.TexDraw.Normal, TexLod.Client); }
+            int chains = PrepareOff != "chains" ? r.PrepareWorldChains(Chain) : 0;
+            Console.WriteLine(FormattableString.Invariant($"[Prepare] map={Path.GetFileNameWithoutExtension(Host.Runtime.LoadedMapPath)} actors {frame.Actors.Count} (meshes {meshes}, sprites {sprites}, emitters {emitters}, decals {decals}), mover batches {movers}: textures named {named}, made {made} + {chains} surface chain frames; of them the level's actors named {levelNamed}, made {levelMade}; reach: class looks {looks}, textures {reach?.Textures.Count ?? 0} (read now {read}; world {reach?.WorldTextures.Count ?? 0} / {mbWorld:F1} MB, HUD {reach?.CanvasTextures.Count ?? 0} / {mbCanvas:F1} MB, font pages {reach?.FontPages.Count ?? 0} / {mbFonts:F1} MB, others {reach?.OtherTextures.Count ?? 0} not made: canvas textures made {hud}), sounds {reach?.Sounds.Count ?? 0} (read on a pool thread: their own line), meshes {reach?.Meshes.Count ?? 0} (taken now {meshesTaken}), Core {reach?.BuildMs ?? 0:F0} ms; device textures {(r.PreparedTextureBytes - bytes0) / 1048576.0:F1} MB of them the reach list's {(r.PreparedTextureBytes - bytesReach) / 1048576.0:F1}; ms: actors {msActors:F0}, class looks {msLooks:F0}, texture reads {msRead:F0}, meshes {msMeshes:F0}, uses {msUses:F0}; {Stopwatch.GetElapsedTime(t0).TotalMilliseconds:F0} ms{(PrepareOff.Length > 0 ? " (HPENGINE_TEST_PREPARE=" + PrepareOff + ")" : "")}"));
         }
 
         // Before the Core step: the screen size to Core (it picks the interface scale and the canvas, D-44), 4:3 menu
@@ -1056,6 +1175,7 @@ namespace HPEngine
                 _visualModeLogged = f.EnhancedVisuals;
                 Console.WriteLine(f.EnhancedVisuals ? $"Visual mode: Enhanced ({(r.Samples > 1 ? $"MSAA {r.Samples}x" : "no MSAA")})" : "Visual mode: Original");
             }
+            UEFrameSets.CheckLive(f, "FrameDraws");
             ActorBuilder actors = Cur.Actors;
             actors.Alpha = alpha;
             r.UploadFog(Fog);
@@ -1375,6 +1495,10 @@ namespace HPEngine
         // Hitch records in the run log (author 2026-12-12: "micro freezes when a card drops out of a chest" had no data): a
         // Core tick longer than two logic steps (the world stops moving: interpolation has no next tick) or a presented frame
         // more than two draw periods after the previous one. At most 200 lines a session; the count at exit.
+        // HPENGINE_TEST_LATE_TICK=<period>:<ms> (a test hook, inert unset): every <period>-th Core tick sleeps <ms> first, so a
+        // fast machine has the late ticks of a slower one (with HPENGINE_TEST_VSYNC: what a late tick costs on the screen).
+        static readonly (int Period, int Ms) TestLateTick = Environment.GetEnvironmentVariable("HPENGINE_TEST_LATE_TICK")?.Split(':') is { Length: 2 } lt
+            && int.TryParse(lt[0], out int ltp) && int.TryParse(lt[1], out int ltm) ? (ltp, ltm) : (0, 0);
         static int hitchCount;
         static void Hitch(string kind, string text)
         {
@@ -1407,10 +1531,13 @@ namespace HPEngine
             }
         }
         static long traceLast;
+        // PlayBudget: the presentations that belong to a load or a transition (Core's synchronous ones and the travel gate)
+        static int budgetSync;
         // t: wall seconds (Stopwatch) at the end of the present; a: the interpolation fraction the frame was built with
         // (-1: none). Pacing evenness from t, a and the "post" lines: tools/pacing_metrics.py.
         static void TracePresent(char kind, long drawStart = 0, double acquireWait = -1, float alpha = -1f)
         {
+            if (kind != 'w') budgetSync++;
             if (FrameTrace is null) return;
             long now = Stopwatch.GetTimestamp();
             lock (FrameTrace)
@@ -1598,7 +1725,7 @@ namespace HPEngine
             long allFrames = 0, allTicks = 0; double allCore = 0, allRend = 0;
             var autoRate = new AutoLogicRate();   // the pacing block
             bool jobMenu = false;
-            FramePacer pacer = null; double pacerDrawHz = -1; double gamescopeHz = 0, gamescopeReadAt = double.NegativeInfinity;
+            FramePacer pacer = null; Shown shown = null; double pacerDrawHz = -1; double gamescopeHz = 0, gamescopeReadAt = double.NegativeInfinity;
             // The tick's frame the window draws from: the frame before the tick (prev) and after it (cur), level times, the
             // tick's dt; taken when the tick is taken (TakeTickResult), Core idle. On the Core thread cur is a detached copy.
             WorldFrame prevFrame = null, curFrame = host.Runtime.LatestFrame, curDraw = curFrame;
@@ -1607,16 +1734,22 @@ namespace HPEngine
             int? iniLogicHz = host.Runtime.Config?.LogicHz;   // Core config: read where Core is idle, like smooth
             // The tick job: what the single-thread loop does from the screen size to UEGameEngine.Tick, in that order; on the
             // Core thread it runs there, its inputs decided by the window thread before posting.
+            // PlayBudget (a measurement): the map's name as of the last taken tick, the frames after a level change that are its load
+            // (the first draws of the new scene), the synchronous presentations seen, the last frame's tick frame and alpha
+            string budgetGame = UEGameProfile.Current.Game.ToString().ToLowerInvariant(), budgetMap = Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? "?");
+            int budgetLoadFrames = 6, budgetSyncSeen = budgetSync; WorldFrame budgetCur = null; float budgetAlpha = -1f; double budgetFront = 0;
             WorldFrame jobBefore = null; float jobBeforeLevelTime = 0f, jobDt = 0f; int tickIndex = 0; long jobStart = 0, jobEnd = 0;
             void TickJob(float dt, int pxw, int pxh, int menuRegion, int k)
             {
                 long traceT0 = Stopwatch.GetTimestamp(), traceA0 = GC.GetAllocatedBytesForCurrentThread(), tracePa = host.Runtime.SavePersistentActorsTicks; int traceL = loadScreens, traceF = fadeFrames, traceP = progressFrames, tracePaN = host.Runtime.SavePersistentActorsCalls;
                 UESlow.Clear();
+                PlayBudget.CoreBegin();
                 var hitch0 = TickCost.Now(host.Runtime);
                 string traceFlags = null;
                 if (FrameTrace is not null && host.Runtime.ViewportConsole is UEObject tc)
                     traceFlags = $"uw={UEInterpreter.ToBool(tc.GetProp("bUWindowActive"))} vb={UEInterpreter.ToBool(tc.GetProp("bVendorBar"))}";
                 if (stress && threaded) Thread.Sleep(20 * (k % 3));
+                if (TestLateTick.Period > 0 && k % TestLateTick.Period == 0) Thread.Sleep(TestLateTick.Ms);
                 if (Script is not null)
                     foreach (string cmd in Script.ConsoleAt(k))
                         Console.WriteLine($"[Script] tick {k} console '{cmd}' -> '{UEConsoleCommand.Execute(host.Runtime.Config, cmd, null, device)}'");
@@ -1631,6 +1764,7 @@ namespace HPEngine
                 input.RunFrame(sink, dt);
                 jobBefore = host.Runtime.LatestFrame; jobBeforeLevelTime = host.Runtime.PresentedLevelTime; jobDt = dt;
                 host.Tick(1, dt);
+                PlayBudget.CoreEnd();
                 if (DigestOut is not null) StateDigest.Write(DigestOut, host, k, dt, sink.UWindowActive);
                 if (WorldDigest.Path is not null) WorldDigest.Write(host, k);
                 if (Script is not null && Script.ProbeAt(k)) Console.WriteLine($"[Script] tick {k} menu: {WindowScript.MenuProbe(host)}");
@@ -1668,8 +1802,9 @@ namespace HPEngine
                     lastUnderruns = ur; lastDropped = qd;
                 }
                 bool held = false;
+                if (sceneChanged || loadShownAt >= 0) { budgetLoadFrames = 6; budgetMap = Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? "?"); }
                 if (sceneChanged || loadShownAt >= 0) { host.Runtime.WarmSave(host.Interp); autoRate.LevelStarted(); }
-                if (sceneChanged || loadShownAt >= 0) LoadSettle.Run(Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? ""));
+                if (sceneChanged || loadShownAt >= 0) LoadSettle.Run(Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? ""), r.TextureMemory); else LoadSettle.Ticked(budgetMap);
                 if (loadShownAt >= 0)
                 {
                     while (running && Wall.Elapsed.TotalSeconds - loadShownAt < MinLoadScreenSeconds)
@@ -1692,6 +1827,7 @@ namespace HPEngine
                 if (!follow) fly.Move(keys, jobDt);
                 prevFrame = sceneChanged ? null : jobBefore; prevLevelTime = jobBeforeLevelTime; logicDt = jobDt;
                 curFrame = host.Runtime.LatestFrame; curLevelTime = host.Runtime.PresentedLevelTime;
+                Interp.ViewCuts.Pair(prevFrame, curFrame);
                 long tt4 = Stopwatch.GetTimestamp();
                 smooth = host.Runtime.Config?.SmoothMotion ?? true; iniLogicHz = host.Runtime.Config?.LogicHz; uwindow = sink.UWindowActive;
                 long tt5 = Stopwatch.GetTimestamp();
@@ -1702,31 +1838,48 @@ namespace HPEngine
             // Core thread: the pair the window interpolates switches when the next tick is posted (the frames drawn while it
             // runs show the taken tick), and the tick's Core reads are taken now, Core idle (TakeTick at the tick pose).
             bool firstFrame = false, jobPending = false;
+            // The posted tick's grid time, when the window first saw it finished (NaN: not yet), and the last hand-off's two steps.
+            double jobGrid = double.NaN, readyAt = double.NaN, budgetTake = 0, budgetSwitch = 0;
             long hitchLastPresent = 0; int hitchTex = r.TextureCount; TimeSpan hitchLastPause = GC.GetTotalPauseDuration(); double hitchTakeMs = 0, hitchServiceMs = 0, hitchPrevAcq = 0;
             // Run log only: every 10 s what the [Hitch] threshold (two draw periods) leaves out — frames late by half a period or
             // more, acquires held half a period or more (the swapchain queue is full), the part of them waiting for the GPU,
-            // frames repeating a shown tick (not interpolating), Core ticks over one logic step, ticks posted over 2 ms off it.
-            int psFrames = 0, psTicks = 0, psLate = 0, psHeld = 0, psFence = 0, psRepeat = 0, psSlow = 0, psOff = 0; double psFenceMax = 0, psTickMax = 0, psFrom = sw.Elapsed.TotalSeconds;
+            // frames repeating a shown tick (not interpolating), Core ticks over one logic step, ticks posted over 2 ms off it,
+            // frame intervals with a collector pause (issue #21: a 17-23 ms tick at 60 Hz had no line saying what it held).
+            // and rule 2's (DECISIONS 2026-12-23): frames that waited for a tick (0 while interpolating), underruns (a frame whose
+            // tick was not there in time: it holds the newest state) with the longest, the animation error (mean, max) and the delay.
+            int psFrames = 0, psTicks = 0, psLate = 0, psHeld = 0, psFence = 0, psSlow = 0, psOff = 0, psGc = 0, psWaited = 0, psUnder = 0, psAnimN = 0; double psFenceMax = 0, psTickMax = 0, psGcMax = 0, psUnderMax = 0, psAnimSum = 0, psAnimMax = 0, psFrom = sw.Elapsed.TotalSeconds;
+            double lastShownGame = double.NaN, lastShownAt = 0;
+            var vsyncModel = VsyncModel.TestHz > 0 ? new VsyncModel(VsyncModel.TestHz) : null; int vmEmpty = 0, vmHeld = 0;
             void PaceSummary(double at)
             {
-                if (psFrames > 0) Console.WriteLine(FormattableString.Invariant($"[Pace] {at - psFrom:F1} s: frames {psFrames}, ticks {psTicks}; late frames {psLate}, held acquires {psHeld} (GPU {psFence}, max {psFenceMax:F1} ms), repeated frames {psRepeat}, slow ticks {psSlow} (max {psTickMax:F1} ms), uneven ticks {psOff}"));
-                psFrames = psTicks = psLate = psHeld = psFence = psRepeat = psSlow = psOff = 0; psFenceMax = psTickMax = 0; psFrom = at;
+                if (vsyncModel is not null && psFrames > 0)
+                {
+                    Console.WriteLine(FormattableString.Invariant($"[PaceModel] {at - psFrom:F1} s: refreshes without a new frame {vsyncModel.Empty - vmEmpty}, held presents {vsyncModel.Held - vmHeld} (HPENGINE_TEST_VSYNC={VsyncModel.TestHz})"));
+                    vmEmpty = vsyncModel.Empty; vmHeld = vsyncModel.Held;
+                }
+                if (psFrames > 0) Console.WriteLine(FormattableString.Invariant($"[Pace] {at - psFrom:F1} s: frames {psFrames}, ticks {psTicks}; late frames {psLate}, held acquires {psHeld} (GPU {psFence}, max {psFenceMax:F1} ms), slow ticks {psSlow} (max {psTickMax:F1} ms), uneven ticks {psOff}, GC pauses {psGc} (max {psGcMax:F1} ms); frames that waited for a tick {psWaited}, underruns {psUnder} (max {psUnderMax:F1} ms late), animation error mean {(psAnimN > 0 ? psAnimSum / psAnimN : 0):F3} ms max {psAnimMax:F2} ms, delay {(pacer.Interpolates && threaded ? shown.Delay.Value * 1000 : 0):F1} ms"));
+                psFrames = psTicks = psLate = psHeld = psFence = psSlow = psOff = psGc = psWaited = psUnder = psAnimN = 0; psFenceMax = psTickMax = psGcMax = psUnderMax = psAnimSum = psAnimMax = 0; psFrom = at;
             }
             // The previous frame is Core's too (jobBefore = LatestFrame before the tick): its actor list is one of the three
             // Core rotates, which a tick that builds two frames (save progress, LoadMap fade) overwrites while it is drawn.
             var detached = new[] { new List<ActorSnapshot>(), new List<ActorSnapshot>() }; int detachedNext = 0;
             var detachedPrev = new[] { new List<ActorSnapshot>(), new List<ActorSnapshot>() };
+            // The previous frame is as a rule the frame the last switch copied as its current one (the same WorldFrame, its
+            // copy in the other `detached` buffer, which this switch leaves alone): that copy is used, not made again.
+            WorldFrame detachedFrom = null;
             void SwitchPair()
             {
+                WorldFrame lastDraw = curDraw; bool again = prevFrame is not null && ReferenceEquals(prevFrame, detachedFrom);
+                detachedFrom = curFrame;
                 curDraw = Interp.Detach(curFrame, detached[detachedNext ^= 1]);
-                prevFrame = Interp.Detach(prevFrame, detachedPrev[detachedNext]);
+                prevFrame = again ? lastDraw : Interp.Detach(prevFrame, detachedPrev[detachedNext]);
                 TakeTick(r, curDraw, 1f);
                 firstFrame = true;
                 presentedDuringJob = false;
             }
             if (threaded) SwitchPair();
             host.Runtime.WarmSave(host.Interp);
-            LoadSettle.Run(Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? ""));   // the level the program starts in
+            LoadSettle.Run(Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? ""), r.TextureMemory);   // the level the program starts in
             Script?.Push(0);
             bool displayLogged = false;
             bool activationAsked = false;   // macOS: the activation request, on the first loop pass (events already pumped)
@@ -1771,17 +1924,19 @@ namespace HPEngine
                 if (pacer is null || Math.Abs(1.0 / pacer.LogicStep - logicHz) > 1e-9 || drawHz != pacerDrawHz)
                 {
                     pacerDrawHz = drawHz;
-                    pacer = new FramePacer(logicHz, drawHz, pacer);
+                    pacer = new FramePacer(logicHz, drawHz, pacer, everyRate: threaded);
+                    if (shown is null) shown = new Shown(pacer.LogicStep); else shown.Rate(pacer.LogicStep);
                     r.Presents.Asked = 1.0 / pacer.RenderStep; r.Presents.RateKnown = gamescopeHz > 0 && !(DrawHzOverride > 0);
                     Console.WriteLine($"[Pace] logic {logicHz:F0} Hz, drawing {1.0 / pacer.RenderStep:F1} Hz{(pacer.Interpolates ? " (interpolation)" : "")}"
                         + $" ({(DrawHzOverride > 0 ? "--draw-hz" : gamescopeHz > 0 ? "gamescope" : r.Presents.Hz > 0 ? "measured present rate" : "display mode")})");
-                    if (!displayLogged) { displayLogged = true; LogDisplay("start", r); SystemLoad.Start(); }
+                    if (!displayLogged) { displayLogged = true; LogDisplay("start", r); WindowsTimer.Log("[Pace]"); SystemLoad.Start(); }
                 }
                 // While the Core thread runs a tick no tick is due, only a frame (none while Core's presentation holds the
                 // window): a tick that is already late is no reason to loop without sleeping.
                 bool coreBusy = threaded && coreThread.Busy;
                 double sleepAt = sw.Elapsed.TotalSeconds;
                 double wait = pacer.SleepUntil(sleepAt, logic: !coreBusy, frame: !(threaded && presentedDuringJob));
+                if (jobPending && !coreBusy && pacer.Interpolates) wait = Math.Min(wait, shown.TakeIn(sleepAt));   // the finished tick's state is taken when the shown time reaches it
                 if (!threaded) { if (wait > 0) SDL_DelayPrecise(Math.Max(100_000, (ulong)(wait * 1e9) - 500_000)); }
                 else
                 {
@@ -1814,6 +1969,7 @@ namespace HPEngine
                     {
                         if (stress && e.common.timestamp == WindowScript.OsStamp) { stressFed++; input.Feed(e); continue; }
                         DisplayEvent((SDL_EventType)e.type, r);
+                        WindowJournal.Event((SDL_EventType)e.type, r.Window);
                         if (isolated) continue;   // judge/bench window: scripted input only
                         HPEngine.Input.TouchControls.Feed(e);
                         var type = (SDL_EventType)e.type;
@@ -1893,28 +2049,45 @@ namespace HPEngine
                         autoRate.Book(ms, lastMenuShown);
                     }
                 }
-                else if (running && coreIdle && pacer.LogicDue(now))
+                else if (running && coreIdle)
                 {
-                    bool post = true;
+                    // THE HAND-OFF (DECISIONS 2026-12-23 "A frame never waits for a tick"): a finished tick's state is taken
+                    // when the shown time reaches the newer of the two states the window holds (Shown.TakeNow), and at the
+                    // latest when the next tick is posted - the Core thread
+                    // must be idle for it, and the window holds two states. Not interpolating: at the post, with its frame.
+                    bool postDue = pacer.LogicDue(now), post = postDue; long budgetPrevEnd = jobEnd;
                     if (jobPending)
                     {
-                        jobPending = false;
-                        long tk0 = Stopwatch.GetTimestamp();
-                        bool held = TakeTickResult(ref now);
-                        hitchTakeMs += (Stopwatch.GetTimestamp() - tk0) * 1000.0 / Stopwatch.Frequency;
-                        if (held) { pacer.LogicDone(now); post = false; }   // the next tick one step after the hold
-                        SwitchPair();
+                        if (double.IsNaN(readyAt)) { readyAt = now; shown.Ready(now); }
+                        if (postDue || pacer.Interpolates && shown.TakeNow(now, pacer.NextFrameTime(now), pacer.RenderDue(now)))
+                        {
+                            jobPending = false; readyAt = double.NaN;
+                            long tk0 = Stopwatch.GetTimestamp();
+                            bool held = TakeTickResult(ref now);
+                            long tk1 = Stopwatch.GetTimestamp();
+                            hitchTakeMs += (tk1 - tk0) * 1000.0 / Stopwatch.Frequency;
+                            if (held) { pacer.LogicDone(now); post = false; }   // the next tick one step after the hold
+                            SwitchPair();
+                            shown.Took(jobGrid, cut: prevFrame is null);
+                            budgetTake = (tk1 - tk0) * 1000.0 / Stopwatch.Frequency; budgetSwitch = (Stopwatch.GetTimestamp() - tk1) * 1000.0 / Stopwatch.Frequency;
+                            budgetFront += budgetTake + budgetSwitch;
+                        }
                     }
-                    if (Script is not null && tickIndex >= Script.QuitTick) { running = false; post = false; }
+                    if (postDue && Script is not null && tickIndex >= Script.QuitTick) { running = false; post = false; }
                     if (post && running)
                     {
                         if (Math.Abs(now - lastPost - pacer.LogicStep) > 0.002) psOff++;
                         lastPost = now;
+                        // A frame per tick ([HPEngine] SmoothMotion=False): the previous tick ended after this post's due time,
+                        // so its frame, drawn with this post, waited for it.
+                        if (!pacer.Interpolates && jobEnd != 0 && now - Stopwatch.GetElapsedTime(jobEnd).TotalSeconds > pacer.LastTick + pacer.LogicStep) { psWaited++; PlayBudget.Waited(); }
                         // dt on the pacer's grid, not from post to post (DECISIONS 2026-12-22): a post waits behind a frame's draw or a
                         // held acquire (up to 11 ms on a 90 Hz Steam Deck), while the frames show the tick at its grid time, so the
                         // world moved unevenly on the screen. The sum is the wall clock's; a load's or a hold's time still falls
                         // into the next tick's dt.
                         pacer.LogicDone(now);
+                        jobGrid = pacer.LastTick;
+                        shown.Posted(now, jobGrid);
                         float dt = Script is not null ? WindowScript.Dt : (float)(pacer.LastTick - last); last = pacer.LastTick;
                         var (pxw, pxh) = r.PixelSize();
                         int menuRegion = MenuRegionFor(pxw, pxh);
@@ -1925,6 +2098,17 @@ namespace HPEngine
                         long t0 = Stopwatch.GetTimestamp();
                         if (FrameTrace is not null) lock (FrameTrace) FrameTrace.WriteLine(FormattableString.Invariant($"post {k} t={t0 / (double)Stopwatch.Frequency:F5} dt={dt * 1000.0:F3}"));
                         (device as MarshalledViewportDevice)?.Take();   // the device's size and mode this tick reads
+                        if (PlayBudget.On)
+                        {
+                            // the tick's start after its grid time, and how much of that came after the previous tick had ended;
+                            // the hand-off's two steps are those of the take before this post (in this pass or an earlier one)
+                            double startS = sw.Elapsed.TotalSeconds, prevEndS = startS - (t0 - budgetPrevEnd) / (double)Stopwatch.Frequency;
+                            PlayBudget.Posted((startS - pacer.LastTick) * 1000, (startS - Math.Max(prevEndS, pacer.LastTick)) * 1000, budgetTake, budgetSwitch);
+                            budgetTake = budgetSwitch = 0;
+                        }
+                        // Core's frame sets (UEFrameSets, DECISIONS 2026-12-23 rule 1): the window reads the two frames of its pair
+                        // and nothing older; Core may build the next frames in any other set.
+                        host.Runtime.FrameProducer?.Sets.Hold(prevFrame?.Arrays, curDraw?.Arrays);
                         coreThread.Start(() => TickJob(dt, pxw, pxh, menuRegion, k));
                         Script?.Push(tickIndex);
                         jobPending = true; ticked = true; ticks++; allTicks++;
@@ -1934,11 +2118,17 @@ namespace HPEngine
                 tickedSinceDraw |= ticked;
                 if (threaded && presentedDuringJob) continue;   // Core's synchronous presentation holds the window
                 if (!pacer.DrawNow(now, ticked)) continue;
+                double budgetLate = pacer.RenderLate(now) * 1000;
                 LastRealDt = (float)(now - lastRender); lastRender = now;
                 long t1 = Stopwatch.GetTimestamp();
                 WorldFrame cur = threaded ? curDraw : curFrame;
-                float alpha = prevFrame is null ? 1f : pacer.Alpha(now);
+                // The frame's time is its point of the frame grid, and it shows the game Shown's delay back (FramePacing.cs).
+                double frameAt = pacer.FrameTime(now), shownGame = double.NaN, shownLate = 0;
+                float alpha = 1f;
+                if (threaded && pacer.Interpolates) { shown.Delay.Step(); alpha = shown.Alpha(frameAt, out shownGame, out shownLate); if (shownLate > Shown.Late) shown.Underrun(shownLate); if (prevFrame is null) alpha = 1f; }
+                else if (prevFrame is not null) alpha = pacer.Alpha(now);
                 WorldFrame show = Interp.Frame(prevFrame, cur, alpha, logicDt);
+                Interp.ViewCuts.Frame(prevFrame, cur, show);
                 float levelTime = prevFrame is null ? curLevelTime : Interp.Lerp(prevLevelTime, curLevelTime, alpha);
                 if (follow) { followCam = Interp.Follow(followCam, show.Camera); fly = Camera.From(followCam); }
                 if (threaded) { FrameDraws(r, show, alpha, levelTime, full: firstFrame, takeTick: false); firstFrame = false; }
@@ -1949,7 +2139,54 @@ namespace HPEngine
                 r.HideWorld = hold.View == HPEngine.Travel.TravelView.GateBlack;
                 if (hold.View is HPEngine.Travel.TravelView.LoadingScreen or HPEngine.Travel.TravelView.HeldFrame)
                     Console.Error.WriteLine($"[Travel] view {hold.View} not supported by the window (screen — synchronous, no frame copy)");
-                r.RenderToWindow(fly);
+                // HPE_FLICKER (a check aid, FlickerWatch.cs): a hidden run's presented frame read back and compared with its neighbours
+                string flashExtra = "";
+                string FlashGeo(WorldFrame sf)
+                {
+                    // the level's BSP (immutable): is each camera in empty space, and the path between the two ticks' cameras
+                    if (prevFrame is null || !prevFrame.Camera.Valid || !cur.Camera.Valid || host.Runtime.Bsp is not { } bsp) return "";
+                    UEVector ca = prevFrame.Camera.Location, cb = sf.Camera.Location, cc = cur.Camera.Location;
+                    return $"geo={(bsp.FastLineCheckClear(ca, ca) ? 'e' : 'S')}{(bsp.FastLineCheckClear(cb, cb) ? 'e' : 'S')}{(bsp.FastLineCheckClear(cc, cc) ? 'e' : 'S')}{(bsp.FastLineCheckClear(cc, ca) ? 'c' : 'X')} ";
+                }
+                bool flashPair = FlashLog.Images && r.Offscreen && prevFrame is not null && !r.HideWorld && cur.Camera.Valid && prevFrame.Camera.Valid;
+                if (flashPair && FlashLog.Alphas.Length > 0)
+                {
+                    r.RenderToWindow(fly);
+                    if (FlashLog.NewPair(prevFrame.Tick, cur.Tick))
+                    {
+                        float tickLevelTime = curLevelTime;
+                        byte[] cpx = FlashLog.TickImage(cur.Tick, () => { FrameDraws(r, cur, 1f, tickLevelTime, full: false, takeTick: false); r.RenderOffscreen(Camera.From(cur.Camera), out byte[] x); return x; });
+                        foreach (float sa in FlashLog.Alphas)
+                        {
+                            WorldFrame sf = Interp.Frame(prevFrame, cur, sa, logicDt);
+                            FrameDraws(r, sf, sa, Interp.Lerp(prevLevelTime, curLevelTime, sa), full: false, takeTick: false);
+                            r.RenderOffscreen(Camera.From(sf.Camera), out byte[] spx);
+                            FlashLog.Frame(tickIndex, prevFrame, cur, sf, sa, 0, FlashGeo(sf) + $"drop={Interp.LastDropped} behind={Interp.SeenFromBehind(sf)} " + FlashLog.Judge(prevFrame.Tick, cur.Tick, sa, spx, cpx, r.Width, r.Height, () => Interp.FacingReport(prevFrame, cur, sf.Camera.Location) + " | " + Cur.Actors.FlashReport(sa) + " | " + Movers.FlashReport(sa)));
+                        }
+                    }
+                }
+                else if (flashPair && alpha < 1f)
+                {
+                    r.RenderOffscreen(fly, out byte[] bpx);
+                    float tickLevelTime = curLevelTime;
+                    byte[] cpx = FlashLog.TickImage(cur.Tick, () => { FrameDraws(r, cur, 1f, tickLevelTime, full: false, takeTick: false); r.RenderOffscreen(follow ? Camera.From(cur.Camera) : fly, out byte[] x); return x; });
+                    flashExtra = FlashLog.Judge(prevFrame.Tick, cur.Tick, alpha, bpx, cpx, r.Width, r.Height, () => Interp.FacingReport(prevFrame, cur, show.Camera.Location) + " | " + Cur.Actors.FlashReport(alpha) + " | " + Movers.FlashReport(alpha));
+                }
+                else if (FlickerWatch.On && r.Offscreen && FlickerWatch.Wants(tickIndex / 60.0))
+                {
+                    r.RenderOffscreen(fly, out byte[] fpx);
+                    FlickerWatch.Frame(fpx, r.Width, r.Height, tickIndex / 60.0, FormattableString.Invariant($"tick{tickIndex}a{alpha:F3}"), k => { var (jx, jy, jz) = FlickerWatch.Offset(k); Camera jc = fly; jc.X += jx; jc.Y += jy; jc.Z += jz; r.RenderOffscreen(jc, out byte[] again); return again; });
+                }
+                else r.RenderToWindow(fly);
+                if (FlashLog.On && FlashLog.Alphas.Length == 0) FlashLog.Frame(tickIndex, prevFrame, cur, show, alpha, shownLate * 1000, FlashGeo(show) + flashExtra);
+                double shownAt = frameAt;   // the display time the frame is judged against: the model's refresh, else its grid time
+                if (vsyncModel is not null && r.Offscreen)
+                {
+                    double v0 = sw.Elapsed.TotalSeconds, vw = vsyncModel.Present(v0);
+                    if (vw > 0) SDL_DelayPrecise((ulong)(vw * 1e9));
+                    r.Presents.Acquired(v0, v0 + vw);
+                    shownAt = vsyncModel.LastShown;
+                }
                 TracePresent(r.HideWorld ? 'g' : 'w', t1, r.Offscreen ? -1 : r.Presents.LastWait, prevFrame is null ? -1f : alpha);   // g: the travel gate (black, no world); draw: this frame's build + render; walloc: MB the window thread allocated so far
                 {
                     // Hitch record: a presented frame more than two draw periods after the previous one (window side: this
@@ -1958,15 +2195,33 @@ namespace HPEngine
                     double gapMs = hitchLastPresent == 0 ? 0 : (hp - hitchLastPresent) * 1000.0 / Stopwatch.Frequency;
                     TimeSpan hitchPause = GC.GetTotalPauseDuration();
                     if (gapMs > 2000.0 * pacer.RenderStep)
-                        Hitch("frame", FormattableString.Invariant($"gap={gapMs:F1} gcpause={(hitchPause - hitchLastPause).TotalMilliseconds:F1} take={hitchTakeMs:F1} aftertick={HitchAfterTickMs:F1} hold={HitchHoldMs:F1} tiles={HitchTiles} service={hitchServiceMs:F1} draw={(hp - t1) * 1000.0 / Stopwatch.Frequency:F1} acq={(r.Offscreen ? 0 : r.Presents.LastWait * 1000.0):F1} fence={r.Presents.LastFence * 1000.0:F1} prevacq={hitchPrevAcq:F1} newtex={r.TextureCount - hitchTex}{UESlow.Take()} coreBusy={(threaded && coreThread.Busy ? 1 : 0)} lasttick: {(lastTick.Text.Length > 0 ? lastTick.Text : FormattableString.Invariant($"ms={lastTick.Ms:F1}"))}"));
+                        Hitch("frame", FormattableString.Invariant($"gap={gapMs:F1} gcpause={(hitchPause - hitchLastPause).TotalMilliseconds:F1} take={hitchTakeMs:F1} aftertick={HitchAfterTickMs:F1} hold={HitchHoldMs:F1} tiles={HitchTiles} service={hitchServiceMs:F1} draw={(hp - t1) * 1000.0 / Stopwatch.Frequency:F1} acq={(r.Offscreen ? 0 : r.Presents.LastWait * 1000.0):F1} fence={r.Presents.LastFence * 1000.0:F1} prevacq={hitchPrevAcq:F1} newtex={r.TextureCount - hitchTex}{UESlow.Peek()} coreBusy={(threaded && coreThread.Busy ? 1 : 0)}{WindowJournal.State(r.Window)} lasttick: {(lastTick.Text.Length > 0 ? lastTick.Text : FormattableString.Invariant($"ms={lastTick.Ms:F1}"))}"));
                     double fenceMs = r.Presents.LastFence * 1000, half = 500 * pacer.RenderStep;
-                    hitchPrevAcq = r.Offscreen ? 0 : r.Presents.LastWait * 1000;
+                    hitchPrevAcq = r.Offscreen && vsyncModel is null ? 0 : r.Presents.LastWait * 1000;
                     psFrames++; psFenceMax = Math.Max(psFenceMax, fenceMs);
+                    if (hitchPause > hitchLastPause) { psGc++; psGcMax = Math.Max(psGcMax, (hitchPause - hitchLastPause).TotalMilliseconds); }
                     if (gapMs > 3 * half) psLate++;
                     if (hitchPrevAcq >= half) psHeld++;
                     if (fenceMs >= half) psFence++;
-                    if (!pacer.Interpolates && !ticked) psRepeat++;
+                    // Rule 2's counters. Underrun: the frame's game time is past the newest state (its tick was not there in
+                    // time; the frame holds that state). Animation error: the step of the shown game time against the step of
+                    // the display time between two consecutive frames of one scene (0: the picture moved as the display did).
+                    bool paced = threaded && pacer.Interpolates && prevFrame is not null && !r.HideWorld;
+                    double underMs = paced && shownLate > Shown.Late ? shownLate * 1000 : 0, animErrMs = -1;
+                    if (paced && !double.IsNaN(lastShownGame)) animErrMs = Math.Abs((shownGame - lastShownGame) - (shownAt - lastShownAt)) * 1000;
+                    lastShownGame = paced ? shownGame : double.NaN; lastShownAt = shownAt;
+                    if (underMs > 0) { psUnder++; psUnderMax = Math.Max(psUnderMax, underMs); }
+                    if (animErrMs >= 0) { psAnimN++; psAnimSum += animErrMs; psAnimMax = Math.Max(psAnimMax, animErrMs); }
                     if (now - psFrom >= 10) PaceSummary(now);
+                    if (PlayBudget.On)
+                    {
+                        if (pacer.Interpolates && prevFrame is not null && alpha >= 1f && budgetAlpha >= 1f && ReferenceEquals(cur, budgetCur)) PlayBudget.Stale();
+                        budgetCur = cur; budgetAlpha = prevFrame is null ? -1f : alpha;
+                        bool bl = r.HideWorld || budgetSync != budgetSyncSeen || budgetLoadFrames > 0;
+                        budgetSyncSeen = budgetSync; if (budgetLoadFrames > 0) budgetLoadFrames--;
+                        PlayBudget.Shown(underMs, animErrMs, shown.Delay.Value * 1000);
+                        PlayBudget.Presented(budgetGame, budgetMap, tickIndex, 1000 * pacer.RenderStep, bl, hitchPrevAcq, drawMs: (hp - t1) * 1000.0 / Stopwatch.Frequency, frontMs: budgetFront + hitchServiceMs, lateMs: budgetLate); budgetFront = 0;
+                    }
                     UESlow.Clear();   // the window thread's list: the next frame's new textures
                     hitchLastPresent = hp; hitchTex = r.TextureCount; hitchLastPause = hitchPause; hitchTakeMs = hitchServiceMs = HitchAfterTickMs = HitchHoldMs = 0; HitchTiles = 0;
                 }
@@ -1998,7 +2253,9 @@ namespace HPEngine
                     pendingShot = null;
                 }
                 r.HideWorld = false;
-                pacer.RenderDone(now, held: !r.Offscreen && r.Presents.TakeFull());
+                bool queueFull = !r.Offscreen && r.Presents.TakeFull();
+                pacer.RenderDone(now, queueFull);
+                if (queueFull && threaded && pacer.Interpolates) shown.Skipped(pacer.RenderStep);
                 double rms = (Stopwatch.GetTimestamp() - t1) * 1000.0 / Stopwatch.Frequency;
                 rend += rms; allRend += rms;
                 frames++; allFrames++; acc += LastRealDt;
@@ -2018,6 +2275,8 @@ namespace HPEngine
                 if (jobPending) coreThread.ThrowIfFailed();
             }
             PaceSummary(sw.Elapsed.TotalSeconds);
+            Interp.ViewCuts.Summary();
+            FlashLog.Summary(); FlashLog.Close();
             if (displayLogged) LogDisplay("end", r);
             host.PreExit();   // Core idle: appPreExit's game part
             DigestOut?.Flush();
@@ -2025,6 +2284,7 @@ namespace HPEngine
             double secs = sw.Elapsed.TotalSeconds;
             if (PerfTitle || QuitAfter > 0 || Script is not null)
                 Console.WriteLine(FormattableString.Invariant($"[Perf] {(threaded ? "core thread" : "single thread")}: {allFrames} frames, {allTicks} ticks in {secs:F1} s — {allFrames / secs:F1} fps, {allTicks / secs:F1} ticks/s, Core tick {allCore / Math.Max(1, allTicks):F2} ms, frame {allRend / Math.Max(1, allFrames):F2} ms; Core presented {fadeFrames} fade frames, {loadScreens} loading screens; {MainThread.Served} Core-thread requests served"));
+            PlayBudget.Close(UEGameProfile.Current.Game.ToString().ToLowerInvariant());
             if (hitchCount > 0) Console.WriteLine($"[Hitch] {hitchCount} hitch records this session{(hitchCount > 200 ? " (the first 200 logged)" : "")}");
             // audit/lifecycle_check.sh: the port caches' verify switches (each recomputes a cached answer and compares) — how many
             // answers were checked, so a run whose caches were never consulted gives no verdict. Read-only counters.
@@ -2040,6 +2300,8 @@ namespace HPEngine
             if (threaded && Script is not null)
                 Console.WriteLine($"[CoreThread] window loop: {busyLoops} iterations while Core ran a tick, {lateWaits} waits on a late tick; {allFrames} frames, {allTicks} ticks, {MainThread.Served} requests"
                     + (stress ? $"; stress: {Script.Pushed} OS events pushed, {stressFed} polled, {stressForced} tick ends forced between poll and dispatch" : ""));
+            if (threaded && host.Runtime.FrameProducer?.Sets is { } fs)
+                Console.WriteLine($"[FrameSets] {fs.Made} sets made, {fs.Begun} frames built from a set" + (UEFrameSets.Digests ? $", content digest {fs.Digest:x16}" : "") + (UEFrameSets.Verify ? $"; HP1_POOL_VERIFY: {fs.Checked} sets checked unchanged while held, poisoned and retired, no late reader" : ""));
             if (HP1.Core.UECoreOwner.Enabled)
                 Console.WriteLine($"[CoreThread] owner check: {HP1.Core.UECoreOwner.Checks} frontend-thread reads judged, {HP1.Core.UECoreOwner.Violations} violations"
                     + string.Concat(HP1.Core.UECoreOwner.Sites.Select(kv => $"; {kv.Key} x{kv.Value}")));

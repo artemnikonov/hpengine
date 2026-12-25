@@ -247,9 +247,23 @@ namespace HP1.UEScript
 
         // master — the tick's occlusion tree (null: no frame drew, no tiles); levelBrightness — Level.Brightness.
         // movers — the tracker fragments' source (null: mover surfaces take no fog map).
+        // The tile buffers of one Update, by size, handed out again by the next (allocation only): Tiles / MoverTiles are the
+        // last Update's, every reader takes them after it and before the next (the frontend copies them into its atlases
+        // while Core is idle, FogScene.Fill). A reused buffer is cleared: it reads as a new one.
+        sealed class TileBucket { public readonly List<byte[]> L = new(); public int N; }
+        readonly Dictionary<int, TileBucket> _tileBank = new();
+        byte[] NewTile(int bytes)
+        {
+            if (!_tileBank.TryGetValue(bytes, out TileBucket b)) _tileBank[bytes] = b = new TileBucket();
+            if (b.N < b.L.Count) { byte[] a = b.L[b.N++]; Array.Clear(a); return a; }
+            var x = new byte[bytes]; b.L.Add(x); b.N++;
+            return x;
+        }
+
         public void Update(UESceneNode master, IReadOnlyList<ActorSnapshot> actors, float levelBrightness, IMoverFragments movers = null)
         {
             Tiles.Clear(); RecordPolys.Clear(); MoverTiles.Clear(); MoverBuilt.Clear();
+            foreach (TileBucket tb in _tileBank.Values) tb.N = 0;
             if (master is null) return;
             if (_fogZones.Count == 0) movers = null;
             var frames = new List<UESceneNode>();
@@ -356,7 +370,7 @@ namespace HP1.UEScript
                         }
                     lit = recLights.Count != 0;
                     FogMap.SortFarFirst(recLights);
-                    var buf = new byte[uClamp * vClamp * 4];
+                    byte[] buf = NewTile(uClamp * vClamp * 4);
                     var p0 = new UEVector(b.StartX - cam.x, b.StartY - cam.y, b.StartZ - cam.z);
                     var su = new UEVector(b.UsX, b.UsY, b.UsZ);
                     var sv = new UEVector(b.VsX, b.VsY, b.VsZ);

@@ -28,7 +28,7 @@ namespace HP1.UEScript
         // 0x103c68f9). gameRand: the game stream's rand().
         public void NativeAddParticle(UEObject fx, int id, UEVector loc, Func<int> gameRand)
         {
-            fx.Props["bSteadyState"] = false;
+            fx.Props.Put("bSteadyState", false);
             if (FastMathWindow) AddParticle<FpuPc24>(fx, id, loc, gameRand, true);
             else AddParticle<FpuPc64>(fx, id, loc, gameRand, false);
         }
@@ -66,7 +66,7 @@ namespace HP1.UEScript
             // 0.01745 (.rdata 0x10478864, not EmitParticles' 0.01745329): width first, stored to a float (0x103c5ca1),
             // height chained from its register (0x103c5ccc); units = fistp of the float (a·65536)·0.15915494; local
             // (cosW·cosH, sinW·cosH, sinH) by TransformVectorBy on the axes, times Speed.
-            UERotator rot = UEValue.AsRotator(fx.GetProp(PK.Rotation));
+            UERotator rot = fx.GetR(PK.Rotation);
             float[] ax = { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f };
             HeadlessBspModel.MovingBrushTracker.MulRotator<V>(ax, rot.Pitch, rot.Yaw, rot.Roll);
             V FrandRange(float min, float max) => V.L(gameRand()) * V.L(MsvcRandom.FrandScale) * (V.L(max) - V.L(min)) + V.L(min);
@@ -131,15 +131,15 @@ namespace HP1.UEScript
                 return (byte)(v < 0 ? 0 : v > 254 ? 255 : v);
             }
             var pp = new UEObject(UEPropLayout.ForStructName("ParticleParams")) { IsStruct = true };
-            pp.Props["Position"] = p.Pos;
-            pp.Props["Velocity"] = p.Vel;
-            pp.Props["Lifetime"] = p.Lifetime;
-            pp.Props["Alpha"] = p.Alpha;
-            pp.Props["Color"] = UEObject.MakeColorBag(Ch(p.Color.x), Ch(p.Color.y), Ch(p.Color.z), Ch(0f));
-            pp.Props["Width"] = p.Width;
-            pp.Props["Length"] = p.Length;
-            pp.Props["DripTimer"] = p.DripTimer;
-            pp.Props["SpinRate"] = p.SpinRate;
+            pp.Props.Put("Position", p.Pos);
+            pp.Props.Put("Velocity", p.Vel);
+            pp.Props.Put("Lifetime", p.Lifetime);
+            pp.Props.Put("Alpha", p.Alpha);
+            pp.Props.Put("Color", UEObject.MakeColorBag(Ch(p.Color.x), Ch(p.Color.y), Ch(p.Color.z), Ch(0f)));
+            pp.Props.Put("Width", p.Width);
+            pp.Props.Put("Length", p.Length);
+            pp.Props.Put("DripTimer", p.DripTimer);
+            pp.Props.Put("SpinRate", p.SpinRate);
             return pp;
         }
 
@@ -148,20 +148,20 @@ namespace HP1.UEScript
         // Position, Velocity, Lifetime, Alpha, Color (byte·0.003921569 each, +0x44 = 0), Width, Length, DripTimer, SpinRate.
         public bool NativeSetParticleParams(UEObject fx, int id, UEObject pp)
         {
-            fx.Props["bSteadyState"] = false;
+            fx.Props.Put("bSteadyState", false);
             Particle p = FindParticle(fx, id);
             if (p is null) return false;
             var c = pp?.GetProp("Color") as UEObject;
-            p.Pos = UEValue.AsVector3(pp?.GetProp("Position"));
-            p.Vel = UEValue.AsVector3(pp?.GetProp("Velocity"));
-            p.Lifetime = UEValue.AsFloat(pp?.GetProp("Lifetime"));
-            p.Alpha = UEValue.AsFloat(pp?.GetProp("Alpha"));
+            p.Pos = UEP.V(pp, "Position");
+            p.Vel = UEP.V(pp, "Velocity");
+            p.Lifetime = UEP.F(pp, "Lifetime");
+            p.Alpha = UEP.F(pp, "Alpha");
             p.Color = new UEVector(UEValue.AsByte(c?.GetProp(PK.R)) * ColorByteScale, UEValue.AsByte(c?.GetProp(PK.G)) * ColorByteScale,
                                    UEValue.AsByte(c?.GetProp(PK.B)) * ColorByteScale);
-            p.Width = UEValue.AsFloat(pp?.GetProp("Width"));
-            p.Length = UEValue.AsFloat(pp?.GetProp("Length"));
-            p.DripTimer = UEValue.AsFloat(pp?.GetProp("DripTimer"));
-            p.SpinRate = UEValue.AsFloat(pp?.GetProp("SpinRate"));
+            p.Width = UEP.F(pp, "Width");
+            p.Length = UEP.F(pp, "Length");
+            p.DripTimer = UEP.F(pp, "DripTimer");
+            p.SpinRate = UEP.F(pp, "SpinRate");
             return true;
         }
 

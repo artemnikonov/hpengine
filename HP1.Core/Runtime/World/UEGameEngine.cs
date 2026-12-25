@@ -268,7 +268,7 @@ namespace HP1.UEScript
             foreach (UEObject a in new List<UEObject>(Runtime.Actors))
             {
                 if (a is null || a.Destroyed || !string.Equals(a.GetProp(PK.Name)?.ToString(), name, StringComparison.OrdinalIgnoreCase)) continue;
-                _n.FarMoveActor(Interp, p, UEInterpreter.AsVector3(a.GetProp(PK.Location)), bTest: false, bNoCheck: false);
+                _n.FarMoveActor(Interp, p, a.GetV(PK.Location), bTest: false, bNoCheck: false);
                 UELifecycle.CallEvent(Interp, a, ev, p);
                 return $"{name} state={a.CurrentStateName}";
             }

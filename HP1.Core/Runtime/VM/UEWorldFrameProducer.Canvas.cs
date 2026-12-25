@@ -65,10 +65,10 @@ namespace HP1.UEScript
             _masterFrame = new CanvasFrame { X = frameX, Y = frameY };
             _canvasFrames.Remove(_canvas);
             _canvasFrames.Add(_canvas, _masterFrame);
-            _canvas.Props["ClipX"] = (float)frameX;
-            _canvas.Props["SizeX"] = frameX;
-            _canvas.Props["ClipY"] = (float)frameY;
-            _canvas.Props["SizeY"] = frameY;
+            _canvas.Props.Put("ClipX", (float)frameX);
+            _canvas.Props.Put("SizeX", frameX);
+            _canvas.Props.Put("ClipY", (float)frameY);
+            _canvas.Props.Put("SizeY", frameY);
             var pre = interp.FindEventFunction(player, "PreRender");
             if (pre is not null) interp.Invoke(player, pre, new object[] { _canvas });
             return (frameX, frameY);
@@ -101,8 +101,8 @@ namespace HP1.UEScript
                         ?? throw new InvalidDataException("shipped Engine.Canvas class missing");
                     _canvas = NewViewportCanvas(interp, canvasClass);
                     BindCanvasViewport();
-                    _canvas.Props["SizeX"] = _viewportX; _canvas.Props["SizeY"] = _viewportY;
-                    _canvas.Props["ClipX"] = (float)_viewportX; _canvas.Props["ClipY"] = (float)_viewportY;
+                    _canvas.Props.Put("SizeX", _viewportX); _canvas.Props.Put("SizeY", _viewportY);
+                    _canvas.Props.Put("ClipX", (float)_viewportX); _canvas.Props.Put("ClipY", (float)_viewportY);
                     _masterFrame = new CanvasFrame { X = _viewportX, Y = _viewportY };
                     _canvasFrames.Remove(_canvas);
                     _canvasFrames.Add(_canvas, _masterFrame);
@@ -117,23 +117,23 @@ namespace HP1.UEScript
                 // gives DrawLevelInfo the RenderUWindow colour 255; the script then sets the text colour itself
                 // (HPConsole.uc:848-850).
                 if (_canvas.GetProp(PK.DrawColor) is UEObject dc)
-                    foreach (string k in new[] { "R", "G", "B" }) dc.Props[k] = (byte)255;
+                    foreach (string k in new[] { "R", "G", "B" }) dc.Props.Put(k, (byte)255);
                 // 4:3 REGION (NOT ORIGINAL): the loading screen, like the menu and pause, is a 4:3
                 // picture centred on a wide screen (shipped has no region — FrameX is the whole viewport). The frontend
                 // turns on LevelInfo43 and places bars by LevelInfoOffsetX. FrameX is always set: otherwise DrawLevelInfo
                 // would take the width of the last console frame (the menu region) and draw the picture at the left edge.
                 int frameX = LevelInfo43 && (long)_viewportX * 3 > (long)_viewportY * 4 ? _viewportY * 4 / 3 : _viewportX;
                 LevelInfoOffsetX = (_viewportX - frameX) / 2;
-                c.Props["FrameX"] = (float)frameX;
-                c.Props["FrameY"] = (float)_viewportY;
+                c.Props.Put("FrameX", (float)frameX);
+                c.Props.Put("FrameY", (float)_viewportY);
                 object sizeX = _canvas.GetProp(PK.SizeX), clipX = _canvas.GetProp(PK.ClipX);
-                _canvas.Props["SizeX"] = frameX;
-                _canvas.Props["ClipX"] = (float)frameX;
+                _canvas.Props.Put("SizeX", frameX);
+                _canvas.Props.Put("ClipX", (float)frameX);
                 var draw = interp.FindEventFunction(c, "DrawLevelInfo")
                     ?? throw new InvalidOperationException(
                         $"LoadMap: console {c.Class?.Name} has no DrawLevelInfo event (FindFunctionChecked)");
                 interp.Invoke(c, draw, new object[] { _canvas, text ?? "" });
-                _canvas.Props["SizeX"] = sizeX; _canvas.Props["ClipX"] = clipX;
+                _canvas.Props.Put("SizeX", sizeX); _canvas.Props.Put("ClipX", clipX);
                 if (LevelInfoOffsetX > 0) ShiftHud(0, LevelInfoOffsetX);
             }
             RequireHudWithoutDepth();
@@ -150,7 +150,7 @@ namespace HP1.UEScript
         void BindCanvasViewport()
         {
             if (_canvas.GetProp("Viewport") is null && Console?.GetProp("Viewport") is UEObject vp)
-                _canvas.Props["Viewport"] = vp;
+                _canvas.Props.Put("Viewport", vp);
         }
 
         // UCanvas::execDrawActor (Engine.dll.c:125588; export 0x4129 -> jmp 0x10389930, disasm 0x10389930..0x10389a39):
@@ -238,8 +238,8 @@ namespace HP1.UEScript
                 ?? throw new InvalidOperationException("Canvas.DrawActor: no Canvas.Viewport.Actor (shipped dereferences it)");
             if (a is null) throw new InvalidOperationException("Canvas.DrawActor(None): shipped writes None+0x28 (access violation)");
             // The refusals come before the RendMap / bHidden writes (they read neither), so a refused call changes no state.
-            int dt = UEValue.ToInt(a.GetProp(PK.DrawType));
-            bool icons = (UEValue.ToInt(viewer.GetProp(PK.ShowFlags)) & 0x20) != 0;
+            int dt = a.GetI(PK.DrawType);
+            bool icons = (viewer.GetI(PK.ShowFlags) & 0x20) != 0;
             bool rejected = !icons && (dt is not (1 or 7 or 2 or 8)
                 || dt == 2 && !UEInterpreter.ClassIsA(a.Class, "ParticleFX") && a.GetProp(PK.Mesh) is null && a.GetProp(PK.Brush) is null);
             bool mesh = !rejected && !icons && dt == 2 && !UEInterpreter.ClassIsA(a.Class, "ParticleFX") && a.GetProp(PK.Mesh) is not null;
@@ -259,13 +259,13 @@ namespace HP1.UEScript
                     throw new InvalidOperationException("Canvas.DrawActor of a mesh: only the direct frame path keeps the tick's mesh draws");
             }
             object rendMap = viewer.GetProp(PK.RendMap);
-            if (wireFrame) viewer.Props["RendMap"] = 1;
-            a.Props["bHidden"] = false;
+            if (wireFrame) viewer.Props.Put("RendMap", 1);
+            a.Props.Put("bHidden", false);
             if (clearZ) ClearZTap?.Invoke(clip);   // the frontend clears depth at the HudKind.Actor command (mesh), else no effect
             DrawActorReachedTap?.Invoke(a, clip, viewer.GetProp(PK.RendMap));
-            if (mesh) CanvasMeshDraw(a, CanvasSceneNode(master), UEValue.ToInt(viewer.GetProp(PK.RendMap)));
-            a.Props["bHidden"] = true;
-            viewer.Props["RendMap"] = rendMap;
+            if (mesh) CanvasMeshDraw(a, CanvasSceneNode(master), viewer.GetI(PK.RendMap));
+            a.Props.Put("bHidden", true);
+            viewer.Props.Put("RendMap", rendMap);
         }
 
         // Canvas.Frame as the original has it: the master frame, or under Hor+ (NOT ORIGINAL) a projection-only frame with the
@@ -368,15 +368,15 @@ namespace HP1.UEScript
             if (c is null) return;
             var tick = interp.FindEventFunction(c, "Tick");
             if (tick is not null) { interp.Invoke(c, tick, new object[] { ViewportDelta }); ConsoleTickCount++; }
-            c.Props["ConsoleLines"] = 0; c.Props["BorderLines"] = 0; c.Props["BorderPixels"] = 0;
-            float pos = UEValue.AsFloat(c.GetProp(PK.ConsolePos));
+            c.Props.Put("ConsoleLines", 0); c.Props.Put("BorderLines", 0); c.Props.Put("BorderPixels", 0);
+            float pos = c.GetF(PK.ConsolePos);
             if (0f < pos)
             {
                 float y = frameY, v = y * pos;
                 if (v <= y) y = v;
-                c.Props["ConsoleLines"] = (int)Math.Round(y, MidpointRounding.ToEven);
+                c.Props.Put("ConsoleLines", (int)Math.Round(y, MidpointRounding.ToEven));
             }
-            int border = UEValue.ToInt(c.GetProp(PK.BorderSize));
+            int border = c.GetI(PK.BorderSize);
             if (1 < border)
             {
                 float sc = (border - 1) * 0.2f;
@@ -384,12 +384,12 @@ namespace HP1.UEScript
                 if (vy <= y) y = vy;
                 int lines = (int)Math.Round(y, MidpointRounding.ToEven);
                 if (lines < 1) lines = 0;
-                c.Props["BorderLines"] = lines;
+                c.Props.Put("BorderLines", lines);
                 frameY -= lines * 2;
                 float x = frameX, vx = x * sc * 0.25f;
                 if (vx <= x) x = vx;
                 int pixels = (int)Math.Round(x, MidpointRounding.ToEven) & ~3;
-                c.Props["BorderPixels"] = pixels;
+                c.Props.Put("BorderPixels", pixels);
                 frameX -= pixels * 2;
             }
         }
@@ -416,7 +416,7 @@ namespace HP1.UEScript
             int coveredHud = 0;
             if (LevelInfo43 && UEGameProfile.Current.Game == UEEdition.Game.HP2 && (long)_viewportX * 3 > (long)_viewportY * 4
                 && (loadingFrame
-                    || ((c.GetProp("Viewport") as UEObject)?.GetProp(PK.Actor) is UEObject va && UEInterpreter.ToBool(va.GetProp("bShowLoadingScreen")))))
+                    || ((c.GetProp("Viewport") as UEObject)?.GetProp(PK.Actor) is UEObject va && va.GetZ("bShowLoadingScreen"))))
             {
                 if (loadingFrame) coveredHud = _hud.Count;
                 _consoleRegionX = _viewportY * 4 / 3;
@@ -425,11 +425,11 @@ namespace HP1.UEScript
                     // DrawStretchedTextureSegment clips to Root.ClippingRegion x GUIScale (set at Resized with the full-width
                     // scale): the region's 640 x height/scale GUI units for this call too.
                     float sc = _consoleRegionX / 640f;
-                    loadRoot = root; savedGuiScale = root.GetProp("GUIScale"); root.Props["GUIScale"] = sc;
+                    loadRoot = root; savedGuiScale = root.GetProp("GUIScale"); root.Props.Put("GUIScale", sc);
                     if (root.GetProp("ClippingRegion") is UEObject cr)
                     {
                         loadClip = cr; savedClip = (cr.GetProp("X"), cr.GetProp("Y"), cr.GetProp("W"), cr.GetProp("H"));
-                        cr.Props["X"] = 0; cr.Props["Y"] = 0; cr.Props["W"] = 640; cr.Props["H"] = (int)MathF.Ceiling(_viewportY / sc);
+                        cr.Props.Put("X", 0); cr.Props.Put("Y", 0); cr.Props.Put("W", 640); cr.Props.Put("H", (int)MathF.Ceiling(_viewportY / sc));
                     }
                 }
             }
@@ -437,8 +437,8 @@ namespace HP1.UEScript
             finally
             {
                 _consoleRegionX = savedRegion;
-                if (loadRoot is not null) loadRoot.Props["GUIScale"] = savedGuiScale;
-                if (loadClip is not null) { loadClip.Props["X"] = savedClip.X; loadClip.Props["Y"] = savedClip.Y; loadClip.Props["W"] = savedClip.W; loadClip.Props["H"] = savedClip.H; }
+                if (loadRoot is not null) loadRoot.Props.Put("GUIScale", savedGuiScale);
+                if (loadClip is not null) { loadClip.Props.Put("X", savedClip.X); loadClip.Props.Put("Y", savedClip.Y); loadClip.Props.Put("W", savedClip.W); loadClip.Props.Put("H", savedClip.H); }
             }
             if (coveredHud > 0) _hud.RemoveRange(0, coveredHud);
         }
@@ -449,24 +449,24 @@ namespace HP1.UEScript
             // UConsole::PostRender (Engine.dll.c:32520-32525) restores the frame in
             // place from the PreRender copy — Canvas.Frame points at it.
             if (_masterFrame is not null) { _masterFrame.X = frameX; _masterFrame.Y = _viewportY; }
-            c.Props["FrameX"] = (float)frameX;
-            c.Props["FrameY"] = (float)_viewportY;
-            c.Props["bDrewWorld"] = !UEValue.ToBool(c.GetProp(PK.bNoDrawWorld));
+            c.Props.Put("FrameX", (float)frameX);
+            c.Props.Put("FrameY", (float)_viewportY);
+            c.Props.Put("bDrewWorld", !c.GetZ(PK.bNoDrawWorld));
             int first = _hud.Count;
             // In the region the console canvas is region-wide too: UWindow takes the root
             // width from Canvas.ClipX (HPConsole.uc:768), not from the frame.
             object sizeX = _canvas?.GetProp(PK.SizeX), clipX = _canvas?.GetProp(PK.ClipX);
             if (ConsoleRegionActive && _canvas is not null)
             {
-                _canvas.Props["SizeX"] = frameX;
-                _canvas.Props["ClipX"] = (float)frameX;
+                _canvas.Props.Put("SizeX", frameX);
+                _canvas.Props.Put("ClipX", (float)frameX);
             }
             var post = interp.FindEventFunction(c, "PostRender");
             if (post is not null) { interp.Invoke(c, post, new object[] { _canvas }); ConsolePostRenderCount++; }
             if (ConsoleRegionActive)
             {
                 ShiftHud(first, ConsoleRegionOffsetX);
-                if (_canvas is not null) { _canvas.Props["SizeX"] = sizeX; _canvas.Props["ClipX"] = clipX; }
+                if (_canvas is not null) { _canvas.Props.Put("SizeX", sizeX); _canvas.Props.Put("ClipX", clipX); }
             }
         }
         public void SetWideScreen(bool horPlus, bool levelInfo43) { HorPlus = horPlus; LevelInfo43 = levelInfo43; }
@@ -498,7 +498,7 @@ namespace HP1.UEScript
             }
         }
 
-        static float CanvasF(UEObject c, string p) => UEValue.AsFloat(c.GetProp(p));
+        static float CanvasF(UEObject c, string p) => c.GetF(p);
 
         // Canvas.Z (+0x4c) reaches the device with every tile and page-font glyph: UD3DRenderDevice::DrawTile draws at
         // z = (1/Z)·a44 + a34 (0x10006118..0x1000613c, a34 = 0x3f800100, a44 = 0xbf800100), depth-tested LESSEQUAL
@@ -581,16 +581,16 @@ namespace HP1.UEScript
                 ClipTileAxisNegative(ref curY, ref v, ref vl, ref yl);
                 ClipTileAxisOverflow(CanvasF(canvas, "ClipX"), curX, ref ul, ref xl);
                 ClipTileAxisOverflow(CanvasF(canvas, "ClipY"), curY, ref vl, ref yl);
-                canvas.Props["CurX"] = curX;           // 32158/32167: pen clamped to zero
-                canvas.Props["CurY"] = curY;
+                canvas.Props.Put("CurX", curX);           // 32158/32167: pen clamped to zero
+                canvas.Props.Put("CurY", curY);
             }
 
             // exec (0x1038971d / 0x1038a0b7): Style == STY_None — DrawTile is not
             // called at all, the pen moves (tail below).
-            int style = UEValue.ToInt(canvas.GetProp(PK.Style));
+            int style = canvas.GetI(PK.Style);
             if (style != 0)
                 EmitTile(canvas, tex, curX + CanvasF(canvas, "OrgX"), curY + CanvasF(canvas, "OrgY"),
-                    xl, yl, u, v, ul, vl, style, TilePolyFlags(style, UEValue.ToBool(canvas.GetProp(PK.bNoSmooth))), clipped);
+                    xl, yl, u, v, ul, vl, style, TilePolyFlags(style, canvas.GetZ(PK.bNoSmooth)), clipped);
             // Tail shared by both commands (32193-32197 / execDrawTile):
             // CurX += SpaceX + XL; CurYL = max(CurYL, YL). For a clipped tile XL is
             // ALREADY the clipped width, so the pen follows what was drawn.
@@ -604,7 +604,7 @@ namespace HP1.UEScript
             // fld CurYL; fcom YL; test ah,1 (0x103897d0 / 0x1038a16a): YL is taken when CurYL < YL
             // and on NaN ("unordered" sets C0) — MathF.Max would return NaN.
             float curYL = CanvasF(canvas, "CurYL");
-            canvas.Props["CurYL"] = curYL >= yl ? curYL : yl;
+            canvas.Props.Put("CurYL", curYL >= yl ? curYL : yl);
         }
 
         // ── UCanvas::DrawTile (virtual, vtable +0x60; Engine.dll 0x10387630) ──
@@ -695,7 +695,7 @@ namespace HP1.UEScript
             NoteCanvasZ(canvas);
             _hud.Add(new HudCommand(HudKind.Tile, x, y, xl, yl, u, v, ul, vl,
                 TexPathOf(tex), null, null, DrawColorOf(canvas), style,
-                !UEValue.ToBool(canvas.GetProp(PK.bNoSmooth)), clipped, polyFlags: polyFlags));
+                !canvas.GetZ(PK.bNoSmooth), clipped, polyFlags: polyFlags));
         }
 
         // UCanvas::DrawTile 0x103877c8..0x103877f5: Texture->Update(Viewport->CurrentTime) (vtable +0x7c), then Texture = AnimCur

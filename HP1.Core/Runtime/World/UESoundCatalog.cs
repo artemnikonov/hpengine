@@ -115,8 +115,10 @@ namespace HP1.UEScript
             {
                 USound sound = FindLocked(objectPath, mayFail: false, out UnrealPackage package, out payload);
                 format = sound.FileType?.ToString() ?? "None";
+                _prepared.TryGetValue(objectPath, out Prepared ready);
+                if (ready?.Pcm is { } pcm) return (null, pcm);
                 if (IsHP2) return (null, HP2Pcm(sound, payload, objectPath));
-                if (format.Equals("mp2", StringComparison.OrdinalIgnoreCase)) endBytes = ReadPeriodBytes(sound, package, objectPath);
+                if (format.Equals("mp2", StringComparison.OrdinalIgnoreCase)) endBytes = ready is { EndBytes: >= 0 } ? ready.EndBytes : ReadPeriodBytes(sound, package, objectPath);
             }
             return format.Equals("mp2", StringComparison.OrdinalIgnoreCase)
                 ? (new UEMp2SoundStream(payload, endBytes, objectPath), null)
@@ -220,7 +222,86 @@ namespace HP1.UEScript
                 .ToDictionary(kv => kv.Key, kv => kv.Value[0], StringComparer.OrdinalIgnoreCase);
         }
 
+        // ── PREPARED SOUNDS (rule 3, DECISIONS 2026-12-24: nothing is read or converted for the first time in play) ──
+        // The sounds of the level's reach list (UELevelRuntime.Reach.cs), read behind the loading picture: the export, its
+        // data, the mp2 period word and, for a sound played from a whole buffer, its PCM. A play of one of them then
+        // touches neither the package stream nor the converter. The original: HP2 reads every loaded sound's data with
+        // the level (GLazyLoad = 0, set by the game exe [HP2 0x1090bbb4]) and converts it in the first PlaySound
+        // (UALAudioSubsystem::RegisterSound [HP2 ALAudio 0x10003400]); HP1 streams a sound from its first audible update
+        // (RegisterSound [HP1 Galaxy 0x10606b90]). Pure by-path data: what a play returns is the same bytes either way.
+        // A sound outside the list is read at its first use as before and counted (UESlow "sounds").
+        sealed class Prepared
+        {
+            public USound Sound; public UnrealPackage Package; public byte[] Payload;
+            public int EndBytes = -1;      // HP1 mp2: ReadPeriodBytes
+            public UEPcm Pcm;              // HP1 WAV, HP2 unstreamed: the whole buffer (read-only, shared by the voices)
+        }
+        Dictionary<string, Prepared> _prepared = new(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> _firstRead = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Makes `paths` the prepared set: entries already prepared are kept and the others dropped at once; the
+        /// new ones are read one by one on a pool thread (the lock is taken per sound, so a play in the meantime waits for
+        /// one sound at most, and a sound not reached yet is read by its play as before). `done`: the sounds read, their
+        /// data bytes, those not opened, the pass's milliseconds - not called when a later Prepare replaced this one.
+        /// NOT ORIGINAL scheduling (the list read behind the load cost 90-127 ms a level on the Steam Deck in HP2).</summary>
+        public void Prepare(IReadOnlyList<string> paths, Action<int, long, int, double> done)
+        {
+            int gen;
+            var todo = new List<string>();
+            lock (_lock)
+            {
+                gen = ++_prepareGen;
+                var next = new Dictionary<string, Prepared>(StringComparer.OrdinalIgnoreCase);
+                foreach (string path in paths)
+                {
+                    if (next.ContainsKey(path)) continue;
+                    if (_prepared.TryGetValue(path, out Prepared have)) next[path] = have; else todo.Add(path);
+                }
+                _prepared = next;
+            }
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                int read = 0, failed = 0; long bytes = 0;
+                foreach (string path in todo)
+                {
+                    lock (_lock)
+                    {
+                        if (gen != _prepareGen) return;
+                        if (_prepared.ContainsKey(path)) continue;
+                        try
+                        {
+                            USound sound = FindUnpreparedLocked(path, mayFail: true, out UnrealPackage package, out byte[] payload);
+                            if (sound is null) { failed++; continue; }
+                            var p = new Prepared { Sound = sound, Package = package, Payload = payload };
+                            string format = sound.FileType?.ToString() ?? "None";
+                            if (IsHP2) { if ((ReadHP2Header(sound, path).Flags & 4) == 0) p.Pcm = HP2Pcm(sound, payload, path); }
+                            else if (format.Equals("mp2", StringComparison.OrdinalIgnoreCase)) p.EndBytes = ReadPeriodBytes(sound, package, path);
+                            else p.Pcm = UESoundPcm.Decode(payload, format, path);
+                            _prepared[path] = p; read++; bytes += payload.Length;   // the two by-path answers below read through it
+                            LoadLocked(path, mayFail: true);   // duration and loop flag (GetSoundDuration)
+                        }
+                        // a sound that does not open is left to the play that asks for it (it fails there as before)
+                        catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException or ArgumentException) { failed++; continue; }
+                    }
+                    try { LoadInfo(path); }   // frames, rate and channels (the voice pool's first question)
+                    catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException or ArgumentException) { }
+                }
+                done?.Invoke(read, bytes, failed, System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+            });
+        }
+        int _prepareGen;
+
         USound FindLocked(string objectPath, bool mayFail, out UnrealPackage package, out byte[] payload)
+        {
+            if (objectPath is not null && _prepared.TryGetValue(objectPath, out Prepared ready)) { package = ready.Package; payload = ready.Payload; return ready.Sound; }
+            long first0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            USound found = FindUnpreparedLocked(objectPath, mayFail, out package, out payload);
+            if (found is not null && _firstRead.Add(objectPath)) UESlow.Note("sounds", objectPath, first0);
+            return found;
+        }
+
+        USound FindUnpreparedLocked(string objectPath, bool mayFail, out UnrealPackage package, out byte[] payload)
         {
             package = null; payload = null;
             if (_root is null)
@@ -286,11 +367,75 @@ namespace HP1.UEScript
                 throw new InvalidDataException($"Sound path mismatch: requested {objectPath}, found {found.GetPath()}");
             USound sound = found as USound
                 ?? throw new InvalidDataException($"{objectPath} is {found.GetType().Name}, not USound");
-            sound.Load<UObjectRecordStream>();
-            sound.RawData.LoadData(package.Stream);
+            LoadSound(sound, package);
             payload = sound.RawData.ElementData
                 ?? throw new InvalidDataException($"{objectPath} has no serialized sound payload");
             return sound;
+        }
+
+        // ── THE PACKAGE'S BYTES FROM MEMORY (UEHeldFiles, NOT ORIGINAL scheduling: the same bytes, no disk in the tick) ──
+        // UELib reads an export through the package's file stream. With the file held in memory the same three reads are
+        // made from the array: the export's record (UObject.Load<UObjectRecordStream>: LoadStream's bytes at SerialOffset,
+        // then Load(stream), BinaryMetaData and the Deserialied state), a plain lazy array's data (UBulkData.LoadData: no
+        // flag, ElementCount bytes at StorageOffset) and bytes at a file offset (the HP1 tail words). Anything else - no
+        // held file, a record that does not deserialize, a lazy array with a flag - takes UELib's own path as before.
+        static readonly System.Reflection.MethodInfo s_setMeta = typeof(UObject).GetProperty(nameof(UObject.BinaryMetaData))?.GetSetMethod(nonPublic: true)
+            ?? throw new MissingMethodException("UELib UObject.BinaryMetaData has no setter");
+        internal static int HeldReadsForTest;
+        internal static UESoundCatalog NewForTest() => new UESoundCatalog();
+        internal byte[] PayloadForTest(string objectPath) { lock (_lock) { FindLocked(objectPath, mayFail: false, out _, out byte[] payload); return payload; } }
+        static HP1.UEScript.UEHeldFiles.Held Held(UnrealPackage package) => HP1.UEScript.UEHeldFiles.Get(package.Stream.Name, package.Stream.Length);
+
+        static void LoadSound(USound sound, UnrealPackage package)
+        {
+            var held = Held(package);
+            var e = sound.ExportTable;
+            if (held is not null && (int)sound > 0 && e is not null && e.SerialSize > 0 && package.Stream.Decoder is null
+                && held.Has(e.SerialOffset, e.SerialSize) && !sound.DeserializationState.HasFlag(UObject.ObjectState.Deserializing))
+            {
+                var record = new UObjectRecordStream(package.Stream, held.Slice(e.SerialOffset, e.SerialSize), e.SerialOffset);
+                bool loaded;
+                sound.DeserializationState |= UObject.ObjectState.Deserializing;
+                try { sound.Load(record); loaded = true; }
+                catch (DeserializationException) { loaded = false; }   // UELib's own path below records it as before
+                finally { sound.DeserializationState &= ~UObject.ObjectState.Deserializing; }
+                if (loaded)
+                {
+                    s_setMeta.Invoke(sound, new object[] { record.BinaryMetaData });
+                    sound.DeserializationState |= UObject.ObjectState.Deserialied;
+                    record.Dispose();
+                    LoadBulk(ref sound.RawData, package);
+                    HeldReadsForTest++;
+                    return;
+                }
+            }
+            sound.Load<UObjectRecordStream>();
+            sound.RawData.LoadData(package.Stream);
+        }
+
+        static void LoadBulk(ref UBulkData<byte> data, UnrealPackage package)   // a struct: by reference
+        {
+            if (data.Flags == 0 && data.ElementCount > 0 && Held(package) is { } held && held.Has(data.StorageOffset, data.ElementCount))
+                data.ElementData = held.Slice(data.StorageOffset, data.ElementCount);
+            else data.LoadData(package.Stream);
+        }
+
+        // `bytes.Length` bytes at the file offset `at`; the count read (short at the file's end, as the stream's read).
+        static int ReadAt(UnrealPackage package, long at, byte[] bytes)
+        {
+            if (Held(package) is { } held && at >= 0)
+            {
+                int n = (int)Math.Max(0, Math.Min(bytes.Length, held.Length - at));
+                if (n > 0) held.CopyTo(at, bytes, 0, n);
+                return n;
+            }
+            long saved = package.Stream.AbsolutePosition;
+            try
+            {
+                package.Stream.AbsolutePosition = at;
+                return package.Stream.EndianAgnosticRead(bytes, 0, bytes.Length);
+            }
+            finally { package.Stream.AbsolutePosition = saved; }
         }
 
         // Opens the .uax packages now (UELevelRuntime.WarmFirstUseCaches: at level load, not at the first line of dialogue). A
@@ -355,14 +500,8 @@ namespace HP1.UEScript
             if (package.Version < 0x46) return WavHasSampleLoops(payload);
             long tail = checked(sound.RawData.StorageOffset + sound.RawData.StorageSize);
             byte[] bytes = new byte[4];
-            long saved = package.Stream.AbsolutePosition;
-            try
-            {
-                package.Stream.AbsolutePosition = tail;
-                if (package.Stream.EndianAgnosticRead(bytes, 0, 4) != 4)
-                    throw new EndOfStreamException($"{objectPath} USound loop flag");
-            }
-            finally { package.Stream.AbsolutePosition = saved; }
+            if (ReadAt(package, tail, bytes) != 4)
+                throw new EndOfStreamException($"{objectPath} USound loop flag");
             return BitConverter.ToInt32(bytes, 0) != 0;
         }
 
@@ -456,7 +595,7 @@ namespace HP1.UEScript
             {
                 USound sound = FindLocked(objectPath, mayFail: false, out UnrealPackage package, out _);
                 if ((sound.HP2Flags & 0x80) == 0) return null;
-                sound.HP2SecondData.LoadData(package.Stream);
+                LoadBulk(ref sound.HP2SecondData, package);
                 return sound.HP2SecondData.ElementData ?? Array.Empty<byte>();
             }
         }
@@ -512,14 +651,7 @@ namespace HP1.UEScript
             if (tail < sound.GetBufferPosition() || tail > exportEnd - tailBytes)
                 throw new InvalidDataException($"{objectPath} invalid version-76 USound tail");
             byte[] bytes = new byte[tailBytes];
-            long saved = package.Stream.AbsolutePosition;
-            try
-            {
-                package.Stream.AbsolutePosition = tail;
-                int read = package.Stream.EndianAgnosticRead(bytes, 0, bytes.Length);
-                if (read != bytes.Length) throw new EndOfStreamException($"{objectPath} USound tail");
-            }
-            finally { package.Stream.AbsolutePosition = saved; }
+            if (ReadAt(package, tail, bytes) != bytes.Length) throw new EndOfStreamException($"{objectPath} USound tail");
             int isMp2 = BitConverter.ToInt32(bytes, 4); // USound+0x6c
             int periodBytes = BitConverter.ToInt32(bytes, 20); // USound+0x4c
             if (sound.FileType?.ToString().Equals("mp2", StringComparison.OrdinalIgnoreCase) == true

@@ -51,11 +51,11 @@ namespace HP1.UEScript
         void DrawPrecacheBranch(UEInterpreter interp)
         {
             if (!_precacheOnFlip) return;
-            if (UEInterpreter.ToBool(Viewport?.GetProp("bSuspendPrecaching"))) return;
+            if (UEP.Z(Viewport, "bSuspendPrecaching")) return;
             UEObject level = interp?.GetLevelInfo();
-            if (level is null || UEInterpreter.ToInt(level.GetProp("LevelAction")) != 0) return;
+            if (level is null || level.GetI("LevelAction") != 0) return;
             _precacheOnFlip = false;
-            if (UEInterpreter.ToBool(level.GetProp("bNeverPrecache"))) return;
+            if (level.GetZ("bNeverPrecache")) return;
             Precache();
         }
 

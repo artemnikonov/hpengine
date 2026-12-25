@@ -242,6 +242,13 @@ namespace HP1.UEScript
         // 0x1053ff30 and the point one's 0x1053f530] plus the line's or the point's own members.
         // One context per thread and kind, reset by Begin to a new one's values (the checks do not nest).
         [ThreadStatic] static LeafCheck t_line, t_point;
+        // A level travel, on the thread that ran the level (UEHp3Travel.LoadMap): the last check's result and owner (Begin
+        // writes both before any read) kept an actor of the level left, and its level, until a check of that kind came.
+        internal static void LevelGone()
+        {
+            if (t_line is { } l) { l.R = null; l.Owner = null; l.M = l.TA = null; }
+            if (t_point is { } p) { p.R = null; p.Owner = null; p.M = p.TA = null; }
+        }
         sealed class LeafCheck
         {
             public UEOctreeCheckResult R;                   // +0x00

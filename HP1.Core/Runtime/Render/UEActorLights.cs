@@ -66,8 +66,8 @@ namespace HP1.UEScript
                 throw new InvalidOperationException($"TriangleOrder: frame {view} outside the tick's tree ({_frames.Count} frames)");
             UEObject live = DrawnActor(a.ObjectId)
                 ?? throw new InvalidOperationException($"TriangleOrder: actor {a.ObjectId} is not live");
-            bool bias = UEValue.ToBool(live.GetProp("bTwoSidedBias"));
-            float ch = UEValue.AsFloat(live.GetProp(PK.CollisionHeight));
+            bool bias = live.GetZ("bTwoSidedBias");
+            float ch = live.GetF(PK.CollisionHeight);
             return MeshTriangleOrder.Order(_frames[view + 1], triWedge, wedgeVertex, triMaterial, materialFlags, points, pf,
                 bias, ch, _viewerId != 0 && a.OwnerId == _viewerId);
         }
@@ -79,7 +79,7 @@ namespace HP1.UEScript
             UEObject live = DrawnActor(a.ObjectId)
                 ?? throw new InvalidOperationException($"TwoSidedDepthScale: actor {a.ObjectId} is not live");
             if (live.GetProp(PK.Mesh) is UEResourceRef { Class: var mc } && mc.Equals("Mesh", StringComparison.OrdinalIgnoreCase)) return null;
-            if (!UEValue.ToBool(live.GetProp("bTwoSidedBias"))) return null;
+            if (!live.GetZ("bTwoSidedBias")) return null;
             int pf = MeshTriangleOrder.ActorPolyFlags(a.Style, a.Opacity);
             if ((pf & MeshTriangleOrder.PF_TwoSided) == 0 && (materialFlags is null || Array.TrueForAll(materialFlags, m => (m & MeshTriangleOrder.PF_TwoSided) == 0))) return null;
             if (view + 1 < 0 || view + 1 >= _frames.Count)
@@ -173,9 +173,9 @@ namespace HP1.UEScript
             foreach (var (id, t) in Lighting.TagsTaken)
                 if (rt.FindActorById(id) is UEObject light)
                 {
-                    light.Props["LightingTag"] = t.Score;
-                    light.Props["ExtraTag"] = t.Stamp;
-                    light.Props["SpecialTag"] = t.Counter;
+                    light.Props.Put("LightingTag", t.Score);
+                    light.Props.Put("ExtraTag", t.Stamp);
+                    light.Props.Put("SpecialTag", t.Counter);
                 }
             Lighting.TagsTaken.Clear();
         }

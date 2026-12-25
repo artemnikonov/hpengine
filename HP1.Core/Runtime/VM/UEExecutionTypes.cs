@@ -22,7 +22,9 @@ namespace HP1.UEScript
 
     // Internal statement outcome code in the port's Run. Shipped has no separate structure: ProcessInternal
     // (Core.dll.c:21624) steps until opcode 0x04, iterators wait for 0x30/0x31, execSwitch moves Code itself.
-    public enum UEStmtResult
+    // What a statement leaves for Run rides in the value it returns (UEVal.R; a jump's code offset in UEVal.A): one
+    // 24-byte struct per token instead of a value inside a 40-byte result.
+    public enum UEStmtResult : byte
     {
         Next,
         Return,
@@ -35,11 +37,4 @@ namespace HP1.UEScript
         IteratorPop,
     }
 
-    public struct UEEvalResult
-    {
-        public object Value;
-        public UEStmtResult Result;
-        public int JumpAddress;
-        public string Label;
-    }
 }

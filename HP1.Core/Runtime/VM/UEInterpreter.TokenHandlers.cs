@@ -32,13 +32,13 @@ namespace HP1.UEScript
             Register<UELib.Core.EatStringToken>((interp, frame, tok) =>
             {
                 interp.EvalNext(frame);
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             });
 
             // execNothing (Core.dll.c:31278): empty body. Here — value null,
             // Result=Next. Child expression of `return;` (void) and optional slots.
             Register<Tok.NothingToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = null, Result = UEStmtResult.Next });
+                default);
 
             // A skipped optional argument. UObject::CallFunction (Core.dll.c:7715)
             // zeroes Locals before stepping arguments, so in shipped such a parameter
@@ -48,7 +48,7 @@ namespace HP1.UEScript
             // omits trailing arguments; registered so that a skip in the middle
             // does not give "No handler".
             Register<Tok.EmptyParmToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = null, Result = UEStmtResult.Next });
+                default);
 
             // execFinalFunction (Core.dll.c:52837): a non-virtual call of a known
             // UFunction → this->CallFunction, where this is the current context
@@ -94,13 +94,9 @@ namespace HP1.UEScript
                 // (SpellLearnTrigger.TeacherDrawsSpell) must be true for Quirrell to play
                 // the demo anim.
                 if (string.Equals(name, "Class", StringComparison.OrdinalIgnoreCase))
-                    return new UEEvalResult { Value = cls, Result = UEStmtResult.Next };
-                return new UEEvalResult
-                {
-                    Value = interp.GetClassDefault(cls,
-                    UEObject.PropKey(cls, PropDeclClass(ft.Object), name)),
-                    Result = UEStmtResult.Next
-                };
+                    return UEVal.FromObject(cls);
+                return UEVal.FromObject(interp.GetClassDefault(cls,
+                    UEObject.PropKey(cls, PropDeclClass(ft.Object), name)));
             });
 
             // UELib ContextTokens.cs:77 ClassContextToken : ContextToken —
@@ -119,7 +115,7 @@ namespace HP1.UEScript
                 // the inner expression is SKIPPED by SkipSize, result zero (as in
                 // ContextToken); it must not run with `default.Y` read from the
                 // caller's class.
-                if (objR.Value is null)
+                if (objR.IsNull)
                 {
                     string anKey = $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}";
                     if (_loggedAccessedNone.Add(anKey))
@@ -134,17 +130,17 @@ namespace HP1.UEScript
                             && frame.Tokens[frame.Cursor].Position < targetByte)
                             frame.Cursor++;
                     }
-                    return new UEEvalResult { Value = null, Result = UEStmtResult.Next };
+                    return default;
                 }
                 var saved = frame.ClassContext;
                 var savedContext = frame.Context;
-                frame.ClassContext = objR.Value as UClass
-                                   ?? (objR.Value as UEObject)?.Class;
+                frame.ClassContext = objR.O as UClass
+                                   ?? (objR.O as UEObject)?.Class;
                 frame.Context = interp.ClassContextObject(frame.ClassContext);
-                UEEvalResult rhsR;
+                UEVal rhsR;
                 try { rhsR = interp.EvalNext(frame); }
                 finally { frame.ClassContext = saved; frame.Context = savedContext; }
-                return new UEEvalResult { Value = rhsR.Value, Result = UEStmtResult.Next };
+                return rhsR;
             });
 
             // execBoolVariable (Core.dll.c:45463): the inner variable token runs
@@ -167,7 +163,7 @@ namespace HP1.UEScript
             Register<Tok.GotoLabelToken>((interp, frame, tok) =>
             {
                 var nameR = interp.EvalNext(frame);
-                string label = nameR.Value?.ToString();
+                string label = nameR.TextOrNull();
                 if (!string.IsNullOrEmpty(label)
                  && !string.Equals(label, "None", StringComparison.OrdinalIgnoreCase))
                 {
@@ -175,7 +171,7 @@ namespace HP1.UEScript
                     if (fidx >= 0)
                     {
                         frame.Cursor = fidx;
-                        return new UEEvalResult { Result = UEStmtResult.Next };
+                        return default;
                     }
                 }
                 // The original's own script warning (Stack.Logf, HP1 string 0x101b287c); its %s receives the FName index,
@@ -184,7 +180,7 @@ namespace HP1.UEScript
                 ScriptWarn(frame, $"GotoLabel ({label}): Label not found");
                 frame.LatentState = LatentRunState.Stop;
                 frame.Cursor = frame.Tokens.Count;
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             });
 
             // execJump (Core.dll.c:37072): Code = Script + offset. The Run loop
@@ -196,11 +192,7 @@ namespace HP1.UEScript
             {
                 var jt = (Tok.JumpToken)tok;
                 interp.CountRunawayJump(frame);
-                return new UEEvalResult
-                {
-                    Result = UEStmtResult.Jump,
-                    JumpAddress = jt.CodeOffset,
-                };
+                return UEVal.Jump(jt.CodeOffset);
             });
 
             // execJumpIfNot (Core.dll.c:45428): offset word, then the condition;
@@ -223,11 +215,11 @@ namespace HP1.UEScript
             {
                 var at = (Tok.AssertToken)tok;
                 var cond = interp.EvalNext(frame);
-                if (!ToBool(cond.Value))
+                if (!ToBool(cond))
                     throw new InvalidOperationException(
                         $"Assertion failed, line {at.Line} ({frame.Object?.Class?.Name}.{frame.Func?.Name}) — "
                         + "shipped: FFrame::Logf(NAME_Critical) -> GError, fatal");
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             });
 
             Register<Tok.JumpIfNotToken>((interp, frame, tok) => JumpIfNotEval(interp, frame, tok, null));
@@ -239,72 +231,63 @@ namespace HP1.UEScript
             // 30583, 43785, 30151, 55595) — the literal value from the stream. The
             // parsed value comes from UELib ConstTokens.cs.
             Register<Tok.TrueToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = BoxTrue, Result = UEStmtResult.Next });
+                true);
             Register<Tok.FalseToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = BoxFalse, Result = UEStmtResult.Next });
+                false);
             Register<Tok.IntZeroToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = Box(0), Result = UEStmtResult.Next });
+                0);
             Register<Tok.IntOneToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = Box(1), Result = UEStmtResult.Next });
+                1);
             Register<Tok.IntConstToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = Box(((Tok.IntConstToken)tok).Value), Result = UEStmtResult.Next });
+            {
+                return ((Tok.IntConstToken)tok).Value;
+            });
             Register<Tok.IntConstByteToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = Box((int)((Tok.IntConstByteToken)tok).Value), Result = UEStmtResult.Next });
+                (int)((Tok.IntConstByteToken)tok).Value);
             Register<Tok.ByteConstToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = Box(((Tok.ByteConstToken)tok).Value), Result = UEStmtResult.Next });
+                ((Tok.ByteConstToken)tok).Value);
             Register<Tok.FloatConstToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = ((Tok.FloatConstToken)tok).Value, Result = UEStmtResult.Next });
+                ((Tok.FloatConstToken)tok).Value);
             Register<Tok.StringConstToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = UEValue.AnsiStringConst(((Tok.StringConstToken)tok).Value), Result = UEStmtResult.Next });
+                UEVal.FromObject(UEValue.AnsiStringConst(((Tok.StringConstToken)tok).Value)));
             Register<Tok.UnicodeStringConstToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = ((Tok.UnicodeStringConstToken)tok).Value, Result = UEStmtResult.Next });
+                UEVal.FromObject(((Tok.UnicodeStringConstToken)tok).Value));
             // NameConstToken — wrap in UEName so name comparisons stay
             // distinct from string at runtime (UE1 `name` vs `string`).
             Register<Tok.NameConstToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = new UEName(((Tok.NameConstToken)tok).Name), Result = UEStmtResult.Next });
+                UEVal.FromObject(new UEName(((Tok.NameConstToken)tok).Name)));
             // ObjectConstToken yields the parsed UObject ref. Our runtime
             // doesn't wrap arbitrary UObjects yet; pass through and let
             // downstream choke loud if it matters. A mesh takes the same form as
             // in defaults (UEObject.MeshLiteralRef).
             Register<Tok.ObjectConstToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = UEObject.MeshLiteralRef(((Tok.ObjectConstToken)tok).ObjectRef), Result = UEStmtResult.Next });
+                UEVal.FromObject(UEObject.MeshLiteralRef(((Tok.ObjectConstToken)tok).ObjectRef)));
             // NoneToken (ConstTokens.cs:49-56) — `none` literal for object /
             // name refs; execNoObject (Core.dll.c:16867): *Result = 0. UELib also
             // emits the NoObjectToken / EmptyDelegateToken subclasses (both
             // `none`); dispatch is by exact type so register all three.
             Register<Tok.NoneToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = null, Result = UEStmtResult.Next });
+                default);
             Register<Tok.NoObjectToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = null, Result = UEStmtResult.Next });
+                default);
             Register<Tok.EmptyDelegateToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = null, Result = UEStmtResult.Next });
+                default);
             // SelfToken (ConstTokens.cs:58-65) — refers to the active object.
             // execSelf (Core.dll.c:7696): *Result = this.
             Register<Tok.SelfToken>((interp, frame, tok) =>
-                new UEEvalResult { Value = frame.Object, Result = UEStmtResult.Next });
+                UEVal.FromObject(frame.Object));
 
             // VectorConstToken (ConstTokens.cs:269-286) — `vect(x,y,z)` literal.
-            // A literal without a NaN component evaluates to one box per token (ConstBox).
             Register<Tok.VectorConstToken>((interp, frame, tok) =>
             {
                 var vc = (Tok.VectorConstToken)tok;
-                var v = new Vector3(vc.Vector.X, vc.Vector.Y, vc.Vector.Z);
-                bool shareable = !float.IsNaN(v.x) && !float.IsNaN(v.y) && !float.IsNaN(v.z);
-                return new UEEvalResult
-                {
-                    Value = shareable ? ConstBox(frame, tok, v) : v,
-                    Result = UEStmtResult.Next,
-                };
+                return new Vector3(vc.Vector.X, vc.Vector.Y, vc.Vector.Z);
             });
             // RotationConstToken (ConstTokens.cs:250-267) — `rot(p,y,r)` literal.
             Register<Tok.RotationConstToken>((interp, frame, tok) =>
             {
                 var rc = (Tok.RotationConstToken)tok;
-                return new UEEvalResult
-                {
-                    Value = ConstBox(frame, tok, new UERotator(rc.Rotation.Pitch, rc.Rotation.Yaw, rc.Rotation.Roll)),
-                    Result = UEStmtResult.Next,
-                };
+                return new UERotator(rc.Rotation.Pitch, rc.Rotation.Yaw, rc.Rotation.Roll);
             });
 
             // Primitive type-conversion casts: bodies of Core.dll exec*To*, verified
@@ -315,11 +298,7 @@ namespace HP1.UEScript
             //
             // PrimitiveInlineCastToken (CastTokens.cs:275-282) is the same
             // token packed inline into the opcode byte; same handler.
-            UETokenHandler castHandler = (interp, frame, tok) => new UEEvalResult
-            {
-                Value = PrimitiveCast(((Tok.PrimitiveCastToken)tok).CastOpCode, interp.EvalNext(frame).Value, frame),
-                Result = UEStmtResult.Next
-            };
+            UETokenHandler castHandler = (interp, frame, tok) => PrimitiveCast(((Tok.PrimitiveCastToken)tok).CastOpCode, interp.EvalNext(frame), frame);
             Register<Tok.PrimitiveCastToken>(castHandler);
             Register<Tok.PrimitiveInlineCastToken>(castHandler);
             // HP2 casts 0x3A..0x46 (UELib HP2 build): CastOpCode is already the kind (byte - 1), same bodies.
@@ -337,17 +316,13 @@ namespace HP1.UEScript
             Register<Tok.DynamicCastToken>((interp, frame, tok) =>
             {
                 var dc = (Tok.DynamicCastToken)tok;
-                var v = interp.EvalNext(frame);
-                if (v.Value is UEMapRef) v.Value = MapObject(v.Value);   // a resource path (UEResourceRef) passes through below
+                object v = interp.EvalNext(frame).O;   // the operand as an object reference; a scalar (no reference) casts to None, as its box did
+                if (v is UEMapRef) v = MapObject(v);   // a resource path (UEResourceRef) passes through below
                 string targetName = dc.CastClass?.Name;
                 // Class identity, not name (execDynamicCast 0x1013436c):
                 // a same-named class from another package is not the same class.
-                if (v.Value is UEObject obj)
-                    return new UEEvalResult
-                    {
-                        Value = UEClassRegistry.Shared.IsChildOfClass(obj.Class, dc.CastClass) ? obj : null,
-                        Result = UEStmtResult.Next
-                    };
+                if (v is UEObject obj)
+                    return UEClassRegistry.Shared.IsChildOfClass(obj.Class, dc.CastClass) ? UEVal.FromObject(obj) : default;
                 object passthrough = null;
                 // UEResourceRef markers (DynamicLoadObject / struct defaults)
                 // represent a real UE1 resource of marker.Class — the cast to
@@ -363,23 +338,23 @@ namespace HP1.UEScript
                 // HP3: a reference DynamicLoadObject made carries its class's package; a class with no script export
                 // (Engine.SkeletalMesh -> LodMesh -> Mesh) IsA along its native super chain, so
                 // KWPawn.SetActorMeshes' `Mesh(DynamicLoadObject(meshname, Class'Engine.Mesh'))` is the mesh, not None.
-                if (v.Value is UEResourceRef rr
+                if (v is UEResourceRef rr
                  && (string.Equals(rr.Class, targetName, StringComparison.OrdinalIgnoreCase)
                   || ClassIsA(UEClassRegistry.Shared?.Find(rr.Class), targetName)
                   || (rr.ClassPackage is not null && UEClassRegistry.Shared.Hp3IsA(rr.ClassPackage, rr.Class, dc.CastClass))))
-                    passthrough = v.Value;
+                    passthrough = v;
                 // HP3: the loader's MeshAnimation object (UE2MeshAnimation, what DynamicLoadObject returns for a
                 // MeshAnimation export) is an Engine.MeshAnimation, a native class with no script class (UMeshAnimation
                 // derives from UObject), so the registry has no UClass for it: the IsA is decided on the cast class
                 // itself, Engine.MeshAnimation or Core.Object. Without it `MeshAnimation(DynamicLoadObject(...))` was
                 // None and HP3 AddAnimNotifys / LinkSkelAnim lost the animation.
-                if (v.Value is UE2MeshAnimation && dc.CastClass is { } mc
+                if (v is UE2MeshAnimation && dc.CastClass is { } mc
                  && ((string.Equals(targetName, "MeshAnimation", StringComparison.OrdinalIgnoreCase)
                       && string.Equals(mc.Outer?.Name, "Engine", StringComparison.OrdinalIgnoreCase))
                   || (string.Equals(targetName, "Object", StringComparison.OrdinalIgnoreCase)
                       && string.Equals(mc.Outer?.Name, "Core", StringComparison.OrdinalIgnoreCase))))
-                    passthrough = v.Value;
-                return new UEEvalResult { Value = passthrough, Result = UEStmtResult.Next };
+                    passthrough = v;
+                return UEVal.FromObject(passthrough);
             });
 
             // UE1 metaclass cast `Class<T>(expr)` — MetaClassCastToken
@@ -393,11 +368,11 @@ namespace HP1.UEScript
             {
                 var mc = (Tok.MetaClassCastToken)tok;
                 var v = interp.EvalNext(frame);
-                var cls = v.Value as UClass;
+                var cls = v.O as UClass;
                 string targetName = mc.CastClass?.Name;
                 if (cls != null && mc.CastClass != null && !UEClassRegistry.Shared.IsChildOfClass(cls, mc.CastClass))
                     cls = null;
-                return new UEEvalResult { Value = cls, Result = UEStmtResult.Next };
+                return UEVal.FromObject(cls);
             });
 
             // UE1 `new` operator. UELib NewToken (OtherTokens.cs:226) always emits
@@ -417,23 +392,23 @@ namespace HP1.UEScript
                 while (oc < frame.Tokens.Count && IsDebugInfoAt(frame, oc)) oc++;
                 bool outerOmitted = oc < frame.Tokens.Count && TokenKindAt(frame, oc) == TokenKind.Nothing;
                 var outerR = interp.EvalNext(frame);   // Outer
-                if (outerOmitted) outerR = new UEEvalResult { Value = frame.Object, Result = UEStmtResult.Next };
+                if (outerOmitted) outerR = UEVal.FromObject(frame.Object);
                 var nameR = interp.EvalNext(frame);   // Name
                 interp.EvalNext(frame);                // Flags — unused at runtime
                 var classR = interp.EvalNext(frame);   // Class<...>
-                var cls = classR.Value as UClass;
+                var cls = classR.O as UClass;
                 if (cls == null)
                 {
-                    string cn = classR.Value is UEName un ? un.Value : classR.Value?.ToString();
+                    string cn = classR.O is UEName un ? un.Value : classR.TextOrNull();
                     if (!string.IsNullOrEmpty(cn)) cls = UEClassRegistry.Shared.Find(cn);
                 }
-                string nm = nameR.Value is UEName nn ? nn.Value : nameR.Value as string;
-                var obj = interp.NewObject(cls, outerR.Value as UEObject, nm);
+                string nm = nameR.O is UEName nn ? nn.Value : nameR.O as string;
+                var obj = interp.NewObject(cls, outerR.O as UEObject, nm);
                 if (obj == null)
                     UETrace.Warn(
-                        $"[VM] new: unresolved class ({classR.Value?.GetType().Name ?? "null"}) in " +
+                        $"[VM] new: unresolved class ({classR.ToObject()?.GetType().Name ?? "null"}) in " +
                         $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
-                return new UEEvalResult { Value = obj, Result = UEStmtResult.Next };
+                return UEVal.FromObject(obj);
             });
 
             // execContext (Core.dll.c:47177): evaluate the object part; object
@@ -457,11 +432,7 @@ namespace HP1.UEScript
             Register<Tok.SwitchToken>((interp, frame, tok) =>
             {
                 var cond = interp.EvalNext(frame);
-                return new UEEvalResult
-                {
-                    Value = cond.Value,
-                    Result = UEStmtResult.Switch,
-                };
+                return UEVal.Ctl(cond, UEStmtResult.Switch);
             });
 
             // execCase (Core.dll.c:25983): on fall-through (previous case body
@@ -470,7 +441,7 @@ namespace HP1.UEScript
             // discarded. Here Result=Next: Run executes the case expression as the
             // next statement — same outcome. Normally ProcessSwitch consumes CaseToken.
             Register<Tok.CaseToken>((interp, frame, tok) =>
-                new UEEvalResult { Result = UEStmtResult.Next });
+                default);
 
             // EX_Skip has no separate exec body among Core.dll exports: its word
             // is read by && / || themselves (execAndAnd_BoolBool / execOrOr_BoolBool,
@@ -489,7 +460,7 @@ namespace HP1.UEScript
             // UELib JumpTokens.cs:725-733 — StopToken is leaf with no
             // children.
             Register<Tok.StopToken>((interp, frame, tok) =>
-                new UEEvalResult { Result = UEStmtResult.Stop });
+                UEVal.Ctl(UEStmtResult.Stop));
 
             // execIterator (Core.dll.c:33534) — empty body: the foreach loop lives in
             // the iterator native (AllActors, Engine.dll.c:109111 / 0x1040d780):
@@ -516,7 +487,7 @@ namespace HP1.UEScript
                 {
                     // Native didn't yield an iterator (unimplemented / errored —
                     // already logged loud). Treat as empty: skip the body.
-                    return new UEEvalResult { Result = UEStmtResult.Jump, JumpAddress = it.CodeOffset };
+                    return UEVal.Jump(it.CodeOffset);
                 }
                 iter.LoopVar = interp.PendingIteratorLoopVar;
                 iter.OutRefs = interp.PendingIteratorOutRefs;
@@ -525,14 +496,14 @@ namespace HP1.UEScript
                 iter.BodyTopCursor = frame.Cursor;   // first token after IteratorToken
                 frame.IteratorStack.Add(iter);
                 if (iter.MoveNext(interp, frame))
-                    return new UEEvalResult { Result = UEStmtResult.Next };          // enter body
+                    return default;          // enter body
                 // Empty on entry → jump to the IteratorPop (EndOffset) WITHOUT popping here;
                 // IteratorPop does the single pop. In shipped exhaustion is Code = Script[wEnd+1],
                 // a single exit from the native (via IteratorPop), like the exhaustion path of
                 // IteratorNext below. Popping here too would be a
                 // DOUBLE pop: in a NESTED foreach whose inner collection is empty on entry, the
                 // IteratorPop would then remove the OUTER iterator, corrupting the outer loop.
-                return new UEEvalResult { Result = UEStmtResult.Jump, JumpAddress = it.CodeOffset };
+                return UEVal.Jump(it.CodeOffset);
             });
 
             // 0x31 (IteratorNext) in shipped: the iterator native sets Code = StartCode
@@ -552,16 +523,16 @@ namespace HP1.UEScript
                 {
                     UETrace.Error($"[VM] IteratorNext with no active iterator in " +
                                    $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
-                    return new UEEvalResult { Result = UEStmtResult.Next };
+                    return default;
                 }
                 var iter = frame.IteratorStack[frame.IteratorStack.Count - 1];
                 if (iter.MoveNext(interp, frame))
                 {
                     frame.Cursor = iter.BodyTopCursor;   // another item → loop back to body top
-                    return new UEEvalResult { Result = UEStmtResult.Next };
+                    return default;
                 }
                 // Exhausted → jump to the IteratorPop (EndOffset), which pops the iterator.
-                return new UEEvalResult { Result = UEStmtResult.Jump, JumpAddress = iter.EndOffset };
+                return UEVal.Jump(iter.EndOffset);
             });
 
             // 0x30 (IteratorPop): the iterator native returns in shipped. End of a
@@ -571,7 +542,7 @@ namespace HP1.UEScript
             {
                 if (frame.IteratorStack.Count > 0)
                     frame.IteratorStack.RemoveAt(frame.IteratorStack.Count - 1);
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             });
 
             // execArrayElement (Core.dll.c:46481): first the index, then the array
@@ -591,14 +562,14 @@ namespace HP1.UEScript
                 int dim = StaticArrayDimAt(frame);
                 int noneSteps = interp.ContextNoneSteps;
                 var arrR = interp.EvalNext(frame);
-                var list = arrR.Value as System.Collections.IList;
+                var list = arrR.O as System.Collections.IList;
                 if (list == null && interp.ContextNoneSteps != noneSteps)
-                    return new UEEvalResult { Value = null, Result = UEStmtResult.Next };   // no GProperty: zero, no log
-                int idx = StaticArrayIndex(frame, ToInt(keyR.Value), dim, list);
+                    return default;   // no GProperty: zero, no log
+                int idx = StaticArrayIndex(frame, ToInt(keyR), dim, list);
                 object val = null;
                 if (list != null && idx >= 0 && idx < list.Count)
                     val = list[idx];
-                return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
+                return UEVal.FromObject(val);
             });
 
             // DynamicArrayElementToken : ArrayElementToken (UELib ArrayTokens.cs:34 —
@@ -612,13 +583,13 @@ namespace HP1.UEScript
             // HP3 reads differently (no growth): DynArrayElementHp3.
             Register<Tok.DynamicArrayElementToken>((interp, frame, tok) =>
             {
-                if (Hp3) return new UEEvalResult { Value = interp.DynArrayElementHp3(frame, lvalue: false).Value, Result = UEStmtResult.Next };
+                if (Hp3) return interp.DynArrayElementHp3(frame, lvalue: false).Value;
                 var keyR = interp.EvalNext(frame);
-                var list = interp.DynArrayForElement(frame, ToInt(keyR.Value), out int idx);
+                var list = interp.DynArrayForElement(frame, ToInt(keyR), out int idx);
                 object val = null;
                 if (list != null && idx < list.Count)
                     val = list[idx];
-                return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
+                return UEVal.FromObject(val);
             });
 
             // execDynArrayCount (Core.dll.c:47297): Num = *(int*)(GPropAddr + 4);
@@ -629,8 +600,8 @@ namespace HP1.UEScript
             Register<Tok.DynamicArrayLengthToken>((interp, frame, tok) =>
             {
                 var arrR = interp.EvalNext(frame);
-                int len = (arrR.Value is System.Collections.IList list) ? list.Count : 0;
-                return new UEEvalResult { Value = len, Result = UEStmtResult.Next };
+                int len = (arrR.O is System.Collections.IList list) ? list.Count : 0;
+                return len;
             });
 
             // execStructMember (Core.dll.c:4845): struct into a zeroed buffer,
@@ -676,12 +647,12 @@ namespace HP1.UEScript
             Register<Tok.StructCmpEqToken>((interp, frame, tok) =>
             {
                 var a = interp.EvalNext(frame); var b = interp.EvalNext(frame);
-                return new UEEvalResult { Value = StructEquals(a.Value, b.Value), Result = UEStmtResult.Next };
+                return StructEquals(a, b);
             });
             Register<Tok.StructCmpNeToken>((interp, frame, tok) =>
             {
                 var a = interp.EvalNext(frame); var b = interp.EvalNext(frame);
-                return new UEEvalResult { Value = !StructEquals(a.Value, b.Value), Result = UEStmtResult.Next };
+                return !StructEquals(a, b);
             });
 
             // execVirtualFunction (Core.dll.c:53121): FindFunctionChecked(this =
@@ -710,7 +681,7 @@ namespace HP1.UEScript
                 string prop = dt.DelegateProperty?.Name?.ToString();
                 var d = prop == null ? null : self?.Props.Get(prop) as UEDelegate;
                 var target = d?.Object as UEObject;
-                if (target != null && target.Destroyed) { self.Props[prop] = null; target = null; }
+                if (target != null && target.Destroyed) { self.Props.Put(prop, null); target = null; }
                 return target != null ? CallVirtual(interp, frame, target, d.FunctionName)
                     : CallVirtual(interp, frame, self, dt.FunctionName.ToString());
             });
@@ -720,16 +691,16 @@ namespace HP1.UEScript
             {
                 string n = ((Tok.DelegatePropertyToken)tok).PropertyName?.ToString();
                 bool none = n == null || n.Equals("None", StringComparison.OrdinalIgnoreCase);
-                return new UEEvalResult { Value = none ? null : new UEDelegate(frame.Context, n), Result = UEStmtResult.Next };
+                return none ? default : UEVal.FromObject(new UEDelegate(frame.Context, n));
             });
             // Original: Core.dll ?execLetDelegate@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10121d60]
             // LHS (address), RHS into a local {0, 0}, the 8 bytes copied when there is an address; no log without one.
             Register<Tok.LetDelegateToken>((interp, frame, tok) =>
             {
                 var lref = interp.EvalLValue(frame);
-                var rhs = interp.EvalNext(frame).Value as UEDelegate;
-                if (lref.Kind != UELValueKind.Invalid) interp.WriteLValue(frame, lref, rhs);
-                return new UEEvalResult { Value = rhs, Result = UEStmtResult.Next };
+                var rhs = interp.EvalNext(frame).O as UEDelegate;
+                if (lref.Kind != UELValueKind.Invalid) interp.WriteLValue(frame, lref, UEVal.FromObject(rhs));
+                return UEVal.FromObject(rhs);
             });
 
             // HP3 dynamic-array methods (UE2 package 129, 0x40/0x41 {Array, Index, Count}, no EndParms below v649).
@@ -741,15 +712,15 @@ namespace HP1.UEScript
             Register<Tok.DynamicArrayInsertToken>((interp, frame, tok) =>
             {
                 var (list, index, count) = DynArrayMethodOperands(interp, frame);
-                if (list == null || count == 0) return new UEEvalResult { Result = UEStmtResult.Next };
-                if (count < 0) { ScriptWarn(frame, "Attempt to insert a negative number of elements"); return new UEEvalResult { Result = UEStmtResult.Next }; }
+                if (list == null || count == 0) return default;
+                if (count < 0) { ScriptWarn(frame, "Attempt to insert a negative number of elements"); return default; }
                 if (index < 0 || index > list.Count)
                 {
                     ScriptWarn(frame, $"Attempt to insert {count} elements at {index} an {list.Count}-element array");
                     index = Math.Clamp(index, 0, list.Count);
                 }
                 list.InsertRange(index, new object[count]);
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             });
             // Original: Core.dll ?execDynArrayRemove@UObject@@QAEXAAUFFrame@@QAX@Z [HP3 0x10121480]
             // Count < 0: "Attempt to remove a negative number of elements"; Index outside [0, Num) or Index + Count > Num:
@@ -759,8 +730,8 @@ namespace HP1.UEScript
             Register<Tok.DynamicArrayRemoveToken>((interp, frame, tok) =>
             {
                 var (list, index, count) = DynArrayMethodOperands(interp, frame);
-                if (list == null || count == 0) return new UEEvalResult { Result = UEStmtResult.Next };
-                if (count < 0) { ScriptWarn(frame, "Attempt to remove a negative number of elements"); return new UEEvalResult { Result = UEStmtResult.Next }; }
+                if (list == null || count == 0) return default;
+                if (count < 0) { ScriptWarn(frame, "Attempt to remove a negative number of elements"); return default; }
                 if (index < 0 || index >= list.Count || index + count > list.Count)
                 {
                     ScriptWarn(frame, count == 1 ? $"Attempt to remove element {index} in an {list.Count}-element array"
@@ -769,7 +740,7 @@ namespace HP1.UEScript
                     if (index + count > list.Count) count = list.Count - index;
                 }
                 list.RemoveRange(index, count);
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             });
 
             // execGlobalFunction (Core.dll.c:47853): FindFunctionChecked(name,
@@ -795,15 +766,15 @@ namespace HP1.UEScript
         }
 
         // Handler bodies shared with the compiled token trees (UEInterpreter.Plan.cs): a handler passes null children
-        // (every child through EvalNext / EvalLValue), a tree node its compiled children (ChildR / ChildL take one only
+        // (every child through EvalNext / EvalLValue), a tree node its compiled children (Child / ChildL take one only
         // where EvalNext would read it).
-        static UEEvalResult ReturnEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a)
+        static UEVal ReturnEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a)
         {
-            var inner = ChildR(a, interp, frame);
-            return new UEEvalResult { Value = inner.Value, Result = UEStmtResult.Return };
+            var inner = Child(a, interp, frame);
+            return UEVal.Ctl(inner, UEStmtResult.Return);
         }
 
-        static UEEvalResult LocalVariableEval(UEInterpreter interp, UEFrame frame, Tok.Token tok)
+        static UEVal LocalVariableEval(UEInterpreter interp, UEFrame frame, Tok.Token tok)
         {
             var ft = (Tok.LocalVariableToken)tok;
             var pr = PropRefAt(frame, tok, ft.Object);
@@ -813,14 +784,14 @@ namespace HP1.UEScript
                 UETrace.Error(
                     $"[VM] LocalVariableToken with unresolved Object in " +
                     $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}");
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             }
             var vars = frame.Variables;
-            object val = pr.PropId >= 0 ? vars.GetSlot(vars.Layout.SlotForProp(pr.PropId)) : vars.Get(pr.NameKeyId);
-            return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
+            UEVal val = pr.PropId >= 0 ? vars.GetSlotVal(vars.Layout.SlotForProp(pr.PropId)) : vars.GetVal(pr.NameKeyId);
+            return val;
         }
 
-        static UEEvalResult InstanceVariableEval(UEInterpreter interp, UEFrame frame, Tok.Token tok)
+        static UEVal InstanceVariableEval(UEInterpreter interp, UEFrame frame, Tok.Token tok)
         {
             var ft = (Tok.InstanceVariableToken)tok;
             var pr = PropRefAt(frame, tok, ft.Object);
@@ -830,71 +801,67 @@ namespace HP1.UEScript
                 UETrace.Error(
                     $"[VM] InstanceVariableToken with unresolved Object in " +
                     $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}");
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             }
-            object val = null;
+            UEVal val = default;
             var ctx = frame.Context;
             if (ctx != null)
             {
                 // Property slot in the object layout — like the UProperty offset.
                 var props = ctx.Props;
                 val = pr.PropId >= 0
-                    ? props.GetSlot(props.Layout.SlotForProp(pr.PropId))
-                    : props.Get(UEObject.PropKey(ctx.Class, PropDeclClass(ft.Object), name));
+                    ? props.GetSlotVal(props.Layout.SlotForProp(pr.PropId))
+                    : props.GetVal(UEObject.PropKey(ctx.Class, PropDeclClass(ft.Object), name));
             }
-            if (val == null && pr.Special != UEPropRef.None)
+            if (val.IsNull && pr.Special != UEPropRef.None)
             {
                 // Global singleton fallback: HP1 reads `PlayerHarry` bare as an
                 // instance var on many classes; UE1 assigns it at runtime. We never
                 // run that assignment, so resolve it to the registered player bridge
                 // object (set by HP1PlayerHarryBridge) when the prop isn't present.
                 if (pr.Special == UEPropRef.PlayerHarry)
-                    val = interp.PlayerHarry;
+                    val = UEVal.FromObject(interp.PlayerHarry);
                 // UE1's engine assigns `Level` (the world LevelInfo) to every actor
                 // at load — we never run that, so resolve a bare `Level` read to the
                 // bootstrapped world (carries NetMode + Game→GameInfo→BaseMutator so
                 // Actor.PreBeginPlay's relevance cull runs faithfully). Same pattern
                 // as PlayerHarry above.
                 else if (pr.Special == UEPropRef.Level)
-                    val = interp.GetLevelInfo();
+                    val = UEVal.FromObject(interp.GetLevelInfo());
                 // Object.Class is a UObject property (+0x24), not stored in the
                 // property bag: reads as the object's class. Without
                 // this, `X.Class == Class'Pkg.Y'` read null and every spell-type
                 // check (tut1Peeves.TakeSpellEffect etc.) silently failed.
                 else if (pr.Special == UEPropRef.ClassProp)
-                    val = ctx?.Class;
+                    val = UEVal.FromObject(ctx?.Class);
                 // Actor.XLevel (+0x80, const transient) — the actor's ULevel; set by the engine at spawn/load,
                 // script only reads it. The only reader in campaign bytecode is WarpZoneInfo.ForceGenerate
                 // (`OtherSideLevel = XLevel`), and OtherSideLevel is only compared with None (Generate,
                 // OccludeBsp 0x10b23e69). So a non-null Level-class object per world (XLevel) suffices.
                 else if (pr.Special == UEPropRef.XLevel)
-                    val = interp.XLevel;
+                    val = UEVal.FromObject(interp.XLevel);
             }
-            return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
+            return val;
         }
 
-        static UEEvalResult JumpIfNotEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a)
+        static UEVal JumpIfNotEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a)
         {
             var jt = (Tok.JumpIfNotToken)tok;
             interp.CountRunawayJump(frame);
-            var cond = ChildR(a, interp, frame);
-            if (!ToBool(cond.Value))
+            var cond = Child(a, interp, frame);
+            if (!ToBool(cond))
             {
                 if (UECoverage.On) UECoverage.Hit(frame.Func, jt.Position, -1);
-                return new UEEvalResult
-                {
-                    Result = UEStmtResult.Jump,
-                    JumpAddress = jt.CodeOffset,
-                };
+                return UEVal.Jump(jt.CodeOffset);
             }
             // Empty if body: the target equals the point after the condition, and
             // the original's probe (comparing Code with the target) records J here — same here.
             if (UECoverage.On) UECoverage.Hit(frame.Func, jt.Position,
                 frame.Cursor < frame.Tokens.Count && frame.Tokens[frame.Cursor].Position == jt.CodeOffset ? -1 : -2);
-            return new UEEvalResult { Result = UEStmtResult.Next };
+            return default;
         }
 
-        static UEEvalResult FinalFunctionEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, ArgPlan plan)
+        static UEVal FinalFunctionEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, ArgPlan plan)
         {
             var ft = (Tok.FinalFunctionToken)tok;
             string lbl = ft.Function?.Name?.ToString() ?? "?";
@@ -904,7 +871,7 @@ namespace HP1.UEScript
                 UETrace.Error(
                     $"[VM] FinalFunction with null target in " +
                     $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             }
             // execFinalFunction (Core.dll.c:52837) → CallFunction on the context
             // object: a final call runs on the CONTEXT object, not Self. For a bare /
@@ -918,7 +885,7 @@ namespace HP1.UEScript
                     $"[VM] Accessed None calling final '{lbl}' in " +
                     $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
                 interp.AiDiagAccessedNone(frame, tok.Position);
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             }
             var argsArr = args;
             // Bridge-method intercept (as in VirtualFunctionToken): the bridge
@@ -930,13 +897,14 @@ namespace HP1.UEScript
             // (verify_architecture) and checked live.
             if (target.BridgeMethods != null && target.BridgeMethods.TryGetValue(lbl, out var bridgeFn))
             {
-                var bret = bridgeFn(argsArr);
+                object[] bargs = ObjectsOf(argsArr);
+                var bret = bridgeFn(bargs);
                 for (int i = 0; i < outRefs.Count; i++)
-                    if (outRefs[i].HasValue && i < argsArr.Length)
-                        interp.WriteLValue(frame, outRefs[i].Value, argsArr[i]);
-                return new UEEvalResult { Value = bret, Result = UEStmtResult.Next };
+                    if (outRefs[i].HasValue && i < bargs.Length)
+                        interp.WriteLValue(frame, outRefs[i].Value, bargs[i]);
+                return UEVal.FromObject(bret);
             }
-            var ret = interp.Invoke(target, ft.Function, argsArr);
+            var ret = interp.InvokeV(target, ft.Function, argsArr);
             // UObject::CallFunction (Core.dll.c:7715): out-params are copied back
             // starting from the LAST — observable under aliasing `F(x, x)`.
             for (int i = outRefs.Count - 1; i >= 0; i--)
@@ -945,21 +913,21 @@ namespace HP1.UEScript
                     interp.WriteLValue(frame, outRefs[i].Value, argsArr[i]);
             }
             interp.Pool.ReleaseOutRefs(outRefs, NoOutRefs);
-            interp.Pool.ReleaseArgs(argsArr);
-            return new UEEvalResult { Value = ret, Result = UEStmtResult.Next };
+            interp.Pool.ReleaseVals(argsArr);
+            return ret;
         }
 
-        static UEEvalResult ContextEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a, Node b)
+        static UEVal ContextEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a, Node b)
         {
-            var objR = ChildR(a, interp, frame);
-            objR.Value = MapObject(objR.Value);
+            UEVal objV = Child(a, interp, frame);
+            object ctxObj = MapObject(objV.O);   // the object part as a reference; null for None and for a scalar (the last branch below)
             var savedContext = frame.Context;
-            var asObj = objR.Value as UEObject;
+            var asObj = ctxObj as UEObject;
             if (asObj != null)
             {
                 frame.Context = asObj;
             }
-            else if (objR.Value == null)
+            else if (objV.IsNull || (objV.T == UEValTag.Ref && ctxObj is null))
             {
                 // ONLY null. Shipped execContext (Core.dll.c:47194) checks the
                 // object part's result with a single comparison against zero.
@@ -985,16 +953,16 @@ namespace HP1.UEScript
                         && frame.Tokens[frame.Cursor].Position < targetByte)
                         frame.Cursor++;
                 }
-                return new UEEvalResult { Value = null, Result = UEStmtResult.Next };
+                return default;
             }
-            else if (objR.Value is UClass ctxCls)
+            else if (ctxObj is UClass ctxCls)
             {
                 // A CLASS as the member-access context — UE1 EX_Context on
                 // the class UObject (Pawn.TakeDamage `Class.Name` chains);
                 // members resolve against the class-defaults bag + Name.
                 frame.Context = interp.ClassContextObject(ctxCls);
             }
-            else if (TextureProxyFor(objR.Value) is UEObject texProxy)
+            else if (ctxObj is not null && TextureProxyFor(ctxObj) is UEObject texProxy)
             {
                 // A render-resource ref (Texture / UEResourceRef) used as a
                 // member-access context — e.g. HealthBar.USize in the HUD.
@@ -1006,69 +974,72 @@ namespace HP1.UEScript
             {
                 UETrace.Warn(
                     $"[VM] ContextToken got non-UEObject value " +
-                    $"({objR.Value.GetType().Name}) in " +
+                    $"({objV.ToObject().GetType().Name}) in " +
                     $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
                 frame.Context = null;
             }
-            UEEvalResult rhsR;
-            try { rhsR = ChildR(b, interp, frame); }
+            UEVal rhsR;
+            try { rhsR = Child(b, interp, frame); }
             finally { frame.Context = savedContext; }
-            return new UEEvalResult { Value = rhsR.Value, Result = UEStmtResult.Next };
+            return rhsR;
         }
 
-        static UEEvalResult StructMemberEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a)
+        static UEVal StructMemberEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a)
         {
             var sm = (Tok.StructMemberToken)tok;
             var pr = PropRefAt(frame, tok, sm.Property);
             string fieldName = pr.Name;
-            var parent = ChildR(a, interp, frame);
+            var parent = Child(a, interp, frame);
             if (string.IsNullOrEmpty(fieldName))
             {
                 UETrace.Error(
                     $"[VM] StructMember with no field name in " +
                     $"{frame.Object?.Class?.Name}.{frame.Func?.Name} at pos {tok.Position}");
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             }
-            object val = null;
-            switch (parent.Value)
+            UEVal val = default;
+            if (parent.T == UEValTag.Vector)
             {
-                case UEObject ueo:
-                    val = ueo.Props.Get(pr.NameKeyId);
-                    break;
-                case Vector3 vec:
-                    // UE1 Vector intrinsic component access (X/Y/Z); the component is chosen once per token (UEPropRef).
-                    switch (pr.Component)
-                    {
-                        case UEPropRef.CompX: val = vec.x; break;
-                        case UEPropRef.CompY: val = vec.y; break;
-                        case UEPropRef.CompZ: val = vec.z; break;
-                    }
-                    break;
-                case UERotator rot:
-                    // UE1 Rotator intrinsic component access.
-                    switch (pr.Component)
-                    {
-                        case UEPropRef.CompPitch: val = rot.Pitch; break;
-                        case UEPropRef.CompYaw: val = rot.Yaw; break;
-                        case UEPropRef.CompRoll: val = rot.Roll; break;
-                    }
-                    break;
-                case UEPlane pl:
-                    // Core.Object.Plane — X/Y/Z/W (otherwise a plane member reads
-                    // as null → 0 and all plane operators of Object.u return a zero plane).
-                    switch (pr.Component)
-                    {
-                        case UEPropRef.CompX: val = pl.X; break;
-                        case UEPropRef.CompY: val = pl.Y; break;
-                        case UEPropRef.CompZ: val = pl.Z; break;
-                        case UEPropRef.CompW: val = pl.W; break;
-                    }
-                    break;
+                // UE1 Vector intrinsic component access (X/Y/Z); the component is chosen once per token (UEPropRef).
+                Vector3 vec = parent.Vec;
+                switch (pr.Component)
+                {
+                    case UEPropRef.CompX: val = vec.x; break;
+                    case UEPropRef.CompY: val = vec.y; break;
+                    case UEPropRef.CompZ: val = vec.z; break;
+                }
             }
-            return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
+            else if (parent.T == UEValTag.Rotator)
+            {
+                // UE1 Rotator intrinsic component access.
+                switch (pr.Component)
+                {
+                    case UEPropRef.CompPitch: val = parent.A; break;
+                    case UEPropRef.CompYaw: val = parent.B; break;
+                    case UEPropRef.CompRoll: val = parent.C; break;
+                }
+            }
+            else switch (parent.O)
+                {
+                    case UEObject ueo:
+                        val = ueo.Props.GetVal(pr.NameKeyId);
+                        break;
+                    case UEPlane pl:
+                        // Core.Object.Plane — X/Y/Z/W (otherwise a plane member reads
+                        // as null → 0 and all plane operators of Object.u return a zero plane).
+                        switch (pr.Component)
+                        {
+                            case UEPropRef.CompX: val = pl.X; break;
+                            case UEPropRef.CompY: val = pl.Y; break;
+                            case UEPropRef.CompZ: val = pl.Z; break;
+                            case UEPropRef.CompW: val = pl.W; break;
+                        }
+                        break;
+                }
+            return val;
         }
 
-        static UEEvalResult GlobalFunctionEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, ArgPlan plan)
+        static UEVal GlobalFunctionEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, ArgPlan plan)
         {
             var gt = (Tok.GlobalFunctionToken)tok;
             string name = gt.FunctionName.ToString();
@@ -1081,7 +1052,7 @@ namespace HP1.UEScript
                     $"[VM] Accessed None calling global.'{name}' in " +
                     $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
                 interp.AiDiagAccessedNone(frame, tok.Position);
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             }
             if (fn == null)
             {
@@ -1091,10 +1062,10 @@ namespace HP1.UEScript
                     $"{frame.Object?.Class?.Name}.{frame.Func?.Name}";
                 if (interp.ThrowOnMissingScript) throw new NotSupportedException(missing);
                 UETrace.Error(missing);
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             }
             var argsArr = args;
-            var ret = interp.Invoke(target, fn, argsArr);
+            var ret = interp.InvokeV(target, fn, argsArr);
             // UObject::CallFunction (Core.dll.c:7715): out-params are copied back
             // starting from the LAST — observable under aliasing `F(x, x)`.
             for (int i = outRefs.Count - 1; i >= 0; i--)
@@ -1103,11 +1074,11 @@ namespace HP1.UEScript
                     interp.WriteLValue(frame, outRefs[i].Value, argsArr[i]);
             }
             interp.Pool.ReleaseOutRefs(outRefs, NoOutRefs);
-            interp.Pool.ReleaseArgs(argsArr);
-            return new UEEvalResult { Value = ret, Result = UEStmtResult.Next };
+            interp.Pool.ReleaseVals(argsArr);
+            return ret;
         }
 
-        static UEEvalResult NativeFunctionEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, ArgPlan plan, Node lhs, Node rhs)
+        static UEVal NativeFunctionEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, ArgPlan plan, Node lhs, Node rhs)
         {
             var nt = (Tok.NativeFunctionToken)tok;
             int nativeIdx = nt.NativeItem?.ByteToken ?? 0;
@@ -1127,7 +1098,7 @@ namespace HP1.UEScript
             return NativeCall(interp, frame, nativeIdx, nativeName, site, args, outRefs);
         }
 
-        static UEEvalResult LetEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a, Node b)
+        static UEVal LetEval(UEInterpreter interp, UEFrame frame, Tok.Token tok, Node a, Node b)
         {
             if (Hp3 && interp.NextIsArrayLength(frame)) return interp.LetArrayLengthHp3(frame);
             var lref = ChildL(a, interp, frame);
@@ -1136,24 +1107,24 @@ namespace HP1.UEScript
             // Original: Core.dll ?execLetBool@UObject@@QAEXAAUFFrame@@QAX@Z [HP1 0x10133370] [HP2 0x10134140] [HP3 0x101219d0]
             if (lref.Kind == UELValueKind.Invalid && tok is not Tok.LetBoolToken)
                 ScriptWarn(frame, Hp3 ? "Attempt to assign variable through None" : "Attempt to assigned variable through None");
-            var rhs = ChildR(b, interp, frame);
+            var rhs = Child(b, interp, frame);
             // UE1 value-struct semantics: assigning a struct copies it, so a saved
             // struct local isn't aliased to the source (e.g. the HUD's
             // OldColor = DrawColor; DrawColor.R = 0; DrawColor = OldColor restore).
             // A whole array<> is a value too (UArrayProperty::CopySingleValue).
-            var val = UEValue.CopyValue(rhs.Value);
+            UEVal val = UEValue.CopyValue(rhs);
             if (lref.Kind != UELValueKind.Invalid) interp.WriteLValue(frame, lref, val);   // no address: into scratch
-            return new UEEvalResult { Value = val, Result = UEStmtResult.Next };
+            return val;
         }
 
         // The native call after its arguments: the handler (the site's kept one, else by index, else by name), the call,
         // the iterator hand-over or the out-param writeback, the pool releases. Shared by the NativeFunctionToken handler
         // and the call plans (UEInterpreter.Plan.cs).
-        static UEEvalResult NativeCall(UEInterpreter interp, UEFrame frame, int nativeIdx, string nativeName, NativeSite site,
-            object[] args, List<UELValueRef?> outRefs)
+        static UEVal NativeCall(UEInterpreter interp, UEFrame frame, int nativeIdx, string nativeName, NativeSite site,
+            UEVal[] args, List<UELValueRef?> outRefs)
         {
-            UENativeHandler kept = site is not null ? interp.SiteHandler(site) : null;
-            var cb = kept ?? (nativeIdx > 0 ? interp.Natives.GetByIndex(nativeIdx) : null) ?? interp.Natives.GetByName(nativeName);
+            UENativeFn kept = site is not null ? interp.SiteHandler(site) : null;
+            var cb = kept ?? (nativeIdx > 0 ? interp.Natives.FnByIndex(nativeIdx) : null) ?? interp.Natives.FnByName(nativeName);
             // A kept handler is already the site's (same Cb, tables and version): not stored again.
             if (kept is null && site is not null && cb is not null && interp.Natives is UENativesCore nc)
             { site.Cb = cb; site.Nat = nc; site.NatVersion = nc.RegistrationVersion; }
@@ -1161,7 +1132,7 @@ namespace HP1.UEScript
             {
                 interp.Natives.OnUnknownNative(nativeIdx, nativeName,
                     $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             }
             var argsArr = args;
             if (NativeCoverageHook != null)
@@ -1172,7 +1143,7 @@ namespace HP1.UEScript
                 NativeCoverageHook(covName);
             }
             UEHp3Perf.AddD(UEHp3Perf.Count.NativeCall);
-            object ret;
+            UEVal ret;
             using (UEHp3Perf.EnterD2(UEHp3Perf.Phase.ScNative)) using (UEHp3Perf.NoteCall(UEHp3Perf.Table.Native, nativeName ?? (object)nativeIdx)) ret = cb(interp, frame, argsArr);
             // Iterator natives (AllActors/...) park an iterator in
             // PendingIterator and need the loop-var LValue — that's the
@@ -1184,7 +1155,10 @@ namespace HP1.UEScript
                 for (int i = 0; i < outRefs.Count; i++)
                     if (outRefs[i].HasValue) { interp.PendingIteratorLoopVar = outRefs[i].Value; break; }
                 interp.PendingIteratorOutRefs = outRefs;   // all out-params (TraceActors needs 3)
-                return new UEEvalResult { Value = ret, Result = UEStmtResult.Next };
+                // The argument array goes back: the iterator keeps the out-ref list, not the values. (An object-form
+                // native's own array, which its iterator may read later, is UENativesCore.Legacy's, kept there.)
+                interp.Pool.ReleaseVals(argsArr);
+                return ret;
             }
             // Native callbacks mutate argsArr[i] for out params. In shipped the native
             // writes out through the GPropAddr obtained in P_GET (iNative branch of
@@ -1199,8 +1173,8 @@ namespace HP1.UEScript
             }
             // Not on the iterator branch above: the iterator keeps the out-ref list (UEIterator.OutRefs).
             interp.Pool.ReleaseOutRefs(outRefs, NoOutRefs);
-            interp.Pool.ReleaseArgs(argsArr);
-            return new UEEvalResult { Value = ret, Result = UEStmtResult.Next };
+            interp.Pool.ReleaseVals(argsArr);
+            return ret;
         }
 
         // Virtual calls resolve on the current Context's class
@@ -1214,9 +1188,9 @@ namespace HP1.UEScript
         static (List<object> list, int index, int count) DynArrayMethodOperands(UEInterpreter interp, UEFrame frame)
         {
             var aref = interp.EvalLValue(frame);
-            var list = aref.Kind == UELValueKind.Invalid ? null : ReadLValue(frame, aref) as List<object>;
-            if (list == null && aref.Kind != UELValueKind.Invalid) { list = new List<object>(); interp.WriteLValue(frame, aref, list); }
-            int index = ToInt(interp.EvalNext(frame).Value), count = ToInt(interp.EvalNext(frame).Value);
+            var list = aref.Kind == UELValueKind.Invalid ? null : UEValue.ReadLValueV(frame, aref).O as List<object>;
+            if (list == null && aref.Kind != UELValueKind.Invalid) { list = new List<object>(); interp.WriteLValue(frame, aref, UEVal.FromObject(list)); }
+            int index = ToInt(interp.EvalNext(frame)), count = ToInt(interp.EvalNext(frame));
             return (list, index, count);
         }
 
@@ -1249,10 +1223,10 @@ namespace HP1.UEScript
             return s;
         }
         // The site's kept handler while the native tables it was read from are unchanged, else null.
-        internal UENativeHandler SiteHandler(NativeSite s)
+        internal UENativeFn SiteHandler(NativeSite s)
             => s.Cb is not null && ReferenceEquals(s.Nat, Natives) && s.NatVersion == s.Nat.RegistrationVersion ? s.Cb : null;
 
-        static UEEvalResult CallVirtual(UEInterpreter interp, UEFrame frame, UEObject target, string name, Tok.Token siteTok = null, ArgPlan plan = null)
+        static UEVal CallVirtual(UEInterpreter interp, UEFrame frame, UEObject target, string name, Tok.Token siteTok = null, ArgPlan plan = null)
         {
             // Bridge-method intercept (checked BEFORE bytecode): only for
             // functions intentionally owned by the frontend bridge (for
@@ -1263,7 +1237,7 @@ namespace HP1.UEScript
              && target.BridgeMethods.TryGetValue(name, out var bridge))
             {
                 var (bargs, _) = CollectArgsWithOuts(interp, frame, null, name, plan);
-                return new UEEvalResult { Value = bridge(bargs), Result = UEStmtResult.Next };
+                return UEVal.FromObject(bridge(ObjectsOf(bargs)));
             }
             // UEPlane is a value struct with members, so PlaneV/PlaneC/PlaneF
             // run their own bytecode, as in shipped (no MakePlane hook).
@@ -1304,7 +1278,7 @@ namespace HP1.UEScript
                         $"[VM] Accessed None calling '{name}' in " +
                         $"{frame.Object?.Class?.Name}.{frame.Func?.Name}");
                 interp.AiDiagAccessedNone(frame, frame.Cursor < frame.Tokens.Count ? frame.Tokens[frame.Cursor].Position : -1);
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             }
             if (fn == null)
             {
@@ -1313,7 +1287,7 @@ namespace HP1.UEScript
                 // resolved by name). If a name-native exists, run it with the
                 // collected args. (Native side effects / out-params handled by
                 // the native + the writeback below.)
-                var ncb = interp.Natives.GetByName(name);
+                var ncb = interp.Natives.FnByName(name);
                 if (ncb != null)
                 {
                     var na = args;
@@ -1323,8 +1297,8 @@ namespace HP1.UEScript
                         if (outRefs[i].HasValue && i < na.Length)
                             interp.WriteLValue(frame, outRefs[i].Value, na[i]);
                     interp.Pool.ReleaseOutRefs(outRefs, NoOutRefs);
-                    interp.Pool.ReleaseArgs(na);
-                    return new UEEvalResult { Value = nret, Result = UEStmtResult.Next };
+                    interp.Pool.ReleaseVals(na);
+                    return nret;
                 }
                 string missing =
                     $"[VM] Virtual function '{name}' not found on " +
@@ -1332,10 +1306,10 @@ namespace HP1.UEScript
                     $"{frame.Object?.Class?.Name}.{frame.Func?.Name}";
                 if (interp.ThrowOnMissingScript) throw new NotSupportedException(missing);
                 UETrace.Error(missing);
-                return new UEEvalResult { Result = UEStmtResult.Next };
+                return default;
             }
             var argsArr = args;
-            var ret = interp.Invoke(target, fn, argsArr);
+            var ret = interp.InvokeV(target, fn, argsArr);
             // UObject::CallFunction (Core.dll.c:7715): out-params are copied back
             // starting from the LAST — observable under aliasing `F(x, x)`.
             for (int i = outRefs.Count - 1; i >= 0; i--)
@@ -1344,12 +1318,42 @@ namespace HP1.UEScript
                     interp.WriteLValue(frame, outRefs[i].Value, argsArr[i]);
             }
             interp.Pool.ReleaseOutRefs(outRefs, NoOutRefs);
-            interp.Pool.ReleaseArgs(argsArr);
-            return new UEEvalResult { Value = ret, Result = UEStmtResult.Next };
+            interp.Pool.ReleaseVals(argsArr);
+            return ret;
         }
 
         // The primitive cast bodies (exec*To* of Core.dll, GCasts in HP3), one per CastToken; frame only names the
         // caller in a diagnostic.
+        // The cast of a tagged value: the scalar casts without a box, every other one through the object form below.
+        internal static UEVal PrimitiveCast(CastToken op, in UEVal v, UEFrame frame)
+        {
+            switch (op)
+            {
+                case CastToken.ByteToInt: return (int)AsByte(v);
+                case CastToken.IntToByte: return (byte)(ToInt(v) & 0xFF);
+                case CastToken.IntToFloat: return (float)ToInt(v);
+                case CastToken.FloatToInt: return UEValue.FloatToInt(AsFloat(v));
+                case CastToken.FloatToByte: return UEValue.FloatToByte(AsFloat(v));
+                case CastToken.ByteToFloat: return (float)AsByte(v);
+                case CastToken.BoolToByte: return (byte)(ToBool(v) ? 1 : 0);
+                case CastToken.BoolToInt: return ToBool(v) ? 1 : 0;
+                case CastToken.BoolToFloat: return ToBool(v) ? 1f : 0f;
+                case CastToken.ByteToBool: return AsByte(v) != 0;
+                case CastToken.IntToBool: return ToInt(v) != 0;
+                case CastToken.FloatToBool: { float fb = AsFloat(v); return !(fb == 0f || float.IsNaN(fb) && UEGameProfile.Current.Game != UEEdition.Game.HP3); }
+                case CastToken.ObjectToBool: return !v.IsNull;
+                case CastToken.VectorToRotator: return UEValue.RotatorFromVector(AsVector3(v));
+                case CastToken.RotatorToVector: return UEValue.RotatorToVector(AsRotator(v));
+                case CastToken.VectorToBool: return UEValue.VectorToBool(AsVector3(v));
+                case CastToken.RotatorToBool:
+                    {
+                        var rb = AsRotator(v);
+                        return (rb.Pitch & 0xffff) != 0 || (rb.Yaw & 0xffff) != 0 || (rb.Roll & 0xffff) != 0;
+                    }
+                default: return UEVal.FromObject(PrimitiveCast(op, v.ToObject(), frame));
+            }
+        }
+
         internal static object PrimitiveCast(CastToken op, object v, UEFrame frame)
         {
             object converted;

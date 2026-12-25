@@ -126,7 +126,27 @@ namespace HPEngine
         // Get calls (one delegate; the batch it reads is set before each Get).
         bool[] _lerps = System.Array.Empty<bool>();
         UEVector[] _at = System.Array.Empty<UEVector>();
+        BrushCoords[] _coords = System.Array.Empty<BrushCoords>();
         CutLayout _pointCut; int[] _pointVerts; Func<int, bool> _lerpsPoint;
+
+        // FlashLog (a check aid): the mover batches this display frame interpolates, by the largest step of a point.
+        public string FlashReport(float alpha)
+        {
+            var rows = new List<(float V, string S)>();
+            for (int b = 0; _parts is not null && b < _parts.Count; b++)
+            {
+                if (_hist.Pair(b, alpha) is not { } p) continue;
+                float vmax = 0;
+                for (int i = 0; i < p.Cur.Length; i++)
+                {
+                    float dx = p.Cur[i].x - p.Prev[i].x, dy = p.Cur[i].y - p.Prev[i].y, dz = p.Cur[i].z - p.Prev[i].z;
+                    vmax = MathF.Max(vmax, dx * dx + dy * dy + dz * dz);
+                }
+                rows.Add((MathF.Sqrt(vmax), FormattableString.Invariant($"batch {b} point {MathF.Sqrt(vmax):F1}")));
+            }
+            rows.Sort((x, y) => y.V.CompareTo(x.V));
+            return $"mover batches lerped {rows.Count}: " + string.Join("; ", rows.Take(3).Select(r => r.S));
+        }
 
         public void Build(WorldFrame frame, float levelTime, int tick = 0, float alpha = 1f)
         {
@@ -210,7 +230,7 @@ namespace HPEngine
                 {
                     if (coords is null)
                     {
-                        coords = new BrushCoords[Geo.Movers.Count];
+                        coords = _coords.Length == Geo.Movers.Count ? _coords : _coords = new BrushCoords[Geo.Movers.Count];   // scratch: every entry is written below
                         for (int i = 0; i < coords.Length; i++) coords[i] = _toWorld.TryGetValue(Geo.Movers[i].Actor.ObjectId, out BrushCoords c) ? c : default;
                     }
                     if (_at.Length < count) _at = new UEVector[count];

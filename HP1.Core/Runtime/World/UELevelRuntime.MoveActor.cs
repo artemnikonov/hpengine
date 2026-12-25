@@ -29,10 +29,10 @@ namespace HP1.UEScript
             if (CollisionHash is null)
                 throw new InvalidOperationException("encroachment before InitCollisionHash");
             var result = new List<UEObject>();
-            Vector3 oldLoc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
-            UERotator oldRot = UEInterpreter.AsRotator(actor.GetProp(PK.Rotation));
-            actor.Props["Location"] = testLoc;
-            actor.Props["Rotation"] = testRot;
+            Vector3 oldLoc = actor.GetV(PK.Location);
+            UERotator oldRot = actor.GetR(PK.Rotation);
+            actor.Props.Put("Location", testLoc);
+            actor.Props.Put("Rotation", testRot);
             try
             {
                 // Shipped tests each candidate with the MOVING actor's own
@@ -63,7 +63,7 @@ namespace HP1.UEScript
                 {
                     UEObject candidate = HashActor(handle);
                     if (candidate is null || candidate.Destroyed || ReferenceEquals(candidate, actor)) continue;
-                    if (!UEInterpreter.ToBool(candidate.GetProp(PK.bCollideActors))) continue;
+                    if (!candidate.GetZ(PK.bCollideActors)) continue;
                     // Non-static brush candidates (other movers) are skipped by
                     // the shipped hash walk (12581-12590): Brush != NULL AND a
                     // class-chain walk to ABrush AND !bStatic. All three are
@@ -72,8 +72,8 @@ namespace HP1.UEScript
                     // processing at LAB_10365a88, so testing the Brush pointer
                     // alone would silently drop a real overlap.
                     if (UEBlocking.IsBrush(candidate)
-                        && !UEInterpreter.ToBool(candidate.GetProp(PK.bStatic))) continue;
-                    Vector3 cloc = UEInterpreter.AsVector3(candidate.GetProp(PK.Location));
+                        && !candidate.GetZ(PK.bStatic)) continue;
+                    Vector3 cloc = candidate.GetV(PK.Location);
                     // Probe extent — AActor::GetCylinderExtent(candidate)
                     // (Engine.dll.c:12591, call 0x10365a99), not (R, R, H).
                     Vector3 cext = GetCylinderExtent(candidate);
@@ -83,8 +83,8 @@ namespace HP1.UEScript
             }
             finally
             {
-                actor.Props["Location"] = oldLoc;
-                actor.Props["Rotation"] = oldRot;
+                actor.Props.Put("Location", oldLoc);
+                actor.Props.Put("Rotation", oldRot);
             }
             return result;
         }
@@ -98,9 +98,9 @@ namespace HP1.UEScript
 
         public static BrushCoords BrushToWorld(UEObject brushActor)
         {
-            Vector3 location = UEInterpreter.AsVector3(brushActor.GetProp(PK.Location));
-            UERotator rot = UEInterpreter.AsRotator(brushActor.GetProp(PK.Rotation));
-            Vector3 pivot = UEInterpreter.AsVector3(brushActor.GetProp(PK.PrePivot));
+            Vector3 location = brushActor.GetV(PK.Location);
+            UERotator rot = brushActor.GetR(PK.Rotation);
+            Vector3 pivot = brushActor.GetV(PK.PrePivot);
             return BrushCoords.ToWorld(location, rot.Pitch, rot.Yaw, rot.Roll, pivot,
                 BrushScaleOf(brushActor, "MainScale"), BrushSheerOf(brushActor, "MainScale"), BrushSheerAxisOf(brushActor, "MainScale"),
                 BrushScaleOf(brushActor, "PostScale"), BrushSheerOf(brushActor, "PostScale"), BrushSheerAxisOf(brushActor, "PostScale"));
@@ -108,9 +108,9 @@ namespace HP1.UEScript
 
         public BrushCoords BrushToLocalCoords(UEObject brushActor)
         {
-            Vector3 location = UEInterpreter.AsVector3(brushActor.GetProp(PK.Location));
-            UERotator rot = UEInterpreter.AsRotator(brushActor.GetProp(PK.Rotation));
-            Vector3 pivot = UEInterpreter.AsVector3(brushActor.GetProp(PK.PrePivot));
+            Vector3 location = brushActor.GetV(PK.Location);
+            UERotator rot = brushActor.GetR(PK.Rotation);
+            Vector3 pivot = brushActor.GetV(PK.PrePivot);
             return BrushCoords.ToLocal(location, rot.Pitch, rot.Yaw, rot.Roll, pivot,
                 BrushScaleOf(brushActor, "MainScale"), BrushSheerOf(brushActor, "MainScale"), BrushSheerAxisOf(brushActor, "MainScale"),
                 BrushScaleOf(brushActor, "PostScale"), BrushSheerOf(brushActor, "PostScale"), BrushSheerAxisOf(brushActor, "PostScale"));
@@ -128,17 +128,17 @@ namespace HP1.UEScript
         static Vector3 BrushScaleOf(UEObject brushActor, string prop)
         {
             if (brushActor.GetProp(prop) is not UEObject sc) return Vector3.one;
-            Vector3 v = UEInterpreter.AsVector3(sc.GetProp(PK.Scale));
+            Vector3 v = sc.GetV(PK.Scale);
             return v == Vector3.zero ? Vector3.one : v; // missing decodes as identity
         }
 
         static float BrushSheerOf(UEObject brushActor, string prop)
             => brushActor.GetProp(prop) is UEObject sc
-                ? UEInterpreter.AsFloat(sc.GetProp(PK.SheerRate)) : 0f;
+                ? sc.GetF(PK.SheerRate) : 0f;
 
         // FScale.SheerAxis (+0x10, ESheerAxis byte). With SheerRate 0 the slot gets 0 and the axis does not matter.
         static int BrushSheerAxisOf(UEObject brushActor, string prop)
-            => brushActor.GetProp(prop) is UEObject sc ? UEInterpreter.ToInt(sc.GetProp(PK.SheerAxis)) : 0;
+            => brushActor.GetProp(prop) is UEObject sc ? sc.GetI(PK.SheerAxis) : 0;
 
         // Shipped brush-actor trace: the brush's own UModel::LineCheck with the
         // actor's ToWorld coords (both trace branches validated 4800/4800
@@ -173,11 +173,11 @@ namespace HP1.UEScript
         public ActorHit TraceNonBrushActor(UEObject candidate, Vector3 start,
             Vector3 end, Vector3 extent)
         {
-            Vector3 location = UEInterpreter.AsVector3(candidate.GetProp(PK.Location));
-            float radius = UEInterpreter.AsFloat(candidate.GetProp(PK.CollisionRadius));
-            float width = UEInterpreter.AsFloat(candidate.GetProp(PK.CollisionWidth));
-            float height = UEInterpreter.AsFloat(candidate.GetProp(PK.CollisionHeight));
-            UERotator rotation = UEInterpreter.AsRotator(candidate.GetProp(PK.Rotation));
+            Vector3 location = candidate.GetV(PK.Location);
+            float radius = candidate.GetF(PK.CollisionRadius);
+            float width = candidate.GetF(PK.CollisionWidth);
+            float height = candidate.GetF(PK.CollisionHeight);
+            UERotator rotation = candidate.GetR(PK.Rotation);
             return TraceNonBrushBody(candidate, -1, UEPrimitive.Resolve(candidate), location, radius, width, height,
                 rotation, start, end, extent);
         }
@@ -342,11 +342,11 @@ namespace HP1.UEScript
             // move (fixtures that feed Mount by hand).
             public static MoveCheck FromActorProps(UEObject a) => new MoveCheck
             {
-                Time = UEInterpreter.AsFloat(a.GetProp(PK._lastMoveFraction)),
-                Normal = UEInterpreter.AsVector3(a.GetProp(PK._lastMoveNormal)),
+                Time = a.GetF(PK._lastMoveFraction),
+                Normal = a.GetV(PK._lastMoveNormal),
                 Actor = a.GetProp(PK._lastMoveActor) as UEObject,
-                Item = a.GetProp(PK._lastMoveNode) is null ? -1 : UEInterpreter.ToInt(a.GetProp(PK._lastMoveNode)),
-                Location = UEInterpreter.AsVector3(a.GetProp(PK._lastMoveHitLocation)),
+                Item = a.GetProp(PK._lastMoveNode) is null ? -1 : a.GetI(PK._lastMoveNode),
+                Location = a.GetV(PK._lastMoveHitLocation),
             };
         }
 
@@ -418,14 +418,14 @@ namespace HP1.UEScript
             // The head does NOT check bDeleteMe: a destroyed actor moves, and the hash refuses
             // it on its own — FCollisionHash::RemoveActor/AddActor exit on bDeleteMe
             // (0x10364e93, 0x10364ba5), see HashRemoveActor/HashAddActor.
-            if (UEInterpreter.ToBool(actor.GetProp(PK.bStatic))
-                || !UEInterpreter.ToBool(actor.GetProp(PK.bMovable))) return false;
+            if (actor.GetZ(PK.bStatic)
+                || !actor.GetZ(PK.bMovable)) return false;
             HashRemoveActor(actor);
             bool rejoined = false;
             try
             {
-                if (!bNoCheck && (UEInterpreter.ToBool(actor.GetProp(PK.bCollideWorld))
-                    || UEInterpreter.ToBool(actor.GetProp(PK.bCollideWhenPlacing))))
+                if (!bNoCheck && (actor.GetZ(PK.bCollideWorld)
+                    || actor.GetZ(PK.bCollideWhenPlacing)))
                 {
                     if (Bsp is null)
                         throw new NotSupportedException(
@@ -449,21 +449,21 @@ namespace HP1.UEScript
                 // blocking encroachment refuses the move (bTouchActors=1 per asm
                 // 0x103a9f6c).
                 if (!bTest && !bNoCheck && CheckEncroachment(interp, actor, newLoc,
-                        UEInterpreter.AsRotator(actor.GetProp(PK.Rotation)), bTouchActors: true))
+                        actor.GetR(PK.Rotation), bTouchActors: true))
                     return false;
 
-                if (!bTest && UEInterpreter.ToInt(actor.GetProp(PK.StandingCount)) != 0)
+                if (!bTest && actor.GetI(PK.StandingCount) != 0)
                     foreach (UEObject rider in Actors.ToArray())
                         if (rider is not null && ReferenceEquals(rider.GetProp(PK.Base) as UEObject, actor))
                             SetBase(interp, rider, null, notify: true);
-                if (!bTest) actor.Props["bJustTeleported"] = true;
-                actor.Props["Location"] = newLoc;
-                actor.Props["OldLocation"] = newLoc;
+                if (!bTest) actor.Props.Put("bJustTeleported", true);
+                actor.Props.Put("Location", newLoc);
+                actor.Props.Put("OldLocation", newLoc);
                 // 0x103aa09f..0x103aa0b5: Hash->AddActor BEFORE SetActorZone (0x103aa0b8..0x103aa0ca): the zone event
                 // handlers see the actor in the collision hash. SetActorZone(Actor, bTest, 0) reads the live Location;
                 // a test move refreshes the region silently, no zone events.
                 HashAddActor(actor); rejoined = true;
-                SetActorZone(interp, actor, UEInterpreter.AsVector3(actor.GetProp(PK.Location)), bTest);
+                SetActorZone(interp, actor, actor.GetV(PK.Location), bTest);
                 return true;
             }
             finally
@@ -489,13 +489,13 @@ namespace HP1.UEScript
             // bCollideActors|bBlockActors|bBlockPlayers (AActor::SetCollision
             // writes them at 0x1dc bits 0/2/3; bProjTarget is bit4, NOT in the
             // mask), else only a NON-static brush enters (0x103ab643).
-            bool hasBits = UEInterpreter.ToBool(actor.GetProp(PK.bCollideActors))
-                || UEInterpreter.ToBool(actor.GetProp(PK.bBlockActors))
-                || UEInterpreter.ToBool(actor.GetProp(PK.bBlockPlayers));
+            bool hasBits = actor.GetZ(PK.bCollideActors)
+                || actor.GetZ(PK.bBlockActors)
+                || actor.GetZ(PK.bBlockPlayers);
             // Same three shipped tests as the candidate walk (62942-62952): the
             // gate lets a brush in ONLY when it is a real ABrush and NOT static.
             bool actorMovingBrush = UEBlocking.IsBrush(actor)
-                && !UEInterpreter.ToBool(actor.GetProp(PK.bStatic));
+                && !actor.GetZ(PK.bStatic);
             if (!hasBits && !actorMovingBrush) return false;
             // HP2 [HP2 0x103b55c0]: HP1's body (tools/hp2/physics_judge.py CheckEncroachment: HP1 = HP2 for an encroacher
             // that is not a moving brush) but the UnTouch test (IsOverlappingFor) and the moving brush's push below.
@@ -514,26 +514,26 @@ namespace HP1.UEScript
                 if (ReferenceEquals(other, actor) || ReferenceEquals(other, level)) continue;
                 if (!IsBlockedByActor(actor, other)) continue;
                 bool otherMovingBrush = UEBlocking.IsBrush(other)
-                    && !UEInterpreter.ToBool(other.GetProp(PK.bStatic));
+                    && !other.GetZ(PK.bStatic);
                 if (actorMovingBrush && !otherMovingBrush)
                 {
                     // Push the encroached actor by the move delta (0x103ab7d7);
                     // if it still overlaps the test pose, push it again with the
                     // NEGATED delta while the brush sits at the test location
                     // (0x103ab99b), then fall through to the event.
-                    Vector3 loc = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+                    Vector3 loc = actor.GetV(PK.Location);
                     var delta = UEGameProfile.Current.Game == UEEdition.Game.HP2
-                        ? Hp2EncroachPush(testLoc, testRot, loc, UEInterpreter.AsRotator(actor.GetProp(PK.Rotation)),
-                            UEInterpreter.AsVector3(other.GetProp(PK.Location)))
+                        ? Hp2EncroachPush(testLoc, testRot, loc, actor.GetR(PK.Rotation),
+                            other.GetV(PK.Location))
                         : new Vector3(testLoc.x - loc.x, testLoc.y - loc.y, testLoc.z - loc.z);
                     MoveSmooth(interp, other, delta);
                     List<UEObject> again = ActorEncroachmentOverlaps(actor, testLoc, testRot);
                     if (!again.Contains(other)) continue; // pushed clear
-                    actor.Props["Location"] = testLoc;
+                    actor.Props.Put("Location", testLoc);
                     // `fmul -1.0` [HP1 0x103ab99e] [HP2 0x103b5aba]: a NaN component keeps its sign (the FPU returns the
                     // NaN operand), every other value is negated
                     MoveSmooth(interp, other, NegateX87(delta));
-                    actor.Props["Location"] = loc;
+                    actor.Props.Put("Location", loc);
                 }
                 // Actor.EncroachingOn(Other): a nonzero return blocks the move
                 // (return 1 path at 0x103aba72 that the decompiler dropped).
@@ -575,8 +575,8 @@ namespace HP1.UEScript
         // TRUE.
         // The shipped head guard alone (0x103aa3ed): bStatic || !bMovable.
         static bool MoveActorRefuses(UEObject actor)
-            => UEInterpreter.ToBool(actor.GetProp(PK.bStatic))
-               || !UEInterpreter.ToBool(actor.GetProp(PK.bMovable));
+            => actor.GetZ(PK.bStatic)
+               || !actor.GetZ(PK.bMovable);
 
         // Fast-path threshold: |dx|,|dy|,|dz| < 1e-4 (0x1047381c, 0x103aa41e-0x103aa48a).
         static bool IsTinyMoveDelta(Vector3 delta)
@@ -600,10 +600,10 @@ namespace HP1.UEScript
             if (MoveLogActor is null || !string.Equals(actor?.GetProp(PK.Name)?.ToString(), MoveLogActor, StringComparison.OrdinalIgnoreCase))
                 return MoveActorBody(interp, actor, delta, newRot, bTest, bIgnorePawns, bIgnoreBases, bNoFail, callerHit);
             static string V(Vector3 v) => $"{v.x:R} {v.y:R} {v.z:R}";
-            Console.WriteLine($"hp2_boot_move t={(actor.GetProp(PK.Level) as UEObject)?.GetProp(PK.TimeSeconds)} start {V(UEInterpreter.AsVector3(actor.GetProp(PK.Location)))} delta {V(delta)} test {bTest}");
+            Console.WriteLine($"hp2_boot_move t={(actor.GetProp(PK.Level) as UEObject)?.GetProp(PK.TimeSeconds)} start {V(actor.GetV(PK.Location))} delta {V(delta)} test {bTest}");
             callerHit ??= new MoveCheck();
             bool r = MoveActorBody(interp, actor, delta, newRot, bTest, bIgnorePawns, bIgnoreBases, bNoFail, callerHit);
-            Console.WriteLine($"hp2_boot_move -> {r} hit time {callerHit.Time:R} actor {callerHit.Actor?.GetProp(PK.Name)} loc {V(callerHit.Location)} normal {V(callerHit.Normal)} end {V(UEInterpreter.AsVector3(actor.GetProp(PK.Location)))}");
+            Console.WriteLine($"hp2_boot_move -> {r} hit time {callerHit.Time:R} actor {callerHit.Actor?.GetProp(PK.Name)} loc {V(callerHit.Location)} normal {V(callerHit.Normal)} end {V(actor.GetV(PK.Location))}");
             return r;
         }
 
@@ -619,15 +619,15 @@ namespace HP1.UEScript
             // ProcessEvent (!IsPendingKill).
             if (MoveActorRefuses(actor)) return false;
 
-            UERotator curRot = UEInterpreter.AsRotator(actor.GetProp(PK.Rotation));
-            int standingCount = UEInterpreter.ToInt(actor.GetProp(PK.StandingCount));
+            UERotator curRot = actor.GetR(PK.Rotation);
+            int standingCount = actor.GetI(PK.StandingCount);
             // "A live brush" per shipped, in ALL THREE places that ask (the fast
             // path 123810-123812, the sweep padding 103aa663, the 0.51 extent
             // shrink 103aa8c4): Brush != NULL AND the class chain reaches ABrush
             // AND !bStatic. bStatic is already refused by guard A above, so this
             // reduces to IsBrush in practice; kept in the shipped form.
             bool movingBrush = UEBlocking.IsBrush(actor)
-                && !UEInterpreter.ToBool(actor.GetProp(PK.bStatic));
+                && !actor.GetZ(PK.bStatic);
 
             // Tiny-delta fast path (Engine.dll.c:123791-123819): identical rotation
             // is a no-op; a rotation-only change commits directly UNLESS someone
@@ -641,7 +641,7 @@ namespace HP1.UEScript
             {
                 if (SameRotator(curRot, newRot) || (standingCount == 0 && !movingBrush))
                 {
-                    if (!SameRotator(curRot, newRot)) actor.Props["Rotation"] = newRot;
+                    if (!SameRotator(curRot, newRot)) actor.Props.Put("Rotation", newRot);
                     return true;
                 }
             }
@@ -654,7 +654,7 @@ namespace HP1.UEScript
             // 0x40000000 = 2.0f). A moving mover must sweep like anything else,
             // or it tunnels through the world and through actors on the way and
             // only ever gets the destination encroachment check.
-            Vector3 location = UEInterpreter.AsVector3(actor.GetProp(PK.Location));
+            Vector3 location = actor.GetV(PK.Location);
             (float dist, Vector3 dir) = MoveActorDirection(delta);
             float pad = movingBrush ? 0f : 2f;
             List<MoveHit> hits = RentMoveHits();   // back to the pool at the three returns below
@@ -666,8 +666,8 @@ namespace HP1.UEScript
             bool blocked = false;
             bool anyActorConsidered = false;
 
-            bool collideWorld = UEInterpreter.ToBool(actor.GetProp(PK.bCollideWorld));
-            bool collideActors = UEInterpreter.ToBool(actor.GetProp(PK.bCollideActors));
+            bool collideWorld = actor.GetZ(PK.bCollideWorld);
+            bool collideActors = actor.GetZ(PK.bCollideActors);
             // Shipped sweep gate (103aa69d): (0x1dc & 3) — bCollideActors or
             // bCollideWorld — AND a non-zero delta. Brush-ness is not in it.
             if ((collideActors || collideWorld)
@@ -690,7 +690,7 @@ namespace HP1.UEScript
                 // HP2: a Mover whose MoverEncroachType is none of ME_Stop/Return/Crush/IgnoreWhenEncroach (0..3: HP2's
                 // ME_Really* 4..7) sweeps nothing (Hits stays NULL) [HP2 0x103b4317..0x103b433c -> 0x103b442d].
                 if (!(UEGameProfile.Current.Game == UEEdition.Game.HP2 && UEInterpreter.ClassIsA(actor.Class, "Mover")
-                      && UEInterpreter.ToInt(actor.GetProp("MoverEncroachType")) is not (0 or 1 or 2 or 3)))
+                      && actor.GetI("MoverEncroachType") is not (0 or 1 or 2 or 3)))
                     CollectMoveHits(actor, centre, to, extent, collideWorld, collideActors, hits);
                 // ASCENDING SORT BY TIME — READ, NOT INFERRED.
                 // Shipped ULevel::MultiLineCheck (0x103ac620) collects candidates into an
@@ -711,8 +711,8 @@ namespace HP1.UEScript
 
                 // Result selection walk (Engine.dll.c:123938-124015), run only when
                 // bCollideWorld|bBlockActors|bBlockPlayers (0x1dc & 0xe).
-                if (collideWorld || UEInterpreter.ToBool(actor.GetProp(PK.bBlockActors))
-                    || UEInterpreter.ToBool(actor.GetProp(PK.bBlockPlayers)))
+                if (collideWorld || actor.GetZ(PK.bBlockActors)
+                    || actor.GetZ(PK.bBlockPlayers))
                 {
                     foreach (MoveHit hit in hits)
                     {
@@ -724,7 +724,7 @@ namespace HP1.UEScript
                         // bIgnorePawns skips Pawn and Decoration hits — only NON-static
                         // ones: `(hit+0x28 & 1) == 0` (bStatic) gates both IsA tests
                         // (123942-123952).
-                        if (bIgnorePawns && !UEInterpreter.ToBool(hit.Actor.GetProp(PK.bStatic))
+                        if (bIgnorePawns && !hit.Actor.GetZ(PK.bStatic)
                             && (UEInterpreter.ClassIsA(hit.Actor.Class, "Pawn")
                                 || UEInterpreter.ClassIsA(hit.Actor.Class, "Decoration"))) continue;
                         // Skips: our own riders unconditionally; our base chain only
@@ -752,11 +752,11 @@ namespace HP1.UEScript
                 bool refused = !MoveActorRebase(pad, dist, time, delta, out time, out rebasedDelta);
                 if (refused)
                 {
-                    actor.Props["_lastMoveNormal"] = blockNormal;
-                    actor.Props["_lastMoveFraction"] = 0f;
-                    actor.Props["_lastMoveActor"] = blockActor;
-                    actor.Props["_lastMoveNode"] = blockNode;
-                    actor.Props["_lastMoveHitLocation"] = blockLocation;
+                    actor.Props.Put("_lastMoveNormal", blockNormal);
+                    actor.Props.Put("_lastMoveFraction", 0f);
+                    actor.Props.Put("_lastMoveActor", blockActor);
+                    actor.Props.Put("_lastMoveNode", blockNode);
+                    actor.Props.Put("_lastMoveHitLocation", blockLocation);
                     callerHit?.Set(0f, blockNormal, blockActor, blockNode, blockLocation);
                     ReturnMoveHits(hits);
                     return false;
@@ -765,11 +765,11 @@ namespace HP1.UEScript
 
             // Expose the block result so walking physics can read the hit after a
             // committed move (fraction/normal/actor), not only in a dry-run probe.
-            actor.Props["_lastMoveNormal"] = blockNormal;
-            actor.Props["_lastMoveFraction"] = blocked ? time : 1f;
-            actor.Props["_lastMoveActor"] = blockActor;
-            actor.Props["_lastMoveNode"] = blocked ? blockNode : -1;
-            actor.Props["_lastMoveHitLocation"] = blocked ? blockLocation : Vector3.zero;
+            actor.Props.Put("_lastMoveNormal", blockNormal);
+            actor.Props.Put("_lastMoveFraction", blocked ? time : 1f);
+            actor.Props.Put("_lastMoveActor", blockActor);
+            actor.Props.Put("_lastMoveNode", blocked ? blockNode : -1);
+            actor.Props.Put("_lastMoveHitLocation", blocked ? blockLocation : Vector3.zero);
             callerHit?.Set(blocked ? time : 1f, blockNormal, blockActor,
                 blocked ? blockNode : -1, blocked ? blockLocation : Vector3.zero);
             // bNoFail (param_13) commits the WHOLE delta: the shipped rebase block
@@ -797,11 +797,11 @@ namespace HP1.UEScript
                     if (rider is null || rider.Destroyed
                         || !ReferenceEquals(rider.GetProp(PK.Base) as UEObject, actor)) continue;
                     Vector3 riderDelta = actuallyMoved;
-                    UERotator riderRot = UEInterpreter.AsRotator(rider.GetProp(PK.Rotation));
+                    UERotator riderRot = rider.GetR(PK.Rotation);
                     UERotator newRiderRot = riderRot;
                     if (rotChanged)
                     {
-                        Vector3 rel = location - UEInterpreter.AsVector3(rider.GetProp(PK.Location));
+                        Vector3 rel = location - rider.GetV(PK.Location);
                         riderDelta += rel - OrbitTransform(rel, maskedYawDelta);
                         newRiderRot = new UERotator(riderRot.Pitch, riderRot.Yaw + rawYawDelta, riderRot.Roll);
                     }
@@ -809,8 +809,8 @@ namespace HP1.UEScript
                         bTest: false, bIgnorePawns: false, bIgnoreBases: true, bNoFail: false);
                     if (rotChanged && UEInterpreter.ClassIsA(rider.Class, "Pawn"))
                     {
-                        UERotator view = UEInterpreter.AsRotator(rider.GetProp(PK.ViewRotation));
-                        rider.Props["ViewRotation"] = new UERotator(view.Pitch, view.Yaw + rawYawDelta, view.Roll);
+                        UERotator view = rider.GetR(PK.ViewRotation);
+                        rider.Props.Put("ViewRotation", new UERotator(view.Pitch, view.Yaw + rawYawDelta, view.Roll));
                     }
                 }
             }
@@ -825,7 +825,7 @@ namespace HP1.UEScript
             // whose EncroachingOn script event may move the actor): a rider carry or a handler may have moved it.
             HashRemoveActor(actor);
             if (!bTest && !bNoFail && !UEInterpreter.ClassIsA(actor.Class, "Pawn")
-                && CheckEncroachment(interp, actor, UEInterpreter.AsVector3(actor.GetProp(PK.Location)) + actuallyMoved, newRot, bTouchActors: false))
+                && CheckEncroachment(interp, actor, actor.GetV(PK.Location) + actuallyMoved, newRot, bTouchActors: false))
             {
                 // Shipped 124124-124136: hash re-add and `return 0` — Hit keeps the
                 // sweep result (time, normal, actor) written above.
@@ -837,8 +837,8 @@ namespace HP1.UEScript
             // F. Commit: Location AND Rotation only (Engine.dll.c:124139-124144,
             // 0x103aafd2..): OldLocation (+0x114) is not written anywhere in the
             // body 0x103aa390..0x103ab231 — physics writes it at its own start.
-            actor.Props["Location"] = UEInterpreter.AsVector3(actor.GetProp(PK.Location)) + actuallyMoved;
-            actor.Props["Rotation"] = newRot;
+            actor.Props.Put("Location", actor.GetV(PK.Location) + actuallyMoved);
+            actor.Props.Put("Rotation", newRot);
             HashAddActor(actor);
 
             // G+H. The whole notification block (Bump, Touch, UnTouch) is gated on
@@ -857,8 +857,8 @@ namespace HP1.UEScript
                 // does not fully block (either block bit clear). Raw padded-span hit
                 // times compare against the re-based Result.Time — the shipped quirk.
                 if (anyActorConsidered
-                    || !UEInterpreter.ToBool(actor.GetProp(PK.bBlockActors))
-                    || !UEInterpreter.ToBool(actor.GetProp(PK.bBlockPlayers)))
+                    || !actor.GetZ(PK.bBlockActors)
+                    || !actor.GetZ(PK.bBlockPlayers))
                 {
                     foreach (MoveHit hit in hits)
                     {
@@ -883,7 +883,7 @@ namespace HP1.UEScript
             // events.
             // SetActorZone (vtable +0xb0, FUN_103acdd0) has no location argument: it reads Actor+0xfc at the call
             // (Engine.dll.c:256385-256387) — after Bump/Touch/UnTouch, which may have relocated the actor.
-            SetActorZone(interp, actor, UEInterpreter.AsVector3(actor.GetProp(PK.Location)), bTest);
+            SetActorZone(interp, actor, actor.GetV(PK.Location), bTest);
             // Shipped return (124194-124199), with NO bTest branch of its own:
             //     if (Result.Time <= 0.0) return 0; return 1;
             // Result.Time is the re-based hit time when blocked and 1.0 otherwise,
@@ -896,7 +896,7 @@ namespace HP1.UEScript
         // bJustTeleported and returns the moveSmooth result. The body is Core's.
         public bool ExecMoveSmooth(UEInterpreter interp, UEObject actor, Vector3 delta)
         {
-            actor.Props["bJustTeleported"] = false;
+            actor.Props.Put("bJustTeleported", false);
             return MoveSmooth(interp, actor, delta);
         }
 
@@ -917,7 +917,7 @@ namespace HP1.UEScript
             // The body's FCheckResult is FCheckResult(1.0) once (Engine.dll.c:
             // 14563-14568); all three moves go into it.
             var smoothHit = new MoveCheck();
-            bool moved = MoveActor(interp, actor, delta, UEInterpreter.AsRotator(actor.GetProp(PK.Rotation)),
+            bool moved = MoveActor(interp, actor, delta, actor.GetR(PK.Rotation),
                 bTest: false, bIgnorePawns: false, bIgnoreBases: false, bNoFail: false, smoothHit);
             float fraction = smoothHit.Time;
             if (fraction < 1f)
@@ -933,13 +933,13 @@ namespace HP1.UEScript
                     // Wall = Hit.Actor (disasm 0x103e4dcc/0x103e4dde: [ebp-0x80] —
                     // FCheckResult.Actor), for BSP — the level sentinel.
                     UELifecycle.CallEvent(interp, actor, "HitWall", normal, smoothHit.Actor);
-                    MoveActor(interp, actor, slide, UEInterpreter.AsRotator(actor.GetProp(PK.Rotation)),
+                    MoveActor(interp, actor, slide, actor.GetR(PK.Rotation),
                         bTest: false, bIgnorePawns: false, bIgnoreBases: false, bNoFail: false, smoothHit);
                     if (smoothHit.Time < 1f)
                     {
                         Vector3 n2 = smoothHit.Normal;
                         TwoWallAdjust(desiredDir, ref slide, n2, normal, smoothHit.Time);
-                        MoveActor(interp, actor, slide, UEInterpreter.AsRotator(actor.GetProp(PK.Rotation)),
+                        MoveActor(interp, actor, slide, actor.GetR(PK.Rotation),
                             bTest: false, bIgnorePawns: false, bIgnoreBases: false, bNoFail: false, smoothHit);
                     }
                 }
@@ -954,9 +954,9 @@ namespace HP1.UEScript
         bool PrimitivePointHit(UEObject owner, UEPrimitiveKind prim, HeadlessBspModel brushModel, BrushCoords? coords,
             Vector3 loc, UERotator rot, Vector3 point, Vector3 ext)
         {
-            float r = UEInterpreter.AsFloat(owner.GetProp(PK.CollisionRadius));
-            float h = UEInterpreter.AsFloat(owner.GetProp(PK.CollisionHeight));
-            float w = UEInterpreter.AsFloat(owner.GetProp(PK.CollisionWidth));
+            float r = owner.GetF(PK.CollisionRadius);
+            float h = owner.GetF(PK.CollisionHeight);
+            float w = owner.GetF(PK.CollisionWidth);
             if (prim == UEPrimitiveKind.Brush)
             {
                 return brushModel.PointCheck(point, ext, coords).Hit;
@@ -1085,8 +1085,8 @@ namespace HP1.UEScript
             UEPrimitiveKind prim = UEPrimitive.Resolve(other);
             bool brush = prim == UEPrimitiveKind.Brush;
             return PrimitivePointHit(other, prim, brush ? BrushModelOf(other) : null, brush ? BrushToWorldCoords(other) : null,
-                UEInterpreter.AsVector3(other.GetProp(PK.Location)), UEInterpreter.AsRotator(other.GetProp(PK.Rotation)),
-                UEInterpreter.AsVector3(a.GetProp(PK.Location)), e);
+                other.GetV(PK.Location), other.GetR(PK.Rotation),
+                a.GetV(PK.Location), e);
         }
 
         // UPrimitive::GetCollisionExtent (Owner) [HP2 0x10406600]: (R, R, H); UBox's [HP2 0x1040bb50]: (R, W != 0 ? W : R, H);
@@ -1097,7 +1097,7 @@ namespace HP1.UEScript
         // Original: Engine.dll ?GetCollisionExtent@UBoxPrim@@UBE?AVFVector@@PBVAActor@@@Z [HP2 0x1040C150] [HP1 0x103FEA90]
         Vector3 PrimitiveCollisionExtent(UEObject a)
         {
-            float r = UEInterpreter.AsFloat(a.GetProp(PK.CollisionRadius)), h = UEInterpreter.AsFloat(a.GetProp(PK.CollisionHeight));
+            float r = a.GetF(PK.CollisionRadius), h = a.GetF(PK.CollisionHeight);
             switch (UEPrimitive.Resolve(a))
             {
                 case UEPrimitiveKind.Brush:
@@ -1105,7 +1105,7 @@ namespace HP1.UEScript
                         throw new NotSupportedException($"IsOverlapping: brush without model bounds actor={a.GetProp(PK.Name)}");
                     return CylinderExtent.FromLocalBox(bb.BoxMin, bb.BoxMax);
                 case UEPrimitiveKind.Box:
-                    float w = UEInterpreter.AsFloat(a.GetProp(PK.CollisionWidth));
+                    float w = a.GetF(PK.CollisionWidth);
                     return new Vector3(r, w != 0f ? w : r, h);
                 case UEPrimitiveKind.Mesh: return GetCylinderExtent(a);
                 default: return new Vector3(r, r, h);
@@ -1123,10 +1123,10 @@ namespace HP1.UEScript
             // pointer-only test produces false UnTouch/encroachment results.
             if (UEBlocking.IsBrush(a) || UEBlocking.IsBrush(b)) return false;
             if (ReferenceEquals(b, a.GetProp(PK.Level))) return false;
-            return CylindersOverlap(UEInterpreter.AsVector3(a.GetProp(PK.Location)),
-                UEInterpreter.AsFloat(a.GetProp(PK.CollisionRadius)), UEInterpreter.AsFloat(a.GetProp(PK.CollisionHeight)),
-                UEInterpreter.AsVector3(b.GetProp(PK.Location)),
-                UEInterpreter.AsFloat(b.GetProp(PK.CollisionRadius)), UEInterpreter.AsFloat(b.GetProp(PK.CollisionHeight)));
+            return CylindersOverlap(a.GetV(PK.Location),
+                a.GetF(PK.CollisionRadius), a.GetF(PK.CollisionHeight),
+                b.GetV(PK.Location),
+                b.GetF(PK.CollisionRadius), b.GetF(PK.CollisionHeight));
         }
 
         // The cylinder test of the body (disasm 0x10379e04..0x10379e70, PC64): dx = A.x − B.x, dy, r = B.R + A.R, all in

@@ -31,7 +31,8 @@ namespace HPEngine.Hp3
         readonly SDL_GPUComputePipeline* _gather;   // the vertex cache's gather (null: the cache is off)
         // the fragment entry points of ue2ff.hlsl by [two stages at most, alpha test]: fs_main, fs_noat, fs_two, fs_twonoat, then
         // the fixed cascade (FastWords) by alpha test: fs_fastnoat, fs_fast
-        readonly SDL_GPUShader*[] _fsVariant = new SDL_GPUShader*[6];
+        // then the cascade permutations (fs_perm, one blob per line of ue2ff.perms.txt), see Perm
+        readonly SDL_GPUShader*[] _fsVariant = new SDL_GPUShader*[6 + PermNames.Length];
         readonly SDL_GPUTexture* _black, _blackCube, _standIn;
         SDL_GPUTexture* _color, _depth;
         SDL_GPUTransferBuffer* _download;
@@ -52,6 +53,10 @@ namespace HPEngine.Hp3
         public readonly SortedDictionary<string, int> Refused = new(StringComparer.Ordinal);
         public int Draws, StandInStages;
         public int FixedCascadeDraws;   // draws given the fixed cascade's fragment entry (ue2ff.hlsl ShadeFast)
+        public long PermDraws;          // draws given a cascade permutation's fragment entry (ue2ff.hlsl fs_perm)
+        public long GeneralDraws;       // draws whose cascade ue2ff.perms.txt does not list: the general entries
+        public int GeneralCascades;     // distinct cascades among them
+        public int CascadesSeen => _permSeen.Count;   // the cascades counted so far (HP3_PERM_CENSUS: every cascade drawn; else GeneralCascades)
         // NOT ORIGINAL (D-53 for HP3, DECISIONS 2026-12-13 "HP3: HP1/HP2 improvements"): anisotropic filtering of the 3D world's
         // textures ([HPEngine] Anisotropy, UEConfig.Anisotropy: 16 by default, 0 off). The shipped device samples LINEAR
         // (LevelOfAnisotropy=1); like HP1's, not on canvas draws (HUD, GUI, movies), lightmaps, render targets or cube maps.
@@ -180,8 +185,28 @@ namespace HPEngine.Hp3
             _vs = Shader(fmt, "vs_main", SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
             string[] fe = { "fs_noat", "fs_main", "fs_twonoat", "fs_two", "fs_fastnoat", "fs_fast" }, fb = { "fragnoat", "frag", "fragtwonoat", "fragtwo", "fragfastnoat", "fragfast" };
             bool missing = _vs == null;
-            for (int i = 0; i < 6; i++) missing |= (_fsVariant[i] = Shader(fmt, fe[i], SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_FRAGMENT, 9, 1, fb[i])) == null;
-            if (missing) throw new InvalidOperationException("ue2ff shaders: " + SDL_GetError());
+            // The fragment entries are made on the pool's threads (Metal compiles each from source: ~54 ms each on a first launch,
+            // 2.7-2.9 s in a row); the constructor waits for all of them, so nothing about them is left for a frame.
+            // HP3_PIPE_WARM=0: in a row, as before (a bench's before).
+            long sh0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            int fsN = 6 + (PermOff ? 0 : PermNames.Length);
+            var fsMade = new nint[fsN]; var fsErr = new string[fsN];
+            void MakeFs(int i)
+            {
+                fsMade[i] = (nint)(i < 6 ? Shader(fmt, fe[i], SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_FRAGMENT, 9, 1, fb[i]) : Shader(fmt, "fs_perm", SDL_GPUShaderStage.SDL_GPU_SHADERSTAGE_FRAGMENT, 9, 1, PermNames[i - 6]));
+                if (fsMade[i] == 0) fsErr[i] = SDL_GetError();
+            }
+            if (PipeWarmOff) for (int i = 0; i < fsN; i++) MakeFs(i); else System.Threading.Tasks.Parallel.For(0, fsN, MakeFs);
+            for (int i = 0; i < fsN; i++) _fsVariant[i] = (SDL_GPUShader*)fsMade[i];
+            for (int i = 0; i < 6; i++) if (fsMade[i] == 0) { missing = true; Error = fsErr[i]; }
+            if (missing) throw new InvalidOperationException("ue2ff shaders: " + (Error ?? SDL_GetError()));
+            // the cascade permutations, all made here (a first draw does not wait for one); a refused one leaves its passes
+            // to the entries above (said once)
+            for (int i = 6; i < fsN; i++)
+                if (fsMade[i] == 0 && !_permFailSaid)
+                { _permFailSaid = true; Console.Error.WriteLine($"[HP3] cascade permutation {PermNames[i - 6]} refused (its passes use the general cascade): " + fsErr[i]); }
+            Console.WriteLine(FormattableString.Invariant($"[HP3] fragment entries made: {fsN} in {System.Diagnostics.Stopwatch.GetElapsedTime(sh0).TotalMilliseconds:F0} ms"));
+            WarmPipelines();
             // the vertex cache's gather; a device that refuses it draws every draw by Vertices' per-draw path (said once), as
             // does HP3_VCACHE=0 (a measurement aid: the same frames without the cache, for byte comparisons)
             byte[] gc = Shaders.Load("ue2gather", "comp", fmt);
@@ -324,10 +349,20 @@ namespace HPEngine.Hp3
         }
 
         string UploadError;   // why the last Upload returned null
+        string UploadName;    // PlayBudget: what the next Upload is for (null: its size and format)
         SDL_GPUTexture* Upload(UE2TextureImage img)
         {
             var f = Fmt(img.D3DFormat);
             bool cube = img.Faces == 6;
+            long up0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            string what = UploadName; UploadName = null;
+            // a line of text drawn through the native font (UE2NativeTextChunk: its pixels are the text's, made when the text is
+            // first shown) is its own kind: no list can name it before the game writes the text
+            string kind = what is not null && what.StartsWith("nativetext(", StringComparison.Ordinal) ? "text lines" : "texture uploads";   // UE2NativeTextChunk.ToString
+            try { return UploadNow(img, f, cube); } finally { if (what != "") HPEngine.PlayBudget.WindowFirst(kind, 1, System.Diagnostics.Stopwatch.GetElapsedTime(up0).TotalMilliseconds, what ?? $"{img.Width}x{img.Height} fmt {img.D3DFormat}"); }
+        }
+        SDL_GPUTexture* UploadNow(UE2TextureImage img, SDL_GPUTextureFormat f, bool cube)
+        {
             if (!SDL_GPUTextureSupportsFormat(_dev, f, cube ? SDL_GPUTextureType.SDL_GPU_TEXTURETYPE_CUBE : SDL_GPUTextureType.SDL_GPU_TEXTURETYPE_2D, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER))
                 throw new NotSupportedException($"the GPU has no {f}{(cube ? " cube" : "")}");
             int levels = img.Mips.Length / img.Faces;
@@ -441,10 +476,68 @@ namespace HPEngine.Hp3
         // Pipeline per (primitive class, blending, Z, cull, fill, z-bias). D3D culls by screen winding: D3DCULL_CW (2) removes
         // clockwise triangles, D3DCULL_CCW (3) counter-clockwise ones; SDL_GPU's front face is the winding in the same
         // (D3D-like, y-up NDC) convention, so "cull CW" = front face CCW + cull back.
-        nint Pipeline(PipeKey key, int primClass, bool blend, uint src, uint dst, uint zfunc, bool zwrite, uint cull, uint fill, int zbias, int fsVariant)
+        const int ZBiasStep = 16;
+        // THE PIPELINES ARE MADE BEFORE PLAY (DECISIONS 2026-12-23, rule 3). A pipeline is a function of its key alone, so the
+        // states the game draws with are a table (Hp3/shaders/ue2ff.pipes.txt, the keys every map's census run asked for) and
+        // the device makes all of them when it is created, on the pool's threads (tested on Metal and on the Deck's Vulkan;
+        // SDL's header is silent on it and its Direct3D 12 code was only read: the DECISIONS entry). A key the table does not
+        // hold is a MISS: made at its first draw, counted, and named in the run's "[First]" line in the table's own form, so
+        // a player's log says which line to add. HP3_PIPE_WARM=0: nothing made ahead (a bench's before; every key a miss).
+        static readonly bool PipeWarmOff = Environment.GetEnvironmentVariable("HP3_PIPE_WARM") == "0";
+        static readonly PipeKey[] PipeTable;
+        public int PipeMisses;
+        static string PipeLine(PipeKey k) => $"{k.PrimClass} {(k.Blend ? 1 : 0)} {k.Src} {k.Dst} {k.ZFunc} {k.ZWrite} {k.Cull} {k.Fill} {k.ZBias} {(k.FsVariant < 6 ? "g" + k.FsVariant : PermNames[k.FsVariant - 6])}";
+        static PipeKey[] ReadPipeTable()
+        {
+            var keys = new List<PipeKey>();
+            using var st = typeof(UE2GpuDevice).Assembly.GetManifestResourceStream("HPEngine.shaders.ue2ff.pipes.txt")
+                ?? throw new InvalidOperationException("no embedded table HPEngine.shaders.ue2ff.pipes.txt");
+            using var rd = new System.IO.StreamReader(st);
+            for (string line; (line = rd.ReadLine()) != null;)
+            {
+                var f = line.Split('#')[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (f.Length == 0) continue;
+                int fs = f.Length == 10 ? f[9].Length == 2 && f[9][0] == 'g' && f[9][1] is >= '0' and <= '5' ? f[9][1] - '0' : Array.IndexOf(PermNames, f[9]) is >= 0 and var pi ? 6 + pi : -1 : -1;
+                if (fs < 0) throw new InvalidOperationException("ue2ff.pipes.txt: ten fields, the last g0..g5 or a line of ue2ff.perms.txt: " + line);
+                var key = new PipeKey(int.Parse(f[0]), f[1] == "1", uint.Parse(f[2]), uint.Parse(f[3]), uint.Parse(f[4]), uint.Parse(f[5]), uint.Parse(f[6]), uint.Parse(f[7]), int.Parse(f[8]), fs);
+                if (keys.Contains(key)) throw new InvalidOperationException("ue2ff.pipes.txt: a key listed twice: " + line);
+                keys.Add(key);
+            }
+            return keys.ToArray();
+        }
+        void WarmPipelines()
+        {
+            if (PipeWarmOff) return;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            var made = new nint[PipeTable.Length];
+            System.Threading.Tasks.Parallel.For(0, PipeTable.Length, i => { if (_fsVariant[PipeTable[i].FsVariant] != null) made[i] = CreatePipeline(PipeTable[i]); });
+            int n = 0;
+            for (int i = 0; i < made.Length; i++) if (made[i] != 0) { _pipes[PipeTable[i]] = made[i]; n++; }
+            Console.WriteLine(FormattableString.Invariant($"[HP3] pipelines made before play: {n} of the table's {PipeTable.Length} in {System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds:F0} ms"));
+        }
+        // A state the table does not hold is made here, inside the frame (counted, and named in the log as a table line): a
+        // pipeline carries the blend, depth and cull state, so no pipeline made ahead can draw in its place.
+        // The miss is named with the draw that asked for it (its vertex stream's kind and its first stage's texture): the
+        // state of a pipeline is the compiled pass of that draw's material, so the name says which material the table lacks.
+        nint Pipeline(PipeKey key, UE2ExecState s, UE2PassState ps)
         {
             if (_pipes.TryGetValue(key, out nint p)) return p;
+            object tex0 = ps.Texture[0];
+            string by = (s.Streams.Length > 0 ? s.Streams[0].Kind : "no stream") + " " + (tex0 is null ? "no texture" : ReferenceEquals(tex0, UEMaterialPass.LightmapTexture) ? "lightmap" : Label?.Invoke(tex0) ?? tex0.ToString());
+            _pipeBy[key] = by;
             long pipe0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            p = CreatePipeline(key);
+            if (p == 0) throw new InvalidOperationException("pipeline " + key + ": " + SDL_GetError());
+            PipeMisses++;
+            _pipesNew++; _pipesMs += System.Diagnostics.Stopwatch.GetElapsedTime(pipe0).TotalMilliseconds;
+            HPEngine.PlayBudget.WindowFirst("pipelines", 1, System.Diagnostics.Stopwatch.GetElapsedTime(pipe0).TotalMilliseconds, PipeLine(key) + " # " + by);
+            return _pipes[key] = p;
+        }
+        // The pipeline of a key (0: the device refused it, SDL_GetError). Reads only the device and the shaders: any thread.
+        nint CreatePipeline(PipeKey key)
+        {
+            int primClass = key.PrimClass, zbias = key.ZBias, fsVariant = key.FsVariant; bool blend = key.Blend, zwrite = key.ZWrite != 0;
+            uint src = key.Src, dst = key.Dst, zfunc = key.ZFunc, cull = key.Cull, fill = key.Fill;
             var attrs = stackalloc SDL_GPUVertexAttribute[12];
             int[] sizes = { 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4 };
             uint off = 0;
@@ -480,9 +573,12 @@ namespace HPEngine.Hp3
                     fill_mode = fill == 2 ? SDL_GPUFillMode.SDL_GPU_FILLMODE_LINE : SDL_GPUFillMode.SDL_GPU_FILLMODE_FILL,
                     front_face = cull == 2 ? SDL_GPUFrontFace.SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE : SDL_GPUFrontFace.SDL_GPU_FRONTFACE_CLOCKWISE,
                     cull_mode = cull is 2 or 3 ? SDL_GPUCullMode.SDL_GPU_CULLMODE_BACK : SDL_GPUCullMode.SDL_GPU_CULLMODE_NONE,
-                    // D3DRS_ZBIAS 0..16 pulls toward the viewer; its depth scale is driver-defined: one depth unit per step here.
+                    // D3DRS_ZBIAS 0..16 pulls toward the viewer (D3D8: coplanar polygons with the higher value appear in front);
+                    // what one step moves is the D3D8 driver's, not in HP3's binaries. NOT ORIGINAL, device-defined (DECISIONS
+                    // 2026-12-22 "HP3 ZBIAS step"): ZBiasStep depth units a step. One unit a step lost a projector batch's
+                    // shadow to the floor under it in whole frames (the two are transformed on different float paths).
                     enable_depth_bias = zbias != 0,
-                    depth_bias_constant_factor = -zbias,
+                    depth_bias_constant_factor = -zbias * ZBiasStep,
                 },
                 depth_stencil_state = new SDL_GPUDepthStencilState
                 {
@@ -492,13 +588,11 @@ namespace HPEngine.Hp3
                 },
                 target_info = new SDL_GPUGraphicsPipelineTargetInfo { color_target_descriptions = &ctd, num_color_targets = 1, depth_stencil_format = SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_D32_FLOAT, has_depth_stencil_target = true },
             };
-            p = (nint)SDL_CreateGPUGraphicsPipeline(_dev, &ci);
-            if (p == 0) throw new InvalidOperationException("pipeline " + key + ": " + SDL_GetError());
-            _pipesNew++; _pipesMs += System.Diagnostics.Stopwatch.GetElapsedTime(pipe0).TotalMilliseconds;
-            return _pipes[key] = p;
+            return (nint)SDL_CreateGPUGraphicsPipeline(_dev, &ci);
         }
         // Run log: the pipelines created since the last call and their time (the hitch line: a first draw waits for the driver).
         int _pipesNew; double _pipesMs;
+        readonly Dictionary<PipeKey, string> _pipeBy = new();   // a state made in play -> the draw that asked for it
         public (int Count, double Ms) TakeNewPipelines() { var r = (_pipesNew, _pipesMs); _pipesNew = 0; _pipesMs = 0; return r; }
 
         static readonly HashSet<uint> Ops = new() { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 24, 25, 26 };
@@ -539,6 +633,7 @@ namespace HPEngine.Hp3
                     _texCache.Remove(tex);   // a refusal below must not leave the released texture cached (released again by Dispose)
                     UE2TextureImage img = _textures(tex);
                     if (img is { RenderTarget: true }) { gt = Target(tex).color; target = true; goto bound; }
+                    UploadName = gt != 0 ? "" : Label?.Invoke(tex) ?? tex.ToString();   // "": new pixels of a texture already made (a procedural texture's tick), no first time
                     _texImage[tex] = img;
                     if (img is null && !_standIns) { Refuse("stage texture without pixels from Core: " + (Label?.Invoke(tex) ?? tex.ToString())); return; }
                     gt = img is null ? (nint)_standIn : (nint)Upload(img);
@@ -628,11 +723,119 @@ namespace HPEngine.Hp3
             if (_target is null && blend && src == 9 && dst == 3 && primClass == 0 && ps.PixelShader == 0 && stage0Target && !p.DebugCamera)
             { if (!ScissorOff && R(UE2PassState.FOGENABLE) == 0 && R(UE2PassState.TEXTUREFACTOR) == 0x7f7f7f) ProjectorScissor(p, ps, stages); }
             int fsv = (fast ? 4 : ps.PixelShader != 0 || stages <= 2 ? 2 : 0) + (misc[1] != 0 ? 1 : 0);   // the fragment entry (_fsVariant)
+            int perm = Perm(ps.PixelShader, stages, fu, cubeStage + 1, misc[1] != 0, out var permKey);
+            bool special = perm >= 0 && _fsVariant[6 + perm] != null;
+            if (special) { fsv = 6 + perm; PermDraws++; } else GeneralDraws++;
+            if (!special || PermCensus)
+            {
+                ref var seen = ref CollectionsMarshal.GetValueRefOrAddDefault(_permSeen, permKey, out bool known);
+                if (!known) { seen.FU = fu[..96]; if (!special) GeneralCascades++; }
+                seen.Draws++; seen.Vertices += p.Count;
+            }
             var pk = new PipeKey(primClass, blend, src, dst, R(UE2PassState.ZFUNC, 4), R(UE2PassState.ZWRITEENABLE, 1), R(UE2PassState.CULLMODE, 1), R(UE2PassState.FILLMODE, 3), s.ZBias, fsv);
-            p.Pipe = Pipeline(pk, primClass, blend, src, dst, pk.ZFunc, pk.ZWrite != 0, pk.Cull, pk.Fill, s.ZBias, fsv);
+            p.Pipe = Pipeline(pk, s, ps);
             _frame.Add(p);
             if (fast) FixedCascadeDraws++;
             Draws++;
+        }
+
+        // NOT ORIGINAL in its scheduling only (render scheduling, CLAUDE.md §1; DECISIONS 2026-12-23 "HP3 cascade
+        // permutations"): the fragment entry compiled for exactly this pass's cascade (ue2ff.hlsl fs_perm), when
+        // ue2ff.perms.txt lists it: the same Arg / Combine expressions as the general entries with the pass's words as
+        // compile-time constants, so a pixel does not walk the interpreter. A cascade's key: the terrain pixel shader, or the
+        // stage count and per stage the two ops, the arguments those ops read (an argument an op does not read does not
+        // tell two cascades apart) and the result register; the cube stage; the alpha test. HP3_PERM=0 (a measurement aid):
+        // every pass through the general entries. Every run counts the draws either way and the distinct cascades the general
+        // entries drew, and says so at exit ("[HP3] cascades: ..."; per window in the "[HP3perf]" lines). HP3_PERM_CENSUS=1
+        // (the aid that fills the table, and what a player's log needs to tell which cascades to add): at exit one "[HP3perm]"
+        // line per cascade the run drew - its draws, its vertices, its permutation or "-", then the table's line for it.
+        readonly record struct PermKey(ulong S0, ulong S1, ulong S2, ulong S3, int Misc);
+        static readonly bool PermOff = Environment.GetEnvironmentVariable("HP3_PERM") == "0";
+        static readonly bool PermCensus = Environment.GetEnvironmentVariable("HP3_PERM_CENSUS") == "1";
+        static readonly string[] PermNames;
+        static readonly Dictionary<PermKey, int> PermIndex = new();
+        readonly Dictionary<PermKey, (long Draws, long Vertices, uint[] FU)> _permSeen = new();   // the cascades the general entries drew; with HP3_PERM_CENSUS every cascade
+        bool _permFailSaid;
+        const int PermStages = 4;   // the most stages a permutation's key holds
+
+        // which of ARG0 / ARG1 / ARG2 (bits 0..2) a D3DTEXTUREOP reads (ue2ff.hlsl Combine)
+        static int ArgsRead(uint op) => op switch { 1 => 0, 2 => 2, 3 => 4, 25 or 26 => 7, _ => 6 };
+
+        // the cascade's key from the stage words (fu as Draw fills it: Op at 4k, CArg at 32 + 4k, AArg at 64 + 4k); false
+        // when no permutation can hold it (more than PermStages stages)
+        static bool PermKeyOf(int pixelShader, int stages, uint[] fu, int cube, bool alphaTest, out PermKey key)
+        {
+            key = default;
+            int misc = pixelShader | cube << 2 | (alphaTest ? 1 << 6 : 0);
+            if (pixelShader != 0) { key = new PermKey(0, 0, 0, 0, misc); return true; }
+            if (stages is < 1 or > PermStages) return false;
+            Span<ulong> w = stackalloc ulong[PermStages];
+            w.Clear();
+            for (int k = 0; k < stages; k++)
+            {
+                uint cop = fu[4 * k], aop = fu[4 * k + 1];
+                int cr = ArgsRead(cop), ar = ArgsRead(aop);
+                ulong v = (cop & 0xff) | (ulong)(aop & 0xff) << 32;
+                for (int j = 0; j < 3; j++)
+                {
+                    if ((cr >> j & 1) != 0) v |= (ulong)(fu[32 + 4 * k + j] & 0xff) << (8 + 8 * j);
+                    if ((ar >> j & 1) != 0) v |= (ulong)(fu[64 + 4 * k + j] & 0xff) << (40 + 8 * j);
+                }
+                w[k] = v;
+                if (fu[4 * k + 2] == 5) misc |= 1 << (11 + k);   // D3DTA_TEMP as the result register
+            }
+            key = new PermKey(w[0], w[1], w[2], w[3], misc | stages << 7);
+            return true;
+        }
+        // the pass's permutation (an index into PermNames), -1 when the table has none for its cascade
+        static int Perm(int pixelShader, int stages, uint[] fu, int cube, bool alphaTest, out PermKey key)
+            => PermKeyOf(pixelShader, stages, fu, cube, alphaTest, out key) && !PermOff && PermIndex.TryGetValue(key, out int i) ? i : -1;
+
+        // The table (Hp3/shaders/ue2ff.perms.txt, the one build.sh compiles the blobs from): a line is
+        // "<name> <EPixelShader> <cube stage + 1> <alpha test> <stage> ...", a stage "COLOROP,COLORARG0,COLORARG1,COLORARG2,
+        // ALPHAOP,ALPHAARG0,ALPHAARG1,ALPHAARG2,RESULTARG"; '#' starts a comment.
+        static UE2GpuDevice()
+        {
+            var names = new List<string>();
+            using (var st = typeof(UE2GpuDevice).Assembly.GetManifestResourceStream("HPEngine.shaders.ue2ff.perms.txt")
+                ?? throw new InvalidOperationException("no embedded table HPEngine.shaders.ue2ff.perms.txt"))
+            using (var rd = new System.IO.StreamReader(st))
+                for (string line; (line = rd.ReadLine()) != null;)
+                {
+                    var f = line.Split('#')[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (f.Length == 0) continue;
+                    var fu = new uint[96];
+                    int stages = f.Length - 4;
+                    for (int k = 0; k < stages; k++)
+                    {
+                        var o = Array.ConvertAll(f[4 + k].Split(','), uint.Parse);
+                        if (o.Length != 9) throw new InvalidOperationException("ue2ff.perms.txt: a stage has nine numbers: " + line);
+                        fu[4 * k] = o[0]; fu[4 * k + 1] = o[4]; fu[4 * k + 2] = o[8];
+                        for (int j = 0; j < 3; j++) { fu[32 + 4 * k + j] = o[1 + j]; fu[64 + 4 * k + j] = o[5 + j]; }
+                    }
+                    if (!PermKeyOf(int.Parse(f[1]), stages, fu, int.Parse(f[2]), f[3] == "1", out var key) || !PermIndex.TryAdd(key, names.Count))
+                        throw new InvalidOperationException("ue2ff.perms.txt: a cascade no permutation can hold, or one listed twice: " + line);
+                    names.Add(f[0]);
+                }
+            PermNames = names.ToArray();
+            PipeTable = ReadPipeTable();
+        }
+        // the table's line for a cascade (without its name): the arguments its ops do not read as 0
+        static string PermLine(PermKey key, uint[] fu)
+        {
+            int ps = key.Misc & 3, stages = key.Misc >> 7 & 15;
+            var sb = new System.Text.StringBuilder($"{ps} {key.Misc >> 2 & 15} {key.Misc >> 6 & 1}");
+            for (int k = 0; k < (ps != 0 ? 0 : stages); k++)
+            {
+                uint cop = fu[4 * k], aop = fu[4 * k + 1];
+                int cr = ArgsRead(cop), ar = ArgsRead(aop);
+                sb.Append($" {cop}");
+                for (int j = 0; j < 3; j++) sb.Append($",{((cr >> j & 1) != 0 ? fu[32 + 4 * k + j] : 0)}");
+                sb.Append($",{aop}");
+                for (int j = 0; j < 3; j++) sb.Append($",{((ar >> j & 1) != 0 ? fu[64 + 4 * k + j] : 0)}");
+                sb.Append($",{fu[4 * k + 2]}");
+            }
+            return sb.ToString();
         }
 
         // The fixed cascade (ue2ff.hlsl ShadeFast) when the pass's stages allow it: no terrain pixel shader, one to four stages,
@@ -723,6 +926,22 @@ namespace HPEngine.Hp3
         static bool IsIdentity(float[] m) { for (int i = 0; i < 16; i++) if (m[i] != Identity[i]) return false; return true; }
         static void Color(uint c, Span<float> o, int at) { o[at] = (c >> 16 & 0xff) / 255f; o[at + 1] = (c >> 8 & 0xff) / 255f; o[at + 2] = (c & 0xff) / 255f; o[at + 3] = (c >> 24) / 255f; }
 
+        // A texture of the level's precache list (UE2RenderList.PrecacheTextures), made now as its first draw would make it.
+        // One Core has no pixels for, a render target, or one already made: nothing (its draw decides, as before).
+        public bool Precache(object tex)
+        {
+            if (tex is null || _texCache.ContainsKey(tex)) return false;
+            UE2TextureImage img = _textures(tex);
+            if (img is null || img.RenderTarget) return false;
+            UploadName = Label?.Invoke(tex) ?? tex.ToString();
+            nint gt = (nint)Upload(img);
+            if (gt == 0) return false;
+            _texImage[tex] = img;
+            if (img.Faces == 6) _cubes.Add(gt);
+            _texCache[tex] = gt;
+            return true;
+        }
+
         public void Flush(object cacheId)
         {
             _streamCache.Remove(cacheId); _indexCache.Remove(cacheId);
@@ -734,6 +953,8 @@ namespace HPEngine.Hp3
         // The level the frames came from is gone (between two frames): everything kept per object of Core's goes, on the GPU and
         // here. A texture, stream or target still in use is uploaded again by its next draw (the frame carries its data). Kept,
         // each level left its textures and vertices on the card and, through the keys, itself in memory (~200 MB a level).
+        // The [Mem] line (LoadSettle.Run): what the device keeps per object of Core's, read at a level load.
+        public string TextureMemory() => $"device textures {_texCache.Count}, targets {_targets.Count}, streams {_streamCache.Count}, vertex lists {_vcache.Count}";
         public void LevelGone()
         {
             foreach (nint t in _texCache.Values) if (t != (nint)_standIn) SDL_ReleaseGPUTexture(_dev, (SDL_GPUTexture*)t);
@@ -1228,10 +1449,28 @@ namespace HPEngine.Hp3
             _window = window;
             return true;
         }
+        // The swapchain acquire's wait (FramePacing.cs PresentClock, as HP1/HP2's renderer times it): on a VSYNC swapchain the
+        // acquire holds the window thread until the display frees an image.
+        public readonly HPEngine.PresentClock Presents = new();
+        // HPENGINE_TEST_ACQUIRE_MS=<ms> (a test hook for hidden runs, which have no swapchain; inert unset): every frame's
+        // acquire holds the thread that long, as the author's Steam Deck did for minutes (2026-12-22: end+present 5 ms a
+        // frame instead of 1.2). It shows what the loop does while it is held, nothing about a display.
+        static readonly double TestAcquireMs = double.TryParse(Environment.GetEnvironmentVariable("HPENGINE_TEST_ACQUIRE_MS"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v) && v > 0 ? v : 0;
         void Blit(SDL_GPUCommandBuffer* cmd)
         {
             SDL_GPUTexture* sc; uint sw, sh;
-            if (_window == null || !SDL_WaitAndAcquireGPUSwapchainTexture(cmd, _window, &sc, &sw, &sh) || sc == null) return;   // minimized: nothing to show
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            double At(long t) => t / (double)System.Diagnostics.Stopwatch.Frequency;
+            if (_window == null)
+            {
+                if (TestAcquireMs <= 0) return;
+                while (System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds < TestAcquireMs)
+                    if (TestAcquireMs - System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds > 2) System.Threading.Thread.Sleep(1); else System.Threading.Thread.SpinWait(200);
+                Presents.Acquired(At(t0), At(System.Diagnostics.Stopwatch.GetTimestamp()));
+                return;
+            }
+            if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, _window, &sc, &sw, &sh) || sc == null) return;   // minimized: nothing to show
+            Presents.Acquired(At(t0), At(System.Diagnostics.Stopwatch.GetTimestamp()));
             Present(cmd, sc, sw, sh, SDL_GetGPUSwapchainTextureFormat(_dev, _window));
         }
 
@@ -1426,8 +1665,9 @@ namespace HPEngine.Hp3
             float[] tm = ps.TexMatrix[0], w = p.World, v = p.View, pr = p.Proj;
             if (tm is null || w is null || v is null || pr is null || p.Count % 3 != 0) return;
             double minX = double.PositiveInfinity, minY = double.PositiveInfinity, maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+            // a triangle cut by six planes has at most nine corners: the two polygons live on the stack (x, y, z per corner)
             Span<double> tri = stackalloc double[12];
-            var a = new List<double[]>(8); var b = new List<double[]>(8);
+            Span<double> a = stackalloc double[3 * 12], b = stackalloc double[3 * 12];
             for (int i = 0; i < p.Count; i += 3)
             {
                 for (int k = 0; k < 3; k++)
@@ -1442,39 +1682,41 @@ namespace HPEngine.Hp3
                 }
                 for (int sign = -1; sign <= 1; sign += 2)
                 {
-                    a.Clear();
-                    for (int k = 0; k < 3; k++) a.Add(new[] { tri[4 * k], tri[4 * k + 1], tri[4 * k + 2], 1.0 });
+                    int na = 3, nb;
+                    for (int k = 0; k < 3; k++) { a[3 * k] = tri[4 * k]; a[3 * k + 1] = tri[4 * k + 1]; a[3 * k + 2] = tri[4 * k + 2]; }
                     // the stage coordinate t = (P, 1) * TexM: u = t.x / t.z, v = t.y / t.z in [0,1] <=> sign*t.x, sign*(t.z - t.x),
                     // sign*t.y, sign*(t.z - t.y), sign*t.z all >= 0 for one sign; then in front of the camera (clip w > 0)
-                    for (int plane = 0; plane < 6 && a.Count > 0; plane++)
+                    for (int plane = 0; plane < 6 && na > 0; plane++)
                     {
-                        b.Clear();
-                        for (int e = 0; e < a.Count; e++)
+                        nb = 0;
+                        for (int e = 0; e < na; e++)
                         {
-                            double[] c0 = a[e], c1 = a[(e + 1) % a.Count];
-                            double f0 = Plane(c0, plane, sign), f1 = Plane(c1, plane, sign);
-                            if (f0 >= 0) b.Add(c0);
+                            int e1 = (e + 1) % na;
+                            double c00 = a[3 * e], c01 = a[3 * e + 1], c02 = a[3 * e + 2], c10 = a[3 * e1], c11 = a[3 * e1 + 1], c12 = a[3 * e1 + 2];
+                            double f0 = Plane(c00, c01, c02, plane, sign), f1 = Plane(c10, c11, c12, plane, sign);
+                            if (f0 >= 0) { b[3 * nb] = c00; b[3 * nb + 1] = c01; b[3 * nb + 2] = c02; nb++; }
                             if (f0 >= 0 != f1 >= 0)
                             {
                                 double q = f0 / (f0 - f1);
-                                b.Add(new[] { c0[0] + (c1[0] - c0[0]) * q, c0[1] + (c1[1] - c0[1]) * q, c0[2] + (c1[2] - c0[2]) * q, 1.0 });
+                                b[3 * nb] = c00 + (c10 - c00) * q; b[3 * nb + 1] = c01 + (c11 - c01) * q; b[3 * nb + 2] = c02 + (c12 - c02) * q; nb++;
                             }
                         }
-                        (a, b) = (b, a);
+                        Span<double> t2 = a; a = b; b = t2; na = nb;
                     }
-                    foreach (var c in a)
+                    for (int e = 0; e < na; e++)
                     {
-                        double cx = c[0] * pr[0] + c[1] * pr[4] + c[2] * pr[8] + pr[12], cy = c[0] * pr[1] + c[1] * pr[5] + c[2] * pr[9] + pr[13];
-                        double cw = c[0] * pr[3] + c[1] * pr[7] + c[2] * pr[11] + pr[15];
+                        double c0 = a[3 * e], c1 = a[3 * e + 1], c2 = a[3 * e + 2];
+                        double cx = c0 * pr[0] + c1 * pr[4] + c2 * pr[8] + pr[12], cy = c0 * pr[1] + c1 * pr[5] + c2 * pr[9] + pr[13];
+                        double cw = c0 * pr[3] + c1 * pr[7] + c2 * pr[11] + pr[15];
                         double sx = (cx / cw * 0.5 + 0.5) * Width, sy = (0.5 - cy / cw * 0.5) * Height;
                         minX = Math.Min(minX, sx); maxX = Math.Max(maxX, sx); minY = Math.Min(minY, sy); maxY = Math.Max(maxY, sy);
                     }
                 }
             }
-            double Plane(double[] c, int plane, int sign)
+            double Plane(double c0, double c1, double c2, int plane, int sign)
             {
-                double tx = c[0] * tm[0] + c[1] * tm[4] + c[2] * tm[8] + tm[12], ty = c[0] * tm[1] + c[1] * tm[5] + c[2] * tm[9] + tm[13];
-                double tz = c[0] * tm[2] + c[1] * tm[6] + c[2] * tm[10] + tm[14];
+                double tx = c0 * tm[0] + c1 * tm[4] + c2 * tm[8] + tm[12], ty = c0 * tm[1] + c1 * tm[5] + c2 * tm[9] + tm[13];
+                double tz = c0 * tm[2] + c1 * tm[6] + c2 * tm[10] + tm[14];
                 return plane switch
                 {
                     0 => sign * tx,
@@ -1482,7 +1724,7 @@ namespace HPEngine.Hp3
                     2 => sign * ty,
                     3 => sign * (tz - ty),
                     4 => sign * tz,
-                    _ => c[0] * pr[3] + c[1] * pr[7] + c[2] * pr[11] + pr[15] - 1e-6,
+                    _ => c0 * pr[3] + c1 * pr[7] + c2 * pr[11] + pr[15] - 1e-6,
                 };
             }
             if (double.IsPositiveInfinity(minX)) { p.SX = p.SY = 0; p.SW = p.SH = -1; return; }   // nothing reaches [0,1]^2: no pixel
@@ -1992,6 +2234,23 @@ namespace HPEngine.Hp3
             // instance teardown on a Wayland/gamescope display touched the destroyed surface: SIGSEGV at exit on the Steam Deck),
             // and the `using` at the end of Run comes back here.
             if (_dev == null) return;
+            Console.WriteLine($"[HP3] cascades: {PermDraws} draws specialised, {GeneralDraws} general ({GeneralCascades} distinct{(GeneralCascades > 0 && !PermCensus ? "; HP3_PERM_CENSUS=1 lists them" : "")})");
+            // the pipeline states this run drew with that ue2ff.pipes.txt does not list, in the table's form (HP3_PIPE_CENSUS=1: every state)
+            {
+                var table = new HashSet<PipeKey>(PipeTable); int outside = 0;
+                foreach (PipeKey k in _pipes.Keys) if (!table.Contains(k)) outside++;
+                Console.WriteLine($"[HP3] pipelines: {_pipes.Count} states drawn or made ahead, {outside} outside the table, {PipeMisses} made in play");
+                bool all = Environment.GetEnvironmentVariable("HP3_PIPE_CENSUS") == "1";
+                foreach (PipeKey k in _pipes.Keys) if (all || !table.Contains(k)) Console.WriteLine("[HP3pipe] " + PipeLine(k) + (_pipeBy.TryGetValue(k, out string by) ? " # " + by : ""));
+            }
+            // and the cascades it drew that ue2ff.perms.txt does not list, as that table's stages (tools/hp3_pipes.py reads both)
+            if (!PermCensus)
+                foreach (var (key, v) in _permSeen)
+                    if (!PermIndex.ContainsKey(key) && !((key.Misc & 3) == 0 && (key.Misc >> 7 & 15) == 0))
+                        Console.WriteLine($"[HP3perm] draws={v.Draws} vertices={v.Vertices} - {PermLine(key, v.FU)}");
+            if (PermCensus)
+                foreach (var (key, v) in System.Linq.Enumerable.OrderByDescending(_permSeen, kv => kv.Value.Vertices))
+                    Console.WriteLine($"[HP3perm] draws={v.Draws} vertices={v.Vertices} {(PermIndex.TryGetValue(key, out int pi) ? PermNames[pi] : "-")} {((key.Misc & 3) == 0 && (key.Misc >> 7 & 15) == 0 ? "(over " + PermStages + " stages)" : PermLine(key, v.FU))}");
             if (Environment.GetEnvironmentVariable("HP3_VLIST_LIMIT") is not null) Console.WriteLine($"[HP3] vertex cache: list-hit+gather frames={MixedFrames}");
             if (Environment.GetEnvironmentVariable("HP3_VCACHE_STATS") == "1")
             {
@@ -2025,7 +2284,7 @@ namespace HPEngine.Hp3
             foreach (nint f in _gfill) if (f != 0) SDL_ReleaseGPUBuffer(_dev, (SDL_GPUBuffer*)f);
             foreach (nint b in _lb) SDL_ReleaseGPUBuffer(_dev, (SDL_GPUBuffer*)b);
             _lb.Clear(); _lists.Clear(); _lseen.Clear(); _lseenNext.Clear();
-            SDL_ReleaseGPUShader(_dev, _vs); foreach (var f in _fsVariant) SDL_ReleaseGPUShader(_dev, f);
+            SDL_ReleaseGPUShader(_dev, _vs); foreach (var f in _fsVariant) if (f != null) SDL_ReleaseGPUShader(_dev, f);
             foreach (nint p in _gammaPipes.Values) if (p != 0) SDL_ReleaseGPUGraphicsPipeline(_dev, (SDL_GPUGraphicsPipeline*)p);
             if (_gammaVs != null) SDL_ReleaseGPUShader(_dev, _gammaVs);
             if (_gammaFs != null) SDL_ReleaseGPUShader(_dev, _gammaFs);

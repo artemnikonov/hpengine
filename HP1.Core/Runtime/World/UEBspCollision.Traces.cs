@@ -457,9 +457,14 @@ namespace HP1.UEScript
                 }
                 return new BspPointHit(outside == 0, point, Vector3.zero, prev * 2 + side);
             }
-            var w = new PointBox(this, point, extent, coords);
-            int clear = w.Visit(0, 0, RootOutside & 1);
-            return new BspPointHit(clear == 0, w.ResultLocation, w.ResultNormal, w.ResultItem);
+            var buffers = SweepBuffers.Acquire();
+            try
+            {
+                var w = new PointBox(this, point, extent, coords, buffers);
+                int clear = w.Visit(0, 0, RootOutside & 1);
+                return new BspPointHit(clear == 0, w.ResultLocation, w.ResultNormal, w.ResultItem);
+            }
+            finally { SweepBuffers.Release(buffers); }
         }
 
         // FBspNode::IsCsg(ExtraFlags) — Engine.dll 0x1042cda0 (thunk_FUN_1042cda0,

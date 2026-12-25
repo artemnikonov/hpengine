@@ -215,6 +215,56 @@ namespace HP1.UEScript
         // 2 transpose(Camera * M) (the reflection's cube map, ApplyTexModifier source 10); 0 none. The frontend re-aims such a
         // stage at a display frame's interpolated camera.
         public readonly byte[] CameraStage = new byte[8];
+        // NOT ORIGINAL, render only (D-93 "HP3 display interpolation", material time; no judge reads it): how the pass depends
+        // on Level.TimeSeconds, null: it does not. TimeStage[k]: stage k's modifier matrix (ApplyTexModifier's Info.Matrix) as
+        // a function of the time; TimeColor: the pass's TFACTOR (a FadeColor). The frontend evaluates them at a display
+        // frame's time between two ticks; a tick's own frame keeps the words compiled here.
+        public UEMaterialTimeStage[] TimeStage;
+        public UEMaterialTimeColor TimeColor;
+    }
+
+    /// <summary>NOT ORIGINAL, render only: one factor of a stage's modifier matrix, its inputs copied at the compile (the
+    /// material objects are not read again). Value is the body the compile itself ran (the original's GetMatrix).</summary>
+    public abstract class UEMaterialTimeStep
+    {
+        internal abstract float[] Value(float time);
+        // the same at a display frame's time between two ticks (a triggered panner is not shown before its trigger)
+        internal virtual float[] Presented(float time) => Value(time);
+        // info' = info * Value (Check's FMatrix::operator*=)
+        internal virtual float[] Apply(float[] info, float time, bool presented) => UEMaterialCompiler.MulMatrix(info, presented ? Presented(time) : Value(time));
+    }
+
+    /// <summary>NOT ORIGINAL, render only: a pass's TFACTOR as a function of Level.TimeSeconds: a FadeColor's inputs copied at
+    /// the compile (AlphaOnly: its alpha in all four bytes, the shader's specular mask).</summary>
+    public sealed class UEMaterialTimeColor
+    {
+        internal readonly uint Type, Color1, Color2; internal readonly float Phase, Period; readonly bool _alphaOnly;
+        internal UEMaterialTimeColor(uint type, uint c1, uint c2, float phase, float period, bool alphaOnly)
+        { Type = type; Color1 = c1; Color2 = c2; Phase = phase; Period = period; _alphaOnly = alphaOnly; }
+        internal UEMaterialTimeColor Alpha() => new(Type, Color1, Color2, Phase, Period, alphaOnly: true);
+        public uint Color(float time)
+        {
+            uint c = UEMaterialCompiler.FadeValue(Type, Color1, Color2, Phase, Period, time);
+            return _alphaOnly ? (c >> 24) * 0x01010101 : c;
+        }
+    }
+
+    /// <summary>NOT ORIGINAL, render only: a stage's Info.Matrix as a function of Level.TimeSeconds: Base, then every step the
+    /// compile applied after it, in its order.</summary>
+    public sealed class UEMaterialTimeStage
+    {
+        readonly float[] _base; readonly UEMaterialTimeStep[] _steps;
+        /// <summary>The stage's texture matrix is Info.Matrix itself (ApplyTexModifier's sources 0..7, 9 and 11; the transform
+        /// is off while a non-projected one is the identity). False: the camera is in it too, or the stage has no matrix.</summary>
+        public readonly bool Plain;
+        internal UEMaterialTimeStage(float[] @base, UEMaterialTimeStep[] steps, bool plain) { _base = @base; _steps = steps; Plain = plain; }
+        /// <summary>Info.Matrix at `time`: exact (the compile's own arithmetic) or as presented between two ticks.</summary>
+        public float[] Matrix(float time, bool presented)
+        {
+            float[] m = _base;
+            foreach (UEMaterialTimeStep st in _steps) m = st.Apply(m, time, presented);
+            return m;
+        }
     }
 
     public sealed class UEMaterialCompiler
@@ -259,6 +309,7 @@ namespace HP1.UEScript
             Array.Copy(s_template, p.W, UEMaterialPass.Words);
             Array.Clear(p.Tex);
             Array.Clear(p.CameraStage);
+            p.TimeStage = null; p.TimeColor = null;
             return p;
         }
 
@@ -276,8 +327,18 @@ namespace HP1.UEScript
             public bool AlphaBlend;
             public UEMaterialNode BestFallbackPoint, Opacity;
             public bool OverrideTexModifier;
-            public Info Clone() { var c = (Info)MemberwiseClone(); c.Matrix = (float[])Matrix.Clone(); return c; }
+            // NOT ORIGINAL, render only (UEMaterialPass.TimeStage): Matrix's factors from the first one that reads the time
+            // on (TimeBase: Matrix before it); null: Matrix does not depend on the time
+            public float[] TimeBase;
+            public List<UEMaterialTimeStep> TimeSteps;
+            public Info Clone()
+            {
+                var c = (Info)MemberwiseClone(); c.Matrix = (float[])Matrix.Clone();
+                if (TimeSteps is not null) c.TimeSteps = new(TimeSteps);
+                return c;
+            }
         }
+        internal static float[] MulMatrix(float[] a, float[] b) => Mul(a, b);
 
         static float[] Identity() => new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
         // Original: Core.dll ??9FMatrix@@QBEHAAV0@@Z [HP3 0x10108420] against FMatrix::Identity (float compares)
@@ -350,6 +411,13 @@ namespace HP1.UEScript
         // and rewrites at every fading sequence's PreSetMaterial: process globals in the original, statics here.
         public static readonly UEMaterialNode FadeColor = new() { Id = "@FadeColor", Classes = new[] { "ConstantColor", "ConstantMaterial", "RenderedMaterial", "Material" } };
         public static readonly UEMaterialNode FadeCombiner = NewFadeCombiner();
+        // A new level (UE2MaterialBinder.LevelGone): the two materials PreSetMaterial wrote for the last fading sequence and
+        // the terrain layer's (SetTerrainMaterial), each written again before the node is next compiled.
+        internal static void LevelGone()
+        {
+            Render.UE2MaterialBinder.Forget(FadeColor); Render.UE2MaterialBinder.Forget(FadeCombiner, "Material1", "Material2");
+            Render.UE2MaterialBinder.Forget(TerrainLayerMatrix, "Material"); Render.UE2MaterialBinder.Forget(TerrainWeightMatrix, "Material"); Render.UE2MaterialBinder.Forget(TerrainOpacity);
+        }
         static UEMaterialNode NewFadeCombiner()
         {
             var c = new UEMaterialNode { Id = "@FadeCombiner", Classes = new[] { "Combiner", "Material" } };
@@ -449,56 +517,81 @@ namespace HP1.UEScript
         // Original: Engine.dll ?GetMatrix@UTexModifier@@UAEPAVFMatrix@@M@Z [HP3 0x1032a7e0] (null)
         // Original: Engine.dll ?GetMatrix@UTexEnvMap@@UAEPAVFMatrix@@M@Z [HP3 0x10442a50]
         // Original: Engine.dll ?GetMatrix@UTexMatrix@@UAEPAVFMatrix@@M@Z [HP3 0x1032b020]
-        static float[] GetMatrix(UEMaterialNode m, float time)
+        // step (NOT ORIGINAL, render only): the matrix as a function of the time when it reads the time, else null.
+        static float[] GetMatrix(UEMaterialNode m, float time, out UEMaterialTimeStep step)
         {
+            step = null;
             if (m.IsA("TexEnvMap"))
             {
                 uint t = m.U("EnvMapType");
                 if (t == 0) m.V["TexCoordSource"] = 10; else if (t == 1) m.V["TexCoordSource"] = 11;
                 return null;
             }
-            if (m.IsA("TexPannerTriggered")) return PannerMatrix(m, TriggeredTime(m, time));
-            if (m.IsA("TexPanner")) return PannerMatrix(m, time);
+            if (m.IsA("TexPanner")) return Stored(m, step = new PannerStep(m, m.IsA("TexPannerTriggered")), time);
             if (m.IsA("TexScaler")) return ScalerMatrix(m);
             if (m.IsA("TexMatrix")) return LoadMatrix(m, "Matrix");
-            if (m.IsA("TexRotator")) return RotatorMatrix(m, time);
+            if (m.IsA("TexRotator"))
+            {
+                var r = new RotatorStep(m);
+                if (r.Type is 1 or 2) step = r;
+                return Stored(m, r, time);
+            }
             if (m.IsA("TexOscillatorTriggered")) throw new UEMaterialUnported("TexOscillatorTriggered.GetMatrix");
-            if (m.IsA("TexOscillator")) return OscillatorMatrix(m, time);
+            if (m.IsA("TexOscillator")) return Stored(m, step = new OscillatorStep(m), time);
             return null;
+        }
+        // the matrix is cached in the object (M)
+        static float[] Stored(UEMaterialNode m, UEMaterialTimeStep s, float time)
+        {
+            float[] v = s.Value(time);
+            StoreMatrix(m, "M", v);
+            return v;
         }
 
         // Original: Engine.dll ?GetMatrix@UTexPanner@@UAEPAVFMatrix@@M@Z [HP3 0x10442060]
         // d = PanDirection.Vector(); for X then Y: a = f32(d * PanRate * Time * (1/1024)) (one x87 register chain, PC64),
         // then f32((a - appFloor(a)) * 1024) into M[2][0] / M[2][1] of an identity; the matrix is cached in the object (M).
-        static float[] PannerMatrix(UEMaterialNode m, float time)
+        sealed class PannerStep : UEMaterialTimeStep
         {
-            var d = UEValue.RotatorToVector(new UERotator((int)m.U("PanDirection.Pitch"), (int)m.U("PanDirection.Yaw"), (int)m.U("PanDirection.Roll")));
-            float rate = m.F("PanRate");
-            float[] v = Identity();
-            v[8] = Wrap(d.x); v[9] = Wrap(d.y);
-            StoreMatrix(m, "M", v);
-            return v;
-            float Wrap(float dir)
+            readonly float _dx, _dy, _rate;
+            readonly bool _isTriggered, _reverse; readonly float _triggered, _max;
+            public PannerStep(UEMaterialNode m, bool triggered)
             {
-                float a = X87Ext.Round64(X87Ext.Round64(X87Ext.From(dir) * X87Ext.From(rate)) * X87Ext.From(time)).ToFloat() * (1f / 1024f);
-                return (float)(((double)a - (int)Math.Floor((double)a)) * 1024.0);   // fild of appFloor's int: +0 for a = -0
+                var d = UEValue.RotatorToVector(new UERotator((int)m.U("PanDirection.Pitch"), (int)m.U("PanDirection.Yaw"), (int)m.U("PanDirection.Roll")));
+                _dx = d.x; _dy = d.y; _rate = m.F("PanRate");
+                if (!(_isTriggered = triggered)) return;
+                _triggered = m.F("TriggeredTime");
+                if (_triggered < 0f) return;
+                _max = (float)((double)m.F("StopAfterPeriod") / m.F("PanRate")); _reverse = m.B("Reverse");
             }
-        }
+            internal override float[] Value(float time)
+            {
+                if (_isTriggered) time = TriggeredTime(time);
+                float[] v = Identity();
+                v[8] = Wrap(_dx); v[9] = Wrap(_dy);
+                return v;
+                float Wrap(float dir)
+                {
+                    float a = X87Ext.Round64(X87Ext.Round64(X87Ext.From(dir) * X87Ext.From(_rate)) * X87Ext.From(time)).ToFloat() * (1f / 1024f);
+                    return (float)(((double)a - (int)Math.Floor((double)a)) * 1024.0);   // fild of appFloor's int: +0 for a = -0
+                }
+            }
+            // a display frame's time before the trigger's (the trigger fell between the two ticks) is shown at the trigger's
+            internal override float[] Presented(float time) => Value(_isTriggered && _triggered >= 0f && time < _triggered ? _triggered : time);
 
-        // Original: Engine.dll ?GetMatrix@UTexPannerTriggered@@UAEPAVFMatrix@@M@Z [HP3 0x10442dd0] (GIsEditor is 0 in the game)
-        static float TriggeredTime(UEMaterialNode m, float time)
-        {
-            float triggered = m.F("TriggeredTime");
-            if (triggered < 0f) return 0f;
-            float max = (float)((double)m.F("StopAfterPeriod") / m.F("PanRate"));
-            X87Ext t = X87Ext.Round64(X87Ext.From(time) - X87Ext.From(triggered));
-            if (m.B("Reverse"))
+            // Original: Engine.dll ?GetMatrix@UTexPannerTriggered@@UAEPAVFMatrix@@M@Z [HP3 0x10442dd0] (GIsEditor is 0 in the game)
+            float TriggeredTime(float time)
             {
-                t = X87Ext.Round64(X87Ext.From(max) - t);
-                if ((X87Ext.Fcom(t, X87Ext.From(0f)) & (X87Ext.C0 | X87Ext.C2)) == X87Ext.C0) return 0f;   // t < 0
+                if (_triggered < 0f) return 0f;
+                X87Ext t = X87Ext.Round64(X87Ext.From(time) - X87Ext.From(_triggered));
+                if (_reverse)
+                {
+                    t = X87Ext.Round64(X87Ext.From(_max) - t);
+                    if ((X87Ext.Fcom(t, X87Ext.From(0f)) & (X87Ext.C0 | X87Ext.C2)) == X87Ext.C0) return 0f;   // t < 0
+                }
+                else if ((X87Ext.Fcom(t, X87Ext.From(_max)) & (X87Ext.C0 | X87Ext.C3)) == 0) return _max;        // t > max
+                return t.ToFloat();
             }
-            else if ((X87Ext.Fcom(t, X87Ext.From(max)) & (X87Ext.C0 | X87Ext.C3)) == 0) return max;        // t > max
-            return t.ToFloat();
         }
 
         static X87Ext R64(X87Ext v) => X87Ext.Round64(v);
@@ -529,52 +622,73 @@ namespace HP1.UEScript
         // _ftol2 [HP3 Core 0x10159950]: fistp into 64 bits, corrected toward zero, eax = the low 32 bits), each & 0xffff;
         // 2: Rotation + (trunc of Amplitude * appSin(2pi * (frac(Rate * Time / 65535) + Phase))) per component; else Rotation.
         // With an offset the matrix becomes Translate(-o) * R * Translate(o) (o in row 2, divided by the material size).
-        static float[] RotatorMatrix(UEMaterialNode m, float time)
+        sealed class RotatorStep : UEMaterialTimeStep
         {
-            int Rot(string c) => (int)m.U("Rotation." + c);
-            int Trunc(X87Ext x)
+            public readonly uint Type;
+            readonly int _p, _y, _r;
+            readonly int[] _rate, _phase, _amplitude;   // Pitch, Yaw, Roll (type 2)
+            readonly Offset _offset;
+            public RotatorStep(UEMaterialNode m)
             {
-                var b = x.TruncateToInteger();
-                if (b < long.MinValue || b > long.MaxValue) throw new NotSupportedException("UTexRotator::GetMatrix: _ftol2 of a value outside 64 bits (not ported)");
-                return unchecked((int)(long)b);
-            }
-            int p = Rot("Pitch"), y = Rot("Yaw"), r = Rot("Roll");
-            uint type = m.U("TexRotationType");
-            if (type == 1)
-            {
-                int Scaled(int c) => Trunc(R64(X87Ext.From(c) * X(time))) & 0xffff;
-                p = Scaled(p); y = Scaled(y); r = Scaled(r);
-            }
-            else if (type == 2)
-            {
-                X87Ext Osc(string c)
+                _p = (int)m.U("Rotation.Pitch"); _y = (int)m.U("Rotation.Yaw"); _r = (int)m.U("Rotation.Roll");
+                Type = m.U("TexRotationType");
+                if (Type == 2)
                 {
-                    float t = R64(R64(X87Ext.From((int)m.U("OscillationRate." + c)) * X(time)) * X(BitConverter.Int32BitsToSingle(0x37800080))).ToFloat();
-                    int n = (int)Math.Floor((double)t);
-                    double a = R64(R64(R64(X(t) - X87Ext.From(n)) + X87Ext.From((int)m.U("OscillationPhase." + c))) * X87Ext.From(6.283185307179586)).ToDouble();
-                    return R64(UEX87Transcendental.Fsin(X87Ext.From(a)) * X87Ext.From((int)m.U("OscillationAmplitude." + c)));
+                    int[] Of(string f) => new[] { (int)m.U(f + ".Pitch"), (int)m.U(f + ".Yaw"), (int)m.U(f + ".Roll") };
+                    _rate = Of("OscillationRate"); _phase = Of("OscillationPhase"); _amplitude = Of("OscillationAmplitude");
                 }
-                float pf = Osc("Pitch").ToFloat(), yf = Osc("Yaw").ToFloat();
-                r += Trunc(Osc("Roll")); y += Trunc(X(yf)); p += Trunc(X(pf));
+                _offset = new Offset(m);
             }
-            return AroundOffset(m, RotationMatrix(p, y, r));
+            internal override float[] Value(float time)
+            {
+                int Trunc(X87Ext x)
+                {
+                    var b = x.TruncateToInteger();
+                    if (b < long.MinValue || b > long.MaxValue) throw new NotSupportedException("UTexRotator::GetMatrix: _ftol2 of a value outside 64 bits (not ported)");
+                    return unchecked((int)(long)b);
+                }
+                int p = _p, y = _y, r = _r;
+                if (Type == 1)
+                {
+                    int Scaled(int c) => Trunc(R64(X87Ext.From(c) * X(time))) & 0xffff;
+                    p = Scaled(p); y = Scaled(y); r = Scaled(r);
+                }
+                else if (Type == 2)
+                {
+                    X87Ext Osc(int c)
+                    {
+                        float t = R64(R64(X87Ext.From(_rate[c]) * X(time)) * X(BitConverter.Int32BitsToSingle(0x37800080))).ToFloat();
+                        int n = (int)Math.Floor((double)t);
+                        double a = R64(R64(R64(X(t) - X87Ext.From(n)) + X87Ext.From(_phase[c])) * X87Ext.From(6.283185307179586)).ToDouble();
+                        return R64(UEX87Transcendental.Fsin(X87Ext.From(a)) * X87Ext.From(_amplitude[c]));
+                    }
+                    float pf = Osc(0).ToFloat(), yf = Osc(1).ToFloat();
+                    r += Trunc(Osc(2)); y += Trunc(X(yf)); p += Trunc(X(pf));
+                }
+                return _offset.Around(RotationMatrix(p, y, r));
+            }
         }
 
         // The shared tail of UTexRotator / UTexOscillator::GetMatrix [HP3 Engine 0x10443144 / 0x10442679]: with UOffset or
         // VOffset set, M = Translate(-o) * M * Translate(o), o = offset / material size in row 2; M is kept in the object.
-        static float[] AroundOffset(UEMaterialNode m, float[] v)
+        readonly struct Offset
         {
-            float uo = m.F("UOffset"), vo = m.F("VOffset");
-            if (uo != 0f || vo != 0f)
+            readonly bool _set; readonly float _du, _dv;
+            public Offset(UEMaterialNode m)
             {
-                float du = X87Ext.Div64(X(uo), X87Ext.From(MaterialSize(m, "USize"))).ToFloat();
-                float dv = X87Ext.Div64(X(vo), X87Ext.From(MaterialSize(m, "VSize"))).ToFloat();
-                float[] to = Identity(), back = Identity();
-                to[8] = du; to[9] = dv; back[8] = -du; back[9] = -dv;
-                v = Mul(Mul(back, v), to);
+                float uo = m.F("UOffset"), vo = m.F("VOffset");
+                _du = _dv = 0f;
+                if (!(_set = uo != 0f || vo != 0f)) return;
+                _du = X87Ext.Div64(X(uo), X87Ext.From(MaterialSize(m, "USize"))).ToFloat();
+                _dv = X87Ext.Div64(X(vo), X87Ext.From(MaterialSize(m, "VSize"))).ToFloat();
             }
-            StoreMatrix(m, "M", v);
-            return v;
+            public float[] Around(float[] v)
+            {
+                if (!_set) return v;
+                float[] to = Identity(), back = Identity();
+                to[8] = _du; to[9] = _dv; back[8] = -_du; back[9] = -_dv;
+                return Mul(Mul(back, v), to);
+            }
         }
 
         // Original: Engine.dll ?GetMatrix@UTexOscillator@@UAEPAVFMatrix@@M@Z [HP3 0x104423a0]
@@ -582,23 +696,39 @@ namespace HP1.UEScript
         // 1 + the same; OT_StretchRepeat: 1 + Amplitude * sin(frac(s) * pi/2 + Phase * 2pi). OT_Jitter [HP3 0x10442408 /
         // 0x10442557] draws appFrand (the CRT rand stream the game shares) and keeps LastSu / LastSv / Current*Jitter; no
         // shipped oscillator uses it, so it is refused here.
-        static float[] OscillatorMatrix(UEMaterialNode m, float time)
+        sealed class OscillatorStep : UEMaterialTimeStep
         {
-            float[] v = Identity();
-            foreach (string a in new[] { "U", "V" })
+            readonly float[] _rate = new float[2], _phase = new float[2], _amplitude = new float[2];   // U, V
+            readonly uint[] _type = new uint[2];
+            readonly Offset _offset;
+            public OscillatorStep(UEMaterialNode m)
             {
-                float s = (X(time) * X(m.F(a + "OscillationRate"))).ToFloat(), phase = m.F(a + "OscillationPhase");
-                uint type = m.U(a + "OscillationType");
-                if (type > 3) continue;
-                if (type == 3) throw new UEMaterialUnported("TexOscillator OT_Jitter (appFrand on the shared rand stream)");
-                X87Ext frac = R64(X(s) - X87Ext.From((int)Math.Floor((double)s)));
-                X87Ext arg = type == 2 ? R64(R64(frac * X87Ext.From(1.5707963267948966)) + R64(X(phase) * X87Ext.From(6.283185307179586)))
-                                       : R64(R64(frac + X(phase)) * X87Ext.From(6.283185307179586));
-                X87Ext w = R64(UEX87Transcendental.Fsin(X87Ext.From(arg.ToDouble())) * X(m.F(a + "OscillationAmplitude")));
-                if (type == 0) v[a == "U" ? 8 : 9] = w.ToFloat();
-                else v[a == "U" ? 0 : 5] = R64(w + X87Ext.From(1)).ToFloat();
+                for (int i = 0; i < 2; i++)
+                {
+                    string a = i == 0 ? "U" : "V";
+                    _rate[i] = m.F(a + "OscillationRate"); _phase[i] = m.F(a + "OscillationPhase");
+                    _type[i] = m.U(a + "OscillationType"); _amplitude[i] = m.F(a + "OscillationAmplitude");
+                }
+                _offset = new Offset(m);
             }
-            return AroundOffset(m, v);
+            internal override float[] Value(float time)
+            {
+                float[] v = Identity();
+                for (int i = 0; i < 2; i++)
+                {
+                    float s = (X(time) * X(_rate[i])).ToFloat(), phase = _phase[i];
+                    uint type = _type[i];
+                    if (type > 3) continue;
+                    if (type == 3) throw new UEMaterialUnported("TexOscillator OT_Jitter (appFrand on the shared rand stream)");
+                    X87Ext frac = R64(X(s) - X87Ext.From((int)Math.Floor((double)s)));
+                    X87Ext arg = type == 2 ? R64(R64(frac * X87Ext.From(1.5707963267948966)) + R64(X(phase) * X87Ext.From(6.283185307179586)))
+                                           : R64(R64(frac + X(phase)) * X87Ext.From(6.283185307179586));
+                    X87Ext w = R64(UEX87Transcendental.Fsin(X87Ext.From(arg.ToDouble())) * X(_amplitude[i]));
+                    if (type == 0) v[i == 0 ? 8 : 9] = w.ToFloat();
+                    else v[i == 0 ? 0 : 5] = R64(w + X87Ext.From(1)).ToFloat();
+                }
+                return _offset.Around(v);
+            }
         }
 
         // Original: Engine.dll ?GetMatrix@UTexScaler@@UAEPAVFMatrix@@M@Z [HP3 0x104421d0]
@@ -617,15 +747,21 @@ namespace HP1.UEScript
         // UConstantMaterial::GetColor(FLOAT TimeSeconds) (vtable +0x9c)
         // Original: Engine.dll ?GetColor@UConstantMaterial@@UAE?AVFColor@@M@Z [HP3 0x10329850] (0)
         // Original: Engine.dll ?GetColor@UConstantColor@@UAE?AVFColor@@M@Z [HP3 0x10329dc0]
+        // fade (NOT ORIGINAL, render only): a FadeColor's colour as a function of the time, else null.
+        uint GetColor(UEMaterialNode m, out UEMaterialTimeColor fade)
+        {
+            fade = null;
+            if (m.IsA("ConstantColor")) return m.Color("Color");
+            if (!m.IsA("FadeColor")) return 0;
+            fade = new UEMaterialTimeColor(m.U("ColorFadeType"), m.Color("Color1"), m.Color("Color2"), m.F("FadePhase"), m.F("FadePeriod"), alphaOnly: false);
+            return FadeValue(fade.Type, fade.Color1, fade.Color2, fade.Phase, fade.Period, C.Time);
+        }
         // Original: Engine.dll ?GetColor@UFadeColor@@UAE?AVFColor@@M@Z [HP3 0x10443e60]
         // x = (Time + FadePhase) / FadePeriod; FC_Linear: a triangle wave of x; FC_Sinusoidal: (cos(x * pi/2) + 1) / 2;
         // result = FColor(Color1.Plane() * a + Color2.Plane() * (1 - a)) (floor of each channel * 255, clamped).
-        uint GetColor(UEMaterialNode m)
+        internal static uint FadeValue(uint type, uint c1, uint c2, float phase, float period, float time)
         {
-            if (m.IsA("ConstantColor")) return m.Color("Color");
-            if (!m.IsA("FadeColor")) return 0;
-            uint type = m.U("ColorFadeType"), c1 = m.Color("Color1"), c2 = m.Color("Color2");
-            float x = X87Ext.Div64(R64(X(C.Time) + X(m.F("FadePhase"))), X(m.F("FadePeriod"))).ToFloat(), a;
+            float x = X87Ext.Div64(R64(X(time) + X(phase)), X(period)).ToFloat(), a;
             if (type == 1)
             {
                 double arg = R64(X(x) * X87Ext.From(1.5707963267948966)).ToDouble();
@@ -686,8 +822,14 @@ namespace HP1.UEScript
                 if (HasFallback(m) && useFallbacks) info.BestFallbackPoint = m;
                 if (m.IsA("TexModifier"))
                 {
-                    float[] mm = GetMatrix(m, C.Time);
-                    if (mm is not null) { info.ModifyTextureTransforms = true; info.Matrix = Mul(info.Matrix, mm); }
+                    float[] mm = GetMatrix(m, C.Time, out UEMaterialTimeStep step);
+                    if (mm is not null)
+                    {
+                        info.ModifyTextureTransforms = true;
+                        if (step is not null && info.TimeSteps is null) { info.TimeBase = info.Matrix; info.TimeSteps = new(); }
+                        info.TimeSteps?.Add(step ?? new ConstantStep(mm));
+                        info.Matrix = Mul(info.Matrix, mm);
+                    }
                     if (first && m.U("TexCoordSource") != 13)
                     {
                         info.ModifyTextureTransforms = true;
@@ -872,6 +1014,9 @@ namespace HP1.UEScript
                 if (!info.TexCoordProjected) S(pass, stage, STTFF) = 2;
             }
             bool identity = IsIdentity(info.Matrix);
+            if (info.TimeSteps is not null)
+                (_p[pass].TimeStage ??= new UEMaterialTimeStage[8])[stage] = new UEMaterialTimeStage(info.TimeBase, info.TimeSteps.ToArray(),
+                    plain: info.TexCoordSource is >= 0 and <= 7 or 9 or 11);
             switch (info.TexCoordSource)
             {
                 case >= 0 and <= 7:
@@ -988,7 +1133,25 @@ namespace HP1.UEScript
         static void ScaleDetail(Info info, float s)
         {
             info.ModifyTextureTransforms = true;
-            float[] m = info.Matrix, o = new float[16];
+            info.TimeSteps?.Add(new DetailStep(s));
+            info.Matrix = ScaleDetail(info.Matrix, s);
+        }
+        sealed class ConstantStep : UEMaterialTimeStep   // a modifier that does not read the time (TexScaler, TexMatrix, a fixed TexRotator)
+        {
+            readonly float[] _m;
+            public ConstantStep(float[] m) { _m = m; }
+            internal override float[] Value(float time) => _m;
+        }
+        sealed class DetailStep : UEMaterialTimeStep
+        {
+            readonly float _s;
+            public DetailStep(float s) { _s = s; }
+            internal override float[] Value(float time) => throw new NotSupportedException();
+            internal override float[] Apply(float[] info, float time, bool presented) => ScaleDetail(info, _s);
+        }
+        static float[] ScaleDetail(float[] m, float s)
+        {
+            float[] o = new float[16];
             for (int r = 0; r < 4; r++)
             {
                 double m0 = m[4 * r], m1 = m[4 * r + 1], m2 = m[4 * r + 2], m3 = m[4 * r + 3];
@@ -999,7 +1162,7 @@ namespace HP1.UEScript
                 o[4 * r + 2] = (float)(t + m2 + c + b);
                 o[4 * r + 3] = (float)(t + b + a + m3);
             }
-            info.Matrix = o;
+            return o;
         }
 
         // Original: D3DDrv.dll not exported: FUN_1000c390 [HP3 0x1000c390] (the detail texture: a stage of the current pass
@@ -1048,10 +1211,10 @@ namespace HP1.UEScript
             }
             if ((x = Check("ConstantMaterial", material, null, false)) is not null)
             {
-                uint col = GetColor(x);
+                uint col = GetColor(x, out UEMaterialTimeColor fade);
                 if (H(passes, HTFactor) != 0 && H(passes, HTFactor) != col) return Fail("Only one ConstantMaterial may be used per material.", material);
                 if (stages >= Extra + MaxTex) return Fail("No stages left for constant color", material);
-                H(passes, HTFactor) = col;
+                H(passes, HTFactor) = col; _p[passes].TimeColor = fade;
                 S(passes, stages, SAlphaArg1) = 3; S(passes, stages, SAlphaOp) = 2; S(passes, stages, SColorArg1) = 3; S(passes, stages, SColorOp) = 2;
                 if (Extra != 0) third++;
                 stages++;
@@ -1122,9 +1285,9 @@ namespace HP1.UEScript
                 }
                 else if ((mb = Check("ConstantMaterial", mask, null, false)) is not null)
                 {
-                    uint col = GetColor(mb);
+                    uint col = GetColor(mb, out UEMaterialTimeColor fade);
                     if (H(passes, HTFactor) != 0 && H(passes, HTFactor) != col) return Fail("Only one ConstantMaterial may be used per material.", material);
-                    H(passes, HTFactor) = col;
+                    H(passes, HTFactor) = col; _p[passes].TimeColor = fade;
                     S(passes, stages, SAlphaArg1) = 3; S(passes, stages, SAlphaOp) = 2; maskIsConstant = true;
                 }
                 else return Fail("Combiner Mask must be a bitmap material, a vertex color, a constant color, Material1 or Material2.", material);
@@ -1321,7 +1484,7 @@ namespace HP1.UEScript
                         && (specMask is null || (specMask == shader.O("Diffuse") && !singlePassSelfIllum) || maskC is not null);
                     if (oneStage)
                     {
-                        if (maskC is not null) { uint a = GetColor(maskC) >> 24; H(passes, HTFactor) = a * 0x01010101; }
+                        if (maskC is not null) { uint a = GetColor(maskC, out UEMaterialTimeColor fade) >> 24; H(passes, HTFactor) = a * 0x01010101; _p[passes].TimeColor = fade?.Alpha(); }
                         SpecularStage(passes, stages, specB, specMask is not null, maskC is not null);
                         ApplyTexModifier(passes, stages, ib); stages++;
                     }
@@ -1363,9 +1526,9 @@ namespace HP1.UEScript
                     else if ((o = Check("ConstantMaterial", opacity, ia, false)) is not null)
                     {
                         if (stages >= Extra + MaxTex) return Fail("No stages left for constant opacity", shader);
-                        uint col = GetColor(o);
+                        uint col = GetColor(o, out UEMaterialTimeColor fade);
                         if (H(passes, HTFactor) != 0 && H(passes, HTFactor) != col) return Fail("Only one ConstantMaterial may be used per material.", shader);
-                        H(passes, HTFactor) = col;
+                        H(passes, HTFactor) = col; _p[passes].TimeColor = fade;
                         S(passes, stages, SAlphaArg1) = 3; S(passes, stages, SAlphaOp) = 2; S(passes, stages, SColorArg1) = 1; S(passes, stages, SColorOp) = 2;
                         stages++;
                     }
@@ -1685,7 +1848,7 @@ namespace HP1.UEScript
                 else
                 {
                     pi.TexCoordProjected = pm.B("bProjected"); pi.ModifyTextureTransforms = true; pi.TexCoordSource = 8; pi.TexCoordCount = 1;
-                    pi.Matrix = LoadMatrix(pm, "Matrix");
+                    pi.Matrix = LoadMatrix(pm, "Matrix"); pi.TimeSteps = null;
                     if (!HandleCombined(pm.O("Projected"), pass, ref stages, ref third, pi, false)) return false;
                     if (bmb != 0 && baseM is not null)
                     {

@@ -18,10 +18,10 @@ namespace HP1.UEScript
         public UEObject Context;  // current member-access context (defaults
                                   // to Object; swapped by ContextToken for
                                   // A.B chains, restored after)
-        public UClass   ClassContext; // class for `default.X` lookup, set by
-                                      // ClassContextToken (`SomeClass.default.X`);
-                                      // null → use Context/Object's class.
-        public UStruct  Func;
+        public UClass ClassContext; // class for `default.X` lookup, set by
+                                    // ClassContextToken (`SomeClass.default.X`);
+                                    // null → use Context/Object's class.
+        public UStruct Func;
         // Parameters and locals: cells of the function layout (UStruct Func), like UE1's LocalVariables memory.
         // Created on first access.
         public UEProps Variables
@@ -61,9 +61,13 @@ namespace HP1.UEScript
             Object = null; Context = null; ClassContext = null; Func = null; LayoutFunc = null; LayoutHint = null;
             if (_vars is not null) { _vars.ResetForReuse(_vars.Layout); _spareVars = _vars; _vars = null; }
             Tokens = null; HandlerOwner = null; OffsetToIndex = null; Cursor = 0;
-            ProbeMask = UEProbe.All; LatentState = LatentRunState.Continue; ReturnValue = null; InRun = false;
+            ProbeMask = UEProbe.All; LatentState = LatentRunState.Continue; ReturnV = default; InRun = false;
             _iterators?.Clear();
         }
+        // HP3, a level travel: the frame of an object that goes on into the new level (UEHp3Boot.RehomeSession) lets go of the
+        // stream arrays of the interpreter that ran it last; the next one to run it takes its own (EvalNext, as for any frame
+        // whose HandlerOwner is another interpreter). Lookup caches only: no reader takes an array without that owner test.
+        internal void ForgetHandlerOwner() { HandlerCache = null; NativeSites = null; VirtualSites = null; ConstBoxes = null; Roots = null; HandlerOwner = null; }
         // Fresh set of locals (the frame moved to another state/function).
         public void ResetVariables() => _vars = null;
         // flat pre-order token stream
@@ -96,7 +100,8 @@ namespace HP1.UEScript
         // flip one bit). Default is all ones, like a freshly created frame in the original.
         public ulong ProbeMask = UEProbe.All;
         public LatentRunState LatentState = LatentRunState.Continue;
-        public object ReturnValue;
+        public UEVal ReturnV;
+        public object ReturnValue { get => ReturnV.ToObject(); set => ReturnV = UEVal.FromObject(value); }
 
         // True while this frame's Run loop is on the call stack. EnterState uses
         // it to detect "GotoState from inside the object's own state body" and
@@ -117,7 +122,7 @@ namespace HP1.UEScript
         // its last value after the latent ends and is visible to script and the actor dump.
         public float SleepTimeLeft
         {
-            get => UEInterpreter.AsFloat(Object.GetProp(PK.LatentFloat));
+            get => Object.GetF(PK.LatentFloat);
             set => Object.SetProp(PK.LatentFloat, value);
         }
     }
@@ -149,6 +154,8 @@ namespace HP1.UEScript
 
         readonly Stack<UEFrame> _frames = new Stack<UEFrame>();
         readonly Stack<object[]>[] _args = new Stack<object[]>[MaxArgs + 1];
+        readonly Stack<UEVal[]>[] _vals = new Stack<UEVal[]>[MaxArgs + 1];
+        static readonly UEVal PoisonVal = new UEVal { T = UEValTag.Ref, O = Poison };
         readonly Stack<List<UELValueRef?>> _outRefs = new Stack<List<UELValueRef?>>();
 
         internal UEFrame RentFrame(UEObject obj, UStruct fn)
@@ -200,6 +207,37 @@ namespace HP1.UEScript
             (_args[n] ??= new Stack<object[]>()).Push(a);
         }
 
+        // The argument array of a bytecode call (tagged values), by length; the object arrays above serve the natives
+        // that still take objects (UENativesCore.Legacy) and the object form of Invoke.
+        internal UEVal[] RentVals(int n)
+        {
+            if (n == 0) return Array.Empty<UEVal>();
+            if (n > MaxArgs) return new UEVal[n];
+            var s = _vals[n];
+            if (s is null || s.Count == 0) return new UEVal[n];
+            var a = s.Pop();
+            if (Verify)
+            {
+                foreach (UEVal v in a)
+                    if (!ReferenceEquals(v.O, Poison)) throw new InvalidOperationException("HP1_POOL_VERIFY: argument array written after it went back to the pool");
+                Array.Clear(a, 0, n);
+                System.Threading.Interlocked.Increment(ref ArgsReused);
+            }
+            return a;
+        }
+        internal void ReleaseVals(UEVal[] a)
+        {
+            int n = a.Length;
+            if (n == 0 || n > MaxArgs) return;
+            if (Verify)
+            {
+                if (ReferenceEquals(a[0].O, Poison)) throw new InvalidOperationException("HP1_POOL_VERIFY: argument array released twice");
+                Array.Fill(a, PoisonVal); System.Threading.Interlocked.Increment(ref ArgsReleased);
+            }
+            else Array.Clear(a, 0, n);
+            (_vals[n] ??= new Stack<UEVal[]>()).Push(a);
+        }
+
         internal List<UELValueRef?> RentOutRefs(int capacity)
         {
             if (_outRefs.Count == 0) return new List<UELValueRef?>(capacity);
@@ -237,6 +275,18 @@ namespace HP1.UEScript
             for (int i = 0; i < a.Length; i++)
                 if (ReferenceEquals(a[i], Poison))
                     throw new InvalidOperationException("HP1_POOL_VERIFY: argument array read after it went back to the pool");
+        }
+        internal static void CheckArgs(UEVal[] a)
+        {
+            if (a is null) return;
+            for (int i = 0; i < a.Length; i++)
+                if (ReferenceEquals(a[i].O, Poison))
+                    throw new InvalidOperationException("HP1_POOL_VERIFY: argument array read after it went back to the pool");
+        }
+        internal static void CheckValue(in UEVal v)
+        {
+            if (ReferenceEquals(v.O, Poison))
+                throw new InvalidOperationException("HP1_POOL_VERIFY: argument array read after it went back to the pool");
         }
         internal static void CheckValue(object v)
         {
@@ -346,6 +396,30 @@ namespace HP1.UEScript
         public UEObject Target;            // owning UEObject for Instance kind
         public System.Collections.IList ListTarget;  // IList target for ArrayIndex kind
         public int IntIndex;               // element index for ArrayIndex kind
-        public object ParentRef;           // boxed parent UELValueRef for StructMember kind
+        // StructMember kind: the parent l-value. A parent that is not itself a struct member is held inline: its kind and
+        // name here, its other fields in SlotLayout / Slot / Target / ListTarget / IntIndex above (a struct member reference
+        // has no use of its own for them). A struct member of a struct member (a member of a value struct that is not
+        // there yet) keeps its parent boxed in ParentRef.
+        public UELValueKind ParentKind;
+        public string ParentName;
+        public object ParentRef;
+        public static UELValueRef Member(string name, in UELValueRef parent)
+            => parent.Kind == UELValueKind.StructMember
+                ? new UELValueRef { Kind = UELValueKind.StructMember, Name = name, ParentRef = parent }
+                : new UELValueRef
+                {
+                    Kind = UELValueKind.StructMember,
+                    Name = name,
+                    ParentKind = parent.Kind,
+                    ParentName = parent.Name,
+                    SlotLayout = parent.SlotLayout,
+                    Slot = parent.Slot,
+                    Target = parent.Target,
+                    ListTarget = parent.ListTarget,
+                    IntIndex = parent.IntIndex,
+                };
+        public UELValueRef Parent()
+            => ParentRef is UELValueRef boxed ? boxed
+                : new UELValueRef { Kind = ParentKind, Name = ParentName, SlotLayout = SlotLayout, Slot = Slot, Target = Target, ListTarget = ListTarget, IntIndex = IntIndex };
     }
 }

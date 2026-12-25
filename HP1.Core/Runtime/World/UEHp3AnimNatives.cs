@@ -107,7 +107,7 @@ namespace HP1.UEScript
         // GetFlags() of a live level actor is never 0 (UE2Actor.HasObjectFlags), so that test holds here.
         public static int EmitterSkeletalJoints(object actor, System.Collections.Generic.List<UEVector> joints, UEInterpreter interp)
         {
-            if (actor is not UEObject a || UEInterpreter.ToBool(a.GetProp("bDeleteMe")) || Skeletal(a) is not { } m) return 0;
+            if (actor is not UEObject a || a.GetZ("bDeleteMe") || Skeletal(a) is not { } m) return 0;
             return MeshGetInstance(a, m, interp).GetMeshJointsAndNormals(joints, GTicks);
         }
 
@@ -141,7 +141,7 @@ namespace HP1.UEScript
         // DrawType (+0x42) == DT_Mesh and a Mesh: the instance's IsAnimating(channel); otherwise 0.
         // Original: Engine.dll ?IsAnimating@AActor@@QBEHH@Z [HP3 0x103da220]
         public static bool IsAnimating(UEObject a, int channel, UEInterpreter interp)
-            => UEInterpreter.ToInt(a.GetProp(PK.DrawType)) == 2 && Instance(a, interp, "AActor::IsAnimating") is { } i && i.IsAnimating(channel);
+            => a.GetI(PK.DrawType) == 2 && Instance(a, interp, "AActor::IsAnimating") is { } i && i.IsAnimating(channel);
 
         // AActor vtable +0xd4: a Mesh -> the instance's UpdateAnimation(DeltaSeconds) (vtable +0xa8, tail call): a
         // USkeletalMeshInstance's or a UVertMeshInstance's.
@@ -171,9 +171,9 @@ namespace HP1.UEScript
             return !(IsAnimating(anim, channel, interp) && !i.IsAnimPastLastFrame(channel));
         }
 
-        static bool B(UEObject a, string n) => UEInterpreter.ToBool(a.GetProp(n));
-        static float Fl(UEObject a, string n) => UEValue.AsFloat(a.GetProp(n));
-        static UEVector V(UEObject a, string n) => UEInterpreter.AsVector3(a.GetProp(n));
+        static bool B(UEObject a, string n) => a.GetZ(n);
+        static float Fl(UEObject a, string n) => a.GetF(n);
+        static UEVector V(UEObject a, string n) => a.GetV(n);
         static UEName N(UEObject a, string n) => Name(a.GetProp(n));
         static UEName MovementAnim(UEObject a, int i) => Name((a.GetProp("MovementAnims") as System.Collections.Generic.IList<object>)?[i]);
         static float F(double v) => (float)v;
@@ -184,7 +184,7 @@ namespace HP1.UEScript
         // PHYS_Flying (4) -> AirSpeed (+0x478), PHYS_Swimming (3) -> WaterSpeed (+0x474), else GroundSpeed (+0x470).
         static float GetMaxSpeed(UEObject p)
         {
-            int phys = UEInterpreter.ToInt(p.GetProp("Physics"));
+            int phys = p.GetI("Physics");
             return phys == 4 ? Fl(p, "AirSpeed") : phys == 3 ? Fl(p, "WaterSpeed") : Fl(p, "GroundSpeed");
         }
 
@@ -208,12 +208,12 @@ namespace HP1.UEScript
         // Original: Engine.dll ?UpdateMovementAnimation@APawn@@UAEXM@Z [HP3 0x10478470]
         public static void UpdateMovementAnimation(UEObject p, float deltaSeconds, UEInterpreter interp, Action<string, object[]> raise)
         {
-            if ((p.GetProp(PK.Level) as UEObject) is { } li && UEInterpreter.ToInt(li.GetProp(PK.NetMode)) == 1) return;
+            if ((p.GetProp(PK.Level) as UEObject) is { } li && li.GetI(PK.NetMode) == 1) return;
             // Mesh->MeshGetInstance(this), then IsA USkeletalMeshInstance [0x104784cd]: a UVertMeshInstance returns here
             if (Instance(p, interp, "APawn::UpdateMovementAnimation") is not UE2SkeletalMeshInstance inst) return;
             if (!B(p, "bInitializeAnimation"))
             {
-                p.Props["bInitializeAnimation"] = true;
+                p.Props.Put("bInitializeAnimation", true);
                 PlayAnim(p, 2, N(p, "TurnRightAnim"), 1f, 0.1f, 1, interp);
                 PlayAnim(p, 3, N(p, "TurnLeftAnim"), 1f, 0.1f, 1, interp);
                 for (int i = 4; i < 8; i++) PlayAnim(p, i, MovementAnim(p, i - 4), 1f, 0.1f, 1, interp);
@@ -230,21 +230,21 @@ namespace HP1.UEScript
             if (B(p, "bIsCrouched") != B(p, "bWasCrouched") || B(p, "bIsWalking") != B(p, "bWasWalking"))
             {
                 raise("ChangeAnimation", Array.Empty<object>());
-                p.Props["bWasCrouched"] = B(p, "bIsCrouched");
-                p.Props["bWasWalking"] = B(p, "bIsWalking");
+                p.Props.Put("bWasCrouched", B(p, "bIsCrouched"));
+                p.Props.Put("bWasWalking", B(p, "bIsWalking"));
             }
-            int phys = UEInterpreter.ToInt(p.GetProp(PK.Physics)), old = UEInterpreter.ToInt(p.GetProp(PK.OldPhysics));
+            int phys = p.GetI(PK.Physics), old = p.GetI(PK.OldPhysics);
             if ((old == 2) != (phys == 2))
             {
                 if (phys == 1) raise("PlayLandingAnimation", new object[] { V(p, "Velocity").z });
                 else if (B(p, "bWasOnGround") && V(p, "Velocity").z > 0f) raise("PlayJump", Array.Empty<object>());
                 else raise("PlayFalling", Array.Empty<object>());
             }
-            phys = UEInterpreter.ToInt(p.GetProp(PK.Physics)); old = UEInterpreter.ToInt(p.GetProp(PK.OldPhysics));   // re-read (0x104786e7)
+            phys = p.GetI(PK.Physics); old = p.GetI(PK.OldPhysics);   // re-read (0x104786e7)
             if (phys != old && phys != 2) raise("ChangeAnimation", Array.Empty<object>());
-            phys = UEInterpreter.ToInt(p.GetProp(PK.Physics));   // re-read (0x1047870e)
-            p.Props["OldPhysics"] = (byte)phys;
-            p.Props["bWasOnGround"] = phys == 1;
+            phys = p.GetI(PK.Physics);   // re-read (0x1047870e)
+            p.Props.Put("OldPhysics", (byte)phys);
+            p.Props.Put("bWasOnGround", phys == 1);
             if (phys == 2 || Fl(p, "MovementBlendStartTime") > Fl((UEObject)p.GetProp(PK.Level), "TimeSeconds"))
             { ZeroMovementAlpha(inst, 2, 12, blendRate); return; }
 
@@ -252,7 +252,7 @@ namespace HP1.UEScript
             var accel = new UEVector(F((double)acc.x + cacc.x), F((double)acc.y + cacc.y), F((double)acc.z + cacc.z));
             UEVector vel = V(p, "Velocity");
             bool moving = !(accel.x == 0f && accel.y == 0f && accel.z == 0f)
-                          && (UEInterpreter.ToInt(p.GetProp(PK.Physics)) == 11 || !((double)vel.x * vel.x + (double)vel.y * vel.y < 25.0));   // SizeSquared2D in st0
+                          && (p.GetI(PK.Physics) == 11 || !((double)vel.x * vel.x + (double)vel.y * vel.y < 25.0));   // SizeSquared2D in st0
             if (moving) MoveBlend(p, inst, phys, accel, blendRate);
             else Turn(p, inst, deltaSeconds, blendRate, phys, raise);
         }
@@ -261,7 +261,7 @@ namespace HP1.UEScript
         static void MoveBlend(UEObject p, UE2SkeletalMeshInstance inst, int phys, UEVector accel, float blendRate)
         {
             ZeroMovementAlpha(inst, 2, 4, blendRate);
-            UEVector dir = UEHp3MoveActor.Div(UE2Math.Unit, UEInterpreter.AsRotator(p.GetProp("Rotation"))).X;   // FRotator::Vector
+            UEVector dir = UEHp3MoveActor.Div(UE2Math.Unit, p.GetR("Rotation")).X;   // FRotator::Vector
             if (phys == 1) dir.z = 0f;
             else if (phys == 11 && p.GetProp("OnLadder") is UEObject ladder) dir = V(ladder, "ClimbDir");
             dir = UE2Math.SafeNormal(dir);
@@ -304,16 +304,16 @@ namespace HP1.UEScript
         static void Turn(UEObject p, UE2SkeletalMeshInstance inst, float deltaSeconds, float blendRate, int phys, Action<string, object[]> raise)
         {
             UEVector oa = V(p, "OldAcceleration");
-            if (!(oa.x == 0f && oa.y == 0f && oa.z == 0f) && UEInterpreter.ToInt(p.GetProp(PK.Physics)) != 2) raise("ChangeAnimation", Array.Empty<object>());
+            if (!(oa.x == 0f && oa.y == 0f && oa.z == 0f) && p.GetI(PK.Physics) != 2) raise("ChangeAnimation", Array.Empty<object>());
             ZeroMovementAlpha(inst, 4, 12, blendRate);
-            UERotator rot = UEInterpreter.AsRotator(p.GetProp(PK.Rotation));
+            UERotator rot = p.GetR(PK.Rotation);
             rot.Yaw &= 0xffff;   // mov word ptr [esi+0x162], 0
-            p.Props["Rotation"] = rot;
+            p.Props.Put("Rotation", rot);
             float yaw = rot.Yaw, oldYaw = Fl(p, "OldRotYaw");
             if ((double)yaw - oldYaw > 32768.0) p.Props["OldRotYaw"] = oldYaw = F((double)oldYaw + 65536.0);
             else if ((double)oldYaw - yaw > 32768.0) p.Props["OldRotYaw"] = oldYaw = F((double)oldYaw - 65536.0);
-            phys = UEInterpreter.ToInt(p.GetProp(PK.Physics));
-            if ((phys == 1 || phys == 3) && UEInterpreter.ToInt(p.GetProp(PK.Role)) > 2)
+            phys = p.GetI(PK.Physics);
+            if ((phys == 1 || phys == 3) && p.GetI(PK.Role) > 2)
             {
                 double turnD = ((double)yaw - oldYaw) / deltaSeconds;   // compared in the register, then fst
                 float rate = F(Math.Abs(F(turnD)) * 6.103515625e-05);
@@ -322,7 +322,7 @@ namespace HP1.UEScript
                 if (turnD < -1000.0) { inst.SetAnimSequence(3, N(p, "TurnLeftAnim")); inst.UpdateBlendAlpha(3, 1f, blendRate); inst.SetAnimRate(3, rate); }
                 else ZeroMovementAlpha(inst, 3, 4, blendRate);
             }
-            if ((float)rot.Yaw != Fl(p, "OldRotYaw")) p.Props["OldRotYaw"] = (float)rot.Yaw;
+            if ((float)rot.Yaw != Fl(p, "OldRotYaw")) p.Props.Put("OldRotYaw", (float)rot.Yaw);
         }
 
         // Original: Engine.dll ?AttachToBone@AActor@@QAEHPAV1@VFName@@@Z [HP3 thunk 0x10304a11, body 0x103e2b30]
@@ -336,7 +336,7 @@ namespace HP1.UEScript
             if (m is null) return false;
             if (MeshGetInstance(self, m, level.Interp).MatchRefBone(bone) > -1 && attachment is not null)
             {
-                attachment.Props["AttachmentBone"] = bone;
+                attachment.Props.Put("AttachmentBone", bone);
                 level.SetBase(attachment, self, true, new UEVector(0f, 0f, 1f));
                 return true;
             }
@@ -351,7 +351,7 @@ namespace HP1.UEScript
             if (Skeletal(self) is null) return false;
             if (attachment is null) throw new InvalidOperationException("HP3 DetachFromBone(None): the original calls SetBase through NULL");
             level.SetBase(attachment, null, true, new UEVector(0f, 0f, 1f));
-            attachment.Props["AttachmentBone"] = new UEName("None");
+            attachment.Props.Put("AttachmentBone", new UEName("None"));
             return true;
         }
 
@@ -418,7 +418,7 @@ namespace HP1.UEScript
             var inst = Instance(a, interp, "AActor::AddNotifyObj") as UE2SkeletalMeshInstance;
             UEName seqName = Name(notify.GetProp("AnimName"));
             if (inst?.FindAnimObjectForSequence(seqName) is not { } anim || UE2SkeletalMeshInstance.GetAnimSeq(anim, seqName) is not FMeshAnimSeq s) return;
-            float frame = UEValue.AsFloat(notify.GetProp("frame"));
+            float frame = notify.GetF("frame");
             if (UEInterpreter.ClassIsA(notify.Class, "AnimNotify_Script"))
                 for (int k = 0; k < s.Notifys1C.Length; k++)
                 {
@@ -427,7 +427,7 @@ namespace HP1.UEScript
                     if (!(Math.Abs((double)s.Notifys1C[k].Float00 - at) < 0.0001)) continue;
                     if (!NameIsNone(nn) && SameName(nn, Name(notify.GetProp("NotifyName")))) return;
                 }
-            float time = UEValue.AsFloat(notify.GetProp("Time"));
+            float time = notify.GetF("Time");
             if (frame != 0f && s.Int14 > 1 && frame < (double)s.Int14 - 1.0) time = (float)(frame / ((double)s.Int14 - 1.0));
             var list = new FMeshAnimNotify[s.Notifys1C.Length + 1];
             s.Notifys1C.CopyTo(list, 0);
@@ -447,16 +447,16 @@ namespace HP1.UEScript
             if (newMesh is not null && SkeletalMeshOf(newMesh) is { } nm && a.GetProp("Mesh") is not null)
             {
                 IUE2MeshInstance curI = Instance(a, interp, "AActor::execLinkMesh");
-                if (curI is UE2VertMeshInstance && (keepAnim || UEInterpreter.ToInt(a.GetProp("Physics")) == 14))
+                if (curI is UE2VertMeshInstance && (keepAnim || a.GetI("Physics") == 14))
                     throw new NotSupportedException("HP3 execLinkMesh: a UVertMeshInstance given a skeletal mesh (bKeepAnim or PHYS_KarmaRagDoll) is not ported");
                 var cur = curI as UE2SkeletalMeshInstance;
-                if (UEInterpreter.ToInt(a.GetProp("Physics")) == 14 && cur is not null)
+                if (a.GetI("Physics") == 14 && cur is not null)
                     throw new NotSupportedException("HP3 execLinkMesh under PHYS_KarmaRagDoll (FUN_104db050) is not ported");
                 if (keepAnim && cur is not null) cur.SetMesh(nm.Mesh, nm.DefaultAnim, null);
             }
-            a.Props["Mesh"] = newMesh;
-            a.Props["bNetDirty"] = true;
-            if (UEInterpreter.ClassIsA(a.Class, "Pawn") && UEValue.AsFloat(a.GetProp("HeadScale")) is var hs && BitConverter.SingleToInt32Bits(hs) != 0x3f800000)
+            a.Props.Put("Mesh", newMesh);
+            a.Props.Put("bNetDirty", true);
+            if (UEInterpreter.ClassIsA(a.Class, "Pawn") && a.GetF("HeadScale") is var hs && BitConverter.SingleToInt32Bits(hs) != 0x3f800000)
                 UELifecycle.CallEventResult(interp, a, "SetHeadScale", hs);
         }
 
@@ -466,21 +466,21 @@ namespace HP1.UEScript
         // Original: Engine.dll ?ReplicateAnim@AActor@@QAEXHVFName@@MMMMH@Z [HP3 thunk 0x1030226b, body 0x103e1a20]
         static void ReplicateAnim(UEObject a, int channel, UEName sequence, float rate, float frame, float tweenRate, float last, int loop)
         {
-            if (!UEInterpreter.ToBool(a.GetProp(PK.bReplicateAnimations)) || channel != 0) return;
+            if (!a.GetZ(PK.bReplicateAnimations) || channel != 0) return;
             static float Clamp(float v, float lo, float hi) => v < lo ? lo : v < hi ? v : hi;   // fcomp; test ah,5; jp
             float r = last == 0f ? 124f : (float)(((double)Clamp(rate, -4f, 4f) + 4.0) * 31.0);
             UEObject sim = (a.GetProp(PK.SimAnim) as UEObject)?.CloneStruct() ?? new UEObject(UEPropLayout.ForStructName("AnimRep")) { IsStruct = true };
             UEName oldSeq = Name(sim.GetProp(PK.AnimSequence));
             bool same = string.Equals(oldSeq?.Value ?? "None", sequence?.Value ?? "None", StringComparison.OrdinalIgnoreCase)
-                        && (float)(UEInterpreter.ToInt(sim.GetProp(PK.AnimRate)) & 0xff) == r
-                        && (UEInterpreter.ToBool(sim.GetProp(PK.bAnimLoop)) ? -1 : 0) == loop;
-            if (!same) a.Props["bNetDirty"] = true;
-            sim.Props["AnimSequence"] = sequence;
-            sim.Props["bAnimLoop"] = (loop & 1) != 0;
-            sim.Props["AnimRate"] = (byte)UEHp3Tick.Ftol(r);
-            sim.Props["AnimFrame"] = (byte)UEHp3Tick.Ftol(((double)Clamp(frame, -1f, 1f) + 1.0) * 127.0);
-            sim.Props["TweenRate"] = (byte)UEHp3Tick.Ftol((double)Clamp(tweenRate, 0f, 63f) * 4.0);
-            a.Props["SimAnim"] = sim;
+                        && (float)(sim.GetI(PK.AnimRate) & 0xff) == r
+                        && (sim.GetZ(PK.bAnimLoop) ? -1 : 0) == loop;
+            if (!same) a.Props.Put("bNetDirty", true);
+            sim.Props.Put("AnimSequence", sequence);
+            sim.Props.Put("bAnimLoop", (loop & 1) != 0);
+            sim.Props.Put("AnimRate", (byte)UEHp3Tick.Ftol(r));
+            sim.Props.Put("AnimFrame", (byte)UEHp3Tick.Ftol(((double)Clamp(frame, -1f, 1f) + 1.0) * 127.0));
+            sim.Props.Put("TweenRate", (byte)UEHp3Tick.Ftol((double)Clamp(tweenRate, 0f, 63f) * 4.0));
+            a.Props.Put("SimAnim", sim);
         }
 
         public static void Register(Action<int, string, UENativeHandler> pair, UEHp3Level level)
@@ -538,7 +538,7 @@ namespace HP1.UEScript
                     FCoords r = inst.GetBoneCoords((uint)(b < 0 ? 0 : b), GTicks);
                     (o, x, y, z) = (r.Origin, r.X, r.Y, r.Z);
                 }
-                c.Props["Origin"] = o; c.Props["XAxis"] = x; c.Props["YAxis"] = y; c.Props["ZAxis"] = z;
+                c.Props.Put("Origin", o); c.Props.Put("XAxis", x); c.Props.Put("YAxis", y); c.Props.Put("ZAxis", z);
                 return c;
             });
 
@@ -550,12 +550,12 @@ namespace HP1.UEScript
 
             // The optional parameters default to the actor's fDefaultAnimRate (+0x3a4), fDefaultTweenTime (+0x3a8) and
             // DefaultAnimChannel (+0x3ac); the result is not written (the caller's zero).
-            int DefCh(UEObject a) => UEInterpreter.ToInt(a.GetProp("DefaultAnimChannel"));
+            int DefCh(UEObject a) => a.GetI("DefaultAnimChannel");
             object Play(UEInterpreter interp, UEFrame frame, object[] args, int loop)
             {
                 UEObject a = Self(frame);
-                PlayAnim(a, IntOr(Arg(args, 3), DefCh(a)), Name(Arg(args, 0)), FloatOr(Arg(args, 1), UEValue.AsFloat(a.GetProp("fDefaultAnimRate"))),
-                         FloatOr(Arg(args, 2), UEValue.AsFloat(a.GetProp("fDefaultTweenTime"))), loop, interp);
+                PlayAnim(a, IntOr(Arg(args, 3), DefCh(a)), Name(Arg(args, 0)), FloatOr(Arg(args, 1), a.GetF("fDefaultAnimRate")),
+                         FloatOr(Arg(args, 2), a.GetF("fDefaultTweenTime")), loop, interp);
                 return null;
             }
             // Original: Engine.dll ?execPlayAnim@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104cfd40]
@@ -720,25 +720,25 @@ namespace HP1.UEScript
             readonly UEObject _a;
             readonly UEInterpreter _interp;
             public Owner(UEObject a, UEInterpreter interp) { _a = a; _interp = interp; }
-            bool Bit(int k) => UEInterpreter.ToBool(_a.GetProp(k));
-            UEVector Vec(int k) => UEInterpreter.AsVector3(_a.GetProp(k));
+            bool Bit(int k) => _a.GetZ(k);
+            UEVector Vec(int k) => _a.GetV(k);
 
             public bool AnimByOwnerSkeletal => Bit(PK.bAnimByOwner) && Skeletal(_a.GetProp(PK.Owner) as UEObject) is not null;
-            public bool DrawTypeIsMesh => UEInterpreter.ToInt(_a.GetProp(PK.DrawType)) == 2;
+            public bool DrawTypeIsMesh => _a.GetI(PK.DrawType) == 2;
             public bool HasMesh => _a.GetProp(PK.Mesh) is not null;
             public UEVector Velocity => Vec(PK.Velocity);
             // +0x2ac SavedPrePivot, +0x2e4 CollisionHeight, +0x364 bAlignBottom (1) / bAlignBottomAlways (2), +0x2ec bCollideWorld (8)
             public UE2PoseActor PoseActor => new UE2PoseActor
             {
                 Location = Vec(PK.Location),
-                Rotation = UEInterpreter.AsRotator(_a.GetProp(PK.Rotation)),
-                DrawScale = UEValue.AsFloat(_a.GetProp(PK.DrawScale)),
+                Rotation = _a.GetR(PK.Rotation),
+                DrawScale = _a.GetF(PK.DrawScale),
                 DrawScale3D = Vec(PK.DrawScale3D),
                 PrePivot = Vec(PK.PrePivot),
                 Vector2AC = Vec(PK.SavedPrePivot),
                 ZOffset = Bit(PK.bAlignBottomAlways) || (Bit(PK.bAlignBottom) && Bit(PK.bCollideWorld)),
-                Float2E4 = UEValue.AsFloat(_a.GetProp(PK.CollisionHeight)),
-                Physics = (byte)UEInterpreter.ToInt(_a.GetProp(PK.Physics)),
+                Float2E4 = _a.GetF(PK.CollisionHeight),
+                Physics = (byte)_a.GetI(PK.Physics),
             };
             // AActor::NotifyAnimEnd: if probing AnimEnd, ProcessEvent(AnimEnd, channel). APawn's: a Controller (+0x3f8) probing
             // AnimEnd gets Controller->eventAnimEnd(channel); otherwise the pawn's own eventAnimEnd(channel).

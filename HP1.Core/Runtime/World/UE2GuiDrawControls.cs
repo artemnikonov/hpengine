@@ -110,7 +110,7 @@ namespace HP1.UEScript
             int height = unchecked(I(list, "ItemHeight") * n + B4(2) + B4(0));
             float t3 = ActualTop(c).ToFloat();
             int y = Ftol(X87Ext.Round53(ActualHeight(c) + Fx(t3)));
-            float clipY = UEValue.AsFloat(cv.Canvas.GetProp("ClipY"));
+            float clipY = cv.Canvas.GetF("ClipY");
             if ((X87Ext.Fcom(X87Ext.From(unchecked(y + height)), Fx(clipY)) & (X87Ext.C0 | X87Ext.C3)) == 0)
             {
                 float t4 = ActualTop(c).ToFloat();
@@ -346,7 +346,7 @@ namespace HP1.UEScript
             string t = Str(c, "TextStr");
             if (B(c, "bMaskText") && t.Length > 0) t = new string('#', t.Length);
             UEObject k = cv.Canvas;
-            int oldClipX = Ftol(Fx(UEValue.AsFloat(k.GetProp("ClipX")))), oldClipY = Ftol(Fx(UEValue.AsFloat(k.GetProp("ClipY"))));
+            int oldClipX = Ftol(Fx(k.GetF("ClipX"))), oldClipY = Ftol(Fx(k.GetF("ClipY")));
             byte ms = Byte(c, "MenuState");
             SetColor(k, "DrawColor", ColorBitsOf(Elem(st, "FontColors", ms)));
             float Cb(int i) => UEValue.AsFloat(Elem(c, "ClientBounds", i));

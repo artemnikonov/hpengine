@@ -130,10 +130,10 @@ namespace HP1.UEScript
 
             string cls = actor.Class?.Name?.ToString() ?? "?";
             string name = actor.GetProp(PK.Name)?.ToString() ?? "?";
-            Vector3 loc = UEValue.AsVector3(actor.GetProp(PK.Location));
+            Vector3 loc = actor.GetV(PK.Location);
             string state = actor.CurrentStateName ?? "None";
             string latent = actor.StateFrame?.LatentState.ToString() ?? "-";
-            int phys = UEValue.ToInt(actor.GetProp(PK.Physics));
+            int phys = actor.GetI(PK.Physics);
             string @base = N(actor.GetProp(PK.Base));
             string moveTarget = N(actor.GetDeclared("Pawn", "MoveTarget"));
 
@@ -153,17 +153,17 @@ namespace HP1.UEScript
             {
                 UEPlaythroughLog.Always("peeves",
                     $"{name}({cls}) state={state} latent={latent} loc={V(loc)} rot={actor.GetProp(PK.Rotation)} "
-                    + $"phys={phys} accel={V(UEValue.AsVector3(actor.GetProp(PK.Acceleration)))} "
-                    + $"vel={V(UEValue.AsVector3(actor.GetProp(PK.Velocity)))} "
-                    + $"moveTimer={F(UEValue.AsFloat(actor.GetProp(PK.MoveTimer)))} "
+                    + $"phys={phys} accel={V(actor.GetV(PK.Acceleration))} "
+                    + $"vel={V(actor.GetV(PK.Velocity))} "
+                    + $"moveTimer={F(actor.GetF(PK.MoveTimer))} "
                     + $"navP={N(actor.GetProp(PK.navP))} destP={N(actor.GetProp(PK.destP))} "
-                    + $"moveTarget={moveTarget} dest={V(UEValue.AsVector3(actor.GetProp(PK.Destination)))} "
+                    + $"moveTarget={moveTarget} dest={V(actor.GetV(PK.Destination))} "
                     + $"stationDest={actor.GetProp(PK.stationDestination)} firstPath={actor.GetProp(PK.firstPath)}");
             }
             if (Has(Family.Vertical) && actor.GetProp(PK.Mesh) is UEResourceRef mesh)
             {
-                float hgt = UEValue.AsFloat(actor.GetProp(PK.CollisionHeight));
-                Vector3 pre = UEValue.AsVector3(actor.GetProp(PK.PrePivot));
+                float hgt = actor.GetF(PK.CollisionHeight);
+                Vector3 pre = actor.GetV(PK.PrePivot);
                 float shift = 0f;
                 try { shift = rt.MeshAlignShiftZOf(actor); } catch (Exception e) { shift = float.NaN; UETrace.Log($"[telemetry] MeshAlignShiftZOf({name}): {e.Message}"); }
                 string floor = "n/a";
@@ -174,9 +174,9 @@ namespace HP1.UEScript
                 }
                 UEPlaythroughLog.Always("vert",
                     $"{name}({cls}) mesh={mesh.Name} loc={V(loc)} phys={phys} colH={F(hgt)} "
-                    + $"alignB={(UEValue.ToBool(actor.GetProp(PK.bAlignBottom)) ? 1 : 0)} "
-                    + $"colW={(UEValue.ToBool(actor.GetProp(PK.bCollideWorld)) ? 1 : 0)} "
-                    + $"ct={UEValue.ToInt(actor.GetProp(PK.CollideType))} pre={V(pre)} shift={F(shift)} "
+                    + $"alignB={(actor.GetZ(PK.bAlignBottom) ? 1 : 0)} "
+                    + $"colW={(actor.GetZ(PK.bCollideWorld) ? 1 : 0)} "
+                    + $"ct={actor.GetI(PK.CollideType)} pre={V(pre)} shift={F(shift)} "
                     + $"floorZ={floor} cylBottom={F(loc.z - hgt)} base={@base} state={state} latent={latent}");
             }
         }
@@ -192,7 +192,7 @@ namespace HP1.UEScript
             UEPlane ff = UEValue.AsPlane(player.GetProp(PK.FlashFog));
             bool identity = ff.X == 0f && ff.Y == 0f && ff.Z == 0f && ff.W >= 1f;
             string key = $"{P(ff)}{P(player.GetProp(PK.DesiredFlashFog))}{P(player.GetProp(PK.ConstantGlowFog))}"
-                + $"{P(player.GetProp(PK.InstantFog))}{F(UEValue.AsFloat(player.GetProp(PK.FadeRate)))}";
+                + $"{P(player.GetProp(PK.InstantFog))}{F(player.GetF(PK.FadeRate))}";
             int tick = UEPlaythroughLog.Tick;
             if (key == _lastFlashKey && (identity || tick - _lastFlashTick < 30)) return;
             _lastFlashKey = key; _lastFlashTick = tick;
@@ -201,7 +201,7 @@ namespace HP1.UEScript
             UEPlaythroughLog.Always("flash",
                 $"FlashFog={P(ff)} Desired={P(player.GetProp(PK.DesiredFlashFog))} "
                 + $"Constant={P(player.GetProp(PK.ConstantGlowFog))} Instant={P(player.GetProp(PK.InstantFog))} "
-                + $"FadeRate={F(UEValue.AsFloat(player.GetProp(PK.FadeRate)))} bNoFlash={(UEValue.ToBool(player.GetProp(PK.bNoFlash)) ? 1 : 0)} "
+                + $"FadeRate={F(player.GetF(PK.FadeRate))} bNoFlash={(player.GetZ(PK.bNoFlash) ? 1 : 0)} "
                 + $"ViewFog={viewFog} identity={(identity ? 1 : 0)} "
                 + $"state={player.CurrentStateName ?? "None"}");
         }

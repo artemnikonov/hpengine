@@ -59,9 +59,9 @@ namespace HP1.UEScript
         static bool IpLt(XE a, XE b) => (XE.Fcom(a, b) & XE.C0) != 0;
         static bool IpEq(XE a, XE b) => (XE.Fcom(a, b) & XE.C3) != 0;
         static readonly XE IpZero = XE.From(0f), IpOne = XE.From(1f);
-        static Vector3 IpLoc(UEObject a) => UEInterpreter.AsVector3(a.GetProp(PK.Location));
-        static float IpF(UEObject a, int key) => UEInterpreter.AsFloat(a.GetProp(key));
-        static bool IpB(UEObject a, string key) => UEInterpreter.ToBool(a.GetProp(key));
+        static Vector3 IpLoc(UEObject a) => a.GetV(PK.Location);
+        static float IpF(UEObject a, int key) => a.GetF(key);
+        static bool IpB(UEObject a, string key) => a.GetZ(key);
         static UEObject IpNotNull(UEObject o, string what) => o ?? throw new NotSupportedException(
             $"{UEGameProfile.Current.Game}: AInterpolationManager::performPhysics dereferences a NULL {what}: the original faults");
         // PhysAlpha's clamp: `fcomp 0; test ah,1` (less or unordered -> 0), then `fcomp 1.0; test ah,1` (less -> the value).
@@ -83,7 +83,7 @@ namespace HP1.UEScript
 
             float speed = 0f;                                 // [ebp-0x24] — lives across iterations
             Vector3 startLoc = IpLoc(owner);
-            Vector3 startVel = UEInterpreter.AsVector3(owner.GetProp(PK.Velocity));
+            Vector3 startVel = owner.GetV(PK.Velocity);
             float remaining = dt;                             // [ebp-0x30]
             // The result coords (HP1 [ebp-0x74], HP2 [ebp-0x6c]) live across iterations; a pause whose ViewTarget is not
             // found keeps their axes, which before any write in this call are the caller's stack.
@@ -95,7 +95,7 @@ namespace HP1.UEScript
             {
                 owner = IpNotNull(mgr.GetProp(PK.Owner) as UEObject, "Owner");
                 float physRate = IpF(mgr, PK.PhysRate);
-                if (IpEq(X(physRate), IpZero) || !UEInterpreter.ToBool(owner.GetProp(PK.bInterpolating)) || !IpGt(X(remaining), IpZero))
+                if (IpEq(X(physRate), IpZero) || !owner.GetZ(PK.bInterpolating) || !IpGt(X(remaining), IpZero))
                 {
                     InterpFinal(interp, mgr, owner, dt, speed, startLoc, startVel, hp2);
                     return;
@@ -121,7 +121,7 @@ namespace HP1.UEScript
                             if (IpGt(X(destSpeed), IpZero)) cur = X(destSpeed);
                             else
                             {
-                                Vector3 v = UEInterpreter.AsVector3(owner.GetProp(PK.Velocity));
+                                Vector3 v = owner.GetV(PK.Velocity);
                                 cur = UEVector.Size64Ext(v.x, v.y, v.z);
                             }
                             float nextSpeed = IpF(next, PK.DesiredSpeed);
@@ -141,8 +141,8 @@ namespace HP1.UEScript
                     }
                     else
                     {
-                        Vector3 ecp = UEInterpreter.AsVector3(dest.GetProp(PK.EndControlPoint));
-                        Vector3 scp = UEInterpreter.AsVector3(dest.GetProp(PK.StartControlPoint));
+                        Vector3 ecp = dest.GetV(PK.EndControlPoint);
+                        Vector3 scp = dest.GetV(PK.StartControlPoint);
                         // |EndControlPoint| stored as float, |StartControlPoint| kept in the register [HP1 0x103f7dc6..0x103f7e5f].
                         float eLen = UEVector.Size64(ecp.x, ecp.y, ecp.z);
                         XE sLen = UEVector.Size64Ext(scp.x, scp.y, scp.z);
@@ -157,7 +157,7 @@ namespace HP1.UEScript
                 float step = stepX.ToFloat();                 // [ebp-0x34]
                 XE newAlphaX = R(stepX + X(physAlpha));
                 float newAlpha = newAlphaX.ToFloat();         // [ebp-0x14]
-                mgr.Props["PhysAlpha"] = IpLt(newAlphaX, IpZero) ? 0f : IpLt(X(newAlpha), IpOne) ? newAlpha : 1f;
+                mgr.Props.Put("PhysAlpha", IpLt(newAlphaX, IpZero) ? 0f : IpLt(X(newAlpha), IpOne) ? newAlpha : 1f);
                 bool endReached = false;                      // [ebp-0xc0]
                 float stepDt = remaining;                     // [ebp-0x2c]
                 if (IpGt(X(newAlpha), IpOne) && !IpGt(X(IpF(mgr, PK.RemainingPause)), IpZero))
@@ -173,16 +173,16 @@ namespace HP1.UEScript
                         // register), UpdateCamera(pause fraction), the rotation toward ViewTarget[PauseNum], no displacement.
                         XE rp = R(X(IpF(mgr, PK.RemainingPause)) - X(remaining));
                         speed = 0f;
-                        mgr.Props["PhysAlpha"] = 0f;
+                        mgr.Props.Put("PhysAlpha", 0f);
                         newAlpha = 0f;
-                        mgr.Props["RemainingPause"] = rp.ToFloat();
-                        if (IpLt(rp, IpZero)) { mgr.Props["RemainingPause"] = 0f; remaining = 0f; endReached = true; }
+                        mgr.Props.Put("RemainingPause", rp.ToFloat());
+                        if (IpLt(rp, IpZero)) { mgr.Props.Put("RemainingPause", 0f); remaining = 0f; endReached = true; }
                         float startPause = IpF(mgr, PK.StartPause);
                         float pct = XE.Div64(R(X(startPause) - X(IpF(mgr, PK.RemainingPause))), X(startPause)).ToFloat();
                         UELifecycle.CallEvent(interp, mgr, "UpdateCamera", pct);
                         dest = IpNotNull(mgr.GetProp(PK.Dest) as UEObject, "Dest");
                         owner = IpNotNull(mgr.GetProp(PK.Owner) as UEObject, "Owner");
-                        UEObject vt = ResolveViewTarget(dest, UEInterpreter.ToInt(mgr.GetProp(PK.PauseNum)));
+                        UEObject vt = ResolveViewTarget(dest, mgr.GetI(PK.PauseNum));
                         if (vt is not null)
                         {
                             Vector3 vl = IpLoc(vt), ol = IpLoc(owner);
@@ -205,24 +205,24 @@ namespace HP1.UEScript
                         Vector3 startCP;
                         if (start is null)
                         {
-                            UERotator r = UEInterpreter.AsRotator(dest.GetProp(PK.Rotation));
+                            UERotator r = dest.GetR(PK.Rotation);
                             prevCoords.DivRotator(r.Pitch, r.Yaw, r.Roll);
                             prevCoords.Origin = IpLoc(owner);
                             startCP = Vector3.zero;
                         }
                         else
                         {
-                            UERotator r = UEInterpreter.AsRotator(start.GetProp(PK.Rotation));
+                            UERotator r = start.GetR(PK.Rotation);
                             prevCoords.DivRotator(r.Pitch, r.Yaw, r.Roll);
                             prevCoords.Origin = IpLoc(start);
-                            startCP = UEInterpreter.AsVector3(start.GetProp(PK.StartControlPoint));
+                            startCP = start.GetV(PK.StartControlPoint);
                         }
                         result = GetInterpolatedPosition(dest, prevCoords, startCP, IpF(mgr, PK.PhysAlpha),
-                            UEInterpreter.ToInt(mgr.GetProp(PK.PauseNum)));
+                            mgr.GetI(PK.PauseNum));
                         axesWritten = true;
                         newLoc = result.Origin;
-                        if (UEInterpreter.ToBool(dest.GetProp(PK.bConstantSpeed)) && IpGt(X(speed), IpZero)
-                            && IpLt(X(IpF(mgr, PK.PhysAlpha)), IpOne) && !UEInterpreter.ToBool(dest.GetProp(PK.bInstantNextPath)))
+                        if (dest.GetZ(PK.bConstantSpeed) && IpGt(X(speed), IpZero)
+                            && IpLt(X(IpF(mgr, PK.PhysAlpha)), IpOne) && !dest.GetZ(PK.bInstantNextPath))
                         {
                             // [HP1 0x103f8341..0x103f83c8]: the differences, the size, size/stepDt and |… − speed| stay in the
                             // register; speed·0.05 (qword) against it with fcompp.
@@ -235,16 +235,16 @@ namespace HP1.UEScript
                             {
                                 newAlpha = R(XE.Div64(R(R(R(X(stepDt) * X(physRate)) * X(speedScale)) * X(speed)), rate)
                                     + X(oldAlpha)).ToFloat();
-                                mgr.Props["PhysAlpha"] = IpClamp01(X(newAlpha));
+                                mgr.Props.Put("PhysAlpha", IpClamp01(X(newAlpha)));
                                 result = GetInterpolatedPosition(IpNotNull(mgr.GetProp(PK.Dest) as UEObject, "Dest"), prevCoords, startCP,
-                                    IpF(mgr, PK.PhysAlpha), UEInterpreter.ToInt(mgr.GetProp(PK.PauseNum)));
+                                    IpF(mgr, PK.PhysAlpha), mgr.GetI(PK.PauseNum));
                                 newLoc = result.Origin;
                                 if (IpGt(X(newAlpha), IpOne) && !IpGt(X(IpF(mgr, PK.RemainingPause)), IpZero))
                                     stepDt = R(R(R(R(X(speedScale) * X(physRate)) * X(remaining)) - X(newAlpha)) + IpOne).ToFloat();   // [HP1 0x103f84a1]
                             }
                         }
                         dest = IpNotNull(mgr.GetProp(PK.Dest) as UEObject, "Dest");
-                        if (UEInterpreter.ToBool(dest.GetProp(PK.bFaceMoveDirection)))
+                        if (dest.GetZ(PK.bFaceMoveDirection))
                         {
                             Vector3 ol = IpLoc(owner);
                             UERotator dr = UEValue.RotatorFromVector(new Vector3(newLoc.x - ol.x, newLoc.y - ol.y, newLoc.z - ol.z));
@@ -255,7 +255,7 @@ namespace HP1.UEScript
                     }
 
                     dest = IpNotNull(mgr.GetProp(PK.Dest) as UEObject, "Dest");
-                    if (!UEInterpreter.ToBool(dest.GetProp(PK.bNewRotationSmoothing)))
+                    if (!dest.GetZ(PK.bNewRotationSmoothing))
                     {
                         if (!axesWritten) InterpAxesStop(mgr, dest);
                         OldStyleRotationSmoothing(mgr, owner, hp2 ? mgr.GetProp("Last") as UEObject : dest.GetProp(PK.Prev) as UEObject,
@@ -265,7 +265,7 @@ namespace HP1.UEScript
                     Vector3 cur = IpLoc(owner);
                     Vector3 delta = new Vector3(newLoc.x - cur.x, newLoc.y - cur.y, newLoc.z - cur.z);
                     UERotator rot;
-                    if (hp2 && IpB(owner, "bInterpolating_IgnoreRot")) rot = UEInterpreter.AsRotator(owner.GetProp(PK.Rotation));
+                    if (hp2 && IpB(owner, "bInterpolating_IgnoreRot")) rot = owner.GetR(PK.Rotation);
                     else
                     {
                         if (!axesWritten) InterpAxesStop(mgr, dest);
@@ -282,7 +282,7 @@ namespace HP1.UEScript
                     forward = true;
                     if (IpGt(X(newAlpha), IpOne))
                     {
-                        mgr.Props["PhysAlpha"] = 0f;
+                        mgr.Props.Put("PhysAlpha", 0f);
                         remaining = R(XE.Div64(R(X(newAlpha) - IpOne), R(X(newAlpha) - X(oldAlpha))) * X(remaining)).ToFloat();
                         fire = true;
                     }
@@ -292,7 +292,7 @@ namespace HP1.UEScript
                     forward = false;
                     if (IpLt(X(newAlpha), IpZero))
                     {
-                        mgr.Props["PhysAlpha"] = 1f;
+                        mgr.Props.Put("PhysAlpha", 1f);
                         remaining = R(XE.Div64(-X(newAlpha), R(X(oldAlpha) - X(newAlpha))) * X(remaining)).ToFloat();
                         fire = true;
                     }
@@ -306,14 +306,14 @@ namespace HP1.UEScript
                     UELifecycle.CallEvent(interp, destNow, "InterpolateEnd", mgr, forward);
                 if (hp2 && mgr.GetProp(PK.Owner) is not UEObject) return;
                 owner = IpNotNull(mgr.GetProp(PK.Owner) as UEObject, "Owner");
-                if (UEInterpreter.ToBool(mgr.GetProp(PK.bInstantMove)))
+                if (mgr.GetZ(PK.bInstantMove))
                 {
-                    mgr.Props["bInstantMove"] = false;
+                    mgr.Props.Put("bInstantMove", false);
                     startLoc = IpLoc(owner);
                     prevLoc = startLoc;
                 }
                 Vector3 vv = InterpVelocity(IpLoc(owner), prevLoc, dt, hp2);
-                owner.Props["Velocity"] = vv;
+                owner.Props.Put("Velocity", vv);
                 // |V| in the register against speed: `fcomp; test ah,1; jne` — remaining stays only while |V| < speed (or NaN).
                 if (!IpLt(UEVector.Size64Ext(vv.x, vv.y, vv.z), X(speed))) remaining = 0f;
             }
@@ -325,7 +325,7 @@ namespace HP1.UEScript
             Vector3 startVel, bool hp2)
         {
             Vector3 vel = InterpVelocity(IpLoc(owner), startLoc, dt, hp2);
-            owner.Props["Velocity"] = vel;
+            owner.Props.Put("Velocity", vel);
             float vsize = UEVector.Size64(vel.x, vel.y, vel.z);
             if (IpGt(X(speed), IpZero) && IpLt(R(X(speed) * X(1.05f)), X(vsize)))
             {
@@ -343,7 +343,7 @@ namespace HP1.UEScript
                 else scaled = new Vector3(R(X(m.x) * k).ToFloat(), R(X(m.y) * k).ToFloat(), R(X(m.z) * k).ToFloat());
                 Vector3 target = new Vector3(scaled.x + startLoc.x, scaled.y + startLoc.y, scaled.z + startLoc.z);
                 MoveActor(interp, owner, new Vector3(target.x - loc.x, target.y - loc.y, target.z - loc.z),
-                    UEInterpreter.AsRotator(owner.GetProp(PK.Rotation)), bTest: false, bIgnorePawns: false, bIgnoreBases: false, bNoFail: false);
+                    owner.GetR(PK.Rotation), bTest: false, bIgnorePawns: false, bIgnoreBases: false, bNoFail: false);
                 if (hp2 && mgr.GetProp(PK.Owner) is not UEObject) return;
                 owner = IpNotNull(mgr.GetProp(PK.Owner) as UEObject, "Owner");
                 loc = IpLoc(owner);
@@ -352,12 +352,12 @@ namespace HP1.UEScript
                 {
                     // [HP2 0x104056e9..0x10405718]: every component times the float 1/dt stored at the exit's start.
                     float invF = XE.Div64(IpOne, X(dt)).ToFloat();
-                    owner.Props["Velocity"] = new Vector3(m2.x * invF, m2.y * invF, m2.z * invF);
+                    owner.Props.Put("Velocity", new Vector3(m2.x * invF, m2.y * invF, m2.z * invF));
                 }
-                else owner.Props["Velocity"] = DivByFloat(m2, dt);   // FVector::operator- and operator/(dt) [HP1 0x103f93d2..0x103f93e5]
+                else owner.Props.Put("Velocity", DivByFloat(m2, dt));   // FVector::operator- and operator/(dt) [HP1 0x103f93d2..0x103f93e5]
             }
-            Vector3 v2 = UEInterpreter.AsVector3(owner.GetProp(PK.Velocity));
-            owner.Props["Acceleration"] = DivByFloat(new Vector3(v2.x - startVel.x, v2.y - startVel.y, v2.z - startVel.z), dt);
+            Vector3 v2 = owner.GetV(PK.Velocity);
+            owner.Props.Put("Acceleration", DivByFloat(new Vector3(v2.x - startVel.x, v2.y - startVel.y, v2.z - startVel.z), dt));
         }
 
         // (Location − from)/dt. HP1: `fld 1.0; fdiv dt` kept in the register, each float difference times it
@@ -374,7 +374,7 @@ namespace HP1.UEScript
         // The result axes read before any write in this call: the original reads the caller's stack there.
         static void InterpAxesStop(UEObject mgr, UEObject dest) => throw new NotSupportedException(
             $"{UEGameProfile.Current.Game}: AInterpolationManager::performPhysics pauses at {dest.GetProp(PK.Name)} "
-            + $"(PauseNum={UEInterpreter.ToInt(mgr.GetProp(PK.PauseNum))}) without a ViewTarget before any rotation of this tick: "
+            + $"(PauseNum={mgr.GetI(PK.PauseNum)}) without a ViewTarget before any rotation of this tick: "
             + "the original reads its rotation axes from the uninitialised stack (DECISIONS.md STOP \"interpolation pause axes\")");
 
         // !bNewRotationSmoothing [HP1 0x103f8595..0x103f8da5] [HP2 0x104048ec..0x10405092]: the X/Z axes chase the desired
@@ -382,12 +382,12 @@ namespace HP1.UEScript
         // The Z differences and the 1/Smoothing products of the X component stay in the register as noted.
         void OldStyleRotationSmoothing(UEObject mgr, UEObject owner, UEObject smoothFrom, ref BrushCoords result, float stepDt)
         {
-            UERotator orot = UEInterpreter.AsRotator(owner.GetProp(PK.Rotation));
+            UERotator orot = owner.GetR(PK.Rotation);
             BrushCoords cur = BrushCoords.Identity;
             cur.DivRotator(orot.Pitch, orot.Yaw, orot.Roll);
             float invDt = 1f / stepDt;                       // [ebp-0x34], stored
-            Vector3 oldX = UEInterpreter.AsVector3(mgr.GetProp(PK.OldDesiredX));
-            Vector3 oldZ = UEInterpreter.AsVector3(mgr.GetProp(PK.OldDesiredZ));
+            Vector3 oldX = mgr.GetV(PK.OldDesiredX);
+            Vector3 oldZ = mgr.GetV(PK.OldDesiredZ);
             // (result − OldDesired)·invDt: X and Y differences stored as floats, Z's kept in the register. A stepDt of 0 makes
             // invDt infinite: every operation here is the FPU's (its invalid results are the x87 indefinite).
             static float Sub(float a, float b) => (X(a) - X(b)).ToFloat();
@@ -395,8 +395,8 @@ namespace HP1.UEScript
                 R(X(k) * X(Sub(a.y, b.y))).ToFloat(), R(R(X(a.z) - X(b.z)) * X(k)).ToFloat());
             Vector3 dX = Rate(result.X, oldX, invDt);
             Vector3 dZ = Rate(result.Z, oldZ, invDt);
-            mgr.Props["OldDesiredX"] = result.X;
-            mgr.Props["OldDesiredZ"] = result.Z;
+            mgr.Props.Put("OldDesiredX", result.X);
+            mgr.Props.Put("OldDesiredZ", result.Z);
             // 1/Smoothing in the register; Smoothing == 0 (or NaN) -> 0; no start point -> 1.
             XE smooth = IpOne;
             if (smoothFrom is not null)
@@ -418,10 +418,10 @@ namespace HP1.UEScript
                 XE k = R(smooth * X(stepDt)), k1 = R(IpOne - k);
                 static float C(float f, float tr, XE k, XE k1) => (X(R(X(f) * k).ToFloat()) + X(R(k1 * X(tr)).ToFloat())).ToFloat();
                 static Vector3 Blend(Vector3 f, Vector3 tr, XE k, XE k1) => new Vector3(C(f.x, tr.x, k, k1), C(f.y, tr.y, k, k1), C(f.z, tr.z, k, k1));
-                Vector3 trX = Blend(fX, UEInterpreter.AsVector3(mgr.GetProp(PK.TurnRateX)), k, k1);
-                Vector3 trZ = Blend(fZ, UEInterpreter.AsVector3(mgr.GetProp(PK.TurnRateZ)), k, k1);
-                mgr.Props["TurnRateX"] = trX;
-                mgr.Props["TurnRateZ"] = trZ;
+                Vector3 trX = Blend(fX, mgr.GetV(PK.TurnRateX), k, k1);
+                Vector3 trZ = Blend(fZ, mgr.GetV(PK.TurnRateZ), k, k1);
+                mgr.Props.Put("TurnRateX", trX);
+                mgr.Props.Put("TurnRateZ", trZ);
                 // stepDt·TurnRate + cur: the X and Y products stored, Z's in the register; the sums in the register.
                 (XE, XE, XE) Advance(Vector3 tr, Vector3 c) => (R(X(R(X(stepDt) * X(tr.x)).ToFloat()) + X(c.x)),
                     R(X(c.y) + X(R(X(stepDt) * X(tr.y)).ToFloat())), R(R(X(stepDt) * X(tr.z)) + X(c.z)));
@@ -434,8 +434,8 @@ namespace HP1.UEScript
                     R(X(y.y) * X(x.x) - X(x.y) * X(y.x))));
                 result.X = x; result.Y = y; result.Z = z;
             }
-            mgr.Props["TurnRateX"] = Rate(result.X, cur.X, invDt);
-            mgr.Props["TurnRateZ"] = Rate(result.Z, cur.Z, invDt);
+            mgr.Props.Put("TurnRateX", Rate(result.X, cur.X, invDt));
+            mgr.Props.Put("TurnRateZ", Rate(result.Z, cur.Z, invDt));
         }
 
         // The performPhysics inline normalize of register components: the floats are stored, (x² + y²) + z² of the register
@@ -484,9 +484,9 @@ namespace HP1.UEScript
         internal BrushCoords GetInterpolatedPosition(UEObject pt, in BrushCoords prev, Vector3 startCP, float alpha, int pauseNum)
         {
             Vector3 ptLoc = IpLoc(pt);
-            if (UEInterpreter.ToBool(pt.GetProp(PK.bInstantNextPath)))
+            if (pt.GetZ(PK.bInstantNextPath))
             {
-                UERotator r0 = UEInterpreter.AsRotator(pt.GetProp(PK.Rotation));
+                UERotator r0 = pt.GetR(PK.Rotation);
                 BrushCoords snap = BrushCoords.Identity;
                 snap.DivRotator(r0.Pitch, r0.Yaw, r0.Roll);
                 snap.Origin = ptLoc;
@@ -503,15 +503,15 @@ namespace HP1.UEScript
             XE t2x = R(X(alpha) * X(alpha));
             float t2 = t2x.ToFloat();
             XE b3 = R(t2x * X(alpha));
-            Vector3 ecpRel = UEInterpreter.AsVector3(pt.GetProp(PK.EndControlPoint));
+            Vector3 ecpRel = pt.GetV(PK.EndControlPoint);
             Vector3 ecp = new Vector3(ecpRel.x + ptLoc.x, ecpRel.y + ptLoc.y, ecpRel.z + ptLoc.z);
             Vector3 scp = new Vector3(startCP.x + prev.Origin.x, startCP.y + prev.Origin.y, startCP.z + prev.Origin.z);
             Vector3 pos = Bezier(ptLoc, ecp, scp, prev.Origin, b3, b2, b1, b0);
 
             BrushCoords r = BrushCoords.Identity;
-            if (!UEInterpreter.ToBool(pt.GetProp(PK.bFaceMoveDirection)))
+            if (!pt.GetZ(PK.bFaceMoveDirection))
             {
-                if (UEInterpreter.ToBool(pt.GetProp(PK.bNewRotationSmoothing)))
+                if (pt.GetZ(PK.bNewRotationSmoothing))
                 {
                     // [HP1 0x103f705c..0x103f73cc]: the four desired rotations, each weight one register chain stored as a float,
                     // each rotator component (float)(int·weight) rounded by fistp.
@@ -535,8 +535,8 @@ namespace HP1.UEScript
                     // [HP1 0x103f74ed..0x103f779b]: X = the point's and the start's X axes blended by alpha (sqrt under
                     // bTurnChange) and s, normalized inline; Y = Normalize(Zblend ^ X), Z = Normalize(X ^ Y) through Core.
                     float a = alpha;
-                    if (UEInterpreter.ToBool(pt.GetProp(PK.bTurnChange))) a = XE.Sqrt64(XE.From((double)alpha)).ToFloat();
-                    UERotator pr = UEInterpreter.AsRotator(pt.GetProp(PK.Rotation));
+                    if (pt.GetZ(PK.bTurnChange)) a = XE.Sqrt64(XE.From((double)alpha)).ToFloat();
+                    UERotator pr = pt.GetR(PK.Rotation);
                     BrushCoords tc = BrushCoords.Identity;
                     tc.DivRotator(pr.Pitch, pr.Yaw, pr.Roll);
                     Vector3 x = IpBlendNormalize(new Vector3(tc.X.x * a + prev.X.x * s, tc.X.y * a + prev.X.y * s, tc.X.z * a + prev.X.z * s),
@@ -577,7 +577,7 @@ namespace HP1.UEScript
                 else
                 {
                     UEObject src = pt.GetProp(PK.Prev) as UEObject ?? pt;
-                    UERotator sr = UEInterpreter.AsRotator(src.GetProp(PK.Rotation));
+                    UERotator sr = src.GetR(PK.Rotation);
                     r.DivRotator(sr.Pitch, sr.Yaw, sr.Roll);
                 }
             }
@@ -624,7 +624,7 @@ namespace HP1.UEScript
                 {
                     if (pn < 1)
                     {
-                        if (UEInterpreter.ToBool(pt.GetProp(PK.bInstantNextPath))) return GetDesiredRotationAtPause(pt, pn, pos);
+                        if (pt.GetZ(PK.bInstantNextPath)) return GetDesiredRotationAtPause(pt, pn, pos);
                         UEObject prev = pt.GetProp(PK.Prev) as UEObject;
                         if (hp2 ? UEInterpreter.ToBool(NotNull(prev, "Prev").GetProp("bEndOfPath")) : prev is null)
                             return GetDesiredRotationAtPause(pt, pn, pos);
@@ -640,9 +640,9 @@ namespace HP1.UEScript
                     if (n == 0) return GetDesiredRotationAtPause(pt, pn, pos);
                     while (IpGt(X(PauseAt(pt, pn + 1)), IpZero) && n > 0) { pn++; n--; }
                     UEObject next = pt.GetProp(PK.Next) as UEObject;
-                    if (hp2 ? UEInterpreter.ToBool(pt.GetProp("bEndOfPath")) || n == 0
+                    if (hp2 ? pt.GetZ("bEndOfPath") || n == 0
                               || UEInterpreter.ToBool(NotNull(next, "Next").GetProp(PK.bInstantNextPath))
-                            : next is null || n == 0 || UEInterpreter.ToBool(next.GetProp(PK.bInstantNextPath)))
+                            : next is null || n == 0 || next.GetZ(PK.bInstantNextPath))
                         return GetDesiredRotationAtPause(pt, pn, pos);
                     if (hp2) n--;
                     pn = 0;
@@ -673,7 +673,7 @@ namespace HP1.UEScript
                     return UEValue.RotatorFromVector(new Vector3(vl.x - pos.x, vl.y - pos.y, vl.z - pos.z));
                 }
             }
-            return UEInterpreter.AsRotator(pt.GetProp(PK.Rotation));
+            return pt.GetR(PK.Rotation);
         }
 
         static float PauseAt(UEObject pt, int i)

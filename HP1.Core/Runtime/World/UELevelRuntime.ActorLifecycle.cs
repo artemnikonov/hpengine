@@ -42,7 +42,7 @@ namespace HP1.UEScript
         {
             if (fx.GetProp("ParticleList") is not null)
                 throw new NotSupportedException($"AParticleFX::CreateParticleList on {fx.GetProp(PK.Name)}: check(!ParticleList) fails");
-            if (UEValue.ToInt(fx.GetProp(PK.DrawType)) != 8)
+            if (fx.GetI(PK.DrawType) != 8)
                 throw new NotSupportedException($"AParticleFX::CreateParticleList on {fx.GetProp(PK.Name)}: check(DrawType == DT_Particles) fails");
         }
 
@@ -53,8 +53,8 @@ namespace HP1.UEScript
             // UParticleList / UParticleListPriv are native-only classes (no script class in Engine.u): no UClass, and no
             // script reads the object (ParticleList is named only by its declaration in Engine.u).
             var list = new UEObject { Interp = interp, OuterPath = LevelPackageName };
-            list.Props["Name"] = new UEName(MintName("ParticleListPriv", () => interp.ParticleListPrivUnique++));
-            if (fx is not null) fx.Props["ParticleList"] = list;
+            list.Props.Put("Name", new UEName(MintName("ParticleListPriv", () => interp.ParticleListPrivUnique++)));
+            if (fx is not null) fx.Props.Put("ParticleList", list);
         }
 
         // The placed emitters of this world's map in export-table order (UEActorGraphLoader.Load), named when the world's
@@ -76,7 +76,7 @@ namespace HP1.UEScript
         public bool DestroyActor(UEInterpreter interp, UEObject self)
         {
             if (self is null) return false;
-            if (UEInterpreter.ToBool(self.GetProp(PK.bStatic)) || UEInterpreter.ToBool(self.GetProp(PK.bNoDelete)))
+            if (self.GetZ(PK.bStatic) || self.GetZ(PK.bNoDelete))
                 return false;
             if (self.Destroyed) return true;
             // Role refusal (FUN_103a72c0, Engine.dll.c:252973-252976; disasm
@@ -92,8 +92,8 @@ namespace HP1.UEScript
             // for each — with Role = 4 the value has no effect.
             // In HP1 the role is set only by Actor (4); the branch is unreachable in the
             // campaign and is ported as is.
-            if (UEInterpreter.ToInt(self.GetProp(PK.Role)) != 4
-                && !UEInterpreter.ToBool(self.GetProp("bNetTemporary")))
+            if (self.GetI(PK.Role) != 4
+                && !self.GetZ("bNetTemporary"))
                 return false;
 
             // EndState notification (253001-253012): shipped gates on
@@ -113,7 +113,7 @@ namespace HP1.UEScript
                 if (self.Destroyed) return true;
             }
             // Detach every rider based on us (253018-253025, StandingCount gate).
-            if (UEInterpreter.ToInt(self.GetProp(PK.StandingCount)) != 0)
+            if (self.GetI(PK.StandingCount) != 0)
                 foreach (UEObject rider in Actors.ToArray())
                     if (rider is not null && !rider.Destroyed
                         && ReferenceEquals(rider.GetProp(PK.Base) as UEObject, self))
@@ -169,7 +169,7 @@ namespace HP1.UEScript
             // The end: the slot dies and the script-visible flag flips
             // (253086-253087).
             self.Destroyed = true;
-            self.Props["bDeleteMe"] = true;
+            self.Props.Put("bDeleteMe", true);
             // Engine->Audio->NoteDestroy(Actor) (vtable +0x7c, 253088-253089): the ambient slot
             // is silenced, other channels are detached from the actor.
             // HP2: if (Engine && Engine->Audio) Audio->vtable[+0x88](this) [HP2 0x103b124d..0x103b1260] — the audio line's
@@ -210,13 +210,13 @@ namespace HP1.UEScript
                     case UStrProperty when p.ArrayDim > 1:
                         if (o.Props.TryGetValue(name, out object sa) && sa is System.Collections.IList sl)
                             for (int i = 0; i < sl.Count; i++) sl[i] = "";
-                        else o.Props[name] = new List<object>(System.Linq.Enumerable.Repeat<object>("", p.ArrayDim));
+                        else o.Props.Put(name, new List<object>(System.Linq.Enumerable.Repeat<object>("", p.ArrayDim)));
                         break;
                     case UStrProperty:
-                        o.Props[name] = "";
+                        o.Props.Put(name, "");
                         break;
                     case UArrayProperty:
-                        o.Props[name] = new List<object>();
+                        o.Props.Put(name, new List<object>());
                         break;
                     case UStructProperty sp when sp.Struct is not null:
                         if (!o.Props.TryGetValue(name, out object v)) break;
@@ -251,9 +251,9 @@ namespace HP1.UEScript
         {
             UEObject old = actor.GetProp(PK.Owner) as UEObject;
             if (old is not null) UELifecycle.CallEvent(interp, old, "LostChild", actor);
-            actor.Props["Owner"] = newOwner;
+            actor.Props.Put("Owner", newOwner);
             if (newOwner is not null) UELifecycle.CallEvent(interp, newOwner, "GainedChild", actor);
-            else if (UEGameProfile.Current.Game == UEEdition.Game.HP2) actor.Props["AnimBone"] = (byte)0;
+            else if (UEGameProfile.Current.Game == UEEdition.Game.HP2) actor.Props.Put("AnimBone", (byte)0);
         }
 
         // ── AActor::SetBase (Engine.dll.c:160728): re-parent onto NewBase with
@@ -271,13 +271,13 @@ namespace HP1.UEScript
             UEObject level = actor.GetProp(PK.Level) as UEObject;
             if (cur is not null && !ReferenceEquals(cur, level))
             {
-                cur.Props["StandingCount"] = UEInterpreter.ToInt(cur.GetProp(PK.StandingCount)) - 1;
+                cur.Props.Put("StandingCount", cur.GetI(PK.StandingCount) - 1);
                 UELifecycle.CallEvent(interp, cur, "Detach", actor);
             }
-            actor.Props["Base"] = newBase;
+            actor.Props.Put("Base", newBase);
             if (newBase is not null && !ReferenceEquals(newBase, level))
             {
-                newBase.Props["StandingCount"] = UEInterpreter.ToInt(newBase.GetProp(PK.StandingCount)) + 1;
+                newBase.Props.Put("StandingCount", newBase.GetI(PK.StandingCount) + 1);
                 UELifecycle.CallEvent(interp, newBase, "Attach", actor);
             }
             if (notify) UELifecycle.CallEvent(interp, actor, "BaseChange");
@@ -293,23 +293,23 @@ namespace HP1.UEScript
             bool isPawn = UEInterpreter.ClassIsA(actor.Class, "Pawn");
             if (ReferenceEquals(actor, level))
             {
-                actor.SetDeclared("Actor", "Region", UEObject.MakeRegion(level, -1, 0));   // 256322-256325
+                actor.StoreRegionDeclared("Actor", "Region", level, -1, 0);   // 256322-256325
                 return;
             }
             if (bForceRefresh)                                   // 256339-256370
             {
-                actor.SetDeclared("Actor", "Region", UEObject.MakeRegion(level, -1, 0));
+                actor.StoreRegionDeclared("Actor", "Region", level, -1, 0);
                 if (isPawn)
                 {
-                    actor.Props["FootRegion"] = UEObject.MakeRegion(level, -1, 0);
-                    actor.Props["HeadRegion"] = UEObject.MakeRegion(level, -1, 0);
+                    actor.StoreRegion("FootRegion", level, -1, 0);
+                    actor.StoreRegion("HeadRegion", level, -1, 0);
                 }
             }
             (UEObject zone, int leaf, byte zoneNumber) = ResolveRegion(location, level);
             UEObject oldZone = (actor.GetDeclared("Actor", "Region") as UEObject)?.GetProp(PK.Zone) as UEObject
                 ?? level;                                        // shipped seed is {LevelInfo,-1,0}
             if (ReferenceEquals(zone, oldZone))
-                actor.SetDeclared("Actor", "Region", UEObject.MakeRegion(zone, leaf, zoneNumber));
+                actor.StoreRegionDeclared("Actor", "Region", zone, leaf, zoneNumber);
             else
             {
                 if (!bTest)
@@ -317,28 +317,28 @@ namespace HP1.UEScript
                     UELifecycle.CallEvent(interp, oldZone, "ActorLeaving", actor);
                     UELifecycle.CallEvent(interp, actor, "ZoneChange", zone);
                 }
-                actor.SetDeclared("Actor", "Region", UEObject.MakeRegion(zone, leaf, zoneNumber));
+                actor.StoreRegionDeclared("Actor", "Region", zone, leaf, zoneNumber);
                 if (!bTest) UELifecycle.CallEvent(interp, zone, "ActorEntered", actor);
             }
             if (!isPawn) return;
-            float collisionHeight = UEInterpreter.AsFloat(actor.GetProp(PK.CollisionHeight));
+            float collisionHeight = actor.GetF(PK.CollisionHeight);
             (UEObject footZone, int footLeaf, byte footNumber) =
                 ResolveRegion(location - new Vector3(0f, 0f, collisionHeight), level);
             UEObject oldFoot = (actor.GetProp(PK.FootRegion) as UEObject)?.GetProp(PK.Zone) as UEObject
                 ?? level;
             if (!ReferenceEquals(footZone, oldFoot) && !bTest)
                 UELifecycle.CallEvent(interp, actor, "FootZoneChange", footZone);
-            actor.Props["FootRegion"] = UEObject.MakeRegion(footZone, footLeaf, footNumber);
-            float eyeHeight = UEInterpreter.AsFloat(actor.GetProp(PK.EyeHeight));
+            actor.StoreRegion("FootRegion", footZone, footLeaf, footNumber);
+            float eyeHeight = actor.GetF(PK.EyeHeight);
             (UEObject headZone, int headLeaf, byte headNumber) =
                 ResolveRegion(location + new Vector3(0f, 0f, eyeHeight), level);
             UEObject oldHead = (actor.GetProp(PK.HeadRegion) as UEObject)?.GetProp(PK.Zone) as UEObject
                 ?? level;
             if (!ReferenceEquals(headZone, oldHead) && !bTest)
                 UELifecycle.CallEvent(interp, actor, "HeadZoneChange", headZone);
-            actor.Props["HeadRegion"] = UEObject.MakeRegion(headZone, headLeaf, headNumber);
+            actor.StoreRegion("HeadRegion", headZone, headLeaf, headNumber);
             if (actor.GetProp(PK.PlayerReplicationInfo) is UEObject pri)
-                pri.Props["PlayerZone"] = (actor.GetDeclared("Actor", "Region") as UEObject)?.GetProp(PK.Zone);
+                pri.Props.Put("PlayerZone", (actor.GetDeclared("Actor", "Region") as UEObject)?.GetProp(PK.Zone));
         }
 
         // iLeaf is resolved by EXECUTION: shipped `UModel::PointRegion` was run under the
@@ -477,22 +477,22 @@ namespace HP1.UEScript
             }
             if (premadeFactory is null) actor.LoadDefaults();
 
-            actor.Props["Name"] = new UEName(name ?? MakeUniqueSpawnName(interp, cls));   // InName != NAME_None: that name
+            actor.Props.Put("Name", new UEName(name ?? MakeUniqueSpawnName(interp, cls)));   // InName != NAME_None: that name
             // StaticConstructObject(Class, Level->GetOuter(), ...) — the outer of a
             // spawned actor is the level package (Engine.dll 0x103a6863-0x103a6881).
             actor.OuterPath = LevelPackageName;
             // The constructor of a ParticleFX runs here (StaticConstructObject: HP1 0x103a6863..0x103a6881, HP2 0x103b02dc).
             CreateParticleList(interp, actor);
-            actor.Props["Location"] = location;
-            actor.Props["OldLocation"] = location;
-            actor.Props["Rotation"] = rotation;
+            actor.Props.Put("Location", location);
+            actor.Props.Put("OldLocation", location);
+            actor.Props.Put("Rotation", rotation);
             // ULevel::SpawnActor sets Tag = class FName (Engine.dll.c:20129,
             // +0x84 <- Class+0x20). execSpawn overwrites it with its SpawnTag
             // argument only AFTER SpawnActor returns (0x1040cb87, +0x84), so
             // Spawned/PreBeginPlay/BeginPlay/PostBeginPlay/SetInitialState see
             // the class name — see the tail of this method.
-            actor.Props["Tag"] = new UEName(cls.Name);
-            actor.Props["Level"] = self?.GetProp(PK.Level) ?? interp.GetLevelInfo();
+            actor.Props.Put("Tag", new UEName(cls.Name));
+            actor.Props.Put("Level", self?.GetProp(PK.Level) ?? interp.GetLevelInfo());
             // bTicked = !XLevel->Ticked (Engine.dll.c:20191-20193): the spawn ticks in
             // the current or next actor pass.
             actor.Props.Set(PK.bTicked, LevelTicked ? BoxFalse : BoxTrue);
@@ -505,14 +505,14 @@ namespace HP1.UEScript
             // SpawnOwner to NULL and passes its own Instigator, 0x1040cb55).
             if (owner is not null)
             {
-                actor.Props["Owner"] = owner;
+                actor.Props.Put("Owner", owner);
                 UFunction gained = UELifecycle.ActorEventsBlocked(owner) ? null : interp.FindEventFunction(owner, "GainedChild");
                 if (gained is not null) Guard(() => interp.Invoke(owner, gained, actor), "GainedChild");
             }
             // SpawnActor calls SetOwner(Owner) with no owner too [HP1 0x103a6b80] [HP2 0x103b05e3]: on a new actor (Owner
             // None) that is HP1's no-op and HP2's AnimBone = 0.
             else SetOwner(interp, actor, null);
-            if (instigator is not null) actor.Props["Instigator"] = instigator;
+            if (instigator is not null) actor.Props.Put("Instigator", instigator);
 
             ActorsArrayAdding();
             Actors.Add(actor);
@@ -520,7 +520,7 @@ namespace HP1.UEScript
             interp.SpawnLog.Add(actor);
             // Shipped SpawnActor hashes the new actor right after the transform
             // fields are set, BEFORE Spawned/PreBeginPlay (Engine.dll.c:20216).
-            if (UEInterpreter.ToBool(actor.GetProp(PK.bCollideActors))) HashAddActor(actor);
+            if (actor.GetZ(PK.bCollideActors)) HashAddActor(actor);
             Log($"spawn class={cls.Name} name={actor.GetProp(PK.Name)} owner={owner?.GetProp(PK.Name)}");
             SpawnPrepareHook?.Invoke(actor);
             void RunEvent(string evt)
@@ -558,7 +558,7 @@ namespace HP1.UEScript
             if (actor.Destroyed) return null;
             // Shipped SpawnActor: SetActorZone(Actor, iTest, bForceRefresh=1) — it reads the live Location, which
             // Spawned/PreBeginPlay/BeginPlay may have changed (SetLocation).
-            SetActorZone(interp, actor, UEInterpreter.AsVector3(actor.GetProp(PK.Location)), bTest: false, bForceRefresh: true);
+            SetActorZone(interp, actor, actor.GetV(PK.Location), bTest: false, bForceRefresh: true);
             Log($"spawn_zone class={cls.Name} region={actor.GetDeclared("Actor", "Region")}");
             RunEvent("PostBeginPlay");
             // Shipped re-checks encroachment AFTER PostBeginPlay (vtable 0xbc,
@@ -577,14 +577,14 @@ namespace HP1.UEScript
             {
                 // The actor leaves the hash for its own encroachment test
                 // (shipped 20275) so it cannot appear among its own candidates.
-                if (UEInterpreter.ToBool(actor.GetProp(PK.bCollideActors))) HashRemoveActor(actor);
-                if (CheckEncroachment(interp, actor, UEInterpreter.AsVector3(actor.GetProp(PK.Location)),
-                        UEInterpreter.AsRotator(actor.GetProp(PK.Rotation)), bTouchActors: false))
+                if (actor.GetZ(PK.bCollideActors)) HashRemoveActor(actor);
+                if (CheckEncroachment(interp, actor, actor.GetV(PK.Location),
+                        actor.GetR(PK.Rotation), bTouchActors: false))
                 {
                     DestroyActor(interp, actor);
                     return null;
                 }
-                if (UEInterpreter.ToBool(actor.GetProp(PK.bCollideActors))) HashAddActor(actor);
+                if (actor.GetZ(PK.bCollideActors)) HashAddActor(actor);
             }
             RunEvent("SetInitialState");
             // Base-less colliding Decoration/Inventory/Pawn spawns probe for a
@@ -593,18 +593,18 @@ namespace HP1.UEScript
             // PostBeginPlay destroyed still gets the base probe from its live Base/bCollideWorld/Physics, and
             // SpawnActor returns its (deleted) pointer — script sees a non-None reference with bDeleteMe set.
             if (actor.GetProp(PK.Base) is null
-                && UEInterpreter.ToBool(actor.GetProp(PK.bCollideWorld))
+                && actor.GetZ(PK.bCollideWorld)
                 && (UEInterpreter.ClassIsA(actor.Class, "Decoration")
                     || UEInterpreter.ClassIsA(actor.Class, "Inventory")
                     || UEInterpreter.ClassIsA(actor.Class, "Pawn")))
             {
-                int spawnPhysics = UEInterpreter.ToInt(actor.GetProp(PK.Physics));
+                int spawnPhysics = actor.GetI(PK.Physics);
                 if (spawnPhysics == 0 || spawnPhysics == 5)
                     FindBase(interp, actor);
             }
             // execSpawn: `if (Spawned) Spawned->Tag = SpawnTag` (Engine.dll.c:8582).
             // tag == null — not called from execSpawn (engine spawn), no tag.
-            if (tag is not null) actor.Props["Tag"] = new UEName(tag);
+            if (tag is not null) actor.Props.Put("Tag", new UEName(tag));
             return actor;
         }
     }

@@ -183,6 +183,16 @@ namespace HP1.UEScript
             return read == buf.Length ? buf : null;
         }
 
+        // Whether Get has answered for the path already (no read).
+        // What the cache holds (the frontend's [Mem] line at a level load): textures read, the bytes of their mips.
+        public (int Count, long Bytes) CacheSize()
+        {
+            long b = 0;
+            foreach (TextureData d in _cache.Values) if (d?.Levels is not null) foreach (var l in d.Levels) b += l.Item3?.Length ?? 0;
+            return (_cache.Count, b);
+        }
+        public bool Has(string uePath) => !string.IsNullOrEmpty(uePath) && _cache.ContainsKey(uePath);
+
         // Texture by full UE path; null — no package with that name has the path.
         public TextureData Get(string uePath)
         {

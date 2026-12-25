@@ -49,8 +49,8 @@ public sealed partial class MainWindow
             b.Classes.Add("tab");
             b.Content = TabContent(text);
         }
-        _tabHp1.Click += (_, _) => { if (_running) return; SwitchTo(false); _modsOpen = false; Refresh(); };   // Settings stays open (Launcher.swift topBar)
-        _tabHp2.Click += (_, _) => { if (!Hp2Release.Available || _running) return; SwitchTo(true); _modsOpen = false; _hp2Page = "Main"; Hp2Scan(); Refresh(); };
+        _tabHp1.Click += (_, _) => { if (_running || Moving) return; SwitchTo(false); _modsOpen = false; Refresh(); };   // Settings stays open (Launcher.swift topBar)
+        _tabHp2.Click += (_, _) => { if (!Hp2Release.Available || _running || Moving) return; SwitchTo(true); _modsOpen = false; _hp2Page = "Main"; Hp2Scan(); Refresh(); };
         return new[] { _tabHp1, _tabHp2 };
     }
 

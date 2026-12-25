@@ -111,7 +111,7 @@ namespace HP1.UEScript
             }
             if (_skelCache.TryGetValue(actor, out SkelCache cache))
             {
-                if (BitConverter.SingleToInt32Bits(UEInterpreter.AsFloat(actor.GetProp(PK.TweenAlpha))) != 0x3f800000
+                if (BitConverter.SingleToInt32Bits(actor.GetF(PK.TweenAlpha)) != 0x3f800000
                     && cache.RenderBox.IsValid)
                     box = box.IsValid ? Union(box, cache.RenderBox) : cache.RenderBox;
                 cache.RenderBox = box;
@@ -185,9 +185,9 @@ namespace HP1.UEScript
             Hp1VertexMesh vm = MeshCatalog.GetVertexMesh(meshRef.Name, meshRef.ObjectPath);
             string seqName = actor.GetProp(PK.AnimSequence)?.ToString() ?? "None";
             return UMeshRenderBoundingBox(vm, MeshCatalog.FindSequence(meshRef, seqName),
-                UEInterpreter.AsFloat(actor.GetProp(PK.AnimFrame)), UEInterpreter.AsFloat(actor.GetProp(PK.DrawScale)),
-                UEInterpreter.AsVector3(actor.GetProp(PK.PrePivot)), UEInterpreter.AsRotator(actor.GetProp(PK.Rotation)),
-                UEInterpreter.AsVector3(actor.GetProp(PK.Location)));
+                actor.GetF(PK.AnimFrame), actor.GetF(PK.DrawScale),
+                actor.GetV(PK.PrePivot), actor.GetR(PK.Rotation),
+                actor.GetV(PK.Location));
         }
 
         // Original: Engine.dll ?GetRenderBoundingBox@UMesh@@UAE?AVFCoords@@PBVAActor@@H@Z [HP1 0x103B80F0]

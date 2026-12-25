@@ -164,7 +164,7 @@ namespace HP1.UEScript
             if (colored)
             {
                 var c = a.Length > 4 ? a[4] as UEObject : null;
-                color = ((byte)UEValue.ToInt(c?.GetProp("R")), (byte)UEValue.ToInt(c?.GetProp("G")), (byte)UEValue.ToInt(c?.GetProp("B")));
+                color = ((byte)UEP.I(c, "R"), (byte)UEP.I(c, "G"), (byte)UEP.I(c, "B"));
             }
             s.Dest.DrawText(F(a[0]), F(a[1]), a[2]?.ToString() ?? "", m,
                 page => TexelSource(_fonts.PageTexturePath(fontPath, page), "DrawText"), color, FastMathWindow);

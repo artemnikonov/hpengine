@@ -175,12 +175,21 @@ namespace HP1.UEScript
             return false;
         }
 
-        // The pose in frame space and the outcodes of the face loop.
+        // The pose in frame space and the outcodes of the face loop. The four arrays are scratch of the calling thread
+        // (Core's light pass and the window's emit both come here): at least points.Length long, every entry below it
+        // written here, valid until this thread's next call; no caller keeps or returns them.
+        [ThreadStatic] static float[] t_fx, t_fy, t_fz;
+        [ThreadStatic] static byte[] t_oc;
         static void FramePoints(UESceneNode f, UEVector[] points, out float[] fx, out float[] fy, out float[] fz, out byte[] oc)
         {
             BrushCoords c = f.Coords;
             int np = points.Length;
-            fx = new float[np]; fy = new float[np]; fz = new float[np]; oc = new byte[np];
+            if (t_oc is null || t_oc.Length < np)
+            {
+                int cap = Math.Max(np, 256);
+                t_fx = new float[cap]; t_fy = new float[cap]; t_fz = new float[cap]; t_oc = new byte[cap];
+            }
+            fx = t_fx; fy = t_fy; fz = t_fz; oc = t_oc;
             for (int i = 0; i < np; i++)
             {
                 UEVector p = points[i];

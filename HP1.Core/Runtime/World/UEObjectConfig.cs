@@ -262,7 +262,7 @@ namespace HP1.UEScript
                         ImportText(ap.InnerProperty, text, ref cur);
                         elems.Add(cur);
                     }
-                    obj.Props[key] = elems;
+                    obj.Props.Put(key, elems);
                     continue;
                 }
                 for (int i = 0; i < p.ArrayDim; i++)
@@ -271,7 +271,7 @@ namespace HP1.UEScript
                     if (p.ArrayDim == 1)
                     {
                         object cur = obj.GetProp(key);
-                        if (ImportText(p, text, ref cur)) obj.Props[key] = cur;
+                        if (ImportText(p, text, ref cur)) obj.Props.Put(key, cur);
                     }
                     else
                     {
@@ -326,7 +326,7 @@ namespace HP1.UEScript
                     if (p.ArrayDim == 1)
                     {
                         object cur = obj.GetProp(key);
-                        if (ImportText(p, text, ref cur)) obj.Props[key] = cur;
+                        if (ImportText(p, text, ref cur)) obj.Props.Put(key, cur);
                     }
                     else
                     {
@@ -671,7 +671,7 @@ namespace HP1.UEScript
 
         static object SetStructMember(object s, string f, object v)
         {
-            if (s is UEObject bag) { bag.Props[f] = v; return bag; }
+            if (s is UEObject bag) { bag.Props.Put(f, v); return bag; }
             return UEValue.SetStructMember(s, f, v);
         }
 

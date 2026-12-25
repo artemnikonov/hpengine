@@ -89,7 +89,7 @@ namespace HP1.UEScript
             if (frame.Recursion != 0) { RecursionSkipped++; return; }
             Draws.Clear();
             UEObject region = viewer?.GetProp(PK.Region) as UEObject;
-            int leaf = region is null ? -1 : UEValue.ToInt(region.GetProp(PK.iLeaf));
+            int leaf = region is null ? -1 : region.GetI(PK.iLeaf);
             if (leaf == -1 || region.GetProp(PK.Zone) is null || !deviceCoronas) { Gated++; return; }
             Runs++;
             if (!_seeded) { _seeded = true; _prev = now; }
@@ -137,10 +137,10 @@ namespace HP1.UEScript
                     SlackReads++;
                 }
                 if (!ReferenceEquals(atIdx, a)) { StaleIndex++; continue; }
-                var (hr, hg, hb) = HueSat(UEValue.ToInt(a.GetProp(PK.LightHue)), UEValue.ToInt(a.GetProp(PK.LightSaturation)));
+                var (hr, hg, hb) = HueSat(a.GetI(PK.LightHue), a.GetI(PK.LightSaturation));
                 float br = _table[i].Brightness;
-                UEVector loc = UEValue.AsVector3(a.GetProp(PK.Location));
-                float ds = UEValue.AsFloat(a.GetProp(PK.DrawScale));
+                UEVector loc = a.GetV(PK.Location);
+                float ds = a.GetF(PK.DrawScale);
                 bool on = Project(frame, loc, ds, out float x0, out float y0, out float x1, out float y1);
                 if (!on) Behind++;
                 Draws.Add(new CoronaInstance(a.ObjectId, WorldFrameProjector.AssetPath(a.GetProp(PK.Skin)), loc, ds,
@@ -172,8 +172,8 @@ namespace HP1.UEScript
         void Candidate(UESceneNode frame, UEObject a, IList<UEObject> levelActors, ref int next, float dec,
             Func<UEVector, UEVector, bool> lineClear)
         {
-            if (!UEValue.ToBool(a.GetProp(PK.bCorona)) || a.GetProp(PK.Skin) is null || a.Destroyed) { Rejected++; return; }
-            if (!lineClear(frame.Coords.Origin, UEValue.AsVector3(a.GetProp(PK.Location)))) { Blocked++; return; }
+            if (!a.GetZ(PK.bCorona) || a.GetProp(PK.Skin) is null || a.Destroyed) { Rejected++; return; }
+            if (!lineClear(frame.Coords.Origin, a.GetV(PK.Location))) { Blocked++; return; }
             for (int i = 0; i < Slots; i++)
                 if (ReferenceEquals(_table[i].Actor, a))
                 {

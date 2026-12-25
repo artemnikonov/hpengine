@@ -506,7 +506,7 @@ namespace HP1.UEScript
             UEObject pp = null;
             string curr = "";
             foreach (UEObject a in Actors)
-                if (a is not null && !a.Destroyed && UEInterpreter.ClassIsA(a.Class, "Pawn") && UEInterpreter.ToBool(a.GetProp(PK.bIsPlayer)))
+                if (a is not null && !a.Destroyed && UEInterpreter.ClassIsA(a.Class, "Pawn") && a.GetZ(PK.bIsPlayer))
                 {
                     pp = a;
                     curr = UENativesCore.ShippedCaps(a.GetProp("CurrentGameState") as string ?? "");
@@ -520,7 +520,7 @@ namespace HP1.UEScript
                 Log("gamestate_log **** Caution: The player pawn has an Invalid CurrentGameState for this package Load.");
                 return;
             }
-            int tokenLen = UEInterpreter.ToInt(pp.GetProp("GameStateTokenLen"));
+            int tokenLen = pp.GetI("GameStateTokenLen");
             // Actors(j) read live by index (0x103b8a5a..0x103b8a65, Num re-read at 0x103b8d97): an OnResolveGameState that spawns
             // is screened too; a destroyed actor is the original's NULL slot.
             for (int j = 0; j < Actors.Count; j++)
@@ -552,7 +552,7 @@ namespace HP1.UEScript
                     }
                     group = UENativesCore.ShippedMid(group, token.Length, int.MaxValue);
                 }
-                if (write) a.Props["bInCurrentGameState"] = inState;
+                if (write) a.Props.Put("bInCurrentGameState", inState);
                 UFunction fn = interp.FindEventFunction(a, "OnResolveGameState")
                     ?? throw new InvalidOperationException($"{a.Class?.Name} has no OnResolveGameState (FindFunctionChecked)");
                 interp.Invoke(a, fn);
@@ -623,7 +623,7 @@ namespace HP1.UEScript
         {
             UEObject level = interp.GetLevelInfo();
             if (level is null) return;
-            level.Props["ComputerName"] = AppComputerName();
+            level.Props.Put("ComputerName", AppComputerName());
         }
 
         // LoadMap, after the level's URL is copied: Info->EngineVersion = FString::Printf("%i", 0x1b1) and
@@ -634,8 +634,8 @@ namespace HP1.UEScript
         {
             UEObject level = interp.GetLevelInfo();
             if (level is null) return;
-            level.Props["EngineVersion"] = "433";
-            level.Props["MinNetVersion"] = "400";
+            level.Props.Put("EngineVersion", "433");
+            level.Props.Put("MinNetVersion", "400");
         }
 
         // ── ULevel.ZoneDist[64][64] (+0x11c) — LoadMap 247117..247188, disasm
@@ -772,8 +772,8 @@ namespace HP1.UEScript
             var dst = new List<UEObject>(src.Length);
             int pinned = Math.Min(src.Length, _levelSlotOneLoaded ? 2 : 1);
             for (int i = 0; i < pinned; i++) dst.Add(src[i]);
-            static bool Static(UEObject a) => UEInterpreter.ToBool(a.GetProp(PK.bStatic));
-            static bool AlwaysRelevant(UEObject a) => UEInterpreter.ToBool(a.GetProp(PK.bAlwaysRelevant));
+            static bool Static(UEObject a) => a.GetZ(PK.bStatic);
+            static bool AlwaysRelevant(UEObject a) => a.GetZ(PK.bAlwaysRelevant);
             for (int i = pinned; i < src.Length; i++)
                 if (src[i] is not null && Static(src[i]) && !AlwaysRelevant(src[i])) dst.Add(src[i]);
             FirstNetRelevantActor = dst.Count;
@@ -809,11 +809,11 @@ namespace HP1.UEScript
                 int tagged = AttachByTag(interp, actor, actors);
                 if (tagged >= 0) { attached += tagged; continue; }
                 if (actor.GetProp(PK.Base) is not null) continue;
-                if (!UEInterpreter.ToBool(actor.GetProp(PK.bCollideWorld))) continue;
+                if (!actor.GetZ(PK.bCollideWorld)) continue;
                 if (!UEInterpreter.ClassIsA(actor.Class, "Decoration")
                     && !UEInterpreter.ClassIsA(actor.Class, "Inventory")
                     && !UEInterpreter.ClassIsA(actor.Class, "Pawn")) continue;
-                int physics = UEInterpreter.ToInt(actor.GetProp(PK.Physics));
+                int physics = actor.GetI(PK.Physics);
                 if (physics != 0 && physics != 5) continue;
                 FindBase(interp, actor);
                 probed++;
@@ -863,8 +863,8 @@ namespace HP1.UEScript
         {
             UEObject level = interp.GetLevelInfo();
             if (level is null) return;
-            level.Props["bBegunPlay"] = true;
-            level.Props["bStartup"] = true;
+            level.Props.Put("bBegunPlay", true);
+            level.Props.Put("bStartup", true);
         }
 
         // 247503: bStartup is cleared after the Attach pass.
@@ -872,8 +872,8 @@ namespace HP1.UEScript
         {
             UEObject level = interp.GetLevelInfo();
             if (level is null) return;
-            Log($"phase startup_end was={UEInterpreter.ToBool(level.GetProp(PK.bStartup))}");
-            level.Props["bStartup"] = false;
+            Log($"phase startup_end was={level.GetZ(PK.bStartup)}");
+            level.Props.Put("bStartup", false);
         }
 
         // 247315..247322: bHighDetailMode = 1, then 0 if the client has a viewport with a
@@ -883,7 +883,7 @@ namespace HP1.UEScript
         {
             UEObject level = interp.GetLevelInfo();
             if (level is null) return;
-            level.Props["bHighDetailMode"] = !withViewport || HighDetailActors;
+            level.Props.Put("bHighDetailMode", !withViewport || HighDetailActors);
         }
 
         // ULevel::DetailChange (Engine.dll.c:89736-89760, vtable +0xd8), called by LoadMap
@@ -894,7 +894,7 @@ namespace HP1.UEScript
         void DetailChange(UEInterpreter interp, bool? newDetail = null)
         {
             UEObject level = interp.GetLevelInfo();
-            if (level is not null && newDetail is bool detail) level.Props["bHighDetailMode"] = detail;
+            if (level is not null && newDetail is bool detail) level.Props.Put("bHighDetailMode", detail);
             if (level?.GetProp(PK.Game) is not UEObject game) return;
             int before = 0;
             foreach (UEObject a in Actors) if (a is not null && !a.Destroyed) before++;
@@ -902,7 +902,7 @@ namespace HP1.UEScript
             if (fn is not null) interp.Invoke(game, fn);
             int after = 0;
             foreach (UEObject a in Actors) if (a is not null && !a.Destroyed) after++;
-            Log($"detail_change high={UEInterpreter.ToBool(level.GetProp(PK.bHighDetailMode))} "
+            Log($"detail_change high={level.GetZ(PK.bHighDetailMode)} "
                 + $"game={game.Class?.Name} destroyed={before - after}");
         }
 
@@ -963,7 +963,7 @@ namespace HP1.UEScript
             if (game is null)
                 // Shipped: appFailAssert("Info->Game!=NULL") — fatal, not silent.
                 throw new InvalidOperationException("SpawnGameInfo: GameInfo spawn failed (Info->Game==NULL)");
-            level.Props["Game"] = game;
+            level.Props.Put("Game", game);
             Log($"init_game_info spawned={game.GetProp(PK.Name)}");
             return game;
         }
@@ -998,7 +998,7 @@ namespace HP1.UEScript
             // possessed pawn; HP1 live HP.log "Input system initialized for WindowsViewport0"). The class stays
             // Engine.Viewport: WinDrv.WindowsViewport has no script class.
             Viewport.OuterPath = "Transient.WindowsClient0";
-            Viewport.Props["Name"] = new UEName("WindowsViewport0");
+            Viewport.Props.Put("Name", new UEName("WindowsViewport0"));
 
             UClass consoleClass = string.IsNullOrEmpty(cfg.ConsoleClass) ? null
                 : UEClassRegistry.Shared.Find(cfg.ConsoleClass.Substring(cfg.ConsoleClass.LastIndexOf('.') + 1));
@@ -1016,16 +1016,16 @@ namespace HP1.UEScript
                 interp.ClassUnique[consoleClass] = number + 1;
                 return number;
             }, interp.TransientObjectNames));
-            ViewportConsole.Props["Viewport"] = Viewport;
-            Viewport.Props["Console"] = ViewportConsole;
+            ViewportConsole.Props.Put("Viewport", Viewport);
+            Viewport.Props.Put("Console", ViewportConsole);
             // UConsole::_Init (Engine 0x1038b0b0): Viewport (+0x2c), TopLine = 63 (+0x110),
             // BorderSize = 1 (+0x720), InitExecution (the port has the frame since creation), then Logf to
             // the console: LocalizeGeneral("Engine"), ("Copyright"), L" ", L" " — each line through
             // UConsole::Serialize -> eventMessage(None, line, 0) (Engine.dll.c:12806).
             // The third and fourth lines are DAT_104d32ec = L" " (.data bytes 20 00 00 00): Core.int gives
             // Engine/Copyright empty, Message skips them, and the two spaces land in the log (TopLine 63 -> 1).
-            ViewportConsole.Props["TopLine"] = 63;
-            ViewportConsole.Props["BorderSize"] = 1;
+            ViewportConsole.Props.Put("TopLine", 63);
+            ViewportConsole.Props.Put("BorderSize", 1);
             foreach (string line in new[] { UELocalization.Localize("General", "Engine", "Core"),
                                             UELocalization.Localize("General", "Copyright", "Core"), " ", " " })
                 UELifecycle.CallEventArgs(interp, ViewportConsole, "Message", new object[] { null, line, new UEName("None") });
@@ -1069,9 +1069,9 @@ namespace HP1.UEScript
         public void SetPlayer(UEInterpreter interp, UEObject pawn)
         {
             if (Viewport is null) throw new InvalidOperationException("SetPlayer before CreateLocalViewport");
-            if (Viewport.GetProp(PK.Actor) is UEObject previous) previous.Props["Player"] = null;
-            pawn.Props["Player"] = Viewport;
-            Viewport.Props["Actor"] = pawn;
+            if (Viewport.GetProp(PK.Actor) is UEObject previous) previous.Props.Put("Player", null);
+            pawn.Props.Put("Player", Viewport);
+            Viewport.Props.Put("Actor", pawn);
             UFunction possess = interp.FindEventFunction(pawn, "Possess");
             if (possess is not null) interp.Invoke(pawn, possess);
             PlayerPawn = pawn;
@@ -1118,7 +1118,7 @@ namespace HP1.UEScript
                 pawnOrder.Add($"{p.GetProp(PK.Name)}:{p.Class?.Name}"
                     + $":player={(p.GetProp(PK.Player) is null ? "none" : "set")}"
                     + $":pri={((p.GetProp(PK.PlayerReplicationInfo) as UEObject)?.GetProp(PK.PlayerName) ?? "none")}"
-                    + $":isPlayer={UEInterpreter.ToBool(p.GetProp(PK.bIsPlayer))}");
+                    + $":isPlayer={p.GetZ(PK.bIsPlayer)}");
             Log($"client_init pawnlist {string.Join(' ', pawnOrder)}");
 
             // GameInfo.Login(Portal, Options, out Error, SpawnClass) — 51649. Portal is the LOADED URL's (FURL +0x34 of
@@ -1155,11 +1155,11 @@ namespace HP1.UEScript
             // (0x1039bec0: `push 2` into ULevel vtable +0xac SpawnPlayActor), i.e.
             // ROLE_SimulatedProxy. Indistinguishable on shipped data: Harry's default
             // RemoteRole is already 2 (--dumpdefaults Harry) — the form follows the source.
-            pawn.Props["Role"] = (byte)4;                 // ROLE_Authority
-            pawn.Props["RemoteRole"] = (byte)2;           // ROLE_SimulatedProxy
-            pawn.Props["ShowFlags"] = 0x480c;
-            pawn.Props["RendMap"] = 5;                    // REN_DynLight
-            pawn.Props["bAdmin"] = true;                  // NetDriver==0 in standalone
+            pawn.Props.Put("Role", (byte)4);                 // ROLE_Authority
+            pawn.Props.Put("RemoteRole", (byte)2);           // ROLE_SimulatedProxy
+            pawn.Props.Put("ShowFlags", 0x480c);
+            pawn.Props.Put("RendMap", 5);                    // REN_DynLight
+            pawn.Props.Put("bAdmin", true);                  // NetDriver==0 in standalone
             // LevelAction is not written here: ULevel::SpawnPlayActor 0x103a8270..0x103a915f has no access to
             // +0x45c (0x1043e17d is the network UNetConnection::HandleClientPlayer). After a .usa load the field
             // is the class default, because it is CPF_Transient and not written to the package
@@ -1219,8 +1219,8 @@ namespace HP1.UEScript
             url = null; items = false;
             UEObject level = interp.GetLevelInfo();
             if (level?.GetProp(PK.NextURL) is not string next || next.Length == 0) return TryTakeClientTravel(out url, out items);
-            float countdown = UEInterpreter.AsFloat(level.GetProp(PK.NextSwitchCountdown)) - deltaSeconds;
-            level.Props["NextSwitchCountdown"] = countdown;
+            float countdown = level.GetF(PK.NextSwitchCountdown) - deltaSeconds;
+            level.Props.Put("NextSwitchCountdown", countdown);
             // Countdown not expired — no server travel; fall through to the client block (je 0x103a1346 from 0x103a0cbd).
             if (countdown > 0f) return TryTakeClientTravel(out url, out items);
             // TAKEN EXACTLY ONCE — but NextURL is NOT cleared while the old world lives.
@@ -1231,7 +1231,7 @@ namespace HP1.UEScript
             // HPConsole.Tick write the slot 99 autosave (bLoadNewLevel) from the OLD world.
             if (ReferenceEquals(level, _travelTakenLevel) && string.Equals(next, _travelTakenUrl, StringComparison.Ordinal))
                 return false;
-            items = UEInterpreter.ToBool(level.GetProp(PK.bNextItems));
+            items = level.GetZ(PK.bNextItems);
             UEUrl target = UEUrl.Parse(LastUrl, next, UEUrl.Relative);
             if (target.HasOption("restart")) target = LastUrl.Copy();
             _travelRestart = string.Equals(next, "?RESTART", StringComparison.OrdinalIgnoreCase);
@@ -1261,7 +1261,7 @@ namespace HP1.UEScript
             if (level is null) return;
             if (level.GetProp(PK.NextURL) is string dropped && dropped.Length != 0)
                 Log($"travel_nexturl_cleared level={level.GetProp(PK.Name)} dropped={dropped}");
-            level.Props["NextURL"] = "";
+            level.Props.Put("NextURL", "");
             _travelTakenLevel = null; _travelTakenUrl = null;
         }
 
@@ -1375,7 +1375,7 @@ namespace HP1.UEScript
                 Log($"travel_info restart keys={info.Count}");
                 return info;
             }
-            if (!UEInterpreter.ToBool(level?.GetProp(PK.bNextItems)))
+            if (!UEP.Z(level, PK.bNextItems))
             {
                 Log("travel_info items=false — nothing is carried over");
                 return info;
@@ -1617,8 +1617,8 @@ namespace HP1.UEScript
             // Owner = the pawn, Instigator = NULL, bNoCollisionFail = 1 (Engine 0x103a8a19-0x103a8a6b).
             return AcceptTravelRecords(records, pawn, "PlayerPawn",
                 rec => SpawnActor(interp, pawn, rec.Class, pawn, null,
-                    UEInterpreter.AsVector3(pawn.GetProp(PK.Location)),
-                    UEInterpreter.AsRotator(pawn.GetProp(PK.Rotation)),
+                    pawn.GetV(PK.Location),
+                    pawn.GetR(PK.Rotation),
                     noCollisionFail: true),
                 Log);
         }
@@ -1684,7 +1684,7 @@ namespace HP1.UEScript
                     UELib.Core.UProperty tp = TravelPropertyOf(actor.Class, kv.Key);
                     if (kv.Value is TravelStructDelta sd)
                     {
-                        actor.Props[kv.Key] = ApplyStructDelta(actor.GetProp(kv.Key), sd, StructOf(tp, kv.Key), kv.Key, out _);
+                        actor.Props.Put(kv.Key, ApplyStructDelta(actor.GetProp(kv.Key), sd, StructOf(tp, kv.Key), kv.Key, out _));
                         continue;
                     }
                     if (kv.Value is TravelActorRef aref)
@@ -1694,7 +1694,7 @@ namespace HP1.UEScript
                         // LAB_103a8e16 without a write), so the actor keeps the value
                         // from its defaults.
                         if (resolved is null) { unresolved++; continue; }
-                        actor.Props[kv.Key] = resolved;
+                        actor.Props.Put(kv.Key, resolved);
                         // This line distinguishes "reference moved" from "reference points
                         // into the torn-down world": the right side must name an actor of
                         // the NEW world.
@@ -1702,7 +1702,7 @@ namespace HP1.UEScript
                             + $"was={aref.Name} now={resolved.GetProp(PK.Name)}");
                         continue;
                     }
-                    actor.Props[kv.Key] = AcceptObject(tp, kv.Value, 0, out _);
+                    actor.Props.Put(kv.Key, AcceptObject(tp, kv.Value, 0, out _));
                 }
                 Log($"travel_accept actor={actor.GetProp(PK.Name)}:{actor.Class?.Name} "
                     + $"from={rec.Name} props={rec.Props.Count}"
@@ -1748,7 +1748,7 @@ namespace HP1.UEScript
                 object v = f.Value is TravelStructDelta nd
                     ? ApplyStructDelta(Member(target, f.Key), nd, StructOf(fp, $"{where}.{f.Key}"), $"{where}.{f.Key}", out failed)
                     : AcceptObject(fp, f.Value, 2, out failed);
-                if (target is UEObject bag) bag.Props[f.Key] = v;
+                if (target is UEObject bag) bag.Props.Put(f.Key, v);
                 else target = UEValue.SetStructMember(target, f.Key, v);
                 if (failed) return target;
             }
@@ -1836,7 +1836,7 @@ namespace HP1.UEScript
             LocalPlayer = null;
             // Viewport/ViewportConsole outlive the level (see CreateLocalViewport);
             // the old pawn is detached from the viewport, as shipped does before SpawnPlayActor.
-            if (Viewport is not null) Viewport.Props["Actor"] = null;
+            if (Viewport is not null) Viewport.Props.Put("Actor", null);
             if (interp is not null) interp.PlayerHarry = null;
             ResetWorld(interp);
         }
@@ -1858,7 +1858,7 @@ namespace HP1.UEScript
                     $"NotifyLevelChange: console {console.Class?.Name} has no event (FindFunctionChecked)");
             interp.Invoke(console, fn);
             Log($"notify_level_change console={console.GetProp(PK.Name)} "
-                + $"bLevelChange={UEInterpreter.ToBool(console.GetProp(PK.bLevelChange))}");
+                + $"bLevelChange={console.GetZ(PK.bLevelChange)}");
         }
 
         // Step 3: load the new map and run the SHARED bootstrap (the same as on the first

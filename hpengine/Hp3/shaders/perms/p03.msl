@@ -1,0 +1,46 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct type_FU
+{
+    uint4 Op[8];
+    uint4 CArg[8];
+    uint4 AArg[8];
+    float4 TFactor;
+    float4 FogColor;
+    float4 Fog;
+    uint4 Misc;
+};
+
+struct fs_perm_out
+{
+    float4 out_var_SV_Target [[color(0)]];
+};
+
+struct fs_perm_in
+{
+    float in_var_TEXCOORD6 [[user(locn6)]];
+    float3 in_var_TEXCOORD7 [[user(locn7)]];
+};
+
+fragment fs_perm_out fs_perm(fs_perm_in in [[stage_in]], constant type_FU& FU [[buffer(0)]], texturecube<float> T8 [[texture(8)]], sampler T8Smplr [[sampler(8)]])
+{
+    fs_perm_out out = {};
+    float4 _42 = T8.sample(T8Smplr, in.in_var_TEXCOORD7);
+    float4 _50 = float4(fast::clamp(_42.xyz, float3(0.0), float3(1.0)), fast::clamp(_42.w, 0.0, 1.0));
+    float4 _71;
+    if (FU.Fog.z != 0.0)
+    {
+        float3 _69 = mix(FU.FogColor.xyz, _50.xyz, float3(fast::clamp((FU.Fog.y - in.in_var_TEXCOORD6) / (FU.Fog.y - FU.Fog.x), 0.0, 1.0)));
+        _71 = float4(_69.x, _69.y, _69.z, _50.w);
+    }
+    else
+    {
+        _71 = _50;
+    }
+    out.out_var_SV_Target = _71;
+    return out;
+}
+

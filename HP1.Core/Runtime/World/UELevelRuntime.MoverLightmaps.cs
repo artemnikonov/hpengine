@@ -57,7 +57,7 @@ namespace HP1.UEScript
                 }
             foreach (UEMoverGeometry.Mover m in Geo.Movers)
             {
-                if (UEInterpreter.ToBool(m.Actor.GetProp("bDynamicLightMover"))) continue;
+                if (m.Actor.GetZ("bDynamicLightMover")) continue;
                 int brush = ((UEModelRef)m.Actor.GetProp(PK.Brush)).ExportIndex;
                 for (int n = m.FirstNode; n < m.FirstNode + m.NodeCount; n++)
                 {

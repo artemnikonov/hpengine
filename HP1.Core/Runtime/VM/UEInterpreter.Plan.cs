@@ -38,23 +38,16 @@ namespace HP1.UEScript
             internal bool Skipped;        // NothingToken / EmptyParmToken (an omitted argument)
             internal bool HasL;           // LEval: the EvalLValue body of the token
             // Cursor = Index + 1 on entry.
-            internal abstract UEEvalResult Exec(UEInterpreter it, UEFrame f);
-            internal virtual object Eval(UEInterpreter it, UEFrame f) => Exec(it, f).Value;
+            internal abstract UEVal Exec(UEInterpreter it, UEFrame f);
             internal virtual UELValueRef LEval(UEInterpreter it, UEFrame f) => throw new InvalidOperationException("not an lvalue node");
         }
 
         // EvalNext / EvalLValue at the cursor, through the compiled child when the cursor is at its start in its stream.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static UEEvalResult ChildR(Node c, UEInterpreter it, UEFrame f)
+        static UEVal Child(Node c, UEInterpreter it, UEFrame f)
         {
             if (c is not null && f.Cursor == c.Pre && ReferenceEquals(f.Tokens, c.S)) { f.Cursor = c.Index + 1; return c.Exec(it, f); }
             return it.EvalNext(f);
-        }
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static object Child(Node c, UEInterpreter it, UEFrame f)
-        {
-            if (c is not null && f.Cursor == c.Pre && ReferenceEquals(f.Tokens, c.S)) { f.Cursor = c.Index + 1; return c.Eval(it, f); }
-            return it.EvalNext(f).Value;
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static UELValueRef ChildL(Node c, UEInterpreter it, UEFrame f)
@@ -74,7 +67,7 @@ namespace HP1.UEScript
         // A token run by its handler (a constant, a jump, any token without a dedicated node).
         sealed class HNode : Node
         {
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => H(it, f, Tok);
+            internal override UEVal Exec(UEInterpreter it, UEFrame f) => H(it, f, Tok);
         }
         // Variable reads with the token's resolved property (PropRefAt's entry for the token, immutable) and the slot of the
         // last layout read through (SlotForProp's answer for it: a slot never moves once the layout has the key). The read
@@ -83,33 +76,31 @@ namespace HP1.UEScript
         sealed class LocalNode : Node
         {
             UEPropRef _pr; UEPropLayout _lay; int _slot;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => new UEEvalResult { Value = Eval(it, f) };
-            internal override object Eval(UEInterpreter it, UEFrame f)
+            internal override UEVal Exec(UEInterpreter it, UEFrame f)
             {
                 UEPropRef pr = _pr ??= PropRefAt(f, Tok, ((Tok.LocalVariableToken)Tok).Object);
-                if (pr.PropId < 0 || string.IsNullOrEmpty(pr.Name)) return LocalVariableEval(it, f, Tok).Value;
+                if (pr.PropId < 0 || string.IsNullOrEmpty(pr.Name)) return LocalVariableEval(it, f, Tok);
                 UEProps vars = f.Variables;
                 UEPropLayout lay = vars.Layout;
                 if (!ReferenceEquals(lay, _lay)) { _slot = lay.SlotForProp(pr.PropId); _lay = lay; }
-                return vars.GetSlot(_slot);
+                return vars.GetSlotVal(_slot);
             }
             internal override UELValueRef LEval(UEInterpreter it, UEFrame f) => it.LocalLValue(f, Tok);
         }
         sealed class InstanceNode : Node
         {
             UEPropRef _pr; UEPropLayout _lay; int _slot;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => new UEEvalResult { Value = Eval(it, f) };
-            internal override object Eval(UEInterpreter it, UEFrame f)
+            internal override UEVal Exec(UEInterpreter it, UEFrame f)
             {
                 UEPropRef pr = _pr ??= PropRefAt(f, Tok, ((Tok.InstanceVariableToken)Tok).Object);
-                if (pr.PropId < 0 || string.IsNullOrEmpty(pr.Name)) return InstanceVariableEval(it, f, Tok).Value;
+                if (pr.PropId < 0 || string.IsNullOrEmpty(pr.Name)) return InstanceVariableEval(it, f, Tok);
                 UEObject ctx = f.Context;
-                if (ctx is null) return InstanceVariableEval(it, f, Tok).Value;
+                if (ctx is null) return InstanceVariableEval(it, f, Tok);
                 UEProps props = ctx.Props;
                 UEPropLayout lay = props.Layout;
                 if (!ReferenceEquals(lay, _lay)) { _slot = lay.SlotForProp(pr.PropId); _lay = lay; }
-                object val = props.GetSlot(_slot);
-                if (val is null && pr.Special != UEPropRef.None) return InstanceVariableEval(it, f, Tok).Value;
+                UEVal val = props.GetSlotVal(_slot);
+                if (val.IsNull && pr.Special != UEPropRef.None) return InstanceVariableEval(it, f, Tok);
                 return val;
             }
             internal override UELValueRef LEval(UEInterpreter it, UEFrame f) => it.InstanceLValue(f, Tok);
@@ -118,22 +109,20 @@ namespace HP1.UEScript
         sealed class PassNode : Node
         {
             internal Node C;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => ChildR(C, it, f);
-            internal override object Eval(UEInterpreter it, UEFrame f) => Child(C, it, f);
+            internal override UEVal Exec(UEInterpreter it, UEFrame f) => Child(C, it, f);
             internal override UELValueRef LEval(UEInterpreter it, UEFrame f) => ChildL(C, it, f);
         }
         sealed class CastNode : Node
         {
             internal UELib.Tokens.CastToken Op; internal Node C;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => new UEEvalResult { Value = Eval(it, f) };
-            internal override object Eval(UEInterpreter it, UEFrame f) => PrimitiveCast(Op, Child(C, it, f), f);
+            internal override UEVal Exec(UEInterpreter it, UEFrame f) => PrimitiveCast(Op, Child(C, it, f), f);
         }
         // && / || (Lhs, Rhs): NativeFunctionEval's short-circuit branch. Any other native (P): the handler's steps with the
         // token's index and name taken once.
         sealed class NativeNode : Node
         {
             internal ArgPlan P; internal Node Lhs, Rhs; internal int Idx; internal string Name;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f)
+            internal override UEVal Exec(UEInterpreter it, UEFrame f)
             {
                 if (P is null) return NativeFunctionEval(it, f, Tok, null, Lhs, Rhs);
                 NativeSite site = it.NativeSiteAt(f, Tok, Idx);
@@ -146,44 +135,44 @@ namespace HP1.UEScript
         sealed class FinalNode : Node
         {
             internal ArgPlan P;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => FinalFunctionEval(it, f, Tok, P);
+            internal override UEVal Exec(UEInterpreter it, UEFrame f) => FinalFunctionEval(it, f, Tok, P);
         }
         sealed class VirtualNode : Node
         {
             internal ArgPlan P; internal string Name;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => CallVirtual(it, f, f.Context, Name, Tok, P);
+            internal override UEVal Exec(UEInterpreter it, UEFrame f) => CallVirtual(it, f, f.Context, Name, Tok, P);
         }
         sealed class GlobalNode : Node
         {
             internal ArgPlan P;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => GlobalFunctionEval(it, f, Tok, P);
+            internal override UEVal Exec(UEInterpreter it, UEFrame f) => GlobalFunctionEval(it, f, Tok, P);
         }
         sealed class ContextNode : Node
         {
             internal Node A, B;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => ContextEval(it, f, Tok, A, B);
+            internal override UEVal Exec(UEInterpreter it, UEFrame f) => ContextEval(it, f, Tok, A, B);
             internal override UELValueRef LEval(UEInterpreter it, UEFrame f) => it.ContextLValue(f, Tok, A, B);
         }
         sealed class StructMemberNode : Node
         {
             internal Node A;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => StructMemberEval(it, f, Tok, A);
+            internal override UEVal Exec(UEInterpreter it, UEFrame f) => StructMemberEval(it, f, Tok, A);
             internal override UELValueRef LEval(UEInterpreter it, UEFrame f) => it.StructMemberLValue(f, Tok, A);
         }
         sealed class LetNode : Node
         {
             internal Node A, B;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => LetEval(it, f, Tok, A, B);
+            internal override UEVal Exec(UEInterpreter it, UEFrame f) => LetEval(it, f, Tok, A, B);
         }
         sealed class JumpIfNotNode : Node
         {
             internal Node A;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => JumpIfNotEval(it, f, Tok, A);
+            internal override UEVal Exec(UEInterpreter it, UEFrame f) => JumpIfNotEval(it, f, Tok, A);
         }
         sealed class ReturnNode : Node
         {
             internal Node A;
-            internal override UEEvalResult Exec(UEInterpreter it, UEFrame f) => ReturnEval(it, f, Tok, A);
+            internal override UEVal Exec(UEInterpreter it, UEFrame f) => ReturnEval(it, f, Tok, A);
         }
 
         // The tree of one stream for this interpreter: a node per token (null: DebugInfo, EndFunctionParms, no handler, no

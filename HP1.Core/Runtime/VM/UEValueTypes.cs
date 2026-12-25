@@ -169,6 +169,8 @@ namespace HP1.UEScript
         // Catalog resolution memo (Hp1SkeletalMeshCatalog.Get/GetAnimation by reference): an immutable
         // (catalog, epoch, value) record, published whole so a reader on another thread sees all or nothing.
         internal object MeshMemo, AnimMemo;
+        // UEInterpreter.RefSpelling's key of this reference, built once (allocation only: its parts are readonly).
+        internal string Spelling;
 
         // The package of the export's class (HP3 DynamicLoadObject sets it): the IsA of a class with no script export walks
         // its native SuperField chain by (package, name) identity (UEClassRegistry.Hp3IsA). null — the source did not say.

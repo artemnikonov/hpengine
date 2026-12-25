@@ -72,7 +72,7 @@ namespace HP1.UEScript
         public int FindStairRotation(UEInterpreter interp, UEObject pawn, float deltaTime)
         {
             if (pawn is null) return 0;
-            UERotator view = UEInterpreter.AsRotator(pawn.GetProp(PK.ViewRotation));
+            UERotator view = pawn.GetR(PK.ViewRotation);
 
             // 0x103d7059: a frame longer than a third of a second does not recompute
             // the tilt at all. Not an optimisation: with a large step the interpolation
@@ -86,7 +86,7 @@ namespace HP1.UEScript
             if (pitch > 0x8000)
             {
                 pitch = (pitch & 0xffff) - 0x10000;
-                pawn.Props["ViewRotation"] = new UERotator(pitch, view.Yaw, view.Roll);
+                pawn.Props.Put("ViewRotation", new UERotator(pitch, view.Yaw, view.Roll));
             }
 
             // 0x103d70cc-0x103d7110: the basis is built WITHOUT pitch — probes are
@@ -95,10 +95,10 @@ namespace HP1.UEScript
             coords.DivRotator(0, view.Yaw, view.Roll);
             Vector3 forward = coords.X;
 
-            float eye = UEInterpreter.AsFloat(pawn.GetProp(PK.BaseEyeHeight));
-            float radius = UEInterpreter.AsFloat(pawn.GetProp(PK.CollisionRadius));
-            float height = UEInterpreter.AsFloat(pawn.GetProp(PK.CollisionHeight));
-            Vector3 location = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+            float eye = pawn.GetF(PK.BaseEyeHeight);
+            float radius = pawn.GetF(PK.CollisionRadius);
+            float height = pawn.GetF(PK.CollisionHeight);
+            Vector3 location = pawn.GetV(PK.Location);
 
             // 0x103d7152-0x103d717e: dist = CollisionHeight + BaseEyeHeight,
             // extent = (Radius, Radius, 1.0) — Z is deliberately one, not the

@@ -58,6 +58,7 @@ namespace HPEngine
         public int NodeCount;   // model nodes (Batch.Runs node index range: n front side, NodeCount + n back side)
         public int[] BackSlot = System.Array.Empty<int>();   // per node: its back-side run slot, -1 when it has none
         public bool[] SidesDiffer = System.Array.Empty<bool>();   // per node: iZone[0] != iZone[1]
+        public readonly Interp.NodePlanes Planes = new();   // for the display frames between two ticks (Interp.Facing)
         public int UnportedBackZone;   // drawn-from-behind nodes without a back run (see Select), cumulative
         // Reflagged runs (DrawnWorld.Reflagged): slot 2·NodeCount + front/back slot, built with the flags Core's rule
         // UEOcclusion.MirrorWithoutShine gives a PF_Mirrored|PF_Translucent surface; ReflagFlags[n] = those flags, 0 = none.
@@ -85,6 +86,13 @@ namespace HPEngine
             System.Array.Fill(m.BackSlot, -1);
             m.SidesDiffer = new bool[g.Nodes.Length];
             for (int i = 0; i < g.Nodes.Length; i++) m.SidesDiffer[i] = g.Nodes[i].Zone0 != g.Nodes[i].Zone1;
+            m.Planes.Normal = new UEVector[g.Nodes.Length]; m.Planes.W = new float[g.Nodes.Length]; m.Planes.BothSides = new bool[g.Nodes.Length];
+            for (int i = 0; i < g.Nodes.Length; i++)
+            {
+                StaticNode sn = g.Nodes[i];
+                m.Planes.Normal[i] = sn.PlaneNormal; m.Planes.W[i] = sn.PlaneDist;
+                m.Planes.BothSides[i] = sn.Surf < 0 || sn.Surf >= g.Surfaces.Length || (g.Surfaces[sn.Surf].PolyFlags & (PF_TwoSided | PF_Portal)) != 0;
+            }
             var byKey = new Dictionary<(string, Blend, bool, bool, bool, bool, int, float, float, int, bool, bool, int), Batch>();
             // Coplanar occlusion is a LEVEL model rule (Core UELevelRuntime.LevelCoplanarPieces); the mover model has none.
             var coplanarCut = coplanarPieces ?? new Dictionary<int, List<UEVector[]>>();

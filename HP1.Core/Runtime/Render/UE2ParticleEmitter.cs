@@ -253,7 +253,7 @@ namespace HP1.UEScript.Render
         int _SpawnAmount; public int SpawnAmount { get => Obj is null ? _SpawnAmount : UEHp3View.I(Obj, K_SpawnAmount); set { if (Obj is null) _SpawnAmount = value; else UEHp3View.Set(Obj, K_SpawnAmount, value); } }                              // 0x80
         FRangeVector _SpawnedVelocityScaleRange; public FRangeVector SpawnedVelocityScaleRange { get => Obj is null ? _SpawnedVelocityScaleRange : UE2EmitterView.RangeVector(Obj, K_SpawnedVelocityScaleRange); set { if (Obj is null) _SpawnedVelocityScaleRange = value; else UE2EmitterView.NotWritten<FRangeVector>("SpawnedVelocityScaleRange"); } }       // 0x84
         bool _UseSpawnedVelocityScale; public bool UseSpawnedVelocityScale { get => Obj is null ? _UseSpawnedVelocityScale : UEHp3View.Z(Obj, K_UseSpawnedVelocityScale); set { if (Obj is null) _UseSpawnedVelocityScale = value; else UEHp3View.Set(Obj, K_UseSpawnedVelocityScale, value); } }                 // 0x9c
-        UE2Emitter _OuterEmitter; public UE2Emitter OuterEmitter { get => Obj is null ? _OuterEmitter : (UE2Emitter)UE2EmitterViews.Actor(UEHp3View.Get(Obj, K_OuterEmitter) as UEObject); set { if (Obj is null) _OuterEmitter = value; else UEHp3View.Set(Obj, K_OuterEmitter, UE2EmitterView.Obj(value)); } }                      // 0xa0
+        UE2Emitter _OuterEmitter; public UE2Emitter OuterEmitter { get => Obj is null ? _OuterEmitter : (UE2Emitter)UE2EmitterViews.Actor(Back(K_OuterEmitter)); set { if (Obj is null) _OuterEmitter = value; else SetBack(K_OuterEmitter, UE2EmitterView.Obj(value)); } }                      // 0xa0
         string _AttractingActorTag; public string AttractingActorTag { get => Obj is null ? _AttractingActorTag : UE2EmitterView.Name(Obj, K_AttractingActorTag); set { if (Obj is null) _AttractingActorTag = value; else UE2EmitterView.NotWritten<string>("AttractingActorTag"); } }                    // 0xa4
         UE2Actor _AttractingActor; public UE2Actor AttractingActor { get => Obj is null ? _AttractingActor : UE2EmitterViews.Actor(UEHp3View.Get(Obj, K_AttractingActor) as UEObject); set { if (Obj is null) _AttractingActor = value; else UEHp3View.Set(Obj, K_AttractingActor, UE2EmitterView.Obj(value)); } }                    // 0xa8 (set by script)
         float _Opacity; public float Opacity { get => Obj is null ? _Opacity : UEHp3View.F(Obj, K_Opacity); set { if (Obj is null) _Opacity = value; else UEHp3View.Set(Obj, K_Opacity, value); } }                                // 0xac
@@ -371,7 +371,7 @@ namespace HP1.UEScript.Render
         float _WarmupTicksPerSecond; public float WarmupTicksPerSecond { get => Obj is null ? _WarmupTicksPerSecond : UEHp3View.F(Obj, K_WarmupTicksPerSecond); set { if (Obj is null) _WarmupTicksPerSecond = value; else UEHp3View.Set(Obj, K_WarmupTicksPerSecond, value); } }                   // 0x404
         float _RelativeWarmupTime; public float RelativeWarmupTime { get => Obj is null ? _RelativeWarmupTime : UEHp3View.F(Obj, K_RelativeWarmupTime); set { if (Obj is null) _RelativeWarmupTime = value; else UEHp3View.Set(Obj, K_RelativeWarmupTime, value); } }                     // 0x408
         // ---- transient state ----
-        UE2Emitter _Owner; public UE2Emitter Owner { get => Obj is null ? _Owner : (UE2Emitter)UE2EmitterViews.Actor(UEHp3View.Get(Obj, K_Owner) as UEObject); set { if (Obj is null) _Owner = value; else UEHp3View.Set(Obj, K_Owner, UE2EmitterView.Obj(value)); } }                             // 0x40c
+        UE2Emitter _Owner; public UE2Emitter Owner { get => Obj is null ? _Owner : (UE2Emitter)UE2EmitterViews.Actor(Back(K_Owner)); set { if (Obj is null) _Owner = value; else SetBack(K_Owner, UE2EmitterView.Obj(value)); } }                             // 0x40c
         bool _Initialized; public bool Initialized { get => Obj is null ? _Initialized : UEHp3View.Z(Obj, K_Initialized); set { if (Obj is null) _Initialized = value; else UEHp3View.Set(Obj, K_Initialized, value); } }                   // 0x410
         bool _Inactive; public bool Inactive { get => Obj is null ? _Inactive : UEHp3View.Z(Obj, K_Inactive); set { if (Obj is null) _Inactive = value; else UEHp3View.Set(Obj, K_Inactive, value); } }
         float _InactiveTime; public float InactiveTime { get => Obj is null ? _InactiveTime : UEHp3View.F(Obj, K_InactiveTime); set { if (Obj is null) _InactiveTime = value; else UEHp3View.Set(Obj, K_InactiveTime, value); } }                           // 0x414
@@ -1127,6 +1127,37 @@ namespace HP1.UEScript.Render
             RealMeshNormal = UE2Math.SafeNormal(MeshNormal);
             MaxActiveParticles = max;
             Initialized = true;
+        }
+
+        // THE EMITTER'S ACTOR AFTER A TRAVEL. Owner (+0x40c) and OuterEmitter (+0xa0) are the actor that ticked the emitter
+        // last: AEmitter::Tick [HP3 0x10469050] writes both for every emitter of its list before it updates one, and the
+        // actor's render writes Owner again. A class-default emitter object (a package's, shared by the actors that list it)
+        // outlives the level, so after LoadMap the two still named an actor of the level left: in the original a pointer no
+        // code reads before the next tick writes it; here the property kept that actor, and through it its whole level, in
+        // memory. LevelLeft (UE2EmitterViews.Rehome, at the hand-over: no actor of the new level exists yet) writes None, as
+        // Reset does for Owner. HPENGINE_TEST_LEVEL_POISON reports a read of either before it is written again.
+        internal static void LevelLeft(UEObject o)
+        {
+            foreach (int k in new[] { K_Owner, K_OuterEmitter })
+            {
+                if (UEHp3View.Get(o, k) is not UEObject) continue;
+                UEHp3View.Set(o, k, null);
+                if (HP1.Core.UELevelRelease.Poison) s_left.GetOrCreateValue(o).Keys.Add(k);
+            }
+        }
+        // the poison check's marks (weak: a mark must not keep an emitter object the linker purged)
+        sealed class Left { public readonly HashSet<int> Keys = new(); }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UEObject, Left> s_left = new();
+        UEObject Back(int k)
+        {
+            if (HP1.Core.UELevelRelease.Poison && s_left.TryGetValue(Obj, out Left l) && l.Keys.Contains(k))
+                HP1.Core.UELevelRelease.Used("(the level left)", $"read of {Obj.OuterPath}.{Obj.GetProp("Name")} {(k == K_Owner ? "Owner" : "OuterEmitter")} before AEmitter::Tick wrote it");
+            return UEHp3View.Get(Obj, k) as UEObject;
+        }
+        void SetBack(int k, UEObject v)
+        {
+            if (HP1.Core.UELevelRelease.Poison && s_left.TryGetValue(Obj, out Left l)) l.Keys.Remove(k);
+            UEHp3View.Set(Obj, k, v);
         }
 
         // Original: Engine.dll ?Reset@UParticleEmitter@@UAEXXZ [HP3 0x10464540]

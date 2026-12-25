@@ -94,7 +94,16 @@ namespace HPEngine
             _atlas = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, atlas.w, atlas.h, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER);
             UploadLevels(_atlas, new[] { atlas });
             _fogW = fog.w; _fogH = fog.h;
-            UploadLevels(FogTex(0), new[] { fog });
+            // The fog atlas goes up as the window's per-tick rows do (UploadFog -> UploadRows): a decoy colour everywhere,
+            // then rows [0, 2) and [2, h), each from an image that is the decoy outside its own rows. The scenes sample
+            // fog at texel row 2: rows not uploaded, put one row off or read from another source row leave the decoy there.
+            int cut = 2 * fog.w * 4;
+            byte[] decoy = new byte[fog.rgba.Length], top = new byte[fog.rgba.Length], rest = new byte[fog.rgba.Length];
+            for (int k = 0; k < decoy.Length; k += 4) { decoy[k] = 255; decoy[k + 2] = 255; decoy[k + 3] = 255; }
+            decoy.CopyTo(top, 0); decoy.CopyTo(rest, 0);
+            Array.Copy(fog.rgba, 0, top, 0, cut); Array.Copy(fog.rgba, cut, rest, cut, fog.rgba.Length - cut);
+            UploadLevels(FogTex(0), new[] { (fog.w, fog.h, decoy) });
+            UploadRows(FogTex(0), top, fog.w, 0, 2); UploadRows(FogTex(0), rest, fog.w, 2, fog.h);
             foreach (var (b, levels) in draws)
             {
                 var tex = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, levels[0].w, levels[0].h, levels.Length, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER);

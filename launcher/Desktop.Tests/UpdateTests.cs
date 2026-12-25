@@ -33,8 +33,12 @@ static partial class T
     {
         Directory.CreateDirectory(dir);
         var l = Path.Combine(dir, launcherName);
-        File.WriteAllText(l, $"#!/bin/sh\nif [ \"$1\" = --version ]; then echo {version}; else touch \"$(dirname \"$0\")/restarted\"; fi\n");
-        File.SetUnixFileMode(l, (UnixFileMode)0b111_101_101);
+        if (OperatingSystem.IsWindows()) File.WriteAllText(l, $"@echo off\r\nif \"%~1\"==\"--version\" (echo {version}) else (type nul > \"%~dp0restarted\")\r\n");   // launcherName ends in .cmd there
+        else
+        {
+            File.WriteAllText(l, $"#!/bin/sh\nif [ \"$1\" = --version ]; then echo {version}; else touch \"$(dirname \"$0\")/restarted\"; fi\n");
+            File.SetUnixFileMode(l, (UnixFileMode)0b111_101_101);
+        }
         File.WriteAllText(Path.Combine(dir, "README.txt"), "readme " + version);
         if (withEngine) { Directory.CreateDirectory(Path.Combine(dir, "HPEngine")); File.WriteAllText(Path.Combine(dir, "HPEngine", "HPEngine"), "engine " + version); }
         return dir;
@@ -50,7 +54,7 @@ static partial class T
         var tmp = Path.Combine(Path.GetTempPath(), "hp1-selfupdate-test-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(tmp);
         try
         {
-            const string L = "HPEngine-Launcher";
+            string L = OperatingSystem.IsWindows() ? "HPEngine-Launcher.cmd" : "HPEngine-Launcher";   // the stand-in is a script: Windows runs it by its extension
             var (pub, priv) = NewKey(); var (_, other) = NewKey();
             var pkg = MakePackage(Path.Combine(tmp, "pkg"), "9.9.9", L);
             var tgz = Tgz(pkg, Path.Combine(tmp, "good.tar.gz")); var sig = Sign(priv, tgz);
@@ -59,7 +63,7 @@ static partial class T
 
             Check("verify: signed archive accepted", V(tgz, sig) == null, V(tgz, sig));
             Check("verify: unpacked into the stage, exec bit kept", File.Exists(Path.Combine(stage, L)) && File.Exists(Path.Combine(stage, "HPEngine", "HPEngine"))
-                && (File.GetUnixFileMode(Path.Combine(stage, L)) & UnixFileMode.UserExecute) != 0);
+                && (OperatingSystem.IsWindows() || (File.GetUnixFileMode(Path.Combine(stage, L)) & UnixFileMode.UserExecute) != 0));
             Directory.Delete(stage, true);
             fired.Add("upd:signed-good");
 
@@ -164,13 +168,14 @@ static partial class T
             fired.Add("upd:marker-shown");
 
             // a log write that fails (here the log path is a folder) does not stop the helper: swapped and restarted
-            var oldTmp = Environment.GetEnvironmentVariable("TMPDIR");
+            string tmpVar = OperatingSystem.IsWindows() ? "TMP" : "TMPDIR";   // what Path.GetTempPath reads (Windows: not for the SYSTEM account, which gets SystemTemp)
+            var oldTmp = Environment.GetEnvironmentVariable(tmpVar);
             var badTmp = Path.Combine(tmp, "badtmp"); Directory.CreateDirectory(Path.Combine(badTmp, "hpengine-update.log"));
             inst = Install("inst3b"); st1 = Path.Combine(inst, SelfUpdate.StageName); MakePackage(st1, "2.0.0", L);
             int lrc = -1; Exception lex = null;
-            Environment.SetEnvironmentVariable("TMPDIR", badTmp + "/");
+            Environment.SetEnvironmentVariable(tmpVar, badTmp + "/");
             try { lrc = SelfUpdate.Helper(new[] { "--apply-update", "2147483000", inst, st1, L }); } catch (Exception e) { lex = e; }
-            finally { Environment.SetEnvironmentVariable("TMPDIR", oldTmp); }
+            finally { Environment.SetEnvironmentVariable(tmpVar, oldTmp); }
             for (int i = 0; i < 100 && !File.Exists(Path.Combine(inst, "restarted")); i++) Thread.Sleep(50);
             Check("helper: a failed log write: no throw, rc 0, swapped, the Launcher restarted",
                 lex == null && lrc == 0 && Rd(Path.Combine(inst, "HPEngine", "HPEngine")) == "engine 2.0.0" && File.Exists(Path.Combine(inst, "restarted")), $"rc={lrc} ex={lex?.Message}");
@@ -192,13 +197,14 @@ static partial class T
             Check("helper: swapped, stage removed, the new Launcher restarted", rc == 0 && Rd(Path.Combine(inst, "HPEngine", "HPEngine")) == "engine 2.0.0" && !Directory.Exists(st1) && File.Exists(Path.Combine(inst, "restarted")));
             fired.Add("upd:helper");
             // the helper waits for the process to exit
-            var sleeper = Process.Start(new ProcessStartInfo("sleep", "2") { UseShellExecute = false });
+            Process Sleep(int s) => Process.Start(OperatingSystem.IsWindows() ? new ProcessStartInfo("ping", $"-n {s + 1} 127.0.0.1") { UseShellExecute = false, RedirectStandardOutput = true } : new ProcessStartInfo("sleep", s.ToString()) { UseShellExecute = false });
+            var sleeper = Sleep(2);
             inst = Install("inst4"); st1 = Path.Combine(inst, SelfUpdate.StageName); MakePackage(st1, "2.0.0", L);
             var sw = Stopwatch.StartNew(); SelfUpdate.Helper(new[] { "--apply-update", sleeper.Id.ToString(), inst, st1, L }, restart: false); sw.Stop();
             Check("helper: waits for the Launcher process to exit", sw.ElapsedMilliseconds >= 1500 && Rd(Path.Combine(inst, "HPEngine", "HPEngine")) == "engine 2.0.0", sw.ElapsedMilliseconds + " ms");
             fired.Add("upd:helper-waits");
             // the Launcher does not exit in time: nothing swapped, the stage removed, the failure logged, no second Launcher started
-            var hung = Process.Start(new ProcessStartInfo("sleep", "10") { UseShellExecute = false });
+            var hung = Sleep(10);
             inst = Install("inst5"); st1 = Path.Combine(inst, SelfUpdate.StageName); MakePackage(st1, "2.0.0", L);
             var log = Path.Combine(Path.GetTempPath(), "hpengine-update.log");
             long logLen = File.Exists(log) ? new FileInfo(log).Length : 0;
@@ -360,11 +366,14 @@ static partial class T
             fired.Add("steam:damaged");
             msg = SteamShortcuts.AddTo(root, "HPEngine", exe, "/home/u/HP", () => throw new UnauthorizedAccessException("no access to /proc"));
             Check("the Steam process check denied: a message, not an exception", msg.StartsWith("Nothing was added: Steam's folders could not be read") && msg.Contains("/proc"), msg);
-            var locked = Path.Combine(root, "userdata");
-            File.SetUnixFileMode(locked, UnixFileMode.None);
-            try { msg = SteamShortcuts.AddTo(root, "HPEngine", exe, "/home/u/HP", () => false); }
-            finally { File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
-            Check("an unreadable userdata folder: a message, not an exception", msg.StartsWith("Nothing was added: Steam's folders could not be read"), msg);
+            if (!OperatingSystem.IsWindows())   // chmod; Add to Steam is the Linux Launcher's
+            {
+                var locked = Path.Combine(root, "userdata");
+                File.SetUnixFileMode(locked, UnixFileMode.None);
+                try { msg = SteamShortcuts.AddTo(root, "HPEngine", exe, "/home/u/HP", () => false); }
+                finally { File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+                Check("an unreadable userdata folder: a message, not an exception", msg.StartsWith("Nothing was added: Steam's folders could not be read"), msg);
+            }
             fired.Add("steam:denied");
         }
         finally { Directory.Delete(tmp, true); }

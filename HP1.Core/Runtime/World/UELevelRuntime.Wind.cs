@@ -194,11 +194,11 @@ namespace HP1.UEScript
         // to script, so the fluctuation noise that TotalWind may omit for particles is a loud STOP here.
         public Vector3 WindNative(UEObject w, Vector3 point)
         {
-            Vector3 v = WindAt(UEInterpreter.AsVector3(w.GetProp(PK.Location)), UEInterpreter.AsRotator(w.GetProp(PK.Rotation)),
-                UEInterpreter.AsFloat(w.GetProp(PK.WindSpeed)), (byte)UEInterpreter.ToInt(w.GetProp(PK.WindRadius)),
-                (byte)UEInterpreter.ToInt(w.GetProp(PK.WindRadiusInner)), (byte)UEInterpreter.ToInt(w.GetProp(PK.WindFluctuation)),
-                (byte)UEInterpreter.ToInt(w.GetProp(PK.WindSource)), UEInterpreter.ToBool(w.GetProp(PK.bPermeating)),
-                UEInterpreter.AsVector3(w.GetProp(PK.Fluc)), point,
+            Vector3 v = WindAt(w.GetV(PK.Location), w.GetR(PK.Rotation),
+                w.GetF(PK.WindSpeed), (byte)w.GetI(PK.WindRadius),
+                (byte)w.GetI(PK.WindRadiusInner), (byte)w.GetI(PK.WindFluctuation),
+                (byte)w.GetI(PK.WindSource), w.GetZ(PK.bPermeating),
+                w.GetV(PK.Fluc), point,
                 (from, to) => Bsp is null
                     ? throw new InvalidOperationException("wind: the level model has no BSP")
                     : Bsp.FastLineCheckClear(to, from),
@@ -227,11 +227,11 @@ namespace HP1.UEScript
             foreach (UEObject w in Actors)
             {
                 if (!IsWindSource(w)) continue;
-                Vector3 v = WindAt(UEInterpreter.AsVector3(w.GetProp(PK.Location)), UEInterpreter.AsRotator(w.GetProp(PK.Rotation)),
-                    UEInterpreter.AsFloat(w.GetProp(PK.WindSpeed)), (byte)UEInterpreter.ToInt(w.GetProp(PK.WindRadius)),
-                    (byte)UEInterpreter.ToInt(w.GetProp(PK.WindRadiusInner)), (byte)UEInterpreter.ToInt(w.GetProp(PK.WindFluctuation)),
-                    (byte)UEInterpreter.ToInt(w.GetProp(PK.WindSource)), UEInterpreter.ToBool(w.GetProp(PK.bPermeating)),
-                    UEInterpreter.AsVector3(w.GetProp(PK.Fluc)), point,
+                Vector3 v = WindAt(w.GetV(PK.Location), w.GetR(PK.Rotation),
+                    w.GetF(PK.WindSpeed), (byte)w.GetI(PK.WindRadius),
+                    (byte)w.GetI(PK.WindRadiusInner), (byte)w.GetI(PK.WindFluctuation),
+                    (byte)w.GetI(PK.WindSource), w.GetZ(PK.bPermeating),
+                    w.GetV(PK.Fluc), point,
                     (from, to) => Bsp is null
                         ? throw new InvalidOperationException("wind: the level model has no BSP")
                         : Bsp.FastLineCheckClear(to, from),

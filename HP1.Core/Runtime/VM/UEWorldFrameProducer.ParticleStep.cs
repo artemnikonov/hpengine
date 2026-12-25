@@ -111,7 +111,7 @@ namespace HP1.UEScript
                     // The bSystemRelative branch ran (DripTimer 0 after the drip hold, 93717).
                     if (ctx.SysRel && p.DripTimer == 0f && _slotKind != SlotKind.SysRel)
                     {
-                        (_slotChaos, _slotSpin) = SysRelResidue(UEValue.AsRotator(fx.GetProp(PK.Rotation)));
+                        (_slotChaos, _slotSpin) = SysRelResidue(fx.GetR(PK.Rotation));
                         _slotKind = SlotKind.SysRel;
                         if (!_grbbPath) { RenderSlotChaos = _slotChaos; RenderSlotSpin = _slotSpin; }
                         else Hp2SetupSlotChain(_slotChaos, _slotSpin);
@@ -189,18 +189,18 @@ namespace HP1.UEScript
                 ?? fx.GetProp(PK.Level) as UEObject
                 ?? throw new InvalidOperationException(
                     $"ParticleFX {fx.GetProp(PK.Name)}: no Region.Zone and no Level — shipped UpdateParticles asserts here (77448)");
-            UEVector zoneG = UEValue.AsVector3(zone.GetProp(PK.ZoneGravity));
+            UEVector zoneG = zone.GetV(PK.ZoneGravity);
             float gravityMod = PropF(fx, "GravityModifier");
-            UEVector gravity = UEValue.AsVector3(fx.GetProp(PK.Gravity));
+            UEVector gravity = fx.GetV(PK.Gravity);
             c.Accel = new UEVector(zoneG.x * gravityMod + gravity.x,
                                    zoneG.y * gravityMod + gravity.y,
                                    zoneG.z * gravityMod + gravity.z);
-            c.Attraction = UEValue.AsVector3(fx.GetProp(PK.Attraction));
+            c.Attraction = fx.GetV(PK.Attraction);
             c.Damping = PropF(fx, "Damping");
-            c.EmitterLoc = UEValue.AsVector3(fx.GetProp(PK.Location));
+            c.EmitterLoc = fx.GetV(PK.Location);
             c.NeedSub = c.Attraction.x != 0f || c.Attraction.y != 0f || c.Attraction.z != 0f;
-            c.BUpdate = UEValue.ToBool(fx.GetProp(PK.bUpdate));
-            c.SysRel = UEValue.ToBool(fx.GetProp(PK.bSystemRelative));
+            c.BUpdate = fx.GetZ(PK.bUpdate);
+            c.SysRel = fx.GetZ(PK.bSystemRelative);
             c.AlphaGrow = PropF(fx, "AlphaGrowPeriod");
             c.AlphaDelay = PropF(fx, "AlphaDelay");
             c.ColorDelay = PropF(fx, "ColorDelay");
@@ -208,14 +208,14 @@ namespace HP1.UEScript
             c.SizeDelay = PropF(fx, "SizeDelay");
             c.Chaos = PropF(fx, "Chaos");
             c.ChaosDelay = PropF(fx, "ChaosDelay");
-            c.Prim = UEValue.ToInt(fx.GetProp(PK.RenderPrimitive));
+            c.Prim = fx.GetI(PK.RenderPrimitive);
             c.HasPalette = fx.GetProp(PK.ColorPalette) is not null;
             // WIND (Engine.dll.c:23372 / 77473; call arguments taken from disasm
             // 0x103c1f02-0x103c1f0e): when `Damping * WindModifier > 0` the emitter
             // takes GetTotalWind at ITS Location once per update; with
             // bWindPerParticle the wind is taken at each particle's position (93681).
             c.WindModifier = PropF(fx, "WindModifier");
-            c.WindPerParticle = UEValue.ToBool(fx.GetProp(PK.bWindPerParticle));
+            c.WindPerParticle = fx.GetZ(PK.bWindPerParticle);
             c.Wind = default;
             if (c.Damping * c.WindModifier > 0f || c.WindPerParticle)
             {
@@ -318,9 +318,9 @@ namespace HP1.UEScript
                 // rotation's local frame into the NEW rotation's frame.
                 if (c.SysRel)
                 {
-                    UEVector lastLoc = UEValue.AsVector3(fx.GetProp(PK.LastUpdateLocation));
-                    var lastRot = UEValue.AsRotator(fx.GetProp(PK.LastUpdateRotation));
-                    var curRot = UEValue.AsRotator(fx.GetProp(PK.Rotation));
+                    UEVector lastLoc = fx.GetV(PK.LastUpdateLocation);
+                    var lastRot = fx.GetR(PK.LastUpdateRotation);
+                    var curRot = fx.GetR(PK.Rotation);
                     p.Pos = new UEVector(p.Pos.x - (lastLoc.x - c.EmitterLoc.x),
                                          p.Pos.y - (lastLoc.y - c.EmitterLoc.y),
                                          p.Pos.z - (lastLoc.z - c.EmitterLoc.z));
@@ -525,7 +525,7 @@ namespace HP1.UEScript
             FxState s = FxStateOf(fx);
             float age = PropF(fx, "Age");
             float elapsed = PropF(fx, "ElapsedTime");
-            UEVector loc = UEValue.AsVector3(fx.GetProp(PK.Location));
+            UEVector loc = fx.GetV(PK.Location);
             // First-update prelude (106729-106740): ElapsedTime==0 seeds Location into
             // LastUpdateLocation AND LastEmitLocation, Rotation into
             // LastUpdateRotation — so the first emit back-dates along a ZERO
@@ -533,21 +533,21 @@ namespace HP1.UEScript
             // (target−alive)/ppsMin==lifeMax arithmetic, not a failed gate.
             if (elapsed == 0f)
             {
-                fx.Props["LastUpdateLocation"] = loc;
-                fx.Props["LastEmitLocation"] = loc;
-                fx.Props["LastUpdateRotation"] = UEValue.AsRotator(fx.GetProp(PK.Rotation));
+                fx.Props.Put("LastUpdateLocation", loc);
+                fx.Props.Put("LastEmitLocation", loc);
+                fx.Props.Put("LastUpdateRotation", fx.GetR(PK.Rotation));
             }
             // Update(0) head (106743): dt = Age − ElapsedTime, and
             // ElapsedTime += dt ALWAYS — no clamp.
             float dt = age - elapsed;
-            fx.Props["ElapsedTime"] = elapsed + dt;
-            bool shellOnly = UEValue.ToBool(fx.GetProp(PK.bShellOnly));
-            if (UEValue.ToBool(fx.GetProp(PK.bSteadyState)) && dt > 0.06667f
-                && UEValue.AsVector3(fx.GetProp(PK.LastUpdateLocation)) == loc)
+            fx.Props.Put("ElapsedTime", elapsed + dt);
+            bool shellOnly = fx.GetZ(PK.bShellOnly);
+            if (fx.GetZ(PK.bSteadyState) && dt > 0.06667f
+                && fx.GetV(PK.LastUpdateLocation) == loc)
             {
                 float lifeMax = RangeBase(fx, "Lifetime") + RangeRandPos(fx, "Lifetime");
                 float target = (RangeBase(fx, "ParticlesPerSec") + RangeRandPos(fx, "ParticlesPerSec")) * lifeMax;
-                int aliveCap = UEValue.ToInt(fx.GetProp(PK.ParticlesAlive));
+                int aliveCap = fx.GetI(PK.ParticlesAlive);
                 if (aliveCap > 0 && aliveCap < target) target = aliveCap;
                 float ppsRand = RangeRandRaw(fx, "ParticlesPerSec");
                 float ppsMin = RangeBase(fx, "ParticlesPerSec") + (ppsRand < 0f ? ppsRand : 0f);
@@ -568,8 +568,8 @@ namespace HP1.UEScript
             if (shellOnly) dt = 0.1f;
             else if (dt <= 0f) return true;
             UpdateFxParticles(fx, s, dt);
-            int emitted = UEValue.ToInt(fx.GetProp(PK.ParticlesEmitted));
-            int particlesMax = UEValue.ToInt(fx.GetProp(PK.ParticlesMax));
+            int emitted = fx.GetI(PK.ParticlesEmitted);
+            int particlesMax = fx.GetI(PK.ParticlesMax);
             if (particlesMax == 0 || emitted < particlesMax)
             {
                 // bEmit gate (+0x3c8 bit1): absent -> class default (true for
@@ -577,7 +577,7 @@ namespace HP1.UEScript
                 // EnableEmission).
                 bool emit = fx.GetProp(PK.bEmit) is { } be ? UEValue.ToBool(be) : true;
                 if (emit) EmitParticles(fx, s, dt);
-                else fx.Props["LastEmitLocation"] = loc;
+                else fx.Props.Put("LastEmitLocation", loc);
             }
             else if (s.Particles.Count == 0)
             {
@@ -585,8 +585,8 @@ namespace HP1.UEScript
                 return false;
             }
             UpdateListBounds(s);      // list +0x94 (106809)
-            fx.Props["LastUpdateLocation"] = loc;
-            fx.Props["LastUpdateRotation"] = UEValue.AsRotator(fx.GetProp(PK.Rotation));
+            fx.Props.Put("LastUpdateLocation", loc);
+            fx.Props.Put("LastUpdateRotation", fx.GetR(PK.Rotation));
             return true;
         }
 
@@ -599,10 +599,10 @@ namespace HP1.UEScript
             // drawer: bUnlit (+0x198 bit 0) writes LightColor (+0x3b4) = (1,1,1,1) (:24750-24756). The lit branch
             // (SetupForActor + light-manager slot 0x1c [HP1 0x10b0a710]: LightColor = (0,0,0,1) + Σ s²·colour) is not
             // ported: DECISIONS.md "SwARc findings: light tags".
-            if (s.Particles.Count != 0 && UEValue.ToBool(fx.GetProp("bUnlit")))
-                fx.Props["LightColor"] = new UEPlane(1f, 1f, 1f, 1f);
+            if (s.Particles.Count != 0 && fx.GetZ("bUnlit"))
+                fx.Props.Put("LightColor", new UEPlane(1f, 1f, 1f, 1f));
             var kept = new List<(Particle, float)>();
-            int prim = UEValue.ToInt(fx.GetProp(PK.RenderPrimitive));
+            int prim = fx.GetI(PK.RenderPrimitive);
             // DrawParticleSystem's switch ([HP1 0x10b15910] [HP2 0x10b15120]: `cmp eax, 4; ja` — no drawer above 4) gives
             // RenderPrimitive 4 the three-face drawer FUN_10b194c0 [HP1 0x10b194c0] [HP2 0x10b18cb0], not ported. No shipped
             // HP2 emitter has it (runtime_poc --hp2-prop-census RenderPrimitive: tags 1 (ParticleFX's default) and 2 only,
@@ -610,10 +610,10 @@ namespace HP1.UEScript
             if (prim == 4 && UEGameProfile.Current.Game == UEEdition.Game.HP2)
                 throw new NotSupportedException($"HP2 DrawParticleSystem: {fx.GetProp(PK.Name)} RenderPrimitive 4 "
                     + "(FUN_10b18cb0, the three-face drawer) is not ported");
-            bool billboard = prim <= 3 && !UEValue.ToBool(fx.GetProp(PK.bShellOnly));
+            bool billboard = prim <= 3 && !fx.GetZ(PK.bShellOnly);
             float budget = ((f.FY * f.FX) * 1f) * 0.5f;
             bool uk = UkParticleWalk;
-            int distribution = uk ? UEValue.ToInt(fx.GetProp(PK.Distribution)) : 0;
+            int distribution = uk ? fx.GetI(PK.Distribution) : 0;
             float lod = uk ? PropF(fx, "LOD") : 0f;
             for (int v = s.Particles.Count > 0 ? -1 : 0; v < s.Particles.Count; v++)
             {

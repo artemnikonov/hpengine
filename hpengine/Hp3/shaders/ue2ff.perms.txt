@@ -1,0 +1,59 @@
+# HP3 cascade permutations: one fragment blob per line (Hp3/shaders/perms/<name>.spv / .dxil / .msl, built by build.sh
+# from ue2ff.hlsl's fs_perm with the line as its PERM_* constants; read by UE2GpuDevice, which gives a pass whose cascade a
+# line describes that blob instead of the general entries). Render scheduling only: a cascade not listed here is drawn by
+# the general entries, with the same result.
+#   <name> <EPixelShader> <cube stage + 1, 0 none> <alpha test> <stage> ...
+#   a stage: COLOROP,COLORARG0,COLORARG1,COLORARG2,ALPHAOP,ALPHAARG0,ALPHAARG1,ALPHAARG2,RESULTARG (D3DTOP / D3DTA numbers;
+#   an argument its op does not read is written 0)
+# p00..p30: the cascades HP3 draws in every map's first 900 ticks and four saves (2026-12-23) that the identity check's
+# replayed frames reach (DECISIONS 2026-12-23 "HP3 cascade permutations"), in order of the vertices drawn with each.
+# p31..p44: the rest of what long play draws (DECISIONS 2026-12-23 "HP3 cascade permutations: coverage beyond tick 900":
+# every map for 20000 and 12000 ticks with a moving pad, buttons and the pause menu, 27 saves, and the gameplay event
+# sweep's 320 thousand frames), in order of the vertices. A run says at exit how many draws the table missed
+# ("[HP3] cascades: ..."). To add one: run the game with HP3_PERM_CENSUS=1, copy the tail of a "[HP3perm] ... -" line here
+# under a new name, run build.sh.
+p00 0 0 0 5,0,2,0,4,0,2,0,1
+p01 0 0 0 2,0,3,0,2,0,3,0,1
+p02 0 3 0 2,0,2,0,2,0,2,0,1 13,0,1,3,2,0,1,0,1 13,0,1,3,2,0,1,0,1
+p03 0 1 0 2,0,2,0,2,0,2,0,1
+p04 0 2 0 5,0,2,0,4,0,2,0,1 18,0,1,2,2,0,1,0,1
+p05 0 0 1 5,0,2,0,4,0,2,0,1
+p06 0 0 0 2,0,2,0,2,0,2,0,1 5,0,2,1,2,0,1,0,1
+p07 0 3 0 5,0,2,0,4,0,2,0,1 3,0,0,1,2,0,2,0,1 18,0,1,2,2,0,1,0,1
+p08 1 0 0
+p09 0 0 1 2,0,2,0,2,0,2,0,1 12,0,2,1,12,0,2,1,1 4,0,0,1,3,0,0,1,1
+p10 0 0 1 4,0,2,0,4,0,2,0,1
+p11 0 4 0 2,0,2,0,2,0,2,0,1 13,0,1,3,2,0,1,0,1 13,0,1,3,2,0,1,0,1 13,0,1,3,2,0,1,0,1
+p12 0 0 0 2,0,2,0,2,0,2,0,1
+p13 0 0 0 5,0,2,0,2,0,1,0,1 4,0,1,2,2,0,1,0,5 5,0,2,0,2,0,1,0,1 25,5,2,1,2,0,1,0,1
+p14 0 0 0 5,0,2,0,2,0,1,0,1 4,0,1,2,2,0,1,0,1
+p15 0 0 0 12,0,2,3,2,0,2,0,1
+p16 0 0 0 5,0,2,0,4,0,2,0,1 5,0,1,3,4,0,1,3,1
+p17 0 0 1 2,0,2,0,2,0,2,0,1 5,0,1,3,4,0,1,3,1
+p18 0 0 0 4,0,2,0,4,0,2,0,1
+p19 0 0 0 2,0,2,0,2,0,2,0,1 5,0,2,1,2,0,2,0,1
+p20 0 0 1 2,0,2,0,2,0,2,0,1
+p21 0 0 1 5,0,2,0,4,0,2,0,1 3,0,0,1,2,0,2,0,1
+p22 0 1 0 2,0,2,0,2,0,2,0,1 3,0,0,1,2,0,2,0,1
+p23 0 0 0 5,0,2,0,4,0,2,0,1 14,0,2,1,2,0,3,0,1
+p24 0 0 1 5,0,2,0,4,0,2,0,1 5,0,1,3,4,0,1,3,1
+p25 0 0 1 2,0,2,0,2,0,2,0,1 5,0,2,1,2,0,1,0,1
+p26 0 0 0 5,0,2,0,4,0,2,0,1 4,0,2,1,2,0,1,0,1
+p27 0 0 0 4,0,2,0,4,0,2,0,1 5,0,2,1,3,0,0,1,1
+p28 0 0 1 4,0,2,0,4,0,2,0,1 5,0,2,1,3,0,0,1,1
+p29 0 2 0 2,0,3,0,2,0,3,0,1 4,0,2,1,2,0,1,0,1 3,0,0,1,2,0,2,0,1
+p30 0 0 0 2,0,2,0,2,0,2,0,1 5,0,2,1,2,0,2,0,1 4,0,32,1,3,0,0,1,1
+p31 0 3 0 2,0,2,0,2,0,2,0,1 3,0,0,1,2,0,2,0,1 18,0,1,2,2,0,1,0,1
+p32 0 0 0 2,0,2,0,2,0,2,0,1 4,0,32,2,3,0,0,2,1 4,0,32,1,3,0,0,1,1
+p33 0 0 0 2,0,2,0,2,0,2,0,1 14,0,2,1,2,0,3,0,1 5,0,0,1,3,0,0,1,1
+p34 0 2 0 4,0,2,0,4,0,2,0,1 18,0,1,2,2,0,1,0,1
+p35 0 0 1 5,0,2,0,4,0,2,0,1 2,0,1,0,2,0,3,0,1
+p36 0 0 0 2,0,2,0,2,0,2,0,1 14,0,2,1,2,0,3,0,1 5,0,2,1,2,0,1,0,1
+p37 0 0 1 2,0,2,0,2,0,2,0,1 3,0,0,1,2,0,2,0,1
+p38 0 0 0 12,0,2,3,2,0,2,0,1 13,0,1,3,2,0,1,0,1
+p39 0 0 1 2,0,2,0,2,0,2,0,1 4,0,1,3,4,0,1,3,1
+p40 0 3 0 2,0,2,0,2,0,2,0,1 5,0,2,1,2,0,2,0,1 4,0,2,1,3,0,0,1,1
+p41 0 3 0 2,0,2,0,2,0,2,0,1 2,0,2,0,2,0,2,0,1 4,0,2,1,3,0,0,1,1
+p42 0 0 0 5,0,2,0,4,0,2,0,1 14,0,2,1,2,0,3,0,1 4,0,2,1,2,0,1,0,1
+p43 0 0 1 5,0,2,0,4,0,2,0,1 4,0,2,1,2,0,1,0,1
+p44 0 1 0 2,0,2,0,2,0,2,0,1 5,0,2,1,2,0,1,0,1

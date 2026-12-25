@@ -27,8 +27,8 @@ namespace HP1.UEScript
     public static partial class UE2Gui
     {
         static UEObject O(UEObject o, string n) => o.GetProp(n) as UEObject;
-        static float F(UEObject o, string n) => UEValue.AsFloat(o.GetProp(n));
-        static bool B(UEObject o, string n) => UEValue.ToBool(o.GetProp(n));
+        static float F(UEObject o, string n) => o.GetF(n);
+        static bool B(UEObject o, string n) => o.GetZ(n);
         static int I(UEObject o, string n) => o.GetProp(n) is { } v ? Convert.ToInt32(v) : 0;
 
         // The common prologue of the four Actual* bodies: Controller, its Master, the master's Client, a nonempty Viewports

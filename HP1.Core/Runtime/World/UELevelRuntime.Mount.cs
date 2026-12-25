@@ -34,18 +34,18 @@ namespace HP1.UEScript
         public bool TryMount(UEInterpreter interp, UEObject pawn, Vector3 up, MoveCheck hit)
         {
             LastMountReject = null;
-            float maxMount = UEInterpreter.AsFloat(pawn.GetProp(PK.MaxMountHeight));
+            float maxMount = pawn.GetF(PK.MaxMountHeight);
             Vector3 hitNormal = hit.Normal;
             if (!(maxMount > 0f) || !(hitNormal.z > -0.1f) || !(hitNormal.z < 0.7f))
                 { LastMountReject = "gate1_band_or_maxmount"; return false; }
 
-            UERotator rotation = UEInterpreter.AsRotator(pawn.GetProp(PK.Rotation));
+            UERotator rotation = pawn.GetR(PK.Rotation);
             BrushCoords facing = BrushCoords.Identity;
             facing.DivRotator(rotation.Pitch, rotation.Yaw, rotation.Roll);
             if (!(Vector3.Dot(facing.X, hitNormal) < 0f))
             { LastMountReject = "gate2_not_facing_wall"; return false; }
 
-            float radius = UEInterpreter.AsFloat(pawn.GetProp(PK.CollisionRadius));
+            float radius = pawn.GetF(PK.CollisionRadius);
             // Extent — AActor::GetCylinderExtent(this) (Engine.dll.c:9484, call
             // 0x103ec08c); all three probes below use it (9562/9576/9579).
             // GetMax over absolute values in shipped order (9488-9505): |x| vs |y|
@@ -87,7 +87,7 @@ namespace HP1.UEScript
             if (horizontal2 >= 1e-8f)
                 towardWall *= (float)(1.0 / Math.Sqrt(horizontal2));
 
-            Vector3 location = UEInterpreter.AsVector3(pawn.GetProp(PK.Location));
+            Vector3 location = pawn.GetV(PK.Location);
             Vector3 raised = location + up * maxMount;
             Vector3 ledgeProbeStart = raised
                 + towardWall * (maxMount * hitNormal.z + radius + radius);
@@ -97,8 +97,8 @@ namespace HP1.UEScript
                 ledgeProbeStart, ledgeProbeEnd, extent, traceFlags: 6);
             if (!ledge.Blocked) { LastMountReject = "gate5_no_ledge_under_probe"; return false; }
 
-            float minimumRise = UEInterpreter.ToInt(pawn.GetProp(PK.Physics)) == 2
-                ? 0f : UEInterpreter.AsFloat(pawn.GetProp(PK.MaxStepHeight));
+            float minimumRise = pawn.GetI(PK.Physics) == 2
+                ? 0f : pawn.GetF(PK.MaxStepHeight);
             if (!(minimumRise <= ledge.Location.z - location.z))
             { LastMountReject = "gate6_ledge_too_low"; return false; }
 

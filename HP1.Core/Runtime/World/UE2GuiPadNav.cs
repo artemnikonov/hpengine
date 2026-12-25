@@ -82,7 +82,7 @@ namespace HP1.UEScript
         // bIntSlider), +0.5 so the int slider's truncation keeps the value, inside Bounds (the hit test misses the right edge); y the vertical centre.
         public static (float X, float Y) PadSliderPoint(UEObject s)
         {
-            float min = UEValue.AsFloat(s.GetProp("MinValue")), max = UEValue.AsFloat(s.GetProp("MaxValue")), v = UEValue.AsFloat(s.GetProp("Value"));
+            float min = s.GetF("MinValue"), max = s.GetF("MaxValue"), v = s.GetF("Value");
             float perc = max > min ? Math.Clamp((v - min) / (max - min), 0f, 1f) : 0f;
             float x = ActualLeft(s).ToFloat() + ActualWidth(s).ToFloat() * perc + 0.5f;
             float l = UEValue.AsFloat(Elem(s, "Bounds", 0)), r = UEValue.AsFloat(Elem(s, "Bounds", 2));
@@ -94,8 +94,8 @@ namespace HP1.UEScript
         // or the item is out of view.
         public static (float X, float Y)? PadListRow(UEObject list, int item)
         {
-            int per = UEValue.ToInt(list.GetProp("ItemsPerPage")), h = UEValue.ToInt(list.GetProp("ItemHeight"));
-            int row = item - UEValue.ToInt(list.GetProp("Top"));
+            int per = list.GetI("ItemsPerPage"), h = list.GetI("ItemHeight");
+            int row = item - list.GetI("Top");
             if (per <= 0 || h <= 0 || row < 0 || row >= per) return null;
             float l = UEValue.AsFloat(Elem(list, "ClientBounds", 0)), t = UEValue.AsFloat(Elem(list, "ClientBounds", 1));
             float r = UEValue.AsFloat(Elem(list, "ClientBounds", 2));
