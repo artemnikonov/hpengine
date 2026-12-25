@@ -4,8 +4,8 @@
 
 Fixed:
 
-- Philosopher's Stone: picking up a chocolate frog, a bean or fire seeds could freeze the game, from a moment to many
-  seconds (#34). The original's pickup script asks for a move of millions of units on its last step when the logic
+- Philosopher's Stone: picking up a chocolate frog or fire seeds, or killing a pixie, could freeze the game, from a
+  moment to many seconds (#34). The original's pickup script asks for a move of millions of units on its last step when the logic
   runs at an even 60 steps a second; the collision check now takes the same time whatever the length of the move.
   Found and fixed by Jeroen Evens (#33).
 

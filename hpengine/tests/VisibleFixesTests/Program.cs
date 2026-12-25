@@ -138,7 +138,7 @@ static class Program
         }
     }
 
-    // ── The HP1 pickup flight (ChocolateFrog.PickingUp, Jellybean.killbean): each tick `T -= delta;
+    // ── The HP1 pickup flight (ChocolateFrog.PickingUp, Doxie1.KillDoxie): each tick `T -= delta;
     // Move(distance / (T / delta))` from T = 0.25. At 60 Hz float T is about 1e-8 on the 15th tick, so one Move asks for
     // over a million times the distance and its swept box covers up to 0x4000 cells per axis. It must finish and commit.
     static void HugeMoveFinishes()

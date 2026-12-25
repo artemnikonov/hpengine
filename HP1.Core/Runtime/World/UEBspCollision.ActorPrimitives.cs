@@ -733,7 +733,7 @@ namespace HP1.UEScript
             _tag++;
             // A box of more cells than are occupied: visit the occupied cells inside it in the same x/y/z order. Empty
             // cells add nothing, so the list is the same, and the cost no longer grows with the box: a script Move of
-            // millions of units (HP1 ChocolateFrog.PickingUp, Jellybean.killbean: distance / (time left / delta), with
+            // millions of units (HP1 ChocolateFrog.PickingUp, Doxie1.KillDoxie: distance / (time left / delta), with
             // about 1e-8 s left on the 15th tick at 60 Hz) spans up to 0x4000 cells per axis and froze the game.
             if ((long)(x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > _cells.Count)
             {
