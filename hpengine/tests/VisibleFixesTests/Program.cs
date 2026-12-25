@@ -41,6 +41,7 @@ static class Program
 
         SetPhysicsLivePhysics();
         MoveSmoothLiveRotation();
+        HugeMoveFinishes();
         TickRoleBranches();
         HighDetailAfterGameInfoAndComputerName();
         BrushTrackerAfterSpawnPlayActor();
@@ -135,6 +136,42 @@ static class Program
             rt.SetPhysics(interp, c, 2, null);
             Check("SetPhysics.control-unchanged", V(c, "Velocity") == vel && I(c, "Physics") == 2, "same Physics — exit without writes (0x103e5172)");
         }
+    }
+
+    // ── The HP1 pickup flight (ChocolateFrog.PickingUp, Doxie1.KillDoxie): each tick `T -= delta;
+    // Move(distance / (T / delta))` from T = 0.25. At 60 Hz float T is about 1e-8 on the 15th tick, so one Move asks for
+    // over a million times the distance and its swept box covers up to 0x4000 cells per axis. It must finish and commit.
+    static void HugeMoveFinishes()
+    {
+        var (interp, rt, level) = World();
+        UEObject Actor(Vector3 at, bool blocks)
+        {
+            var a = new UEObject();
+            a.Props["Location"] = at;
+            a.Props["Rotation"] = new UERotator(0, 0, 0);
+            a.Props["CollisionRadius"] = 15f; a.Props["CollisionHeight"] = 15f;
+            a.Props["bCollideActors"] = true; a.Props["bBlockActors"] = blocks; a.Props["bBlockPlayers"] = blocks;
+            a.Props["bCollideWorld"] = false; a.Props["bMovable"] = true;
+            a.Props["Region"] = UEObject.MakeRegion(level, -1, 0);
+            return a;
+        }
+        var start = new Vector3(-800f, 850f, 44f);
+        var frog = Actor(start, blocks: false);
+        rt.SetActors(new[] { level, frog, Actor(new Vector3(300f, -200f, 44f), blocks: true) });
+        rt.InitCollisionHash();
+
+        float dt = 1f / 60f, left = 0.25f;
+        for (int i = 0; i < 15; i++) left -= dt;
+        float k = left / dt;
+        Check("HugeMove.premise", k > 0f && k < 1e-5f, $"premise: a tiny positive divisor on the 15th tick (was {k:R})");
+        var delta = new Vector3(3f / k, 3f / k, 3f / k);
+        bool moved = false;
+        // On its own thread: with a walk over every cell of the box this would run for hours instead of failing.
+        var run = System.Threading.Tasks.Task.Run(() => moved = rt.MoveActor(interp, frog, delta, new UERotator(0, 0, 0),
+            bTest: false, bIgnorePawns: false, bIgnoreBases: false, bNoFail: false));
+        bool done = run.Wait(TimeSpan.FromSeconds(20));
+        Check("HugeMove.finishes", done, $"a Move by {S(delta)} did not finish in 20 s");
+        if (done) Check("HugeMove.committed", moved && V(frog, "Location") == start + delta, $"moved={moved} loc={S(V(frog, "Location"))}");
     }
 
     // ── AActor::moveSmooth: disasm 0x103e4c30..0x103e4ed3 ──────────────────────────────────────────
