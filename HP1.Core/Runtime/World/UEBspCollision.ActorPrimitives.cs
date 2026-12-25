@@ -628,6 +628,7 @@ namespace HP1.UEScript
         }
 
         private readonly Dictionary<long, Link> _cells = new();
+        private readonly List<long> _occupied = new();   // scratch: the occupied cells of one walk, x/y/z order
         private int[] _visit = new int[64];   // handle -> tag of its last sight (CollisionTag)
         private readonly Dictionary<int, int> _linkCount = new();
         private int _tag;
@@ -730,22 +731,43 @@ namespace HP1.UEScript
             int y0 = CellIndex(boxMin.y), y1 = CellIndex(boxMax.y);
             int z0 = CellIndex(boxMin.z), z1 = CellIndex(boxMax.z);
             _tag++;
+            // A box of more cells than are occupied: visit the occupied cells inside it in the same x/y/z order. Empty
+            // cells add nothing, so the list is the same, and the cost no longer grows with the box: a script Move of
+            // millions of units (HP1 ChocolateFrog.PickingUp, Jellybean.killbean: distance / (time left / delta), with
+            // about 1e-8 s left on the 15th tick at 60 Hz) spans up to 0x4000 cells per axis and froze the game.
+            if ((long)(x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > _cells.Count)
+            {
+                _occupied.Clear();
+                foreach (long key in _cells.Keys)
+                {
+                    int ix = (int)(key & 0x3fff), iy = (int)(key >> 14 & 0x3fff), iz = (int)(key >> 28);
+                    if (ix >= x0 && ix <= x1 && iy >= y0 && iy <= y1 && iz >= z0 && iz <= z1)
+                        _occupied.Add(((long)ix << 28) | ((long)iy << 14) | (uint)iz);
+                }
+                _occupied.Sort();
+                foreach (long cell in _occupied)
+                    VisitCell(_cells[Key((int)(cell >> 28), (int)(cell >> 14 & 0x3fff), (int)(cell & 0x3fff))], ordered);
+                return ordered;
+            }
             for (int ix = x0; ix <= x1; ix++)
                 for (int iy = y0; iy <= y1; iy++)
                     for (int iz = z0; iz <= z1; iz++)
-                    {
-                        if (!_cells.TryGetValue(Key(ix, iy, iz), out Link head)) continue;
-                        for (Link link = head; link is not null; link = link.Next)
-                        {
-                            int h = link.Handle;
-                            if ((uint)h >= (uint)_visit.Length)
-                                Array.Resize(ref _visit, Math.Max(h + 1, _visit.Length * 2));
-                            if (_visit[h] == _tag) continue;
-                            _visit[h] = _tag;
-                            ordered.Add(link.Handle);
-                        }
-                    }
+                        if (_cells.TryGetValue(Key(ix, iy, iz), out Link head)) VisitCell(head, ordered);
             return ordered;
+        }
+
+        // One cell's chain, head first; a handle already seen in this walk is skipped.
+        private void VisitCell(Link head, List<int> ordered)
+        {
+            for (Link link = head; link is not null; link = link.Next)
+            {
+                int h = link.Handle;
+                if ((uint)h >= (uint)_visit.Length)
+                    Array.Resize(ref _visit, Math.Max(h + 1, _visit.Length * 2));
+                if (_visit[h] == _tag) continue;
+                _visit[h] = _tag;
+                ordered.Add(h);
+            }
         }
     }
 

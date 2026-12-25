@@ -27,6 +27,7 @@ static class Program
             var natives = new UEGameEngineNatives(1, new List<string>(), ini, null);
             FinishInterpolation(natives);
             HashCellIndex();
+            HashWalkOrder();
             DynamicLoadSoundMiss(natives, tmp);
             OrthoRotationFtol();
             ActorProcessEventGate();
@@ -377,6 +378,59 @@ static class Program
             int got = CollisionHashReplica.CellIndex(v);
             Check($"CellIndex({v:R})", got == want, $"{got} != {want}");
         }
+    }
+
+    // ── FCollisionHash cell walk: x outer / y middle / z inner, each chain head first, a handle once. The expected list
+    //    is that loop written out over a model of the chains; the port visits only the occupied cells when the box covers
+    //    more cells than are occupied, and must return the same list on both sides of that choice.
+    static void HashWalkOrder()
+    {
+        var rnd = new Random(20261225);
+        var hash = new CollisionHashReplica();
+        var chains = new Dictionary<(int, int, int), List<int>>();
+        static int C(float v) => CollisionHashReplica.CellIndex(v);
+        for (int h = 0; h < 400; h++)
+        {
+            // Dense in the middle, so chains are shared; some actors sit outside the clamped cells.
+            float span = h % 20 == 0 ? 6e6f : 1500f;
+            var at = new Vector3((rnd.NextSingle() - 0.5f) * span, (rnd.NextSingle() - 0.5f) * span, (rnd.NextSingle() - 0.5f) * span);
+            float r = 10f + rnd.NextSingle() * 300f;
+            var e = new Vector3(r, r, r);
+            hash.Add(h, at - e, at + e);
+            for (int x = C(at.x - r); x <= C(at.x + r); x++)
+                for (int y = C(at.y - r); y <= C(at.y + r); y++)
+                    for (int z = C(at.z - r); z <= C(at.z + r); z++)
+                    {
+                        if (!chains.TryGetValue((x, y, z), out var chain)) chains[(x, y, z)] = chain = new List<int>();
+                        chain.Insert(0, h);
+                    }
+        }
+        int small = 0, large = 0, wrong = 0;
+        for (int i = 0; i < 2000; i++)
+        {
+            float r = i % 2 == 0 ? 200f + rnd.NextSingle() * 600f : 1500f + rnd.NextSingle() * 4000f;
+            var at = new Vector3((rnd.NextSingle() - 0.5f) * 2000f, (rnd.NextSingle() - 0.5f) * 2000f, (rnd.NextSingle() - 0.5f) * 2000f);
+            var lo = new Vector3(at.x - r, at.y - r * rnd.NextSingle(), at.z - r * rnd.NextSingle());
+            var hi = new Vector3(at.x + r, at.y + r * rnd.NextSingle(), at.z + r * rnd.NextSingle());
+            var want = new List<int>();
+            var seen = new HashSet<int>();
+            long cells = 0;
+            for (int x = C(lo.x); x <= C(hi.x); x++)
+                for (int y = C(lo.y); y <= C(hi.y); y++)
+                    for (int z = C(lo.z); z <= C(hi.z); z++)
+                    {
+                        cells++;
+                        if (chains.TryGetValue((x, y, z), out var chain))
+                            foreach (int h in chain) if (seen.Add(h)) want.Add(h);
+                    }
+            if (cells > chains.Count) large++; else small++;
+            if (!hash.EncroachmentCandidates(lo, hi).SequenceEqual(want)) wrong++;
+        }
+        Console.WriteLine($"HashWalkOrder: {small} boxes within the {chains.Count} occupied cells, {large} above");
+        Check("HashWalkOrder: both walks ran", small > 100 && large > 100, $"small {small}, large {large}");
+        Check("HashWalkOrder: same handles in the same order", wrong == 0, $"{wrong} of 2000 boxes differ");
+        Check("HashWalkOrder: inverted box is empty",
+            hash.EncroachmentCandidates(new Vector3(500f, 500f, 0f), new Vector3(-500f, -500f, 0f)).Count == 0);
     }
 
     // ── B8-phys: AActor::execFinishInterpolation (disasm 0x104083b0-0x104083c5):
