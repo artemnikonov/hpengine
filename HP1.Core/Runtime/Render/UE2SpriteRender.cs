@@ -109,7 +109,7 @@ namespace HP1.UEScript.Render
             if (n == 0) return 0;
             Begin(e, view, ri, e.BlendBetweenSubdivisions && !e.UseRandomSubdivision);
             ri.SetDynamicStream(0, new UE2VertexStream { Owner = e, Kind = StreamKind, Stride = 32, Data = FillVertexBuffer(e, view), Components = StreamComponents, Revision = 1, InterpDelta = InterpDelta(e, 4) });
-            var ib = new UE2IndexBuffer { Owner = e, Kind = IndexKind, Indices = new ushort[6 * n], Revision = 1 };
+            var ib = new UE2IndexBuffer { Owner = e, Kind = IndexKind, Indices = UE2FrameRecycle.FrameUShorts(6 * n, false), Revision = 1 };
             for (int i = 0; i < n; i++)                         // FSpriteParticleIndexBuffer::GetContents [0x10503e80]
             {
                 int b = 4 * i; var x = ib.Indices;
@@ -128,7 +128,7 @@ namespace HP1.UEScript.Render
         {
             int live = 0;
             for (int i = 0; i < e.ActiveParticles; i++) if ((e.Particles[i].Flags & 1) != 0) live++;
-            var d = new float[3 * verts * live]; int w = 0;
+            var d = UE2FrameRecycle.FrameFloats(3 * verts * live, false); int w = 0;   // every element written below
             for (int i = 0; i < e.ActiveParticles; i++)
             {
                 ref FParticle p = ref e.Particles[i];
@@ -156,8 +156,8 @@ namespace HP1.UEScript.Render
             o ??= e.Owner;
             // NOT ORIGINAL, render only (D-93): the owner's placement tagged as this emitter's own transform of that actor
             if (e.CoordinateSystem == 1)
-                ri.SetTransform(0, UE2Math.MatMul(UE2Math.RotationMatrix(o.Rotation), UE2Math.TranslationMatrix(o.Location.x, o.Location.y, o.Location.z)),
-                                new UE2InterpPart(o.Obj ?? (object)o, e, -1));
+                ri.SetTransform(0, UE2Math.MatMul(UE2Math.RotationMatrix(o.Rotation, UE2TickScratch.M16()), UE2Math.TranslationMatrix(o.Location.x, o.Location.y, o.Location.z, UE2TickScratch.M16()), UE2TickScratch.M16()),
+                                new UE2InterpPart(o.Obj ?? (object)o, e, -1));   // SetTransform copies the matrix
             else ri.SetTransform(0, Identity);
         }
 
@@ -206,7 +206,7 @@ namespace HP1.UEScript.Render
 
             int live = 0;
             for (int i = 0; i < e.ActiveParticles; i++) if ((e.Particles[i].Flags & 1) != 0) live++;
-            var v = new float[32 * live]; int w = 0;
+            var v = UE2FrameRecycle.FrameFloats(32 * live); int w = 0;
             int us = e.TextureUSubdivisions, vs = e.TextureVSubdivisions;
             var scale = e.SubdivisionScale;
             for (int i = 0; i < e.ActiveParticles; i++)
@@ -449,7 +449,7 @@ namespace HP1.UEScript.Render
             float inv = F(1.0 / segs);
             int live = 0;
             for (int i = 0; i < e.ActiveParticles; i++) if ((e.Particles[i].Flags & 1) != 0) live++;
-            var v = new float[Math.Max(0, 12 * segs * live)]; int w = 0;
+            var v = UE2FrameRecycle.FrameFloats(Math.Max(0, 12 * segs * live)); int w = 0;
             UEVector acc = e.Acceleration;
             for (int i = 0; i < e.ActiveParticles; i++)
             {
@@ -512,8 +512,8 @@ namespace HP1.UEScript.Render
             if (e.CoordinateSystem == 1) cam = UE2Math.TransformPointBy(cam, UE2SpriteRender.Div(UE2Math.Div(UE2Math.Unit, o.Rotation), o.Location));
             int hfp = e.HighFrequencyPoints, sheets = e.SheetsUsed, vpp = e.VerticesPerParticle;
             if (hfp < 2) throw new UE2EmitterStop($"BeamEmitter.HighFrequencyPoints = {hfp}: the extrapolated first point reads the next particle's [HP3 0x103ee3a4]");
-            var v = new float[6 * vpp * e.MaxParticles];
-            var idx = new ushort[e.IndicesPerParticle * e.MaxParticles];
+            var v = UE2FrameRecycle.FrameFloats(6 * vpp * e.MaxParticles);
+            var idx = UE2FrameRecycle.FrameUShorts(e.IndicesPerParticle * e.MaxParticles);
             int c = 0, vn = 0, inx = 0;
             for (int i = 0; i < e.ActiveParticles; i++)
             {

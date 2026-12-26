@@ -137,7 +137,7 @@ namespace HP1.Core
         // Original: Engine.dll not exported: FUN_104af190 [HP3 0x104af190] (thunk 0x10308ae4)
         public List<UE2PooledVertexStream> Tick()
         {
-            var flushed = new List<UE2PooledVertexStream>();
+            var flushed = UE2TickScratch.List<UE2PooledVertexStream>();   // the caller (EndScene) copies it out
             for (int i = 0; i < Entries.Count; i++)
             {
                 var e = Entries[i];
@@ -222,7 +222,7 @@ namespace HP1.Core
             if (mesh.IntF4 != 0) throw new NotSupportedException("skeletal Render: impostor mesh (+0xf4)");
             // RenderPreProcess [HP3 0x104fb7e0] returns 1
             inst.ShadowCopy1A8 = view != null && view.Vp114 != 0 ? 1 : 0;
-            float[] M = inst.MeshToWorldMatrix(a.Pose);
+            float[] M = inst.MeshToWorldMatrix(a.Pose, UE2TickScratch.M16());   // read here and copied by SetTransform
             UEVector lodPoint = a.Pose.Location;
 
             // the LOD metric 0x104f0ad9..0x104f0c22 (view is the camera node / viewport; the body dereferences it unchecked)
@@ -286,7 +286,7 @@ namespace HP1.Core
                         // NOT ORIGINAL, allocation only: the skinned vertices go into a buffer no held frame carries (UE2FrameRecycle)
                         // and the replaced one is retired: only finished frames still carry it
                         float[] old = pe.Data;
-                        pe.Data = UE2SkeletalSkin.Skin(mesh, inst.BoneCoords, inst.CurrentLOD, UE2FrameRecycle.RentFloats(Math.Max(0, L.Int18) * 8));
+                        pe.Data = UE2SkeletalSkin.Skin(mesh, inst.BoneCoords, inst.CurrentLOD, UE2FrameRecycle.RentFloats(L.SkinFloats > 0 ? L.SkinFloats : Math.Max(0, L.Int18) * 8));
                         pe.DataRevision = rev;
                         UE2FrameRecycle.RetireFloats(old);
                     }
@@ -322,10 +322,9 @@ namespace HP1.Core
                             ri.PushState();
                             ri.EnableLighting(false, false, false, null, false, default);
                             UEMaterialNode baseMat = ri.Binder is { } b ? b.Node(mat) : mat as UEMaterialNode;
-                            Func<object, UEMaterialNode> resolve = ri.Binder is { } b2 ? b2.Node : o => o as UEMaterialNode;
                             void Pass(UE2ProjectorRenderInfo info)
                             {
-                                ri.SetMaterial(info.GetMaterial(baseMat, resolve), info.InterpOwner);
+                                ri.SetMaterial(info.GetMaterial(baseMat, ri.Binder), info.InterpOwner);
                                 ri.DrawPrimitive(0, first, sec.Word12, sec.Word04, sec.Word06);
                             }
                             for (int i = 0; i < bp.Count; i++)
@@ -333,7 +332,7 @@ namespace HP1.Core
                                 if (!bp[i].Render(a.LevelTime, a.EngineRenders)) { bp.RemoveAt(i); i--; continue; }
                                 Pass(bp[i]);
                             }
-                            foreach (var info in projectors) if (info.Render(a.LevelTime, a.EngineRenders)) Pass(info);
+                            for (int i = 0; i < projectors.Count; i++) { var info = projectors[i]; if (info.Render(a.LevelTime, a.EngineRenders)) Pass(info); }
                             ri.PopState();
                         }
                         first += sec.Word12 * 3;

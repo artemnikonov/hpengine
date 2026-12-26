@@ -312,9 +312,10 @@ namespace HP1.UEScript.Render
         readonly IReadOnlyList<UE2StaticMeshBatch> _batches;
         readonly List<int> _order = new();
         readonly List<int>[] _elements;
+        readonly List<int>[] _kept;   // allocation only: batch b's list object, emptied and used again for _elements[b]
         static readonly float[] Identity = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };   // FMatrix::Identity
 
-        public UE2StaticMeshBatchList(IReadOnlyList<UE2StaticMeshBatch> batches) { _batches = batches; _elements = new List<int>[batches.Count]; }
+        public UE2StaticMeshBatchList(IReadOnlyList<UE2StaticMeshBatch> batches) { _batches = batches; _elements = new List<int>[batches.Count]; _kept = new List<int>[batches.Count]; }
         public bool Empty => _order.Count == 0;       // the list's +0x10 count is 0 (RenderLevel tests it after a sorted actor [0x104c040c])
 
         // The batch part of FUN_104b0b50 (its static projector, Karma and collision debug parts are not ported: refused below
@@ -328,7 +329,7 @@ namespace HP1.UEScript.Render
                 foreach (var (b, e) in a.StaticSectionBatches)
                 {
                     if (e == -1) continue;
-                    if (_elements[b] is null) { _elements[b] = new List<int>(); _order.Add(b); }
+                    if (_elements[b] is null) { (_elements[b] = _kept[b] ??= new List<int>()).Clear(); _order.Add(b); }
                     _elements[b].Add(e);
                 }
             // [0x104b0c36..0x104b0e31]: not IsWire (refused by the caller's view) and ShowFlags 0x20000000: GetProjectorBase's
@@ -346,9 +347,10 @@ namespace HP1.UEScript.Render
             ri.SetTransform(0, Identity);
             ri.SetCullMode(0);
             bool lit = v.HasActor && (v.RendMap is 5 or 7 or 8 or 0x1e || (v.RendMap == 0x10 && v.Actor5c8 != 0));
-            foreach (bool sorted in new[] { false, true })
+            for (int pass = 0; pass < 2; pass++)
                 foreach (int b in _order)
                 {
+                    bool sorted = pass == 1;
                     UE2StaticMeshBatch batch = _batches[b];
                     if (batch.Sorted != sorted) continue;
                     ri.EnableLighting(false, lit, true, null, v.RendMap == 7, new FSphere4(0, 0, 0, 0));
@@ -393,7 +395,7 @@ namespace HP1.UEScript.Render
         {
             int size = 0;
             foreach (int e in elements) size += batch.Elements[e].NumTriangles * 3;
-            var o = new List<ushort>(size);
+            var o = UE2TickScratch.List<ushort>();   // copied into the frame's array at the end
             foreach (int ei in elements)
             {
                 UE2SmElement el = batch.Elements[ei];
@@ -411,10 +413,10 @@ namespace HP1.UEScript.Render
                         Tri(o, ib[p], ib[p + 1], ib[p + 2], flip, rebase);
                     continue;
                 }
-                var lv = new uint[3];
+                var lv = UE2TickScratch.Array<uint>(3);
                 UE2StaticMeshBatch.Transform(rd.WorldToLocal, origin, 1f, lv, 0);
                 float lx = BitConverter.UInt32BitsToSingle(lv[0]), ly = BitConverter.UInt32BitsToSingle(lv[1]), lz = BitConverter.UInt32BitsToSingle(lv[2]);
-                var tris = new (int Key, ushort A, ushort B, ushort C)[s.Word0E];
+                var tris = UE2TickScratch.Array<(int Key, ushort A, ushort B, ushort C)>(s.Word0E);
                 for (int t = 0; t < tris.Length; t++)
                 {
                     int p = s.Word08 + 3 * t;
@@ -434,7 +436,9 @@ namespace HP1.UEScript.Render
                 foreach (var t in tris) Tri(o, t.A, t.B, t.C, flip, rebase);
             }
             if (o.Count != size) throw new NotSupportedException($"sorted static mesh index buffer: {o.Count} indices written into a buffer of {size} (a section's Word0E differs from its triangle count)");
-            return o.ToArray();
+            ushort[] r = UE2FrameRecycle.FrameUShorts(size, false);   // a new index buffer object's contents, per frame
+            o.CopyTo(r);
+            return r;
         }
 
         static void Tri(List<ushort> o, ushort a, ushort b, ushort c, bool flip, short rebase)

@@ -149,10 +149,11 @@ namespace HP1.UEScript.Render
         // Original: Core.dll ?Inverse@FMatrix@@QAE?AV1@XZ [HP3 0x10108850]: Identity when the determinant (register) is 0;
         // else inv = 1 / det and the cofactors per the disassembly: in each block of four outputs three 2x2 minors stay
         // in registers and three are stored as floats (marked f), the outputs are ((a m - b m) + f m) * inv.
-        public static float[] Inverse(float[] m)
+        // into (allocation only, NOT ORIGINAL): the array the result is written to, every element (not m); null: a new one.
+        public static float[] Inverse(float[] m, float[] into = null)
         {
             X53 det = UEHp3CoreMath.DeterminantX(m);
-            if ((X53.Fcom(det, X(0f)) & 0x44) == 0x40) return new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+            if ((X53.Fcom(det, X(0f)) & 0x44) == 0x40) return UEHp3Matrix.Set(into, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
             X53 inv = X53.Div53(X(1f), det);
             X53 M(int i) => X(m[i]);
             X53 Mn(int a, int b, int c, int d) => R(R(M(a) * M(b)) - R(M(c) * M(d)));
@@ -162,7 +163,7 @@ namespace HP1.UEScript.Render
                 X53 v = R(R(R(R(a * M(ma)) - R(b * M(mb))) + R(f * M(mf))) * inv);
                 return (neg ? -v : v).ToFloat();
             }
-            var o = new float[16];
+            var o = into ?? new float[16];
             // block 1 [0x10108879..0x101089b8]
             X53 A = Mn(15, 10, 11, 14), B = Mn(15, 6, 7, 14), C = Fl(Mn(11, 6, 7, 10));
             o[0] = O(A, 5, B, 9, C, 13, false);

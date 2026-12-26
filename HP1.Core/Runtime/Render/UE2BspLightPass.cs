@@ -164,7 +164,7 @@ namespace HP1.UEScript.Render
             UE2WalkLight l = list.Light;
             var src = l.Source as UE2DynamicLight ?? throw new NotSupportedException("FBspLightVertexStream: the walk light has no FDynamicLight (Source)");
             FBspVertex[] sv = model.Sections[section].Vertices;
-            var data = new float[list.NumTriangles * 3 * 8];
+            float[] data = UE2FrameRecycle.FrameFloats(list.NumTriangles * 3 * 8);   // carried by the frame's dynamic stream
             float R2 = (float)((double)l.Radius * l.Radius);
             int o = 0;
             foreach (int iNode in list.Nodes)

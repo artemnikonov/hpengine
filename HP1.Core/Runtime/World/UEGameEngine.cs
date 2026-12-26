@@ -157,6 +157,7 @@ namespace HP1.UEScript
             n.Runtime.WarmCachesOnLoad = forceSurfaceLightmapsInFrame;
             n.BootstrapPlayWorld(interp);
             if (forceSurfaceLightmapsInFrame && n.Runtime.LatestWorldStatic is null) n.Runtime.PublishWorldStaticForDiagnostics();
+            n.Runtime.FillLightmapStaticsAhead();   // the first world's static is published only here (LoadWarm.cs could not yet)
             return new UEGameEngine(n, journal, interp, bsp, gameRoot, mapName);
         }
 

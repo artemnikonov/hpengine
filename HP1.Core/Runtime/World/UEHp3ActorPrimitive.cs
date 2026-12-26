@@ -22,7 +22,7 @@ namespace HP1.UEScript
             if (terrainSectors && UEInterpreter.ClassIsA(a.Class, "TerrainInfo")) return UEHp3PrimitiveKind.Terrain;
             if (UEInterpreter.ClassIsA(a.Class, "Brush"))
                 return a.GetProp("Brush") != null ? UEHp3PrimitiveKind.Brush : hasEngine ? UEHp3PrimitiveKind.Cylinder : UEHp3PrimitiveKind.None;
-            if (hasEngine && System.Convert.ToInt32(a.GetProp("CollideType") ?? 0) == 1) return UEHp3PrimitiveKind.CollBox;
+            if (hasEngine && a.GetProp("CollideType") is { } collide && System.Convert.ToInt32(collide) == 1) return UEHp3PrimitiveKind.CollBox;
             if (a.GetProp("Mesh") != null) return UEHp3PrimitiveKind.Mesh;
             if (a.GetProp("StaticMesh") != null) return UEHp3PrimitiveKind.StaticMesh;
             if (a.GetProp("AntiPortal") != null) return UEHp3PrimitiveKind.AntiPortal;

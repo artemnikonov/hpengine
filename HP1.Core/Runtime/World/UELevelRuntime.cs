@@ -456,6 +456,14 @@ namespace HP1.UEScript
                     throw;
                 }
                 worker?.GetAwaiter().GetResult();
+                if (_surfLightmaps is { } slr)
+                {
+                    // Rule 3's counter (PlayBudget "[First]"): a static part a frame fills itself (every part of a level
+                    // without the load's fill; a zone a back-drawn node adds in play).
+                    if (level is not null && slr.StaticFilledThisFrame > 0) UESlow.Note("lightmap static parts", "x" + slr.StaticFilledThisFrame, lm0);
+                    if (slr.TakeAheadReport() is string ahead)
+                        Console.WriteLine($"[Prepare] map={System.IO.Path.GetFileNameWithoutExtension(LoadedMapPath)} {ahead}");
+                }
                 VerifySurfaceLightmapsSerial();
                 long lmDt = System.Diagnostics.Stopwatch.GetTimestamp() - lm0;
                 LastLightmapMs = lmDt * 1000.0 / System.Diagnostics.Stopwatch.Frequency;

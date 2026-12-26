@@ -1100,7 +1100,7 @@ namespace HP1.UEScript
         static void Sort<T>(T[] a, int first, int num, Func<T, T, int> cmp)
         {
             if (num < 2) return;
-            var stack = new (int Min, int Max)[32];
+            Span<(int Min, int Max)> stack = stackalloc (int Min, int Max)[32];
             stack[0] = (first, first + num - 1);
             for (int top = 0; top >= 0; top--)
             {

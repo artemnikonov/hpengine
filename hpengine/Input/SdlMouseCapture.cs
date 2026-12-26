@@ -71,6 +71,15 @@ namespace HPEngine.Input
             IntPtr front = Msg(Msg(ObjcClass("NSWorkspace"), Sel("sharedWorkspace")), Sel("frontmostApplication"));
             return front != IntPtr.Zero && (int)Msg(front, Sel("processIdentifier")) == getppid();
         }
+
+        // Whether this process is the frontmost app. With the window still without input focus that is the state the run
+        // log of 2026-12-25 shows for the first 10 s of a start (launcher focus log: "game active" at 1.7 s; the window:
+        // nofocus until a second request): activation arrived after the one SDL_RaiseWindow, so nothing made the window key.
+        public static bool MacFrontmostIsSelf()
+        {
+            IntPtr front = Msg(Msg(ObjcClass("NSWorkspace"), Sel("sharedWorkspace")), Sel("frontmostApplication"));
+            return front != IntPtr.Zero && (int)Msg(front, Sel("processIdentifier")) == Environment.ProcessId;
+        }
         [DllImport("libc")] static extern int getppid();
 
         // Diagnostics only (author 2026-11-27): who holds activation when the game asks for it.

@@ -244,9 +244,15 @@ final class LineReader: @unchecked Sendable {
     return true
   }
 
+  private var setupOdd: [String] = []  // the running setup's lines that are no protocol line (Desktop MainWindow `odd`)
+  // The banner of a setup that ended without an ERROR line (Desktop MainWindow.Install).
+  static func setupStopped(_ status: Int32, _ odd: [String]) -> String {
+    tr("The setup stopped unexpectedly (code %@).", "\(status)") + (odd.isEmpty ? "" : " Its output: " + odd.suffix(3).joined(separator: " | "))
+  }
+
   func install() {
     guard !inputs.isEmpty, !running, !playing, !updating, unquarantine() else { return }  // nothing swaps the data or the app under it
-    running = true; setupError(nil); warning = nil; step = 0; progress = 0; discLanguages = []
+    running = true; setupError(nil); warning = nil; step = 0; progress = 0; discLanguages = []; setupOdd = []
     let p = Process()
     current = p
     p.executableURL = Launcher.runtimeURL.appendingPathComponent("HP1Setup")
@@ -257,13 +263,15 @@ final class LineReader: @unchecked Sendable {
     let reader = LineReader { line in
       DispatchQueue.main.async { MainActor.assumeIsolated { self.handle(line) } }  // in line order
     }
+    let eof = DispatchGroup(); eof.enter()
     pipe.fileHandleForReading.readabilityHandler = { h in
       let d = h.availableData
-      if d.isEmpty { h.readabilityHandler = nil; return }
+      if d.isEmpty { h.readabilityHandler = nil; eof.leave(); return }
       reader.feed(d)
     }
     p.terminationHandler = { pr in
       let status = pr.terminationStatus
+      _ = eof.wait(timeout: .now() + 2)  // the last lines (a crash's text) may still be in the pipe
       DispatchQueue.main.async {  // after the queued output lines
         MainActor.assumeIsolated {
           self.running = false
@@ -272,7 +280,7 @@ final class LineReader: @unchecked Sendable {
             DispatchQueue.main.async { MainActor.assumeIsolated { self.askLanguage() } }
             return
           }
-          if status != 0 && self.setupErrorShown == nil { self.setupError(tr("The setup stopped unexpectedly (code %@).", "\(status)")) }
+          if status != 0 && self.setupErrorShown == nil { self.setupError(Launcher.setupStopped(status, self.setupOdd)) }
           if self.hp3Tab { self.hp3RootPath = Launcher.hp3Root } else if self.hp2Tab { self.hp2Scan() }
         }
       }
@@ -296,7 +304,7 @@ final class LineReader: @unchecked Sendable {
     // WARNING (modified / localized / unverified) and REPORT lines are for the log only (author 2026-11-20): every copy runs
     case "EDITION": edition = String(arg.drop(while: { $0 != " " }).dropFirst())  // "<id> <name: tier>"; the tier is never shown
     case "DONE": step = steps.count; inputs = []; if hp3Tab { hp3RootPath = Launcher.hp3Root } else if hp2Tab { hp2Page = "Main"; hp2Scan() } else { installed = true }
-    default: break
+    default: if cmd != "WARNING" && cmd != "REPORT" { setupOdd.append(line) }
     }
   }
 
@@ -2196,6 +2204,11 @@ enum Tr {
     "The move stopped: %@. Nothing was lost: your data is still in %@.": "Перенос остановлен: %@. Ничего не потеряно: данные по-прежнему в %@.",
     "a copied file did not match its original": "скопированный файл не совпал с оригиналом",
     "Data moved": "Данные перенесены",
+    "A data move did not finish": "Перенос данных не был завершён",
+    "The move of your data to %@ was interrupted, and an unfinished copy (%@) was left there. Nothing was lost: HPEngine still uses %@.\n\nMove Again removes the unfinished copy and moves your data from the start. Remove Copy only removes the unfinished copy.": "Перенос данных в %@ был прерван, и там осталась незаконченная копия (%@). Ничего не потеряно: HPEngine по-прежнему использует %@.\n\n«Перенести заново» удаляет незаконченную копию и переносит данные с начала. «Удалить копию» только удаляет незаконченную копию.",
+    "Move Again": "Перенести заново",
+    "Remove Copy": "Удалить копию",
+    "%@ already holds HPEngine data, last changed %@. Your current data in %@ is newer (last changed %@). If you use this folder, you will see the older saves and settings; your current data stays where it is. The launcher restarts afterwards.": "В папке %@ уже есть данные HPEngine, последнее изменение: %@. Текущие данные в %@ новее (последнее изменение: %@). Если использовать эту папку, вы увидите более старые сохранения и настройки; текущие данные останутся на месте. После этого лаунчер перезапустится.",
     "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "Данные теперь в %@. Часть старых файлов не удалось удалить из %@; их можно удалить вручную.",
     "Data folder not found": "Папка данных не найдена",
     "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "HPEngine хранит игры, сохранения и настройки в %@, но эта папка сейчас недоступна. Если она на внешнем диске, подключите диск и нажмите «Повторить».",
@@ -2324,6 +2337,11 @@ enum Tr {
     "The move stopped: %@. Nothing was lost: your data is still in %@.": "Le déplacement s'est arrêté : %@. Rien n'a été perdu : vos données sont toujours dans %@.",
     "a copied file did not match its original": "un fichier copié ne correspond pas à l'original",
     "Data moved": "Données déplacées",
+    "A data move did not finish": "Un déplacement des données ne s'est pas terminé",
+    "The move of your data to %@ was interrupted, and an unfinished copy (%@) was left there. Nothing was lost: HPEngine still uses %@.\n\nMove Again removes the unfinished copy and moves your data from the start. Remove Copy only removes the unfinished copy.": "Le déplacement de vos données vers %@ a été interrompu, et une copie inachevée (%@) y est restée. Rien n'a été perdu : HPEngine utilise toujours %@.\n\nDéplacer à nouveau supprime la copie inachevée et déplace vos données depuis le début. Supprimer la copie supprime seulement la copie inachevée.",
+    "Move Again": "Déplacer à nouveau",
+    "Remove Copy": "Supprimer la copie",
+    "%@ already holds HPEngine data, last changed %@. Your current data in %@ is newer (last changed %@). If you use this folder, you will see the older saves and settings; your current data stays where it is. The launcher restarts afterwards.": "%@ contient déjà des données HPEngine, modifiées pour la dernière fois le %@. Vos données actuelles dans %@ sont plus récentes (dernière modification : %@). Si vous utilisez ce dossier, vous verrez les sauvegardes et réglages plus anciens ; vos données actuelles restent où elles sont. Le lanceur redémarre ensuite.",
     "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "Vos données sont maintenant dans %@. Certains anciens fichiers n'ont pas pu être supprimés de %@ ; vous pouvez les supprimer vous-même.",
     "Data folder not found": "Dossier des données introuvable",
     "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "HPEngine conserve vos jeux, vos sauvegardes et vos paramètres dans %@, et ce dossier n'est pas disponible. S'il se trouve sur un disque externe, connectez le disque et choisissez Réessayer.",
@@ -2452,6 +2470,11 @@ enum Tr {
     "The move stopped: %@. Nothing was lost: your data is still in %@.": "Das Verschieben wurde abgebrochen: %@. Nichts ging verloren: Ihre Daten liegen weiterhin in %@.",
     "a copied file did not match its original": "eine kopierte Datei stimmt nicht mit dem Original überein",
     "Data moved": "Daten verschoben",
+    "A data move did not finish": "Ein Verschieben der Daten wurde nicht abgeschlossen",
+    "The move of your data to %@ was interrupted, and an unfinished copy (%@) was left there. Nothing was lost: HPEngine still uses %@.\n\nMove Again removes the unfinished copy and moves your data from the start. Remove Copy only removes the unfinished copy.": "Das Verschieben Ihrer Daten nach %@ wurde unterbrochen, und dort blieb eine unvollständige Kopie (%@) zurück. Nichts ging verloren: HPEngine verwendet weiterhin %@.\n\n„Erneut verschieben“ entfernt die unvollständige Kopie und verschiebt Ihre Daten von vorn. „Kopie entfernen“ entfernt nur die unvollständige Kopie.",
+    "Move Again": "Erneut verschieben",
+    "Remove Copy": "Kopie entfernen",
+    "%@ already holds HPEngine data, last changed %@. Your current data in %@ is newer (last changed %@). If you use this folder, you will see the older saves and settings; your current data stays where it is. The launcher restarts afterwards.": "%@ enthält bereits HPEngine-Daten, zuletzt geändert: %@. Ihre aktuellen Daten in %@ sind neuer (zuletzt geändert: %@). Wenn Sie diesen Ordner verwenden, sehen Sie die älteren Spielstände und Einstellungen; Ihre aktuellen Daten bleiben, wo sie sind. Danach startet der Launcher neu.",
     "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "Ihre Daten liegen jetzt in %@. Einige alte Dateien konnten nicht aus %@ entfernt werden; Sie können sie selbst löschen.",
     "Data folder not found": "Datenordner nicht gefunden",
     "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "HPEngine legt Ihre Spiele, Spielstände und Einstellungen in %@ ab, und dieser Ordner ist nicht verfügbar. Liegt er auf einem externen Laufwerk, schließen Sie es an und wählen Sie „Erneut versuchen“.",
@@ -2580,6 +2603,11 @@ enum Tr {
     "The move stopped: %@. Nothing was lost: your data is still in %@.": "Lo spostamento si è interrotto: %@. Non è andato perso nulla: i dati sono ancora in %@.",
     "a copied file did not match its original": "un file copiato non corrisponde all'originale",
     "Data moved": "Dati spostati",
+    "A data move did not finish": "Uno spostamento dei dati non è stato completato",
+    "The move of your data to %@ was interrupted, and an unfinished copy (%@) was left there. Nothing was lost: HPEngine still uses %@.\n\nMove Again removes the unfinished copy and moves your data from the start. Remove Copy only removes the unfinished copy.": "Lo spostamento dei dati in %@ è stato interrotto e lì è rimasta una copia incompleta (%@). Non è andato perso nulla: HPEngine usa ancora %@.\n\nSposta di nuovo rimuove la copia incompleta e sposta i dati dall'inizio. Rimuovi copia rimuove solo la copia incompleta.",
+    "Move Again": "Sposta di nuovo",
+    "Remove Copy": "Rimuovi copia",
+    "%@ already holds HPEngine data, last changed %@. Your current data in %@ is newer (last changed %@). If you use this folder, you will see the older saves and settings; your current data stays where it is. The launcher restarts afterwards.": "%@ contiene già dati di HPEngine, ultima modifica: %@. I dati attuali in %@ sono più recenti (ultima modifica: %@). Se usi questa cartella, vedrai i salvataggi e le impostazioni più vecchi; i dati attuali restano dove sono. Poi il launcher si riavvia.",
     "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "I dati sono ora in %@. Alcuni vecchi file non sono stati rimossi da %@; puoi eliminarli tu.",
     "Data folder not found": "Cartella dei dati non trovata",
     "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "HPEngine tiene giochi, salvataggi e impostazioni in %@, e quella cartella non è disponibile. Se si trova su un disco esterno, collegalo e scegli Riprova.",
@@ -2708,6 +2736,11 @@ enum Tr {
     "The move stopped: %@. Nothing was lost: your data is still in %@.": "El traslado se detuvo: %@. No se perdió nada: tus datos siguen en %@.",
     "a copied file did not match its original": "un archivo copiado no coincide con el original",
     "Data moved": "Datos movidos",
+    "A data move did not finish": "Un traslado de datos no terminó",
+    "The move of your data to %@ was interrupted, and an unfinished copy (%@) was left there. Nothing was lost: HPEngine still uses %@.\n\nMove Again removes the unfinished copy and moves your data from the start. Remove Copy only removes the unfinished copy.": "El traslado de tus datos a %@ se interrumpió y allí quedó una copia incompleta (%@). No se perdió nada: HPEngine sigue usando %@.\n\nMover de nuevo elimina la copia incompleta y mueve tus datos desde el principio. Eliminar copia solo elimina la copia incompleta.",
+    "Move Again": "Mover de nuevo",
+    "Remove Copy": "Eliminar copia",
+    "%@ already holds HPEngine data, last changed %@. Your current data in %@ is newer (last changed %@). If you use this folder, you will see the older saves and settings; your current data stays where it is. The launcher restarts afterwards.": "%@ ya contiene datos de HPEngine, modificados por última vez el %@. Tus datos actuales en %@ son más recientes (última modificación: %@). Si usas esta carpeta, verás las partidas guardadas y los ajustes más antiguos; tus datos actuales se quedan donde están. Después el lanzador se reinicia.",
     "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "Tus datos están ahora en %@. Algunos archivos antiguos no se pudieron eliminar de %@; puedes borrarlos tú.",
     "Data folder not found": "No se encontró la carpeta de datos",
     "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "HPEngine guarda tus juegos, partidas guardadas y ajustes en %@, y esa carpeta no está disponible. Si está en un disco externo, conéctalo y elige Reintentar.",
@@ -2836,6 +2869,11 @@ enum Tr {
     "The move stopped: %@. Nothing was lost: your data is still in %@.": "A movimentação parou: %@. Nada foi perdido: seus dados continuam em %@.",
     "a copied file did not match its original": "um arquivo copiado não confere com o original",
     "Data moved": "Dados movidos",
+    "A data move did not finish": "Uma movimentação de dados não terminou",
+    "The move of your data to %@ was interrupted, and an unfinished copy (%@) was left there. Nothing was lost: HPEngine still uses %@.\n\nMove Again removes the unfinished copy and moves your data from the start. Remove Copy only removes the unfinished copy.": "A movimentação dos seus dados para %@ foi interrompida, e uma cópia incompleta (%@) ficou lá. Nada foi perdido: o HPEngine continua usando %@.\n\nMover de novo remove a cópia incompleta e move seus dados desde o início. Remover cópia apenas remove a cópia incompleta.",
+    "Move Again": "Mover de novo",
+    "Remove Copy": "Remover cópia",
+    "%@ already holds HPEngine data, last changed %@. Your current data in %@ is newer (last changed %@). If you use this folder, you will see the older saves and settings; your current data stays where it is. The launcher restarts afterwards.": "%@ já contém dados do HPEngine, alterados pela última vez em %@. Seus dados atuais em %@ são mais recentes (última alteração: %@). Se você usar esta pasta, verá os saves e as configurações mais antigos; seus dados atuais ficam onde estão. Depois o launcher reinicia.",
     "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "Seus dados agora estão em %@. Alguns arquivos antigos não puderam ser removidos de %@; você pode apagá-los.",
     "Data folder not found": "Pasta de dados não encontrada",
     "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "O HPEngine mantém seus jogos, saves e configurações em %@, e essa pasta não está disponível. Se ela estiver em um disco externo, conecte o disco e escolha Tentar de novo.",
@@ -2964,6 +3002,11 @@ enum Tr {
     "The move stopped: %@. Nothing was lost: your data is still in %@.": "Przenoszenie zostało przerwane: %@. Nic nie zginęło: dane nadal są w %@.",
     "a copied file did not match its original": "skopiowany plik różni się od oryginału",
     "Data moved": "Dane przeniesione",
+    "A data move did not finish": "Przenoszenie danych nie zostało ukończone",
+    "The move of your data to %@ was interrupted, and an unfinished copy (%@) was left there. Nothing was lost: HPEngine still uses %@.\n\nMove Again removes the unfinished copy and moves your data from the start. Remove Copy only removes the unfinished copy.": "Przenoszenie danych do %@ zostało przerwane i została tam niedokończona kopia (%@). Nic nie zginęło: HPEngine nadal używa %@.\n\n„Przenieś ponownie” usuwa niedokończoną kopię i przenosi dane od początku. „Usuń kopię” tylko usuwa niedokończoną kopię.",
+    "Move Again": "Przenieś ponownie",
+    "Remove Copy": "Usuń kopię",
+    "%@ already holds HPEngine data, last changed %@. Your current data in %@ is newer (last changed %@). If you use this folder, you will see the older saves and settings; your current data stays where it is. The launcher restarts afterwards.": "%@ zawiera już dane HPEngine, ostatnio zmienione: %@. Obecne dane w %@ są nowsze (ostatnia zmiana: %@). Jeśli użyjesz tego folderu, zobaczysz starsze zapisy i ustawienia; obecne dane zostaną tam, gdzie są. Potem launcher uruchomi się ponownie.",
     "Your data is now in %@. Some old files could not be removed from %@; you can delete them yourself.": "Dane są teraz w %@. Niektórych starych plików nie udało się usunąć z %@; możesz usunąć je samodzielnie.",
     "Data folder not found": "Nie znaleziono folderu danych",
     "HPEngine keeps your games, saves and settings in %@, and that folder is not available. If it is on an external drive, connect the drive and choose Try Again.": "HPEngine przechowuje gry, zapisy i ustawienia w %@, a ten folder jest niedostępny. Jeśli znajduje się na dysku zewnętrznym, podłącz dysk i wybierz Spróbuj ponownie.",
@@ -3049,6 +3092,19 @@ enum Shots {
 enum DataLocation {
   struct Resolved { let mode: String; let root: String; let problem: String? }   // mode: default, custom, portable; problem: missing, pointer (root: the pointer file), readonly
   static let portableMarker = "portable.txt", portableDir = "PortableData", pointerFile = "data-dir.txt", rootMarker = ".hpengine-data", journal = ".hpengine-move"
+  static let pendingFile = journal + ".to"
+
+  // At start: the unfinished copy a killed move left in a chosen folder (DataLocation.cs Interrupted). The folder in use
+  // names that folder in pendingFile; the owner is asked (HP1Setup --data pending) only when the file is there.
+  static func interrupted(root: String, launcherDir: String, defaultRoot: String, tool: ([String]) -> [String]) -> (to: String, bytes: Int64)? {
+    guard FileManager.default.fileExists(atPath: root + "/" + pendingFile) else { return nil }
+    for l in tool(["pending", launcherDir, defaultRoot]) {
+      if l.hasPrefix("LOG ") { FileHandle.standardError.write(Data((l.dropFirst(4) + "\n").utf8)) }
+      let f = l.dropFirst("PENDING ".count).split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+      if l.hasPrefix("PENDING "), f.count == 3 { return (f[0], Int64(f[1]) ?? 0) }
+    }
+    return nil
+  }
 
   // The Launcher's start: a move that was killed is settled before the folder is used. The owner does it (HP1Setup --data
   // recover: DataLocation.cs Recover, the journals in the folder in use, the per-user folder and the portable folder); it is
@@ -3165,12 +3221,40 @@ enum DataTexts {
                            ("translocated", nil), ("game_running", nil), ("link", nil), ("verify", nil), ("copy", "disk unplugged"), ("copy", nil)] as [(String, String?)] {
       o.append("error \(code)\t" + error(code: code, path: "/Volumes/USB/Data", detail: detail, from: "/Profile/Application Support/HPEngine"))
     }
+    o.append("adopt\t" + adopt(to: "/Volumes/USB/Data", from: "/Profile/Application Support/HPEngine", toDate: nil, fromDate: nil))
+    o.append("adopt older\t" + adopt(to: "/Volumes/USB/Data", from: "/Profile/Application Support/HPEngine", toDate: "2026-12-20 18:05", fromDate: "2026-12-24 21:40"))
+    o.append("interrupted\t" + interrupted(to: "/Volumes/USB/Data", bytes: 123456789, from: "/Profile/Application Support/HPEngine").replacingOccurrences(of: "\n", with: "\\n"))
     return o
+  }
+  // At start, when a move into a chosen folder was killed and its unfinished copy is still there: the question's text; its
+  // buttons are Move Again, Remove Copy and Cancel (asked again at the next start).
+  static func interrupted(to: String, bytes: Int64, from: String) -> String {
+    tr("The move of your data to %@ was interrupted, and an unfinished copy (%@) was left there. Nothing was lost: HPEngine still uses %@.\n\nMove Again removes the unfinished copy and moves your data from the start. Remove Copy only removes the unfinished copy.", to, size(bytes), from)
+  }
+  // The question before a folder that already holds HPEngine data is used as it is. toDate, fromDate: when that data and the
+  // data in use were last changed, given by the owner (HP1Setup --data check) only when the folder's data is the older one.
+  static func adopt(to: String, from: String, toDate: String?, fromDate: String?) -> String {
+    guard let toDate, let fromDate else {
+      return tr("%@ already holds HPEngine data. HPEngine will use it as it is. Your current data stays in %@. The launcher restarts afterwards.", to, from)
+    }
+    return tr("%@ already holds HPEngine data, last changed %@. Your current data in %@ is newer (last changed %@). If you use this folder, you will see the older saves and settings; your current data stays where it is. The launcher restarts afterwards.", to, toDate, from, fromDate)
+  }
+  // The question of a checked change ("PLAN ..." of HP1Setup --data check, its fields): title and text.
+  static func question(_ f: [String]) -> (title: String, text: String) {
+    if f[0] == "move" {
+      return (tr("Move your data?"), tr("From: %@\nTo: %@\nSize: %@\n\nMove copies everything, checks the copy, and only then removes the old files. Start Empty leaves your data where it is and starts fresh in the new folder. The launcher restarts afterwards.", f[1], f[2], size(Int64(f[3]) ?? 0)))
+    }
+    if f[0] == "adopt" {
+      let older = f.count >= 7 && f[5] != "-" && f[6] != "-"
+      return (tr("Use the data in this folder?"), adopt(to: f[2], from: f[1], toDate: older ? f[6] : nil, fromDate: older ? f[5] : nil))
+    }
+    return (tr("Use this folder?"), tr("HPEngine will keep games, saves and settings in %@. The launcher restarts afterwards.", f[2]))
   }
 }
 
 nonisolated(unsafe) var dataMoveProcess: Process?   // a running move (HP1Setup --data move): quitting cancels it first (AppDelegate)
 nonisolated(unsafe) var dataMoveInput: FileHandle?
+nonisolated(unsafe) var dataInterruptedAsked = false   // askInterrupted: once per start
 
 extension Launcher {
   func closeData() { guard dataMove == nil else { return }; dataOpen = false; settingsOpen = true; padFocus = nil }
@@ -3211,9 +3295,30 @@ extension Launcher {
     changeData(mode: "custom", target: u.path)
   }
 
+  // At start: a move into a chosen folder that was killed left an unfinished copy there. Said once per start, with the
+  // folder in use named: Move Again (the copy is removed by its journal, then the move runs from the beginning), Remove
+  // Copy, or Cancel (asked again at the next start). Nothing is removed without the answer. MIRROR: MainWindow.Data.cs AskInterrupted.
+  func askInterrupted() {
+    let from = Launcher.location.root
+    guard !dataInterruptedAsked else { return }
+    dataInterruptedAsked = true
+    guard Launcher.location.problem == nil, !running, !playing, !updating, dataMove == nil,
+          let p = DataLocation.interrupted(root: from, launcherDir: Launcher.launcherDir, defaultRoot: Launcher.defaultDataURL.path, tool: { Launcher.dataTool($0) }) else { return }
+    let a = NSAlert()
+    a.messageText = tr("A data move did not finish"); a.informativeText = DataTexts.interrupted(to: p.to, bytes: p.bytes, from: from)
+    a.addButton(withTitle: tr("Move Again")); a.addButton(withTitle: tr("Remove Copy")); a.addButton(withTitle: tr("Cancel"))
+    switch a.runModal() {
+    case .alertFirstButtonReturn: changeData(mode: "custom", target: p.to, confirmed: true)
+    case .alertSecondButtonReturn:
+      if let e = Launcher.dataTool(["discard", Launcher.launcherDir, Launcher.defaultDataURL.path]).first(where: { $0.hasPrefix("ERROR ") }) { launcherError = Launcher.dataError(e, from: from) }
+    default: break
+    }
+  }
+
   // The folder is checked (nothing is changed), the change confirmed with both folders and the size named, then carried
   // out by HP1Setup with its progress shown; at the end the Launcher restarts and derives every path from the new folder.
-  func changeData(mode: String, target: String?) {
+  // confirmed: the player has already said "move" (askInterrupted), so a plan to move is not asked about again.
+  func changeData(mode: String, target: String?, confirmed: Bool = false) {
     guard !running, !playing, !updating, dataMove == nil else { return }
     let from = Launcher.location.root
     if mode == "portable" && DataLocation.translocated(Launcher.launcherDir) { launcherError = DataTexts.error(code: "translocated", path: "", detail: nil, from: from); return }
@@ -3222,20 +3327,17 @@ extension Launcher {
     guard let plan = Launcher.dataTool(Launcher.dataArguments("check", mode: mode, target: target, originals: originals)).last else { return }
     guard plan.hasPrefix("PLAN ") else { launcherError = Launcher.dataError(plan, from: from); return }
     let f = plan.dropFirst("PLAN ".count).split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-    guard f.count == 5 else { return }
+    guard f.count >= 5 else { return }
     let a = NSAlert()
     var move = false
-    if f[0] == "move" {
-      a.messageText = tr("Move your data?")
-      a.informativeText = tr("From: %@\nTo: %@\nSize: %@\n\nMove copies everything, checks the copy, and only then removes the old files. Start Empty leaves your data where it is and starts fresh in the new folder. The launcher restarts afterwards.", f[1], f[2], DataTexts.size(Int64(f[3]) ?? 0))
+    (a.messageText, a.informativeText) = DataTexts.question(f)
+    if f[0] == "move" && confirmed { move = true }
+    else if f[0] == "move" {
       a.addButton(withTitle: tr("Move")); a.addButton(withTitle: tr("Start Empty")); a.addButton(withTitle: tr("Cancel"))
       let r = a.runModal()
       guard r == .alertFirstButtonReturn || r == .alertSecondButtonReturn else { return }
       move = r == .alertFirstButtonReturn
     } else {
-      a.messageText = tr(f[0] == "adopt" ? "Use the data in this folder?" : "Use this folder?")
-      a.informativeText = f[0] == "adopt" ? tr("%@ already holds HPEngine data. HPEngine will use it as it is. Your current data stays in %@. The launcher restarts afterwards.", f[2], f[1])
-        : tr("HPEngine will keep games, saves and settings in %@. The launcher restarts afterwards.", f[2])
       a.addButton(withTitle: tr("Use This Folder")); a.addButton(withTitle: tr("Cancel"))
       guard a.runModal() == .alertFirstButtonReturn else { return }
     }
@@ -3768,7 +3870,7 @@ struct MainView: View {
     .environment(\.forcedLooks, b.forcedLooks)
     .environment(\.colorScheme, .dark)
     .onPreferenceChange(PadTargets.self) { t in b.padTargets = t; b.keepFocus() }
-    .onAppear { if live { b.checkForUpdate(); b.loadMods(); b.startPad(); b.startKeys() } }
+    .onAppear { if live { b.checkForUpdate(); b.loadMods(); b.startPad(); b.startKeys(); DispatchQueue.main.async { b.askInterrupted() } } }
     // the slideshow (Shots): the window seen (not hidden, minimised or covered), the game page; reduce motion: no crossfade
     .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { now in
       guard live else { return }
@@ -4814,6 +4916,9 @@ struct MainView: View {
       let lang = a.count >= 5 && a[3] == "--language" ? a[4] : nil
       for x in Launcher.setupArguments(hp2: a[2] == "1", hp3: a[2] == "3", language: lang, inputs: Array(a[(lang == nil ? 3 : 5)...])) { print(x) }
       exit(0)
+    case "--setup-stopped" where a.count >= 3:
+      // <code> [lines...]: the banner of a setup that ended without an ERROR line (launcher/test_update.sh)
+      MainActor.assumeIsolated { print(Launcher.setupStopped(Int32(a[2]) ?? 0, Array(a[3...]))) }; exit(0)
     case "--pad-check" where a.count == 2:
       MainActor.assumeIsolated { padCheck() }; exit(0)
     case "--popup-check" where a.count == 2:
@@ -4867,6 +4972,26 @@ struct MainView: View {
         print("hp3 play\t" + Hp3Scope.playArgs(Launcher.hp3GameURL.path, Launcher.defaultGameURL.path).joined(separator: "\t"))
       }
       exit(0)
+    case "--data-interrupted" where a.count >= 5:
+      // <launcher dir> <default root> <HP1Setup command...>: what the Launcher asks at start about a killed move's unfinished
+      // copy — the folder, then the question's text — or "none"; "pending asked" first when the owner was asked (launcher/test_update.sh).
+      Tr.lang = "en"
+      let r = DataLocation.resolve(launcherDir: a[2], defaultRoot: a[3])
+      let p = DataLocation.interrupted(root: r.root, launcherDir: a[2], defaultRoot: a[3]) { args in
+        let p = Process(); p.executableURL = URL(fileURLWithPath: a[4]); p.arguments = Array(a[5...]) + ["--data"] + args
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return [] }
+        let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+        print("pending asked")
+        return String(decoding: d, as: UTF8.self).split(separator: "\n").map(String.init)
+      }
+      if let p { print(p.to); print(DataTexts.interrupted(to: p.to, bytes: p.bytes, from: r.root)) } else { print("none") }
+      exit(0)
+    case "--data-question" where a.count == 3:
+      // <the PLAN line of HP1Setup --data check>: the question the Launcher asks for it, title and text (launcher/test_update.sh).
+      Tr.lang = "en"
+      let q = DataTexts.question(a[2].dropFirst("PLAN ".count).split(separator: "\t", omittingEmptySubsequences: false).map(String.init))
+      print(q.title); print(q.text); exit(0)
     case "--data-texts" where a.count == 2:
       Tr.lang = "en"
       for l in DataTexts.dump() { print(l) }
@@ -4874,7 +4999,7 @@ struct MainView: View {
     case "--runtime-path" where a.count == 2:
       print(Launcher.runtimeURL.path); exit(0)
     default:
-      FileHandle.standardError.write(Data("usage: Launcher --verify-update <zip> <sig> <key> <version> | --pick-release <json> <version> | --mods-ini <file> [names...] | --mods-notice <game dir> | --mods-check <game dir> | --start-maps <game dir> [map] | --mods-order <game dir> | --mods-conflicts <game dir> | --language-list <game dir> [data dir] | --language-select <game dir> <code|default> [data dir] | --edition-label <edition> <game dir> | --engine-error <code> <file> | --slot-mods <save file> | --game-title [edition] | --remove-game <root> <keep|all> [fail-after-marker] | --hp2-frontend <cases> <answers> | --hp2-menu <hp1 data> <hp2 root> [new|load <slot> <0|1>] | --render-states <out dir> [hp2 root] | --setup-args <0|1|3> [inputs...] | --pad-map | --pad-check | --game-scope <game dir> | --hp3-scope <dir> | --shots | --shot-files | --ui-strings | --runtime-path\n".utf8))
+      FileHandle.standardError.write(Data("usage: Launcher --verify-update <zip> <sig> <key> <version> | --pick-release <json> <version> | --mods-ini <file> [names...] | --mods-notice <game dir> | --mods-check <game dir> | --start-maps <game dir> [map] | --mods-order <game dir> | --mods-conflicts <game dir> | --language-list <game dir> [data dir] | --language-select <game dir> <code|default> [data dir] | --edition-label <edition> <game dir> | --engine-error <code> <file> | --slot-mods <save file> | --game-title [edition] | --remove-game <root> <keep|all> [fail-after-marker] | --hp2-frontend <cases> <answers> | --hp2-menu <hp1 data> <hp2 root> [new|load <slot> <0|1>] | --render-states <out dir> [hp2 root] | --setup-args <0|1|3> [inputs...] | --setup-stopped <code> [lines...] | --pad-map | --pad-check | --game-scope <game dir> | --hp3-scope <dir> | --shots | --shot-files | --ui-strings | --runtime-path\n".utf8))
       exit(2)
     }
   }

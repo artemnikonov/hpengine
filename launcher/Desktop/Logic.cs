@@ -1100,7 +1100,22 @@ public static class DataTexts
         foreach (var (code, detail) in new (string, string)[] { ("no_space", "4000000000\t1000000"), ("read_only", null), ("inside_original", null), ("inside_app", null), ("not_empty", null),
             ("nested", null), ("translocated", null), ("game_running", null), ("link", null), ("verify", null), ("copy", "disk unplugged"), ("copy", null) })
             yield return $"error {code}\t" + Error(code, "/Volumes/USB/Data", detail, "/Profile/Application Support/HPEngine");
+        yield return "adopt\t" + Adopt("/Volumes/USB/Data", "/Profile/Application Support/HPEngine", null, null);
+        yield return "adopt older\t" + Adopt("/Volumes/USB/Data", "/Profile/Application Support/HPEngine", "2026-12-20 18:05", "2026-12-24 21:40");
+        yield return "interrupted\t" + Interrupted("/Volumes/USB/Data", 123456789, "/Profile/Application Support/HPEngine").Replace("\n", "\\n");
     }
+
+    // At start, when a move into a chosen folder was killed and its unfinished copy is still there (DataLocation.Interrupted):
+    // the question's text; its buttons are Move Again, Remove Copy and Cancel (asked again at the next start).
+    public static string Interrupted(string to, long bytes, string from) =>
+        Tr.F("The move of your data to %@ was interrupted, and an unfinished copy (%@) was left there. Nothing was lost: HPEngine still uses %@.\n\nMove Again removes the unfinished copy and moves your data from the start. Remove Copy only removes the unfinished copy.", to, Size(bytes), from);
+
+    // The question before a folder that already holds HPEngine data is used as it is. toDate, fromDate: when that data and
+    // the data in use were last changed (DataLocation.DateText), given only when the folder's data is the older one
+    // (DataPlan.Older) — it may be the copy a killed move left, and using it shows older saves.
+    public static string Adopt(string to, string from, string toDate, string fromDate) => toDate == null
+        ? Tr.F("%@ already holds HPEngine data. HPEngine will use it as it is. Your current data stays in %@. The launcher restarts afterwards.", to, from)
+        : Tr.F("%@ already holds HPEngine data, last changed %@. Your current data in %@ is newer (last changed %@). If you use this folder, you will see the older saves and settings; your current data stays where it is. The launcher restarts afterwards.", to, toDate, from, fromDate);
 
     // A refused or failed change (DataLocationException's code, path, detail) in the player's words; from: the folder in use.
     public static string Error(string code, string path, string detail, string from)

@@ -12,16 +12,15 @@ namespace HP1.UEScript
     public static partial class UEHp3CoreMath
     {
         // Original: Core.dll ?TransposeAdjoint@FMatrix@@QBE?AV1@XZ [HP3 0x10108b80]
-        public static float[] TransposeAdjoint(float[] m)
+        // into (allocation only, NOT ORIGINAL): the array the result is written to, every element (not m); null: a new one.
+        public static float[] TransposeAdjoint(float[] m, float[] into = null)
         {
             float D(int a, int b, int c, int d) => F(R(X(m[a]) * X(m[b])) - R(X(m[c]) * X(m[d])));
-            return new[]
-            {
+            return UEHp3Matrix.Set(into,
                 D(5, 10, 9, 6), D(8, 6, 4, 10), D(9, 4, 8, 5), 0f,
                 D(9, 2, 1, 10), D(0, 10, 8, 2), D(8, 1, 9, 0), 0f,
                 D(1, 6, 2, 5), D(4, 2, 0, 6), D(5, 0, 4, 1), 0f,
-                0f, 0f, 0f, 1f,
-            };
+                0f, 0f, 0f, 1f);
         }
 
         // Original: Core.dll ?TransformByUsingAdjointT@FPlane@@QBE?AV1@ABVFMatrix@@0@Z [HP3 0x10109100]: the normal goes
@@ -65,7 +64,7 @@ namespace HP1.UEScript
             if (_movedM is null || !System.MemoryExtensions.SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.Cast<float, int>(_movedM),
                     System.Runtime.InteropServices.MemoryMarshal.Cast<float, int>(m)))
             {
-                _movedM = (float[])m.Clone();
+                if (_movedM is null) _movedM = (float[])m.Clone(); else Array.Copy(m, _movedM, 16);   // its own array: no new one per owner
                 _moved ??= new FPlane[Model.Nodes.Length];
                 if (_movedHave is null) _movedHave = new bool[Model.Nodes.Length]; else Array.Clear(_movedHave);
             }
@@ -92,8 +91,8 @@ namespace HP1.UEScript
                 var c = LeafCheck.Begin(ref t_point, r, o, extent, extraNodeFlags); c.Loc = location; c.Best = 100000f;
                 return !PointBoxWalk(c, 0, 0, outside);
             }
-            float[] m = o != null ? UEHp3Matrix.LocalToWorld(o) : new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
-            float[] ta = UEHp3CoreMath.TransposeAdjoint(m);
+            float[] m = o != null ? UEHp3Matrix.LocalToWorld(o, Render.UE2TickScratch.M16()) : Identity;
+            float[] ta = UEHp3CoreMath.TransposeAdjoint(m, Render.UE2TickScratch.M16());
             bool mirrors = UEHp3CoreMath.Mirrors(m);
             int node = 0, last, front;
             do
@@ -208,7 +207,7 @@ namespace HP1.UEScript
                 return tm != 1f;
             }
             _lineSawOutside = false;
-            float[] m = o != null ? UEHp3Matrix.LocalToWorld(o) : null;
+            float[] m = o != null ? UEHp3Matrix.LocalToWorld(o, Render.UE2TickScratch.M16()) : null;
             if (LineWalk(r, m, 0, 0, end, start, Model.RootOutside != 0, extraNodeFlags)) return false;
             X53 dzr = R(X(end.z) - X(start.z)), dyr = R(X(end.y) - X(start.y));
             float dx = F(X(end.x) - X(start.x)), dy = F(dyr), dz = F(dzr);
@@ -228,7 +227,7 @@ namespace HP1.UEScript
             }
             if (o != null)
             {
-                r.Normal = UEHp3Matrix.Transform(r.Normal, 0f, UEHp3CoreMath.TransposeAdjoint(m));
+                r.Normal = UEHp3Matrix.Transform(r.Normal, 0f, UEHp3CoreMath.TransposeAdjoint(m, Render.UE2TickScratch.M16()));
                 if (o.DrawScale != 1f || o.DrawScale3D.x != 1f || o.DrawScale3D.y != 1f || o.DrawScale3D.z != 1f)
                     r.Normal = UEOctreeCylinderPrimitive.Normalize(r.Normal);
             }
@@ -254,6 +253,7 @@ namespace HP1.UEScript
             public UEOctreeCheckResult R;                   // +0x00
             public UEOctreeActor Owner;                     // +0x08
             public float[] M, TA;                           // +0x0c LocalToWorld or identity, +0x90 its transpose adjoint
+            readonly float[] _m = new float[16], _ta = new float[16];   // their storage (allocation only)
             public bool Mirrors;                            // UEHp3CoreMath.Mirrors(M), asked once per check
             public Vector3 Extent;                          // +0x4c
             public uint Flags;                              // +0x58 ExtraNodeFlags
@@ -270,8 +270,8 @@ namespace HP1.UEScript
             {
                 var c = slot ??= new LeafCheck();
                 c.R = r; c.Owner = o; c.Extent = extent; c.Flags = flags;
-                c.M = o != null ? UEHp3Matrix.LocalToWorld(o) : Identity;
-                c.TA = UEHp3CoreMath.TransposeAdjoint(c.M);
+                c.M = o != null ? UEHp3Matrix.LocalToWorld(o, c._m) : Identity;
+                c.TA = UEHp3CoreMath.TransposeAdjoint(c.M, c._ta);
                 c.Mirrors = o != null && UEHp3CoreMath.Mirrors(c.M);   // read only with an owner
                 c.Count = c.Hull = 0; c.Normal = default; c.T0 = c.T1 = 0f; c.End = c.Start = c.Loc = default; c.Hit = false; c.Best = 0f;
                 Array.Clear(c.Box); Array.Clear(c.Planes); Array.Clear(c.Signs);
@@ -520,7 +520,7 @@ namespace HP1.UEScript
         // of the piece the walk is on, `end` the other one; a split walks the start's side first.
         bool LineWalk(UEOctreeCheckResult r, float[] m, int hit, int node, Vector3 end, Vector3 start, bool outside, uint flags)
         {
-            float[] ta = m != null ? UEHp3CoreMath.TransposeAdjoint(m) : Identity;
+            float[] ta = m != null ? UEHp3CoreMath.TransposeAdjoint(m, Render.UE2TickScratch.M16()) : Identity;
             bool mirrors = m != null && UEHp3CoreMath.Mirrors(m);
             while (node != -1)
             {
@@ -607,7 +607,7 @@ namespace HP1.UEScript
         public override UEOctreeBox GetCollisionBoundingBox(UEOctreeActor o)
         {
             FBox b = Model.BoundingBox;
-            return o != null ? UEHp3CoreMath.TransformBy(b.Min, b.Max, UEHp3Matrix.LocalToWorld(o)) : new UEOctreeBox { Min = b.Min, Max = b.Max, IsValid = b.IsValid != 0 };
+            return o != null ? UEHp3CoreMath.TransformBy(b.Min, b.Max, UEHp3Matrix.LocalToWorld(o, Render.UE2TickScratch.M16())) : new UEOctreeBox { Min = b.Min, Max = b.Max, IsValid = b.IsValid != 0 };
         }
     }
 }

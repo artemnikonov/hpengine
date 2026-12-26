@@ -30,9 +30,11 @@ namespace HP1.UEScript
         }
 
         // Original: Engine.dll not exported: FUN_10510df0 [HP3 0x10510df0] (thunk 0x10303af8, called by UStaticMesh::LineCheck)
-        static SweepContext MakeSweepContext(UEOctreeCheckResult r, UEOctreeActor o, Vector3 start, Vector3 end, Vector3 extent)
+        // c: the context to fill (allocation only: every field is written, the tested set emptied)
+        static SweepContext MakeSweepContext(SweepContext c, UEOctreeCheckResult r, UEOctreeActor o, Vector3 start, Vector3 end, Vector3 extent)
         {
-            var c = new SweepContext { Box = MakeBoxContext(r, o, start, extent), Start = start, End = end };
+            c.Box = MakeBoxContext(c.Box ?? new BoxContext(), r, o, start, extent); c.Start = start; c.End = end;
+            c.Tested.Clear();
             c.LocalStart = c.Box.LocalLocation;
             c.LocalEnd = UEHp3Matrix.Transform(end, 1f, c.Box.WorldToLocal);
             c.LocalDir = new Vector3(F(X(c.LocalEnd.x) - X(c.LocalStart.x)), F(X(c.LocalEnd.y) - X(c.LocalStart.y)), F(X(c.LocalEnd.z) - X(c.LocalStart.z)));

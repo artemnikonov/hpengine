@@ -29,6 +29,22 @@ namespace HP1.UEScript
             }
         }
 
+        // The end of a load (UELevelRuntime.LoadWarm.cs; UEGameEngine.Boot once the first world's static is published):
+        // the static parts of the level's lightmaps are filled on a pool thread from the lights, zone ambients and
+        // Level.Brightness as they are now; the world's first frame takes each part whose inputs it finds unchanged
+        // (LevelSurfLightmapRuntime.FillStaticAhead). Reads actor properties only; not with UClient.NoDynamicLights (the
+        // static part then holds records of any light type). HPENGINE_TEST_PREPARE=lightmaps: without it (the census's mutant).
+        internal void FillLightmapStaticsAhead()
+        {
+            if (!ComputeSurfaceLightmapsInFrame || !WarmCachesOnLoad || LoadWarmDisabled) return;
+            if (Environment.GetEnvironmentVariable("HPENGINE_TEST_PREPARE") == "lightmaps") return;
+            if (Config is null || UEViewportStartup.ClientNoDynamicLights(Config) || Actors.Count == 0 || Actors[0] is not UEObject levelInfo) return;
+            LevelSurfLightmapRuntime r = SurfaceLightmaps;
+            if (r is null) return;
+            r.FillStaticAhead(e => ActorsByExport.TryGetValue(e, out UEObject a) ? WorldFrameProjector.SteadyLightIn(a) : null,
+                levelInfo.GetF(PK.Brightness), noDynamicLights: false, ZoneAmbientHSB);
+        }
+
         // One frame of per-frame lightmaps: takes the latest Core frame and the
         // render frame state. Tiles are in SurfaceLightmaps.Tiles.
         // A repeated call on the SAME Core frame rebuilds nothing (no tiles):

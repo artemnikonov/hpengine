@@ -69,15 +69,19 @@ namespace HP1.UEScript.Render
         public int[] Leaves = Array.Empty<int>();        // AActor::Leaves (+0xc4), kept here (the script property is not mirrored)
         internal UE2SmActor Sm;                          // the static mesh draw's view of this actor (DT_StaticMesh)
         public UE2DynamicActor(UEObject a) { Actor = a; }
-        public UE2SmRenderData SmData() => new()
+        // The batch stream's view as of this call, written into `into` (null: a new one). The matrices are copied: Update
+        // rewrites this object's arrays in place, and the view keeps the values of the call that made it.
+        public UE2SmRenderData SmData(UE2SmRenderData into)
         {
-            LocalToWorld = LocalToWorld,
-            WorldToLocal = WorldToLocal,
-            Determinant = Determinant,
-            AmbientColor = Ambient,
-            BoundsCenter = new UEVector(Sphere.X, Sphere.Y, Sphere.Z),
-            BoundsRadius = Sphere.W,
-        };
+            into ??= new UE2SmRenderData();
+            Array.Copy(LocalToWorld, into.LocalToWorld, 16);
+            Array.Copy(WorldToLocal, into.WorldToLocal, 16);
+            into.Determinant = Determinant;
+            into.AmbientColor = Ambient;
+            into.BoundsCenter = new UEVector(Sphere.X, Sphere.Y, Sphere.Z);
+            into.BoundsRadius = Sphere.W;
+            return into;
+        }
     }
 
     // FDynamicLight, 0x44 bytes.
@@ -126,7 +130,7 @@ namespace HP1.UEScript.Render
     }
 
     // ULevel's render data of a running level and the actor half of the frame.
-    public sealed class UE2LevelRender
+    public sealed class UE2LevelRender : IUE2LightSelectHost
     {
         static X87Ext X(float v) => X87Ext.From(v);
         static X87Ext R(X87Ext v) => X87Ext.Round53(v);
@@ -269,9 +273,11 @@ namespace HP1.UEScript.Render
             // else AActor::LocalToWorld (vtable +0xb4, AActor's body 0x10321510 in every shipped class's vtable)
             IUE2MeshInstance inst = dt == 2 && a.GetProp(PK.Mesh) != null ? Instance(a) : null;
             // AActor::LocalToWorld over the actor object's own five fields (no actor view: the object is the one owner)
-            d.LocalToWorld = inst is not null ? MeshToWorld(inst) : UEHp3Matrix.LocalToWorld(a.GetV(PK.Location),
-                a.GetR(PK.Rotation), Fl(a, PK.DrawScale), a.GetV(PK.DrawScale3D), a.GetV(PK.PrePivot));
-            d.WorldToLocal = UE2SceneMatrices.Inverse(d.LocalToWorld);
+            // (allocation only: both matrices are written into this FDynamicActor's own arrays, as the original writes +8 and
+            // +0x48; whoever needs the values of an earlier Update copies them: SmData, WalkAntiPortal)
+            if (inst is not null) Array.Copy(MeshToWorld(inst), d.LocalToWorld, 16);
+            else UEHp3Matrix.LocalToWorld(a.GetV(PK.Location), a.GetR(PK.Rotation), Fl(a, PK.DrawScale), a.GetV(PK.DrawScale3D), a.GetV(PK.PrePivot), d.LocalToWorld);
+            UE2SceneMatrices.Inverse(d.LocalToWorld, d.WorldToLocal);
             d.Determinant = UEHp3CoreMath.Determinant(d.LocalToWorld);
             if (dt == 10)
             {
@@ -413,11 +419,18 @@ namespace HP1.UEScript.Render
                 d.LeafBox = d.Box;
                 if (phys != 0) d.LeafBox = UE2Math.ExpandBy(d.LeafBox, 128f);    // [0x10669994]
             }
-            var leaves = BoxLeaves(A.Model, d.LeafBox);
+            List<int> leaves = UE2TickScratch.List<int>();
+            BoxLeaves(A.Model, d.LeafBox, leaves, UE2TickScratch.List<int>());
             // ForcedVisibilityZoneTag (+0x6c) set: the leaves whose zone actor's Tag (+0xc0) differs are removed [0x103e4333]
             if (a.GetProp(PK.ForcedVisibilityZoneTag) is { } tag && !UEHp3Level.NameIsNone(tag))
-                leaves.RemoveAll(l => !UEHp3Level.NameEq(ZoneActor(A.Model.Leaves[l].iZone).GetProp(PK.Tag), tag));
-            d.Leaves = leaves.ToArray();
+            {
+                int kept = 0;
+                for (int i = 0; i < leaves.Count; i++)
+                    if (UEHp3Level.NameEq(ZoneActor(A.Model.Leaves[leaves[i]].iZone).GetProp(PK.Tag), tag)) leaves[kept++] = leaves[i];
+                leaves.RemoveRange(kept, leaves.Count - kept);
+            }
+            // (the array is kept when the leaves are the ones it holds)
+            if (!SameLeaves(d.Leaves, leaves)) d.Leaves = leaves.ToArray();
             // the brightest zone AmbientVector per channel over the leaves (fcomp: a NaN running value takes the zone's)
             float r = 0, g = 0, b = 0;
             foreach (int l in d.Leaves)
@@ -435,6 +448,18 @@ namespace HP1.UEScript.Render
         // UpdateRenderData's tail (both paths, GIsEditor 0): an actor with DrawType DT_AntiPortal (11) and an AntiPortal joins the
         // Level +0x112c list of each of its leaves' zones (Model Leaves[leaf] +0 iZone), in leaf order, unless already there
         // (FUN_103e3340 [HP3 0x103e3340] on the fast path, the same loop inline on the other).
+        static bool SameLeaves(int[] have, List<int> now)
+        {
+            if (have.Length != now.Count) return false;
+            for (int i = 0; i < have.Length; i++) if (have[i] != now[i]) return false;
+            return true;
+        }
+        static bool Holds(List<UEObject> l, UEObject a)
+        {
+            for (int i = 0; i < l.Count; i++) if (ReferenceEquals(l[i], a)) return true;
+            return false;
+        }
+
         void AntiPortalZones(UE2DynamicActor d)
         {
             var a = d.Actor;
@@ -443,7 +468,7 @@ namespace HP1.UEScript.Render
             foreach (int leaf in d.Leaves)
             {
                 var l = ZoneAntiPortals[A.Model.Leaves[leaf].iZone];
-                if (!l.Exists(x => ReferenceEquals(x, a))) l.Add(a);
+                if (!Holds(l, a)) l.Add(a);
             }
         }
 
@@ -463,7 +488,7 @@ namespace HP1.UEScript.Render
             return new UE2WalkAntiPortal
             {
                 Id = d.Id,
-                LocalToWorld = d.LocalToWorld,
+                LocalToWorld = UE2TickScratch.Copy(d.LocalToWorld),   // a copy: Update writes the FDynamicActor's in place
                 Box = d.Box,
                 CullDistance = Fl(d.Actor, PK.CullDistance),
                 CullDistance2A4 = Fl(d.Actor, PK.CullDistanceSW),
@@ -477,7 +502,7 @@ namespace HP1.UEScript.Render
         // GetActorRenderData (in list order; the entries are read live, an update during the loop is seen).
         public IReadOnlyList<UE2WalkAntiPortal> AntiPortals(int zone, List<string> notPorted)
         {
-            var r = new List<UE2WalkAntiPortal>();
+            List<UE2WalkAntiPortal> r = UE2TickScratch.List<UE2WalkAntiPortal>();   // read by the walk's FUN_104ba040 at once
             if (ZoneAntiPortals == null || zone >= ZoneAntiPortals.Length) return r;
             var l = ZoneAntiPortals[zone];
             for (int k = 0; k < l.Count; k++)
@@ -522,13 +547,19 @@ namespace HP1.UEScript.Render
         public static List<int> BoxLeaves(UE2Model m, in FBox box)
         {
             var leaves = new List<int>();
-            if (m.Nodes.Length == 0) return leaves;
+            BoxLeaves(m, box, leaves, new List<int>());
+            return leaves;
+        }
+        // the same into `leaves` (empty), with `stack` (empty) as the walk's working stack
+        static void BoxLeaves(UE2Model m, in FBox box, List<int> leaves, List<int> stack)
+        {
+            if (m.Nodes.Length == 0) return;
             var (c, e) = CenterAndExtents(box);
             float mn = e.x > e.y ? e.y : e.x; if (mn > e.z) mn = e.z;        // [0x1044a52a..0x1044a551]: unordered keeps the right side
             float mx = e.x < e.y ? e.y : e.x; if (!(mx >= e.z)) mx = e.z;
             bool sphere = !((double)mn + mn <= mx);
             float r = sphere ? (float)Math.Sqrt((double)e.x * e.x + (double)e.y * e.y + (double)e.z * e.z) : 0f;   // FVector::Size
-            var stack = new List<int> { 0 };
+            stack.Add(0);
             int top = 0;
             while (top >= 0)
             {
@@ -550,13 +581,13 @@ namespace HP1.UEScript.Render
                 if (dist < push) { if (n.iBack != -1) Push(++top, n.iBack); else if (n.iLeaf0 != -1) leaves.Add(n.iLeaf0); }
                 if (-(double)distF < push) { if (n.iFront != -1) Push(++top, n.iFront); else if (n.iLeaf1 != -1) leaves.Add(n.iLeaf1); }
             }
-            return leaves;
             void Push(int at, int node) { if (at == stack.Count) stack.Add(node); else stack[at] = node; }
         }
 
         // ---- FDynamicLight
         // Original: Engine.dll ?GetLightRenderData@AActor@@QAEPAVFDynamicLight@@XZ [HP3 thunk 0x1030ca13]: made once
         // (??0FDynamicLight@@QAE@PAVAActor@@@Z: +0x40 1.0, +4 -1, Update), Update when +4 differs from RenderRevision.
+        bool IUE2LightSelectHost.LightLineClear(UEObject source, UEVector end, UEVector start) => A.LightLineClear(source, end, start);
         public UE2DynamicLight GetLightRenderData(UEObject a)
         {
             if (!lights.TryGetValue(a, out var l)) { lights[a] = l = new UE2DynamicLight(a); Update(l); }
@@ -701,7 +732,7 @@ namespace HP1.UEScript.Render
             }
             // RenderLevel [0x104bf02c..0x104bf120] reads the global list (ctx +0x18, head first) for its anti-portals (DrawType 11
             // with an AntiPortal); the walk tests them (UE2BspWalk.Run's dynamicAntiPortals)
-            var aps = new List<UE2WalkAntiPortal>();
+            List<UE2WalkAntiPortal> aps = UE2TickScratch.List<UE2WalkAntiPortal>();   // read by this frame's walks only
             for (int k = globalDynamic.Count - 1; k >= 0; k--)
                 if ((byte)Int(globalDynamic[k].Actor, PK.DrawType) == 11 && globalDynamic[k].Actor.GetProp(PK.AntiPortal) != null) aps.Add(WalkAntiPortal(globalDynamic[k]));
             node.F.DynamicAntiPortals = aps;
@@ -713,7 +744,11 @@ namespace HP1.UEScript.Render
 
         static readonly ConditionalWeakTable<UE2LevelSceneNode, NodeLists> nodeLists = new();
         sealed class NodeLists { public readonly List<UE2DynamicActor> Visible = new(); public UE2StaticMeshBatchList Batches; }   // ctx +0x338, +0x340
-        NodeLists Lists(UE2LevelSceneNode node) => nodeLists.GetValue(node, _ => new NodeLists { Batches = new UE2StaticMeshBatchList(Batches) });
+        NodeLists Lists(UE2LevelSceneNode node)
+        {
+            if (!nodeLists.TryGetValue(node, out NodeLists nl)) nodeLists.Add(node, nl = new NodeLists { Batches = new UE2StaticMeshBatchList(Batches) });
+            return nl;
+        }
 
         bool Batching(UE2LevelSceneNode node) => !UE2BspDrawList.IsWire(A.Model, node.F.RendMap) && A.UseStaticMeshBatching;   // !IsWire, !GIsEditor, Engine +0xa0 bit 2
 
@@ -880,10 +915,11 @@ namespace HP1.UEScript.Render
                 sph.Z = (float)((double)sph.Z + (float)((double)o.z - loc.z));
             }
             if (dt == 8 && Bit(a, PK.bSpecialLit)) sph.W = (float)((double)sph.W * 10.5);   // [0x10677afc]
-            var picked = new List<UE2DynamicLight>();
+            // (picked, projectors and the selected lights are lists of the running tick: nothing below keeps one)
+            List<UE2DynamicLight> picked = UE2TickScratch.List<UE2DynamicLight>();
             pickedSet.Clear();   // picked's members (the duplicate test; the list keeps the order)
             bool flag = d.Translucent;                                          // [esp+0x30]: +0xbc, then 1 per light or projector seen
-            var projectors = new List<UE2ProjectorRenderInfo>();   // [esp+0x10]: the FMemStack list, head first
+            List<UE2ProjectorRenderInfo> projectors = UE2TickScratch.List<UE2ProjectorRenderInfo>();   // [esp+0x10]: the FMemStack list, head first
             projectorSet.Clear();
             var la = Bit(a, PK.bUseLightingFromBase) && Obj(a, PK.Base) is { } bs ? AmbientLightingActor(bs) : a;
             if (!Bit(la, PK.bUnlit))
@@ -944,7 +980,7 @@ namespace HP1.UEScript.Render
             }
             // [0x104bbc54]: with picked lights, the set FDynamicActor::Render lights the actor with (FUN_104baae0)
             List<UE2DynamicLight> lit = picked.Count > 0
-                ? LightSelect.Select(a, sph, picked, A.ViewportTime, (end, start) => A.LightLineClear(a, end, start), GetLightRenderData, A.ShowLightStats)
+                ? LightSelect.Select(a, sph, picked, A.ViewportTime, this, A.ShowLightStats)
                 : null;
             if (dt == 8 && Bit(a, PK.bStatic) && ProjectorsOf(a).Count == 0 && Batching(node) && projectors.Count == 0 && lit == null
                 && Int(a, PK.LumosType) == 0 && flag)
@@ -980,7 +1016,7 @@ namespace HP1.UEScript.Render
             List<UE2DynamicLight> lit = null;
             if (ViewportActor != null && (F.RendMap is 5 or 7 or 8 or 0x1e || F.RendMap == 0x10 && F.ActorMisc1))
             {
-                var picked = new List<UE2DynamicLight>();
+                List<UE2DynamicLight> picked = UE2TickScratch.List<UE2DynamicLight>();
                 pickedSet.Clear();
                 bool staticSm = Int(actor, PK.DrawType) == 8 && Bit(actor, PK.bStatic) && !Bit(actor, PK.bLightChanged);
                 bool specialLit = Bit(actor, PK.bSpecialLit);
@@ -1014,9 +1050,9 @@ namespace HP1.UEScript.Render
                         if (picked.Count >= 0x100) break;
                     }
                 }
-                lit = LightSelect.Select(actor, d.Sphere, picked, A.ViewportTime, (end, start) => A.LightLineClear(actor, end, start), GetLightRenderData, A.ShowLightStats);
+                lit = LightSelect.Select(actor, d.Sphere, picked, A.ViewportTime, this, A.ShowLightStats);
             }
-            var projectors = new List<UE2ProjectorRenderInfo>();
+            List<UE2ProjectorRenderInfo> projectors = UE2TickScratch.List<UE2ProjectorRenderInfo>();
             if (Bit(actor, PK.bAcceptsProjectors) && F.ProjectorWorld != null)
             {
                 var level = F.ProjectorWorld.LevelProjectors;
@@ -1146,7 +1182,14 @@ namespace HP1.UEScript.Render
                     RendMap = F.RendMap,
                     ViewOrigin = new UEVector(node.ViewOrigin.x, node.ViewOrigin.y, node.ViewOrigin.z),
                 };
-                UE2StaticMeshDraw.Render(ri, s, v, lights is null ? Array.Empty<UE2SmLight>() : lights.ConvertAll(l => l.Sm), projectors, Batches, A.DefaultMaterial, lumos,
+                IReadOnlyList<UE2SmLight> smLights = Array.Empty<UE2SmLight>();
+                if (lights is not null)
+                {
+                    List<UE2SmLight> sl = UE2TickScratch.List<UE2SmLight>();
+                    foreach (UE2DynamicLight l in lights) sl.Add(l.Sm);
+                    smLights = sl;
+                }
+                UE2StaticMeshDraw.Render(ri, s, v, smLights, projectors, Batches, A.DefaultMaterial, lumos,
                     op =>
                     {
                         LumosBack();
@@ -1193,7 +1236,7 @@ namespace HP1.UEScript.Render
                     Mesh = me => A.StaticMesh(me.Obj.GetProp(PK.StaticMesh)),
                     DefaultMaterial = A.DefaultMaterial,
                     Skin = i => skins != null && i < skins.Count ? A.Material(skins[i]) : null,
-                    Lights = lights?.ConvertAll(l => { l.Sm.Float40 = l.Float40; return (object)l.Sm; }) ?? new List<object>(),
+                    Lights = SmLightObjects(lights),
                     Ambient = d.Ambient,
                 };
                 using var perf = UEHp3Perf.Enter(UEHp3Perf.Phase.Particles);
@@ -1226,6 +1269,15 @@ namespace HP1.UEScript.Render
             if (dt == 11 && a.GetProp(PK.AntiPortal) != null && (F.ShowFlags & 0x800000) != 0) throw new NotSupportedException("FDynamicActor::Render: the anti-portal lines");
         }
 
+        // The lights as the mesh and emitter bodies take them (each FDynamicLight's +0x40 copied to its static mesh view), a
+        // list of the running tick; null: an empty list.
+        static List<object> SmLightObjects(List<UE2DynamicLight> lights)
+        {
+            List<object> r = UE2TickScratch.List<object>();
+            if (lights is not null) foreach (UE2DynamicLight l in lights) { l.Sm.Float40 = l.Float40; r.Add(l.Sm); }
+            return r;
+        }
+
         // ---- DT_Mesh
         IUE2MeshInstance Instance(UEObject a) => A.MeshInstance(a)
             ?? throw new NotSupportedException($"MeshGetInstance of a Mesh that is neither a SkeletalMesh nor a VertMesh ({a.GetProp(PK.Mesh)})");
@@ -1249,7 +1301,7 @@ namespace HP1.UEScript.Render
             var a = d.Actor; var F = node.F;
             var inst = Instance(a);
             var mats = A.MeshMaterials(a);
-            var L = lights?.ConvertAll(l => { l.Sm.Float40 = l.Float40; return (object)l.Sm; }) ?? new List<object>();   // null: no lights
+            List<object> L = SmLightObjects(lights);   // null: no lights
             var sphere = new FSphere4(d.Sphere.X, d.Sphere.Y, d.Sphere.Z, d.Sphere.W);
             var cam = node; while (cam.Parent != null) cam = cam.Parent;   // GetCameraSceneNode (vtable +4): the root camera node
             cam = cam.F.LodNode ?? cam;   // FShadowSceneNode's [0x104dff80]: Viewport +0x150 (the player scene node), else itself
@@ -1354,7 +1406,7 @@ namespace HP1.UEScript.Render
         {
             var a = d.Actor;
             var s = SmActor(a, d);
-            s.RenderData = d.SmData();
+            s.RenderData = d.SmData(s.RenderData);
             s.bHidden = Hidden(a);
             s.NumProjectors = ProjectorsOf(a).Count;
             s.StaticMeshProjectors = StaticMeshProjectorsOf(a);

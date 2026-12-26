@@ -81,7 +81,7 @@ namespace HP1.UEScript
             // XLevel vtable +0xd4 with TraceFlags 0x84 and a zero extent (UE2ParticleEmitter.cs): ULevel::SingleLineCheck
             public bool SingleLineCheck(Render.UE2Emitter s, in Vector3 end, in Vector3 start, out Vector3 hitLocation, out Vector3 hitNormal)
             {
-                var hit = new UEOctreeCheckResult();
+                var hit = UEOctreeCheckResult.Take();
                 bool none = UEHp3LineCheck.SingleLineCheck(_t.Level.World, hit, _t.Level.Views.Octree(s.Obj), end, start, 0x84, default);
                 hitLocation = hit.Location; hitNormal = hit.Normal;
                 return none;
@@ -212,8 +212,23 @@ namespace HP1.UEScript
         public void Event(UEHp3TickActor a, string name, float arg)
         {
             using var _ = UEHp3Perf.Enter(UEHp3Perf.DispatchPhase);
-            UELifecycle.CallEventResult(interp, a.Obj, name, name is "Tick" or "PlayerTick" or "UpdateEyeHeight" ? new object[] { arg } : Array.Empty<object>());
+            if (name is not ("Tick" or "PlayerTick" or "UpdateEyeHeight")) { UELifecycle.CallEventResult(interp, a.Obj, name, Array.Empty<object>()); return; }
+            // NOT ORIGINAL, allocation only: the one-argument array of this depth of nested events and the box of the last
+            // DeltaTime (a tick sends one value to every actor); with an observer of the arguments, a new array as before.
+            bool own = _evDepth < _evArgs.Length && UELifecycle.EventProbe is null && UEInterpreter.CallProbe is null
+                && !HP1.Core.UEPlaythroughLog.Enabled && !HP1.Core.UETrace.Enabled;
+            if (_evBox is null || BitConverter.SingleToInt32Bits(arg) != BitConverter.SingleToInt32Bits((float)_evBox)) _evBox = arg;
+            object[] args = own ? _evArgs[_evDepth] ??= new object[1] : new object[1];
+            args[0] = _evBox;
+            _evDepth++;
+            try { UELifecycle.CallEventResult(interp, a.Obj, name, args); }
+            finally { _evDepth--; args[0] = null; }
         }
+        readonly System.Runtime.CompilerServices.ConditionalWeakTable<UEObject, Action<string, object[]>> _pawnEvents = new();
+        System.Runtime.CompilerServices.ConditionalWeakTable<UEObject, Action<string, object[]>>.CreateValueCallback _makePawnEvents;
+        readonly object[][] _evArgs = new object[8][];
+        int _evDepth;
+        object _evBox;
         public void ProcessState(UEHp3TickActor a, float dt)
         {
             using var _ = UEHp3Perf.Enter(UEHp3Perf.Detail ? UEHp3Perf.Phase.ScState : UEHp3Perf.Phase.Script);
@@ -338,7 +353,8 @@ namespace HP1.UEScript
         }
         // APawn vtbl, from APawn::TickSpecial [HP3 0x10478470]: the pawn's movement channels; raises ChangeAnimation etc. on the pawn
         public void UpdateMovementAnimation(UEHp3TickActor p, float dt) =>
-            UEHp3AnimNatives.UpdateMovementAnimation(p.Obj, dt, interp, UEHp3AnimNatives.PawnEvents(interp, p.Obj));
+            // the pawn's event sender, made once per pawn (allocation only: it was a new delegate and closure per pawn per tick)
+            UEHp3AnimNatives.UpdateMovementAnimation(p.Obj, dt, interp, _pawnEvents.GetValue(p.Obj, _makePawnEvents ??= o => UEHp3AnimNatives.PawnEvents(interp, o)));
         public void FarMoveActor(UEHp3TickActor a, Vector3 dest) => UEHp3MoveActor.FarMoveActor(Level.World, Level.Views.Octree(a.Obj), dest, false, false, true);
         public void ProjectorSlot1A8(UEHp3TickActor p) => Seam("AProjector vtbl+0x1a8");
         public void FluidSurfaceUpdate(UEHp3TickActor f, float dt, int tickType) => Level.FluidTick(f.Obj, dt, tickType, EmitterWorld.Rand);

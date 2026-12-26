@@ -75,8 +75,9 @@ namespace HP1.UEScript.Render
             }
             t.LastUpdateTime = time;
             // an ice's floats as UIceTexture holds them at +0xf8..+0x108 (MasterCount, the pan, the offsets)
+            if (CaseLog is null) return;
             string st = t.Ice is { } i ? string.Join(",", new[] { i.MasterCount, i.UPosition, i.VPosition, i.UDisplace, i.VDisplace }.Select(f => BitConverter.SingleToUInt32Bits(f).ToString("x8"))) : "";
-            CaseLog?.WriteLine($"M\t{n.Id}\t{Convert.ToHexString(t.Mip0)}\t{Convert.ToHexString(_ring.Ring)}\t{_ring.Index}\t{st}");
+            CaseLog.WriteLine($"M\t{n.Id}\t{Convert.ToHexString(t.Mip0)}\t{Convert.ToHexString(_ring.Ring)}\t{_ring.Index}\t{st}");
         }
 
         // The texture's pixels now: a new image whenever Mips(0) changed since the last one (the device re-uploads it).
@@ -85,8 +86,12 @@ namespace HP1.UEScript.Render
             Tex t = Live(n);
             byte[] m = t.Mip0;
             if (t.Image is not null && m.AsSpan().SequenceEqual(t.Shown)) return t.Image;
-            t.Shown = (byte[])m.Clone();
+            // NOT ORIGINAL, allocation only: Shown is Core's own copy (no frame carries it; GetTextureData converts P8 into
+            // other bytes), rewritten in place; the replaced image's levels are the next image's once no held frame carries them
+            if (t.Shown is { } shown && shown.Length == m.Length && ReferenceEquals(t.Tx.Mips[0].DataArray, shown)) m.CopyTo(shown, 0);
+            else t.Shown = (byte[])m.Clone();
             t.Tx.Mips[0].DataArray = t.Shown;
+            if (t.Image is { Mips: { } old }) foreach (byte[] level in old) UE2FrameRecycle.RetireBytes(level);
             t.Image = new UE2TextureImage
             {
                 D3DFormat = UE2TextureData.Format(t.Texf).d3d,
@@ -97,7 +102,7 @@ namespace HP1.UEScript.Render
             return t.Image;
         }
 
-        static byte[][] BuildMips(Tex t) => UE2TextureData.CacheMips(t.Tx, t.Texf, t.Palette, t.Masked);
+        static byte[][] BuildMips(Tex t) => UE2TextureData.CacheMips(t.Tx, t.Texf, t.Palette, t.Masked, recycled: true);
 
         Tex Live(UEMaterialNode n)
         {

@@ -55,6 +55,7 @@ namespace HPEngine
             // anyway. The SDL_VIDEO_DRIVER environment variable still wins (the hint yields to it).
             if (OperatingSystem.IsLinux()) SDL_SetHint("SDL_VIDEO_DRIVER", "x11,wayland");
             string root = null, map = null, shot = null, video = null, selftest = null, visual = null, hp2CmdLine = null, hp2SaveDir = null, hp3Data = null, hp3SaveDir = null;
+            bool touchControls = false, noTouchControls = false;
             int videoFrames = 300;
             string lookAt = null;
             int warm = 50, bench = 300, w = 1280, h = 720, post = 0, probeSettle = 0, kill = -1; bool sizeFromArgs = false, warmFromArgs = false;
@@ -71,6 +72,8 @@ namespace HPEngine
                 switch (args[i])
                 {
                     case "--root": root = args[++i]; break;
+                    case "--touch-controls": touchControls = true; break;
+                    case "--no-touch-controls": noTouchControls = true; break;
                     case "--map": map = args[++i]; break;
                     case "--hp2-cmdline": hp2CmdLine = args[++i]; break;
                     case "--hp3-data": hp3Data = args[++i]; break;   // the launcher's HP3 tab: <HP1 data dir's parent>/HP3Data, the port's HP3 settings and logs (HPEngineData under it); the HP3 install is never written
@@ -495,6 +498,7 @@ namespace HPEngine
             // 2026-11-18). A physical keyboard still types; on the Deck Steam+X opens the keyboard when it is wanted.
             SDL_SetHint("SDL_ENABLE_SCREEN_KEYBOARD", "0");
             if (!SDL_Init(SDL_InitFlags.SDL_INIT_VIDEO)) return NoGpu("video: " + SDL_GetError(), dialog);
+            if (OperatingSystem.IsLinux() && windowedGame && Script is null && !OffscreenWindow) LinuxTouchStart(touchControls, noTouchControls);
             var r = new Renderer { Anisotropy = host.Runtime.Config?.Anisotropy ?? 16, Msaa = host.Runtime.Config?.Msaa ?? 8 };
             if (!r.Create(shot is null, w, h, OffscreenWindow)) return NoGpu("GPU: " + SDL_GetError(), dialog);
             if (shot is null)
@@ -737,7 +741,7 @@ namespace HPEngine
         // with by the rules its draws use (ActorBuilder.PrepareMesh, SpriteBuilder / ParticleBuilder flags, the movers'
         // and the level surfaces' batches) and decides nothing: an actor the list does not hold is not prepared.
         // HPENGINE_TEST_PREPARE=0: without it (a bench's before / after); =<kind>: without that kind (the census's mutant):
-        // meshes, sprites, emitters, decals, movers, chains, reach (Core's reach list), uses (its textures by referrer), proc (procedural textures), sounds (Core: no sound read ahead); canvas-all (a measurement: every canvas use made).
+        // meshes, sprites, emitters, decals, movers, chains, reach (Core's reach list), uses (its textures by referrer), proc (procedural textures), sounds (Core: no sound read ahead), menus (the other classes' textures as canvas tiles), fonts (the native fonts' glyph pages), lightmaps (Core: no lightmap static part filled at the load); canvas-all (a measurement: every canvas use made).
         static readonly string PrepareOff = Environment.GetEnvironmentVariable("HPENGINE_TEST_PREPARE") ?? "";
         static void PrepareLevel(Renderer r, WorldFrame frame)
         {
@@ -792,7 +796,7 @@ namespace HPEngine
             // now (the read is the long part of a first use: the Deck's storage wakes for 35 ms), with no device texture:
             // which one it needs (masked, translucent, which mip) is known only to the draw that uses it.
             LevelReach reach = PrepareOff == "reach" ? null : Host.Runtime.Reach;
-            int looks = 0, read = 0, hud = 0, meshesTaken = 0; double mbWorld = 0, mbCanvas = 0, mbFonts = 0;
+            int looks = 0, read = 0, hud = 0, menus = 0, meshesTaken = 0; double mbWorld = 0, mbCanvas = 0, mbMenus = 0, mbFonts = 0;
             // what each kind costs at this load, ms: the level's actors, the class looks, the texture reads, the meshes, the uses
             double msActors = Stopwatch.GetElapsedTime(t0).TotalMilliseconds, msLooks = 0, msRead = 0, msMeshes = 0, msUses = 0;
             long bytesReach = r.PreparedTextureBytes;
@@ -809,12 +813,10 @@ namespace HPEngine
                 // ... and by who holds the reference: a texture an Actor class's script names (set on a spawned actor or a
                 // particle in play, and drawn by no level actor or class look) as an unmasked and, by the texture's flag, a masked world
                 // texture; a HUD class's as a canvas tile;
-                // a font's page as glyphs. A use these do not guess is made at the draw and counted. The textures of the
-                // other classes (windows, menus: whole-screen pictures, drawn while the game is paused) and the other default
-                // textures of Actor classes (card faces, icons) are not made ahead: measured 2026-12-24, with them and a
-                // canvas copy of every actor texture the list's device textures were 54 MB in Lev_Tut1 and 155 MB in
-                // Grandstaircase_hub, for 1-3 items of 0.1-0.4 ms a minute less
-                // (HPENGINE_TEST_PREPARE=canvas-all makes the canvas ones, for that measurement).
+                // a font's page as glyphs; the other classes' (below) as canvas tiles. A use these do not guess is made at
+                // the draw and counted. A canvas copy of every actor texture is not made ahead (measured 2026-12-24 together
+                // with the other classes' textures: 54 MB in Lev_Tut1 and 155 MB in Grandstaircase_hub;
+                // HPENGINE_TEST_PREPARE=canvas-all makes them, for that measurement).
                 if (PrepareOff != "uses")
                 {
                     long b0 = r.PreparedTextureBytes;
@@ -826,22 +828,36 @@ namespace HPEngine
                     }
                     mbWorld = (r.PreparedTextureBytes - b0) / 1048576.0; b0 = r.PreparedTextureBytes;
                     foreach (string t in reach.CanvasTextures) if (r.PrepareHud(t, glyph: false)) hud++;
-                    if (PrepareOff == "canvas-all")
-                    {
-                        foreach (string t in reach.OtherTextures) if (r.PrepareHud(t, glyph: false)) hud++;
-                        foreach (string t in reach.WorldTextures) if (r.PrepareHud(t, glyph: false)) hud++;
-                    }
+                    if (PrepareOff == "canvas-all") foreach (string t in reach.WorldTextures) if (r.PrepareHud(t, glyph: false)) hud++;
                     mbCanvas = (r.PreparedTextureBytes - b0) / 1048576.0; b0 = r.PreparedTextureBytes;
+                    // The other classes' textures (windows, menus, report and level-info pictures, icons) as canvas tiles:
+                    // the first opening of the menu made them inside its frames (Steam Deck census of 1.5.0: about 400
+                    // items and 71 ms a map in HP2, 23 items and 14 ms in HP1). DECISIONS 2026-12-25 "A level's entry", 5.
+                    // HPENGINE_TEST_PREPARE=menus: without them.
+                    if (PrepareOff != "menus") foreach (string t in reach.OtherTextures) if (r.PrepareHud(t, glyph: false)) menus++;
+                    mbMenus = (r.PreparedTextureBytes - b0) / 1048576.0; b0 = r.PreparedTextureBytes;
                     foreach (string t in reach.FontPages) if (r.PrepareHud(t, glyph: true)) hud++;
                     mbFonts = (r.PreparedTextureBytes - b0) / 1048576.0;
                 }
                 msUses = Stopwatch.GetElapsedTime(k0).TotalMilliseconds;
             }
+            // The glyph pages of the native fonts (CreateNativeFont: the Russian and other non-English editions' menu and
+            // HUD fonts; none in the English ones), at the interface scale the canvas draws them at: a page is rasterised
+            // at that scale (UENativeFont.Coverage) by whoever asks first, and the first frame with text in a font did it
+            // inside its draw (44-68 ms a page at scale 6, the author's play of 2026-12-25). A font made later, a page
+            // published again (a character outside the repertoire) or text drawn at another scale is made at its draw.
+            int nativePages = 0, nativeScale = UEWorldFrameProducer.CanvasScaleFor(r.Height); double mbNative = 0;
+            if (PrepareOff != "fonts")
+            {
+                long b0 = r.PreparedTextureBytes;
+                foreach (string page in UENativeFonts.AllPagePaths()) if (r.PrepareNativeFontPage(page, nativeScale)) nativePages++;
+                mbNative = (r.PreparedTextureBytes - b0) / 1048576.0;
+            }
             int movers = 0;
             if (PrepareOff != "movers")
                 foreach (Batch b in Movers.Mesh.Batches) { movers++; Use(b.Material, b.AlphaTest ? Renderer.TexDraw.Masked : Renderer.TexDraw.Normal, TexLod.Client); }
             int chains = PrepareOff != "chains" ? r.PrepareWorldChains(Chain) : 0;
-            Console.WriteLine(FormattableString.Invariant($"[Prepare] map={Path.GetFileNameWithoutExtension(Host.Runtime.LoadedMapPath)} actors {frame.Actors.Count} (meshes {meshes}, sprites {sprites}, emitters {emitters}, decals {decals}), mover batches {movers}: textures named {named}, made {made} + {chains} surface chain frames; of them the level's actors named {levelNamed}, made {levelMade}; reach: class looks {looks}, textures {reach?.Textures.Count ?? 0} (read now {read}; world {reach?.WorldTextures.Count ?? 0} / {mbWorld:F1} MB, HUD {reach?.CanvasTextures.Count ?? 0} / {mbCanvas:F1} MB, font pages {reach?.FontPages.Count ?? 0} / {mbFonts:F1} MB, others {reach?.OtherTextures.Count ?? 0} not made: canvas textures made {hud}), sounds {reach?.Sounds.Count ?? 0} (read on a pool thread: their own line), meshes {reach?.Meshes.Count ?? 0} (taken now {meshesTaken}), Core {reach?.BuildMs ?? 0:F0} ms; device textures {(r.PreparedTextureBytes - bytes0) / 1048576.0:F1} MB of them the reach list's {(r.PreparedTextureBytes - bytesReach) / 1048576.0:F1}; ms: actors {msActors:F0}, class looks {msLooks:F0}, texture reads {msRead:F0}, meshes {msMeshes:F0}, uses {msUses:F0}; {Stopwatch.GetElapsedTime(t0).TotalMilliseconds:F0} ms{(PrepareOff.Length > 0 ? " (HPENGINE_TEST_PREPARE=" + PrepareOff + ")" : "")}"));
+            Console.WriteLine(FormattableString.Invariant($"[Prepare] map={Path.GetFileNameWithoutExtension(Host.Runtime.LoadedMapPath)} actors {frame.Actors.Count} (meshes {meshes}, sprites {sprites}, emitters {emitters}, decals {decals}), mover batches {movers}: textures named {named}, made {made} + {chains} surface chain frames; of them the level's actors named {levelNamed}, made {levelMade}; reach: class looks {looks}, textures {reach?.Textures.Count ?? 0} (read now {read}; world {reach?.WorldTextures.Count ?? 0} / {mbWorld:F1} MB, HUD {reach?.CanvasTextures.Count ?? 0} / {mbCanvas:F1} MB, font pages {reach?.FontPages.Count ?? 0} / {mbFonts:F1} MB, others {reach?.OtherTextures.Count ?? 0} made as canvas tiles {menus} / {mbMenus:F1} MB: canvas textures made {hud}), native font pages {nativePages} / {mbNative:F1} MB at scale {nativeScale}, sounds {reach?.Sounds.Count ?? 0} (read on a pool thread: their own line), meshes {reach?.Meshes.Count ?? 0} (taken now {meshesTaken}), Core {reach?.BuildMs ?? 0:F0} ms; device textures {(r.PreparedTextureBytes - bytes0) / 1048576.0:F1} MB of them the reach list's {(r.PreparedTextureBytes - bytesReach) / 1048576.0:F1}; ms: actors {msActors:F0}, class looks {msLooks:F0}, texture reads {msRead:F0}, meshes {msMeshes:F0}, uses {msUses:F0}; {Stopwatch.GetElapsedTime(t0).TotalMilliseconds:F0} ms{(PrepareOff.Length > 0 ? " (HPENGINE_TEST_PREPARE=" + PrepareOff + ")" : "")}"));
         }
 
         // Before the Core step: the screen size to Core (it picks the interface scale and the canvas, D-44), 4:3 menu
@@ -992,6 +1008,33 @@ namespace HPEngine
             AppDomain.CurrentDomain.UnhandledException += (_, e) => { Console.Error.WriteLine($"[Crash] unhandled exception: {e.ExceptionObject}"); QueuedWriter.Drain(); };
             AppDomain.CurrentDomain.ProcessExit += (_, _) => QueuedWriter.Drain();
             Console.WriteLine($"[Log] journal: {((FileStream)file.BaseStream).Name}");
+        }
+
+        // NOT ORIGINAL (Linux touch screen; public PR #32 and DECISIONS 2026-12-25). The touch path (Input/TouchControls.cs) is
+        // on with --touch-controls, and by itself when SDL reports a touch screen and a gamepad is connected at start (a Steam
+        // Deck): there it draws nothing and only lets a finger tap menus and draw the HP1 spell lesson. A touch screen without
+        // a gamepad stays as it was (the mode would show its on-screen gamepad after the first touch): that needs the flag.
+        // --no-touch-controls: never. One line in the run log says what SDL sees and what was chosen.
+        static unsafe void LinuxTouchStart(bool asked, bool refused)
+        {
+            var devices = new List<string>();
+            using (var ids = SDL_GetTouchDevices())
+                for (int i = 0; ids is not null && i < ids.Count; i++)
+                    devices.Add($"{SDL_GetTouchDeviceName(ids[i]) ?? "?"} ({SDL_GetTouchDeviceType(ids[i]).ToString().Replace("SDL_TOUCH_DEVICE_", "").ToLowerInvariant()})");
+            bool pad = HPEngine.Input.SdlGamepad.IsConnected();
+            bool on = !refused && (asked || (devices.Count > 0 && pad));
+            string why = refused ? "off (--no-touch-controls)" : asked ? "on (--touch-controls)"
+                : on ? "on (a touch screen and a gamepad: finger taps in menus and the spell lesson, nothing drawn)"
+                : devices.Count == 0 ? "off (no touch screen)" : "off (a touch screen without a gamepad: --touch-controls turns the on-screen controls on)";
+            // The touch mode owns the fingers: SDL's own touch-to-mouse synthesis is off, whatever the environment asks.
+            if (on && !SDL_SetHintWithPriority("SDL_TOUCH_MOUSE_EVENTS", "0", SDL_HintPriority.SDL_HINT_OVERRIDE))
+            {
+                Console.Error.WriteLine("[Input] could not disable SDL touch-to-mouse synthesis: " + SDL_GetError());
+                on = false; why = "off (SDL kept its touch-to-mouse synthesis)";
+            }
+            HPEngine.Input.TouchControls.LinuxEnabled = on;
+            HPEngine.Input.TouchControls.LinuxVirtualPad = asked;
+            Console.WriteLine($"[Touch] video driver {SDL_GetCurrentVideoDriver()}, touch devices {devices.Count}{(devices.Count > 0 ? ": " + string.Join(", ", devices) : "")}; gamepad {(pad ? "connected" : "none")}; touch controls {why}");
         }
 
         // NOT ORIGINAL: a start-up failure in a native dialog (when: packaging/FatalDialog.cs). Works before SDL_Init.
@@ -1203,12 +1246,12 @@ namespace HPEngine
                     v0.R, v0.G, v0.B, cd.Texture, cd.NoSmooth));
             }
             HPEngine.Hud.ScreenEffects.Overlay(_hud2, _coronaQuads, HPEngine.Hud.ScreenEffects.FlashQuad(f.ViewFlash, pw, ph), quads);
-            if (HPEngine.Input.TouchControls.Enabled && f.PlayerControl != _loggedControl)   // iOS run log: when the touch controls switch (WorldFrame.PlayerControl)
+            if (HPEngine.Input.TouchControls.Enabled && f.PlayerControl != _loggedControl)   // when the touch controls switch (WorldFrame.PlayerControl)
             {
                 _loggedControl = f.PlayerControl;
                 Console.WriteLine($"[Control] {(f.PlayerControl ? "player controls Harry" : "no direct control")}{(f.PointerTracing ? " (spell lesson)" : "")}");
             }
-            HPEngine.Input.TouchControls.AppendOverlay(_hud2, pw, ph, f.PointerTracing, f.PlayerControl);   // NOT ORIGINAL: iOS touch controls (none elsewhere)
+            HPEngine.Input.TouchControls.AppendOverlay(_hud2, pw, ph, f.PointerTracing, f.PlayerControl);   // NOT ORIGINAL: touch controls
             r.SetHud(_hud2);
             r.SetCanvasActors(f.Hud, f.CanvasFovAngle, f.CanvasFrameSize.X * f.CanvasScale, f.CanvasFrameSize.Y * f.CanvasScale);
             // Menu brightness (UClient.Brightness, FEOptionsPage.BrightnessChanged): D3DDrv gamma ramp over the whole frame.
@@ -1568,8 +1611,19 @@ namespace HPEngine
             // Input: hpengine/Input: SDL events -> InputStage -> CoreInputSink before the Core tick. Escape is a game key.
             // Free camera (F) only with --debug-cam.
             var input = new HPEngine.Input.InputStage { Warn = Console.Error.WriteLine };
-            HPEngine.Input.TouchControls.MouseMotion = input.OnMouseMotion;   // a drawing finger moves like the mouse (iOS)
-            HPEngine.Input.TouchControls.MenuPointer = input.OnMenuTouch;   // a finger on a menu taps there (iOS)
+            HPEngine.Input.TouchControls.MouseMotion = input.OnMouseMotion;   // a drawing finger moves like the mouse
+            HPEngine.Input.TouchControls.MenuPointer = input.OnMenuTouch;   // a finger on a menu taps there
+            // Linux, a touch screen handed over as a mouse: the OS pointer in the window's pixels and the mouse devices' names
+            // (TouchControls.PointerButton).
+            HPEngine.Input.TouchControls.MouseName = id => SDL_GetMouseNameForID((SDL_MouseID)id);
+            HPEngine.Input.TouchControls.Pointer = () =>
+            {
+                float gx, gy; int wx, wy, ww, wh;
+                SDL_GetGlobalMouseState(&gx, &gy);
+                if (!SDL_GetWindowPosition(r.Window, &wx, &wy) || !SDL_GetWindowSize(r.Window, &ww, &wh) || ww <= 0 || wh <= 0) return null;
+                var (pw, ph) = r.PixelSize();
+                return ((gx - wx) * pw / ww, (gy - wy) * ph / wh);
+            };
             input.ToCanvas = ScaleCursor;
             var sink = new HPEngine.Input.CoreInputSink(host.Interp, host.Runtime) { Warn = Console.Error.WriteLine, Viewport = device };
             // iOS: UIKit shows its on-screen keyboard while text input is on, whatever SDL_ENABLE_SCREEN_KEYBOARD says, and it
@@ -1584,6 +1638,13 @@ namespace HPEngine
             (float X, float Y) cursorRaw = default;
             // A judge/bench window (hidden or scripted) never grabs the OS mouse and reads no OS input.
             bool isolated = Script is not null || OffscreenWindow;
+            void UpdateLinuxTouch()
+            {
+                if (!HPEngine.Input.TouchControls.LinuxEnabled) return;
+                var (width, height) = r.PixelSize();
+                var frame = host.Runtime.LatestFrame;
+                HPEngine.Input.TouchControls.UpdateContext(width, height, frame.PointerTracing, frame.PlayerControl, frame.PointerTracePoint, frame.Camera.FovAngle);
+            }
             bool stress = WindowStress && Script is not null;
             if (stress) Script.OsEvents = true;
             int stressFed = 0, stressForced = 0; long busyLoops = 0, lateWaits = 0;
@@ -1737,6 +1798,8 @@ namespace HPEngine
             // PlayBudget (a measurement): the map's name as of the last taken tick, the frames after a level change that are its load
             // (the first draws of the new scene), the synchronous presentations seen, the last frame's tick frame and alpha
             string budgetGame = UEGameProfile.Current.Game.ToString().ToLowerInvariant(), budgetMap = Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? "?");
+            r.Presents.Map = budgetMap; r.Presents.Origin = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency - sw.Elapsed.TotalSeconds;
+            int budgetEntry = 0;   // 1: the next frame is the first of a level's world; 2: the excused frames after it
             int budgetLoadFrames = 6, budgetSyncSeen = budgetSync; WorldFrame budgetCur = null; float budgetAlpha = -1f; double budgetFront = 0;
             WorldFrame jobBefore = null; float jobBeforeLevelTime = 0f, jobDt = 0f; int tickIndex = 0; long jobStart = 0, jobEnd = 0;
             void TickJob(float dt, int pxw, int pxh, int menuRegion, int k)
@@ -1802,7 +1865,8 @@ namespace HPEngine
                     lastUnderruns = ur; lastDropped = qd;
                 }
                 bool held = false;
-                if (sceneChanged || loadShownAt >= 0) { budgetLoadFrames = 6; budgetMap = Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? "?"); }
+                if (sceneChanged || loadShownAt >= 0) { budgetLoadFrames = 6; budgetEntry = sceneChanged ? 1 : 0; budgetMap = Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? "?"); r.Presents.Flush(budgetMap); }
+                if (loadShownAt >= 0) PlayBudget.LevelLoaded();
                 if (sceneChanged || loadShownAt >= 0) { host.Runtime.WarmSave(host.Interp); autoRate.LevelStarted(); }
                 if (sceneChanged || loadShownAt >= 0) LoadSettle.Run(Path.GetFileNameWithoutExtension(host.Runtime.LoadedMapPath ?? ""), r.TextureMemory); else LoadSettle.Ticked(budgetMap);
                 if (loadShownAt >= 0)
@@ -1813,6 +1877,7 @@ namespace HPEngine
                         while (SDL_PollEvent(&ev))
                         {
                             DisplayEvent((SDL_EventType)ev.type, r);
+                            UpdateLinuxTouch();
                             if (!isolated) HPEngine.Input.TouchControls.Feed(ev);   // a finger lifted during the load is released
                             if (!isolated && !input.PumpLoadHold(ev, sink, audio.Focus)) running = false;
                         }
@@ -1849,7 +1914,7 @@ namespace HPEngine
             // tick was not there in time: it holds the newest state) with the longest, the animation error (mean, max) and the delay.
             int psFrames = 0, psTicks = 0, psLate = 0, psHeld = 0, psFence = 0, psSlow = 0, psOff = 0, psGc = 0, psWaited = 0, psUnder = 0, psAnimN = 0; double psFenceMax = 0, psTickMax = 0, psGcMax = 0, psUnderMax = 0, psAnimSum = 0, psAnimMax = 0, psFrom = sw.Elapsed.TotalSeconds;
             double lastShownGame = double.NaN, lastShownAt = 0;
-            var vsyncModel = VsyncModel.TestHz > 0 ? new VsyncModel(VsyncModel.TestHz) : null; int vmEmpty = 0, vmHeld = 0;
+            var vsyncModel = VsyncModel.TestHz > 0 ? new VsyncModel(VsyncModel.TestHz) { Miss = VsyncModel.TestMiss } : null; int vmEmpty = 0, vmHeld = 0;
             void PaceSummary(double at)
             {
                 if (vsyncModel is not null && psFrames > 0)
@@ -1857,7 +1922,7 @@ namespace HPEngine
                     Console.WriteLine(FormattableString.Invariant($"[PaceModel] {at - psFrom:F1} s: refreshes without a new frame {vsyncModel.Empty - vmEmpty}, held presents {vsyncModel.Held - vmHeld} (HPENGINE_TEST_VSYNC={VsyncModel.TestHz})"));
                     vmEmpty = vsyncModel.Empty; vmHeld = vsyncModel.Held;
                 }
-                if (psFrames > 0) Console.WriteLine(FormattableString.Invariant($"[Pace] {at - psFrom:F1} s: frames {psFrames}, ticks {psTicks}; late frames {psLate}, held acquires {psHeld} (GPU {psFence}, max {psFenceMax:F1} ms), slow ticks {psSlow} (max {psTickMax:F1} ms), uneven ticks {psOff}, GC pauses {psGc} (max {psGcMax:F1} ms); frames that waited for a tick {psWaited}, underruns {psUnder} (max {psUnderMax:F1} ms late), animation error mean {(psAnimN > 0 ? psAnimSum / psAnimN : 0):F3} ms max {psAnimMax:F2} ms, delay {(pacer.Interpolates && threaded ? shown.Delay.Value * 1000 : 0):F1} ms"));
+                if (psFrames > 0) Console.WriteLine(FormattableString.Invariant($"[Pace] {at - psFrom:F1} s: frames {psFrames}, ticks {psTicks}; late frames {psLate}, held acquires {psHeld} (GPU {psFence}, max {psFenceMax:F1} ms), slow ticks {psSlow} (max {psTickMax:F1} ms), uneven ticks {psOff}, GC pauses {psGc} (max {psGcMax:F1} ms); frames that waited for a tick {psWaited}, underruns {psUnder} (max {psUnderMax:F1} ms late), animation error mean {(psAnimN > 0 ? psAnimSum / psAnimN : 0):F3} ms max {psAnimMax:F2} ms, delay {(pacer.Interpolates && threaded ? shown.Delay.Value * 1000 : 0):F1} ms; map {budgetMap}"));
                 psFrames = psTicks = psLate = psHeld = psFence = psSlow = psOff = psGc = psWaited = psUnder = psAnimN = 0; psFenceMax = psTickMax = psGcMax = psUnderMax = psAnimSum = psAnimMax = 0; psFrom = at;
             }
             // The previous frame is Core's too (jobBefore = LatestFrame before the tick): its actor list is one of the three
@@ -1926,9 +1991,10 @@ namespace HPEngine
                     pacerDrawHz = drawHz;
                     pacer = new FramePacer(logicHz, drawHz, pacer, everyRate: threaded);
                     if (shown is null) shown = new Shown(pacer.LogicStep); else shown.Rate(pacer.LogicStep);
-                    r.Presents.Asked = 1.0 / pacer.RenderStep; r.Presents.RateKnown = gamescopeHz > 0 && !(DrawHzOverride > 0);
+                    PlayBudget.StepMs = 1000 * pacer.LogicStep; r.Presents.Asked = 1.0 / pacer.RenderStep; r.Presents.RateKnown = gamescopeHz > 0 && !(DrawHzOverride > 0);
                     Console.WriteLine($"[Pace] logic {logicHz:F0} Hz, drawing {1.0 / pacer.RenderStep:F1} Hz{(pacer.Interpolates ? " (interpolation)" : "")}"
-                        + $" ({(DrawHzOverride > 0 ? "--draw-hz" : gamescopeHz > 0 ? "gamescope" : r.Presents.Hz > 0 ? "measured present rate" : "display mode")})");
+                        + $" ({(DrawHzOverride > 0 ? "--draw-hz" : gamescopeHz > 0 ? "gamescope" : r.Presents.Hz > 0 ? "measured present rate" : "display mode")})"
+                        + (FramePacer.Slack != FramePacer.DefaultSlack ? FormattableString.Invariant($", HPENGINE_TEST_SLACK={FramePacer.Slack}") : ""));
                     if (!displayLogged) { displayLogged = true; LogDisplay("start", r); WindowsTimer.Log("[Pace]"); SystemLoad.Start(); }
                 }
                 // While the Core thread runs a tick no tick is due, only a frame (none while Core's presentation holds the
@@ -1964,6 +2030,7 @@ namespace HPEngine
                 WindowViewport?.Settle();   // a resize the window finishes after Resize returned (macOS fullscreen animation)
                 if (coreIdle)
                 {
+                    UpdateLinuxTouch();
                     SDL_Event e;
                     while (SDL_PollEvent(&e))
                     {
@@ -1971,7 +2038,7 @@ namespace HPEngine
                         DisplayEvent((SDL_EventType)e.type, r);
                         WindowJournal.Event((SDL_EventType)e.type, r.Window);
                         if (isolated) continue;   // judge/bench window: scripted input only
-                        HPEngine.Input.TouchControls.Feed(e);
+                        if (HPEngine.Input.TouchControls.Feed(e)) continue;   // the touch path's alone (Linux: the compositor's pointer)
                         var type = (SDL_EventType)e.type;
                         if (type == SDL_EventType.SDL_EVENT_WINDOW_FOCUS_GAINED) { Console.WriteLine("[Focus] gained"); focusEverGained = true; }
                         if (!input.OnWindowEvent(e, sink, audio.Focus)) { running = false; break; }
@@ -2003,9 +2070,13 @@ namespace HPEngine
                 // macOS: activation can go back to the launcher before the window ever had focus (focus log 2026-12-18, HP2:
                 // game 0.3 s, launcher 11.9 s, the game only after a click at 13.5 s); the launcher keeps yielding while it is
                 // active, so the game asks again, at most twice a second, only while the frontmost app is its parent (the
-                // launcher), never taking activation from another app the player switched to.
+                // launcher), never taking activation from another app the player switched to. The same while this app is
+                // already the frontmost one and its window still has no input focus (run log 2026-12-25: 10 s so): the
+                // activation came after the first request's raise, and a raise of the frontmost app's own window takes
+                // nothing from anybody.
                 else if (activationAsked && !focusEverGained && !isolated && OperatingSystem.IsMacOS()
-                         && sw.Elapsed.TotalSeconds - activationAskedAt >= 0.5 && HPEngine.Input.SdlMouseCapture.MacFrontmostIsParent())
+                         && sw.Elapsed.TotalSeconds - activationAskedAt >= 0.5
+                         && (HPEngine.Input.SdlMouseCapture.MacFrontmostIsParent() || HPEngine.Input.SdlMouseCapture.MacFrontmostIsSelf()))
                 { activationAskedAt = sw.Elapsed.TotalSeconds; HPEngine.Input.SdlMouseCapture.MacActivate(r.Window); }
                 // Stress: every second tick ends between the poll and the dispatch decision (its requests served meanwhile).
                 if (stress && !coreIdle && (tickIndex & 1) == 0)
@@ -2184,7 +2255,7 @@ namespace HPEngine
                 {
                     double v0 = sw.Elapsed.TotalSeconds, vw = vsyncModel.Present(v0);
                     if (vw > 0) SDL_DelayPrecise((ulong)(vw * 1e9));
-                    r.Presents.Acquired(v0, v0 + vw);
+                    r.Presents.Logging = true; r.Presents.Acquired(v0, v0 + vw);
                     shownAt = vsyncModel.LastShown;
                 }
                 TracePresent(r.HideWorld ? 'g' : 'w', t1, r.Offscreen ? -1 : r.Presents.LastWait, prevFrame is null ? -1f : alpha);   // g: the travel gate (black, no world); draw: this frame's build + render; walloc: MB the window thread allocated so far
@@ -2218,9 +2289,11 @@ namespace HPEngine
                         if (pacer.Interpolates && prevFrame is not null && alpha >= 1f && budgetAlpha >= 1f && ReferenceEquals(cur, budgetCur)) PlayBudget.Stale();
                         budgetCur = cur; budgetAlpha = prevFrame is null ? -1f : alpha;
                         bool bl = r.HideWorld || budgetSync != budgetSyncSeen || budgetLoadFrames > 0;
+                        int entry = r.HideWorld || budgetSync != budgetSyncSeen || budgetLoadFrames == 0 ? 0 : budgetEntry;
+                        if (entry == 1) budgetEntry = 2;
                         budgetSyncSeen = budgetSync; if (budgetLoadFrames > 0) budgetLoadFrames--;
                         PlayBudget.Shown(underMs, animErrMs, shown.Delay.Value * 1000);
-                        PlayBudget.Presented(budgetGame, budgetMap, tickIndex, 1000 * pacer.RenderStep, bl, hitchPrevAcq, drawMs: (hp - t1) * 1000.0 / Stopwatch.Frequency, frontMs: budgetFront + hitchServiceMs, lateMs: budgetLate); budgetFront = 0;
+                        PlayBudget.Presented(budgetGame, budgetMap, tickIndex, 1000 * pacer.RenderStep, bl, hitchPrevAcq, drawMs: (hp - t1) * 1000.0 / Stopwatch.Frequency, frontMs: budgetFront + hitchServiceMs, lateMs: budgetLate, entry: entry, gpuMs: r.Offscreen ? r.LastGpuWait * 1000 : -1); budgetFront = 0;
                     }
                     UESlow.Clear();   // the window thread's list: the next frame's new textures
                     hitchLastPresent = hp; hitchTex = r.TextureCount; hitchLastPause = hitchPause; hitchTakeMs = hitchServiceMs = HitchAfterTickMs = HitchHoldMs = 0; HitchTiles = 0;
@@ -2253,7 +2326,7 @@ namespace HPEngine
                     pendingShot = null;
                 }
                 r.HideWorld = false;
-                bool queueFull = !r.Offscreen && r.Presents.TakeFull();
+                bool queueFull = (!r.Offscreen || vsyncModel is not null) && r.Presents.TakeFull();
                 pacer.RenderDone(now, queueFull);
                 if (queueFull && threaded && pacer.Interpolates) shown.Skipped(pacer.RenderStep);
                 double rms = (Stopwatch.GetTimestamp() - t1) * 1000.0 / Stopwatch.Frequency;
@@ -2284,6 +2357,7 @@ namespace HPEngine
             double secs = sw.Elapsed.TotalSeconds;
             if (PerfTitle || QuitAfter > 0 || Script is not null)
                 Console.WriteLine(FormattableString.Invariant($"[Perf] {(threaded ? "core thread" : "single thread")}: {allFrames} frames, {allTicks} ticks in {secs:F1} s — {allFrames / secs:F1} fps, {allTicks / secs:F1} ticks/s, Core tick {allCore / Math.Max(1, allTicks):F2} ms, frame {allRend / Math.Max(1, allFrames):F2} ms; Core presented {fadeFrames} fade frames, {loadScreens} loading screens; {MainThread.Served} Core-thread requests served"));
+            r.Presents.Flush();
             PlayBudget.Close(UEGameProfile.Current.Game.ToString().ToLowerInvariant());
             if (hitchCount > 0) Console.WriteLine($"[Hitch] {hitchCount} hitch records this session{(hitchCount > 200 ? " (the first 200 logged)" : "")}");
             // audit/lifecycle_check.sh: the port caches' verify switches (each recomputes a cached answer and compares) — how many

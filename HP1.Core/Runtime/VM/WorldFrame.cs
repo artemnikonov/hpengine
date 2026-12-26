@@ -620,6 +620,14 @@ namespace HP1.UEScript
         }
     }
 
+    // NOT ORIGINAL (touch controls): WorldFrame.PointerTracePoint.
+    public readonly struct TracePoint
+    {
+        public readonly bool Valid;
+        public readonly float X, Y;
+        public TracePoint(bool valid, float x, float y) { Valid = valid; X = x; Y = y; }
+    }
+
     // The viewport camera (UGameEngine::Draw, Engine 0x1039fab1..0x1039fdd2):
     // the view starts at the player pawn (location/rotation/FOV), then the
     // pawn's PlayerCalcView(out ViewActor, out Location, out Rotation) may
@@ -944,12 +952,18 @@ namespace HP1.UEScript
 
         // NOT ORIGINAL (iOS touch controls, 2026-11-27): the player is in the spell lesson's SpellLearning state (set by
         // SpellLearnTrigger before Template/Draw/Judge and left when the lesson ends), where the PC mouse (left button =
-        // Cast) moves the wand. The frontend's touch controls then draw with a finger instead of showing sticks. Read only.
+        // Cast) moves the wand, and the console's UWindow is not up (a menu opened during the lesson has the pointer).
+        // The frontend's touch controls then draw with a finger instead of showing sticks. Read only.
         public readonly bool PointerTracing;
         // NOT ORIGINAL (iOS touch controls, 2026-11-27): the player directly controls Harry: not paused (Pauser), the world
         // drawn (no menu book), the HUD not in cut-scene mode (baseHud.bCutSceneMode), the console's UWindow not up
         // (bUWindowActive) and no spell lesson (PointerTracing). The touch sticks and buttons work only then. Read only.
         public readonly bool PlayerControl;
+        // NOT ORIGINAL (touch controls, 2026-12-25): where the spell lesson's wand is in the view while the lesson waits for
+        // the drawing (SpellLearnTrigger in state Draw, its Wand alive): the wand's Location in the frame camera's axes as
+        // tangents, X = right / forward, Y = up / forward. The touch controls bring the wand under a finger that lands
+        // elsewhere, through the mouse's own events. Valid false: no drawing lesson (or the wand is not in front). Read only.
+        public readonly TracePoint PointerTracePoint;
 
         // Full-screen flash/fade of the viewport actor - see ViewFlashState.
         public readonly ViewFlashState ViewFlash;
@@ -1054,10 +1068,10 @@ namespace HP1.UEScript
             int canvasScale = 1, IReadOnlyDictionary<string, string> textureFrames = null,
             IReadOnlyList<ScriptedTexels> scriptedTexels = null, bool pointerTracing = false, bool playerControl = false,
             IReadOnlyDictionary<string, int> precacheBits = null,
-            float canvasFovAngle = 0f, (int X, int Y) canvasFrameSize = default)
+            float canvasFovAngle = 0f, (int X, int Y) canvasFrameSize = default, TracePoint pointerTracePoint = default)
         {
             CanvasFovAngle = canvasFovAngle; CanvasFrameSize = canvasFrameSize;
-            PointerTracing = pointerTracing; PlayerControl = playerControl;
+            PointerTracing = pointerTracing; PlayerControl = playerControl; PointerTracePoint = pointerTracePoint;
             PrecacheBits = precacheBits ?? _noPrecacheBits;
             ScriptedTexels = scriptedTexels ?? System.Array.Empty<ScriptedTexels>();
             DrawOrder = drawOrder; CanvasScale = canvasScale; TextureFrames = textureFrames ?? _noTextureFrames;
@@ -1959,6 +1973,17 @@ namespace HP1.UEScript
             }
         }
 
+        // A steady light (LightType 1: its type function is the constant 1, no frame clock, random table or palette) as the
+        // frame's snapshot of it would feed the lightmaps (MoverMode3.FromSnapshot of Project), read off the live actor;
+        // null for a destroyed actor or any other light type. Property reads only. For the lightmap static parts filled
+        // at the end of a load (LevelSurfLightmapRuntime.FillStaticAhead), which the first frame compares with its own.
+        internal static MoverMode3.LightIn? SteadyLightIn(UEObject a)
+        {
+            if (a is null || a.Destroyed || UEValue.AsByte(a.GetProp(PK.LightType)) != 1) return null;
+            return MoverMode3.From(a.GetI(PK.ExportIndex), a.GetProp(PK.Name)?.ToString(), a.GetV(PK.Location),
+                a.GetProp(PK.DrawScale) is { } ds ? UEValue.AsFloat(ds) : 1f, ProjectLight(a));
+        }
+
         static LightState ProjectLight(UEObject a, bool outsideFrame = false)
         {
             int radius = UEValue.AsByte(a.GetProp(PK.LightRadius));
@@ -2217,10 +2242,12 @@ namespace HP1.UEScript
             if (n < list.Count) list.RemoveRange(n, list.Count - n);
             if (scratch is not null) FrameActorIndex.Publish(scratch.Indexes[scratch.Index], new(slots.Ids, 0, n), new(slots.Exports, 0, n), new(slots.LightTypes, 0, n));
             bool paused = !string.IsNullOrEmpty(actors0?.GetProp(PK.Pauser)?.ToString());
-            bool tracing = string.Equals(player?.CurrentStateName, "SpellLearning", System.StringComparison.OrdinalIgnoreCase);
-            bool control = player is { Destroyed: false } && !paused && drawWorld && !tracing
-                && !UEInterpreter.ToBool((player.GetProp(PK.myHUD) as UEObject)?.GetProp(PK.bCutSceneMode))
-                && !UEInput.MenuActive((player.GetProp(PK.Player) as UEObject)?.GetProp(PK.Console) as UEObject);
+            bool lesson = string.Equals(player?.CurrentStateName, "SpellLearning", System.StringComparison.OrdinalIgnoreCase);
+            bool menu = UEInput.MenuActive((player?.GetProp(PK.Player) as UEObject)?.GetProp(PK.Console) as UEObject);
+            // A menu opened during the lesson has the pointer: a finger there taps the menu, it does not draw.
+            bool tracing = lesson && !menu;
+            bool control = player is { Destroyed: false } && !paused && drawWorld && !lesson
+                && !UEInterpreter.ToBool((player.GetProp(PK.myHUD) as UEObject)?.GetProp(PK.bCutSceneMode)) && !menu;
             return new WorldFrame(tick, label, list, camera,
                 audio ?? _noAudio, music, hud ?? _noHud,
                 particles ?? _noParticles,
@@ -2235,7 +2262,23 @@ namespace HP1.UEScript
                 enhancedVisuals: enhancedVisuals, drawn: drawn, drawnTextures: drawnTextures,
                 audioCallStops: audioCallStops, audioMixDt: audioMixDt, drawOrder: drawOrder, canvasScale: canvasScale,
                 textureFrames: textureFrames,
-                pointerTracing: tracing, playerControl: control);
+                pointerTracing: tracing, playerControl: control,
+                pointerTracePoint: tracing ? ProjectTracePoint(actors, player, camera) : default);
+        }
+
+        // WorldFrame.PointerTracePoint: the wand of the SpellLearnTrigger that is in state Draw for this player.
+        static TracePoint ProjectTracePoint(IEnumerable<UEObject> actors, UEObject player, CameraSnapshot camera)
+        {
+            if (!camera.Valid) return default;
+            foreach (UEObject a in actors)
+            {
+                if (a is null || a.Destroyed || !string.Equals(a.CurrentStateName, "Draw", System.StringComparison.OrdinalIgnoreCase)
+                    || !UEInterpreter.ClassIsA(a.Class, "SpellLearnTrigger") || !ReferenceEquals(a.GetProp("Player"), player)) continue;
+                if (a.GetProp("Wand") is not UEObject { Destroyed: false } wand) return default;
+                UEVector v = UEValue.UnRotateVector(UEInterpreter.AsVector3(wand.GetProp(PK.Location)) - camera.Location, camera.Rotation);
+                return v.x > 0f ? new TracePoint(true, v.y / v.x, v.z / v.x) : default;
+            }
+            return default;
         }
 
         // Galaxy UpdateReverb (FUN_106095c4): the zone is Region.Zone (+0xa0) of the viewport actor's

@@ -77,6 +77,7 @@ namespace HP1.Core
         public uint[] Dwords00;                      // +0
         public FSkelLodItem0C[] Items0C;             // +0xc
         public int Int18;                            // +0x18
+        [NonSerialized] public int SkinFloats;                       // NOT ORIGINAL, allocation only: the floats UE2SkeletalSkin.Skin last wrote for this LOD (0: not skinned yet)
         public FSkelLodSection[] Sections1C, Sections28;   // +0x1c, +0x28
         public FRawIndexBuffer IndexBuffer34, IndexBuffer50;   // +0x34, +0x50
         public FSkinVertexStream VertexStream6C;     // +0x6c

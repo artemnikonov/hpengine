@@ -229,7 +229,7 @@ namespace HP1.UEScript
             m.Level.TravelInfo = travel ?? NewInfo();
             g.Map = m;
             m.PlayTravel(url, old);
-            if (!HP1.Core.UELevelRelease.Hold("scratch")) { UEHp3ModelPrimitive.LevelGone(); UEHp3LineCheck.LevelGone(); Render.UE2FrameRecycle.LevelGone(); }
+            if (!HP1.Core.UELevelRelease.Hold("scratch")) { UEHp3ModelPrimitive.LevelGone(); UEHp3LineCheck.LevelGone(); Render.UE2FrameRecycle.LevelGone(); Render.UE2TickScratch.LevelGone(); }
             old.Release();
             if (HP1.Core.UELevelRelease.Poison) g.Boot.CheckSession(m);
             g.LastUrl = url.Copy();

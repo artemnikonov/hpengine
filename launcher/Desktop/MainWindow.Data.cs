@@ -139,7 +139,27 @@ public sealed partial class MainWindow
         return await d.ShowDialog<int>(this);
     }
 
-    public async Task ChangeData(DataMode mode, string target)
+    // At start (Opened): a move into a chosen folder that was killed left an unfinished copy there (DataLocation.Interrupted).
+    // Said once per start, with the folder in use named: Move Again (the copy is removed by its journal, then the move runs
+    // from the beginning), Remove Copy, or Cancel (asked again at the next start). Nothing is removed without the answer.
+    public async Task AskInterrupted()
+    {
+        if (_location == null || _location.Problem != null || _defaultRoot == null || _running || _playing || _moveCancel != null) return;
+        var log = new List<string>();
+        var pending = DataLocation.Interrupted(_appDir, _defaultRoot, log);
+        foreach (string l in log) Console.Error.WriteLine(l);
+        if (pending == null) return;
+        int a = await Ask(Tr.T("A data move did not finish"), DataTexts.Interrupted(pending.To, pending.Bytes, _location.Root), Tr.T("Remove Copy"), Tr.T("Move Again"));
+        if (a == 2) await ChangeData(DataMode.Custom, pending.To, true);
+        else if (a == 1)
+        {
+            try { await Task.Run(() => DataLocation.Discard(_appDir, _defaultRoot, log)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _launcherError = DataTexts.Error("copy", pending.To, e.Message, _location.Root); Refresh(); }
+        }
+    }
+
+    // confirmed: the player has already said "move" (AskInterrupted), so a plan to move is not asked about again.
+    public async Task ChangeData(DataMode mode, string target, bool confirmed = false)
     {
         if (_running || _playing || _moveCancel != null) return;
         _launcherError = null;
@@ -149,7 +169,8 @@ public sealed partial class MainWindow
         catch (Exception e) when (e is DataLocationException or IOException or UnauthorizedAccessException) { _launcherError = Text(e); Refresh(); return; }
         Refresh();
         bool move = false;
-        if (plan.Kind == "move")
+        if (plan.Kind == "move" && confirmed) move = true;
+        else if (plan.Kind == "move")
         {
             int a = await Ask(Tr.T("Move your data?"), Tr.F("From: %@\nTo: %@\nSize: %@\n\nMove copies everything, checks the copy, and only then removes the old files. Start Empty leaves your data where it is and starts fresh in the new folder. The launcher restarts afterwards.",
                 plan.From, plan.To, DataTexts.Size(plan.Bytes)), Tr.T("Start Empty"), Tr.T("Move"));
@@ -158,7 +179,7 @@ public sealed partial class MainWindow
         }
         else if (plan.Kind == "adopt")
         {
-            if (await Ask(Tr.T("Use the data in this folder?"), Tr.F("%@ already holds HPEngine data. HPEngine will use it as it is. Your current data stays in %@. The launcher restarts afterwards.", plan.To, plan.From), Tr.T("Use This Folder")) == 0) return;
+            if (await Ask(Tr.T("Use the data in this folder?"), DataTexts.Adopt(plan.To, plan.From, plan.Older ? DataLocation.DateText(plan.ToTime) : null, plan.Older ? DataLocation.DateText(plan.FromTime) : null), Tr.T("Use This Folder")) == 0) return;
         }
         else if (await Ask(Tr.T("Use this folder?"), Tr.F("HPEngine will keep games, saves and settings in %@. The launcher restarts afterwards.", plan.To), Tr.T("Use This Folder")) == 0) return;
         _moveCancel = new CancellationTokenSource(); _moveStep = "copy"; _moveDone = 0; _moveTotal = plan.Bytes; _moveStop.IsEnabled = true;

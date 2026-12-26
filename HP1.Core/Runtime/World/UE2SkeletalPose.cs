@@ -440,11 +440,12 @@ namespace HP1.Core
 
         // Original: Core.dll ?Matrix@FCoords@@QBE?AVFMatrix@@XZ [HP3 0x101336c0]
         // Rows 0..2 = (X.i, Y.i, Z.i, 0); row 3 = ((-O.z A.z + -O.y A.y) + -O.x A.x) for A = X, Y, Z (fchs on each O load), then 1.
-        public static float[] CoordsMatrix(FCoords c)
+        // into (allocation only, NOT ORIGINAL; here and in MeshToWorldMatrix): the array the result is written to; null: a new one
+        public static float[] CoordsMatrix(FCoords c, float[] into = null)
         {
             double ox = -(double)c.Origin.x, oy = -(double)c.Origin.y, oz = -(double)c.Origin.z;
             float Dot(in UEVector a) => (float)((oz * a.z + oy * a.y) + ox * a.x);
-            return new float[] { c.X.x, c.Y.x, c.Z.x, 0, c.X.y, c.Y.y, c.Z.y, 0, c.X.z, c.Y.z, c.Z.z, 0, Dot(c.X), Dot(c.Y), Dot(c.Z), 1 };
+            return UEHp3Matrix.Set(into, c.X.x, c.Y.x, c.Z.x, 0, c.X.y, c.Y.y, c.Z.y, 0, c.X.z, c.Y.z, c.Z.z, 0, Dot(c.X), Dot(c.Y), Dot(c.Z), 1);
         }
 
         // FMatrix::TransformFPlane, inline in GetBoneCoords (0x104e680b..0x104e6890): ((P0 M0j + P1 M1j) + P2 M2j) + P3 M3j,
@@ -461,24 +462,25 @@ namespace HP1.Core
         // (+0x88), negated, goes into row 3 through the 3x3 (z only without the z-offset case); the z-offset case with bones lowers
         // row 3 z by +0x2e4, and by 5.0 more [0x10667134] when the actor has a physics mode.
         // Original: Engine.dll ?MeshToWorld@USkeletalMeshInstance@@UAE?AVFMatrix@@XZ [HP3 thunk 0x10305272, body 0x104e80c0]
-        public float[] MeshToWorldMatrix(in UE2PoseActor a)
+        public float[] MeshToWorldMatrix(in UE2PoseActor a, float[] into = null)
         {
+            static float[] T() => HP1.UEScript.Render.UE2TickScratch.M16();   // the factors and partial products die here
             UE2SkeletalMesh m = Mesh;
             float ds = a.DrawScale;
             float sx = (float)((double)(float)((double)ds * a.DrawScale3D.x) * m.Float7C);
             float sy = (float)((double)(float)((double)ds * a.DrawScale3D.y) * m.Float80);
             float sz = (float)((double)ds * a.DrawScale3D.z * m.Float84);
-            float[] scale = { sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, 0, 0, 0, 1 };
+            float[] scale = UEHp3Matrix.Set(T(), sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, 0, 0, 0, 1);
             float[] r;
             if (Int7C != 0)
-                r = UE2Math.MatMul(UE2Math.MatMul(scale, UE2Math.RotationMatrix(a.Rotation)), UE2Math.TranslationMatrix(a.Location.x, a.Location.y, a.Location.z));
+                r = UE2Math.MatMul(UE2Math.MatMul(scale, UE2Math.RotationMatrix(a.Rotation, T()), T()), UE2Math.TranslationMatrix(a.Location.x, a.Location.y, a.Location.z, T()), into);
             else
             {
                 float tx = (float)((double)(float)((double)a.Location.x + a.PrePivot.x) + a.Vector2AC.x);
                 float ty = (float)((double)(float)((double)a.Location.y + a.PrePivot.y) + a.Vector2AC.y);
                 float tz = (float)((double)(float)((double)a.Location.z + a.PrePivot.z) + a.Vector2AC.z);
-                r = UE2Math.MatMul(UE2Math.MatMul(UE2Math.MatMul(scale, UE2Math.RotationMatrix(new UERotator(m.Int94, m.Int98, m.Int9C))),
-                    UE2Math.RotationMatrix(a.Rotation)), UE2Math.TranslationMatrix(tx, ty, tz));
+                r = UE2Math.MatMul(UE2Math.MatMul(UE2Math.MatMul(scale, UE2Math.RotationMatrix(new UERotator(m.Int94, m.Int98, m.Int9C), T()), T()),
+                    UE2Math.RotationMatrix(a.Rotation, T()), T()), UE2Math.TranslationMatrix(tx, ty, tz, T()), into);
             }
             if (Int78 == 0 && Int7C == 0)
             {
@@ -504,8 +506,8 @@ namespace HP1.Core
             if ((BoneCoords.Length == 0 || PoseTicks < ticks) && Owner is not null) GetFrame(Owner.PoseActor, ticks);
             if (BoneCoords.Length == 0 || bone >= (uint)BoneCoords.Length) return UE2Math.Unit;
             UE2PoseActor a = (Owner ?? throw new NullReferenceException("HP3 GetBoneCoords: no actor (the original reads through NULL)")).PoseActor;
-            float[] m2w = MeshToWorldMatrix(a);
-            float[] r = UE2Math.MatMul(CoordsMatrix(BoneCoords[bone]), m2w);
+            float[] m2w = MeshToWorldMatrix(a, HP1.UEScript.Render.UE2TickScratch.M16());   // read below only
+            float[] r = UE2Math.MatMul(CoordsMatrix(BoneCoords[bone], HP1.UEScript.Render.UE2TickScratch.M16()), m2w, HP1.UEScript.Render.UE2TickScratch.M16());
             UEVector x = TransformPlane(1, 0, 0, 0, r); UE2Math.Normalize(ref x);
             UEVector y = TransformPlane(0, 1, 0, 0, r); UE2Math.Normalize(ref y);
             UEVector z = TransformPlane(0, 0, 1, 0, r); UE2Math.Normalize(ref z);
@@ -537,9 +539,11 @@ namespace HP1.Core
         public bool AttachmentPlacement(UEName bone, UEVector relativeLocation, UERotator relativeRotation, out UEVector location, out UERotator rotation)
         {
             location = default; rotation = default;
-            int alias = Array.FindIndex(Mesh.Names2F0, n => Same(n, bone));
+            int alias = -1;
+            for (int i = 0; i < Mesh.Names2F0.Length; i++) if (Same(Mesh.Names2F0[i], bone)) { alias = i; break; }
             UEName name = alias == -1 ? bone : Mesh.Names2FC[alias];
-            int b = Array.FindIndex(Mesh.Bones1E0, x => Same(name, x.Name00));
+            int b = -1;
+            for (int i = 0; i < Mesh.Bones1E0.Length; i++) if (Same(name, Mesh.Bones1E0[i].Name00)) { b = i; break; }
             if (b < 0 || b >= BoneCoords.Length)
             {
                 Owner?.Log($"Attachment not found for bone {bone?.Value ?? "None"}");

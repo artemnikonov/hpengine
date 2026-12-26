@@ -33,6 +33,9 @@ namespace HPEngine
     ///          processor, ms runnable but not given one (Linux /proc/thread-self/schedstat), page faults (stat). A tick's
     ///          coretick - ccpu - crun is time it slept (a lock, the collector's suspension, a request to the window thread, the join
     ///          of the frame's lightmap worker); "[BudgetRun]" has its percentiles over every tick (tick-asleep, tick-invoke).
+    /// Rule 4 (DECISIONS 2026-12-25 "A logic tick fits its step"): no Core tick of steady play costs more than the step the
+    ///          display needs (one refresh period). Per map visit a "[BudgetTick]" line: the ticks that ended in intervals of
+    ///          play (not a load's), their mean / percentiles / max and how many were over the step.
     /// </summary>
     static class PlayBudget
     {
@@ -108,7 +111,7 @@ namespace HPEngine
 
         // ---- the Core thread's part of the interval, added at each tick's end and taken by the next presented frame
         static readonly object Gate = new();
-        static long cRead, cWrite, cAlloc; static int cTicks, cAllocTicks; static int cNew, cJit; static double cNewMs, cJitMs, cTickMs, cTickCpu, cTickRun; static long cFaults; static string cText = ""; static int cInv; static double cInvMs; static string cInvName;
+        static long cRead, cWrite, cAlloc; static int cTicks, cAllocTicks, cSlowTicks; static int cNew, cJit; static double cNewMs, cJitMs, cTickMs, cTickCpu, cTickRun; static long cFaults; static string cText = ""; static int cInv; static double cInvMs; static string cInvName;
         [ThreadStatic] static long t_r0, t_w0, t_a0, t_t0; [ThreadStatic] static Sched t_s0;
         public static void CoreBegin()
         {
@@ -123,6 +126,23 @@ namespace HPEngine
         public static void CoreInvoked(double ms, string name) { t_inv++; t_invMs += ms; if (ms >= t_invMax) { t_invMax = ms; t_invName = name; } }
         static long s_coreSince;   // the start of the Core tick in progress, 0 between ticks (read by the window thread: `busy=`)
         // after the tick, before the thread's UESlow list is taken or cleared
+        // A LEVEL'S ENTRY (DECISIONS 2026-12-25 "A level's entry"). From LevelLoaded (the tick that loaded a level was taken;
+        // the start of the run) to the first frame of that level's world, what the Core thread makes is made by the level's
+        // own first ticks with its loading picture still shown: kept apart from the intervals' counters (a frame of the
+        // loading picture presented in between takes those) and printed by that first frame's "[Entry]" line.
+        static bool eOn = true; static int eNew, eTicks; static double eNewMs, eTickMs; static string eText = "";
+        public static void LevelLoaded() { if (On) lock (Gate) { eOn = true; eNew = eTicks = 0; eNewMs = eTickMs = 0; eText = ""; } }
+
+        // THE CLASS RULES' COUNTERS (DECISIONS 2026-12-25 "Missed refreshes outside rules 1-3"), per map in "[BudgetSum]", loads
+        // apart, whether or not a refresh was missed: slowticks - Core ticks longer than one logic step (StepMs, set by the
+        // window loop; 0: not counted - HP3 ticks back to back); slowdraws - frames whose draw plus the window thread's other
+        // work took DrawShare of the period or more; sched - frames whose thread was runnable without a processor for
+        // SchedRunMs or more or started SchedLateMs or more after its due time.
+        public static double StepMs;
+        public const double DrawShare = 0.75, SchedRunMs = 1, SchedLateMs = 2;
+        static int sumSlowTicks, sumSlowDraws, sumSched;
+        static readonly System.Collections.Generic.List<float> s_gpu = new();
+
         public static void CoreEnd()
         {
             if (!On) return;
@@ -137,13 +157,30 @@ namespace HPEngine
                 if (ms >= cTickMs) { cTickCpu = (sc.CpuNs - t_s0.CpuNs) / 1e6; cTickRun = (sc.WaitNs - t_s0.WaitNs) / 1e6; cInv = t_inv; cInvMs = t_invMs; cInvName = t_invName; }
                 s_invoked.Add((float)t_invMs);
                 long ta = GC.GetAllocatedBytesForCurrentThread() - t_a0;
-                cRead += r - t_r0; cWrite += w - t_w0; cAlloc += ta; cTicks++; if (ta > 0) cAllocTicks++;
+                cRead += r - t_r0; cWrite += w - t_w0; cAlloc += ta; cTicks++; if (ta > 0) cAllocTicks++; if (StepMs > 0 && ms > StepMs) cSlowTicks++;
                 cNew += items; cNewMs += itemsMs; cJit += jit; cJitMs += jitMs; cTickMs = Math.Max(cTickMs, ms);
                 if (text.Length > 0) cText += " core:" + text;
+                if (eOn) { eNew += items; eNewMs += itemsMs; eTicks++; eTickMs = Math.Max(eTickMs, ms); if (text.Length > 0) eText += " core:" + text; }
+                if (cPend.Count < 100_000) cPend.Add((float)ms);
                 if (s_ticks.Count < 2_000_000) { s_ticks.Add((float)ms); if (sc.CpuNs != 0) s_asleep.Add((float)Math.Max(0, ms - (sc.CpuNs - t_s0.CpuNs) / 1e6 - (sc.WaitNs - t_s0.WaitNs) / 1e6)); }
             }
         }
 
+        // Rule 4: the Core ticks that ended since the last presented frame (under Gate), and the ticks of the map visit's
+        // intervals of play with the step they are judged against (window thread)
+        static readonly System.Collections.Generic.List<float> cPend = new(), wPend = new(), mapTicks = new();
+        static double mapStep; static string mapOf;
+        static void TickLine(string game)
+        {
+            if (mapOf is not null && mapTicks.Count > 0)
+            {
+                float[] t = mapTicks.ToArray(); Array.Sort(t);
+                float P(double q) => t[Math.Min(t.Length - 1, (int)(q * t.Length))];
+                double sum = 0; int over = 0; foreach (float x in t) { sum += x; if (x > mapStep) over++; }
+                Console.WriteLine(FormattableString.Invariant($"[BudgetTick] {game} map={mapOf} step={mapStep:F2} ticks={t.Length} mean={sum / t.Length:F2} p50={P(0.5):F2} p90={P(0.9):F2} p99={P(0.99):F2} max={t[^1]:F1} over={over}"));
+            }
+            mapTicks.Clear();
+        }
         // every Core tick's time, for the p50 / p99 of the run ("[BudgetRun]" at the end)
         static readonly System.Collections.Generic.List<float> s_ticks = new();
         // ... and the part of it the thread was neither on a processor nor waiting for one (Linux): asleep in a lock, the
@@ -211,7 +248,11 @@ namespace HPEngine
         /// acquireMs: the present's wait for the swapchain (0 where there is none). drawMs: this frame on the window thread, from
         /// its start to here (build, draw, submit, acquire). frontMs: the window thread's other work since the last frame (taking
         /// a tick's result, serving the Core thread). lateMs: how long after its due time the frame started.</summary>
-        public static void Presented(string game, string map, int tick, double periodMs, bool load, double acquireMs = 0, double drawMs = 0, double frontMs = 0, double lateMs = 0)
+        // entry (DECISIONS 2026-12-25 "A level's entry"): 1 the first frame of a level's world, whose interval holds the
+        // level's first tick and the scene's build: a "[Entry]" line says what the two threads made in it, still behind the
+        // loading picture; 2 a later frame of the excused load frames: the level is on the screen, so rule 3 counts what it
+        // makes ("[First]") though the other rules do not judge the interval yet.
+        public static void Presented(string game, string map, int tick, double periodMs, bool load, double acquireMs = 0, double drawMs = 0, double frontMs = 0, double lateMs = 0, int entry = 0, double gpuMs = -1)
         {
             if (!On) return;
             JitLog.Presented(load, tick, map);
@@ -222,9 +263,9 @@ namespace HPEngine
             TimeSpan pause = GC.GetTotalPauseDuration(); int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
             UESlow.FirstTime(out int items, out double itemsMs, out int jit, out double jitMs, out string text);
             UESlow.Clear();
-            long cr, cw, ca, cf; int cn, cj, ci, ctk, cat; double cnMs, cjMs, cTick, cCpu, cRun, ciMs; string ct, ciName;
+            long cr, cw, ca, cf; int cn, cj, ci, ctk, cat, cst; double cnMs, cjMs, cTick, cCpu, cRun, ciMs; string ct, ciName;
             long since = Volatile.Read(ref s_coreSince); double busyMs = since != 0 ? Stopwatch.GetElapsedTime(since).TotalMilliseconds : 0;
-            lock (Gate) { ctk = cTicks; cat = cAllocTicks; cTicks = cAllocTicks = 0; cr = cRead; cw = cWrite; ca = cAlloc; cf = cFaults; cn = cNew; cj = cJit; cnMs = cNewMs; cjMs = cJitMs; cTick = cTickMs; cCpu = cTickCpu; cRun = cTickRun; ct = cText; ci = cInv; ciMs = cInvMs; ciName = cInvName; cInv = 0; cInvMs = 0; cInvName = null; cRead = cWrite = cAlloc = cFaults = 0; cNew = cJit = 0; cNewMs = cJitMs = cTickMs = cTickCpu = cTickRun = 0; cText = ""; }
+            lock (Gate) { ctk = cTicks; cat = cAllocTicks; cst = cSlowTicks; cTicks = cAllocTicks = cSlowTicks = 0; cr = cRead; cw = cWrite; ca = cAlloc; cf = cFaults; cn = cNew; cj = cJit; cnMs = cNewMs; cjMs = cJitMs; cTick = cTickMs; cCpu = cTickCpu; cRun = cTickRun; ct = cText; ci = cInv; ciMs = cInvMs; ciName = cInvName; cInv = 0; cInvMs = 0; cInvName = null; cRead = cWrite = cAlloc = cFaults = 0; cNew = cJit = 0; cNewMs = cJitMs = cTickMs = cTickCpu = cTickRun = 0; cText = ""; wPend.Clear(); wPend.AddRange(cPend); cPend.Clear(); }
             items += wNew; itemsMs += wNewMs; text = (text.Length > 0 ? " window:" + text : "") + wText;
             bool st = starved; int stl = stale, wtd = waited; double und = under, aerr = animErr, dly = shownDelay;
             wNew = 0; wNewMs = 0; wText = ""; starved = false; stale = 0; waited = 0; under = 0; animErr = -1; shownDelay = -1;
@@ -238,9 +279,17 @@ namespace HPEngine
                 Console.WriteLine(FormattableString.Invariant($"[Budget] {game} first frame {s_first:F2} s after the process started; compiled until then: {s_jit0} methods, {s_jitMs0:F0} ms; DOTNET_TieredCompilation={Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "unset"} DOTNET_TieredPGO={Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ?? "unset"} DOTNET_ReadyToRun={Environment.GetEnvironmentVariable("DOTNET_ReadyToRun") ?? "unset"}"));
                 Console.WriteLine($"[Budget] {game} runtime: server GC {System.Runtime.GCSettings.IsServerGC}, latency {System.Runtime.GCSettings.LatencyMode}, processors {Environment.ProcessorCount};{cfg}");
             }
+            if (entry == 1 && lastEnd == 0)   // the run's first frame is the level's first (HP3): no interval before it
+                lock (Gate)
+                {
+                    Console.WriteLine(FormattableString.Invariant($"[Entry] {game} map={map} tick={tick} gap=0.0 ticks={eTicks} coretick={eTickMs:F1} core={eNew}/{eNewMs:F2} window={items}/{itemsMs:F2} |{text}{eText}"));
+                    eOn = false;
+                }
             if (lastEnd != 0 && periodMs > 0)
             {
                 if (map != sumMap) { Sum(game); sumMap = map; carry = 0; }
+                if (map != mapOf) { TickLine(game); mapOf = map; }
+                if (!load) { mapStep = periodMs; mapTicks.AddRange(wPend); }
                 double gap = (end - lastEnd) * 1000.0 / Stopwatch.Frequency, pauseMs = (pause - lastPause).TotalMilliseconds;
                 long wr = r - lastRead, ww = w - lastWrite;
                 int missed = stl;
@@ -253,10 +302,18 @@ namespace HPEngine
                     sumWaited += wtd; runWaited += wtd; if (und > 0) { sumUnder++; runUnder++; sumUnderMs += und; }
                     s_playFaults += sc.Faults - lastSched.Faults; s_playFrames++;
                     sumPlay += gap / 1000; sumFrames++; sumMissed += missed; sumCoreAlloc += ca; sumWinAlloc += alloc - lastAlloc; sumProcAlloc += proc - lastProc; sumTicks += ctk; sumAllocTicks += cat; if (alloc > lastAlloc) sumAllocFrames++;
+                    sumSlowTicks += cst; if (drawMs + frontMs >= DrawShare * periodMs) sumSlowDraws++; if ((sc.WaitNs - lastSched.WaitNs) / 1e6 >= SchedRunMs || lateMs >= SchedLateMs) sumSched++;
+                    if (gpuMs >= 0 && s_gpu.Count < 2_000_000) s_gpu.Add((float)gpuMs);
                     sumG0 += g0 - lastG0; sumG1 += g1 - lastG1; sumG2 += g2 - lastG2; sumPause += pauseMs; sumPauseMax = Math.Max(sumPauseMax, pauseMs);
                 }
                 double firstMs = itemsMs + jitMs + cnMs + cjMs;
-                if (!load && items + cn + jit + cj > 0)
+                if (entry == 1)
+                    lock (Gate)
+                    {
+                        Console.WriteLine(FormattableString.Invariant($"[Entry] {game} map={map} tick={tick} gap={gap:F1} ticks={eTicks} coretick={eTickMs:F1} core={eNew}/{eNewMs:F2} window={items}/{itemsMs:F2} |{text}{eText}"));
+                        eOn = false;
+                    }
+                if ((!load || entry == 2) && items + cn + jit + cj > 0)
                 {
                     sumFirst += items + cn; sumFirstMs += itemsMs + cnMs; sumJit += jit + cj; sumJitMs += jitMs + cjMs;
                     Console.WriteLine(FormattableString.Invariant($"[First] {game} map={map} tick={tick} items={items + cn}/{itemsMs + cnMs:F2} jit={jit + cj}/{jitMs + cjMs:F2} |{text}{ct}"));
@@ -271,7 +328,7 @@ namespace HPEngine
                         var gi = GC.GetGCMemoryInfo(GCKind.Any); var gens = gi.GenerationInfo;
                         text = FormattableString.Invariant($" lastgc=gen{gi.Generation}{(gi.Concurrent ? "bg" : "")}{(gi.Compacted ? "c" : "")} promotedMB={gi.PromotedBytes / 1048576.0:F1} gen0MB={(gens.Length > 0 ? gens[0].SizeBeforeBytes : 0) / 1048576.0:F0} gen1MB={(gens.Length > 1 ? gens[1].SizeBeforeBytes : 0) / 1048576.0:F0} heapMB={gi.HeapSizeBytes / 1048576.0:F0}") + text;
                     }
-                    Console.WriteLine(FormattableString.Invariant($"[Budget] {game} map={map} tick={tick} gap={gap:F1} missed={missed} load={(load ? 1 : 0)} gcpause={pauseMs:F1} gc={g0 - lastG0}/{g1 - lastG1}/{g2 - lastG2} wr={wr / 1024.0:F0} ww={ww / 1024.0:F0} cr={cr / 1024.0:F0} cw={cw / 1024.0:F0} wnew={items}/{itemsMs:F1} cnew={cn}/{cnMs:F1} wjit={jit}/{jitMs:F1} cjit={cj}/{cjMs:F1} starved={(st ? 1 : 0)} waited={wtd} under={und:F1} aerr={Math.Max(0, aerr):F2} acq={acquireMs:F1} coretick={cTick:F1} busy={busyMs:F1} draw={drawMs:F1} front={frontMs:F1} late={lateMs:F1} wcpu={(sc.CpuNs - lastSched.CpuNs) / 1e6:F1} wrun={(sc.WaitNs - lastSched.WaitNs) / 1e6:F1} wflt={sc.Faults - lastSched.Faults} ccpu={cCpu:F1} crun={cRun:F1} cflt={cf} cinv={ci}/{ciMs:F1}{(ci > 0 ? ":" + ciName : "")} |{text}{ct}"));
+                    Console.WriteLine(FormattableString.Invariant($"[Budget] {game} map={map} tick={tick} gap={gap:F1} missed={missed} load={(load ? 1 : 0)} gcpause={pauseMs:F1} gc={g0 - lastG0}/{g1 - lastG1}/{g2 - lastG2} wr={wr / 1024.0:F0} ww={ww / 1024.0:F0} cr={cr / 1024.0:F0} cw={cw / 1024.0:F0} wnew={items}/{itemsMs:F1} cnew={cn}/{cnMs:F1} wjit={jit}/{jitMs:F1} cjit={cj}/{cjMs:F1} starved={(st ? 1 : 0)} waited={wtd} under={und:F1} aerr={Math.Max(0, aerr):F2} acq={acquireMs:F1} coretick={cTick:F1} busy={busyMs:F1} draw={drawMs:F1} gpu={Math.Max(0, gpuMs):F1} front={frontMs:F1} late={lateMs:F1} wcpu={(sc.CpuNs - lastSched.CpuNs) / 1e6:F1} wrun={(sc.WaitNs - lastSched.WaitNs) / 1e6:F1} wflt={sc.Faults - lastSched.Faults} ccpu={cCpu:F1} crun={cRun:F1} cflt={cf} cinv={ci}/{ciMs:F1}{(ci > 0 ? ":" + ciName : "")} |{text}{ct}"));
                 }
                 if (sumPlay + sumLoad >= SumEvery) Sum(game);
             }
@@ -281,15 +338,15 @@ namespace HPEngine
         static void Sum(string game)
         {
             if (sumMap is not null && sumPlay + sumLoad > 0)
-                Console.WriteLine(FormattableString.Invariant($"[BudgetSum] {game} map={sumMap} play={sumPlay:F3} load={sumLoad:F3} frames={sumFrames} missed={sumMissed} lines={sumLines} gc={sumG0}/{sumG1}/{sumG2} gcpause={sumPause:F1} gcpausemax={sumPauseMax:F1} corealloc={sumCoreAlloc / 1024.0:F0} winalloc={sumWinAlloc / 1024.0:F0} procalloc={sumProcAlloc / 1024.0:F0} allocticks={sumAllocTicks}/{sumTicks} allocframes={sumAllocFrames}/{sumFrames} waited={sumWaited} underruns={sumUnder} underms={sumUnderMs:F1} first={sumFirst}/{sumFirstMs:F1} jit={sumJit}/{sumJitMs:F1}"));
+                Console.WriteLine(FormattableString.Invariant($"[BudgetSum] {game} map={sumMap} play={sumPlay:F3} load={sumLoad:F3} frames={sumFrames} missed={sumMissed} lines={sumLines} gc={sumG0}/{sumG1}/{sumG2} gcpause={sumPause:F1} gcpausemax={sumPauseMax:F1} corealloc={sumCoreAlloc / 1024.0:F0} winalloc={sumWinAlloc / 1024.0:F0} procalloc={sumProcAlloc / 1024.0:F0} allocticks={sumAllocTicks}/{sumTicks} allocframes={sumAllocFrames}/{sumFrames} waited={sumWaited} underruns={sumUnder} underms={sumUnderMs:F1} first={sumFirst}/{sumFirstMs:F1} jit={sumJit}/{sumJitMs:F1} slowticks={(StepMs > 0 ? sumSlowTicks : -1)} slowdraws={sumSlowDraws} sched={sumSched}"));
             runCoreAlloc += sumCoreAlloc; runWinAlloc += sumWinAlloc; runProcAlloc += sumProcAlloc; runTicks += sumTicks; runAllocTicks += sumAllocTicks; runFrames += sumFrames; runAllocFrames += sumAllocFrames; runPlay += sumPlay;
-            sumPlay = sumLoad = sumPause = sumPauseMax = 0; sumFrames = sumMissed = sumLines = sumG0 = sumG1 = sumG2 = 0; sumCoreAlloc = sumWinAlloc = sumProcAlloc = 0; sumTicks = sumAllocTicks = sumAllocFrames = 0; sumUnderMs = 0; sumWaited = sumUnder = 0; sumFirst = sumJit = 0; sumFirstMs = sumJitMs = 0;
+            sumPlay = sumLoad = sumPause = sumPauseMax = 0; sumFrames = sumMissed = sumLines = sumG0 = sumG1 = sumG2 = 0; sumCoreAlloc = sumWinAlloc = sumProcAlloc = 0; sumTicks = sumAllocTicks = sumAllocFrames = 0; sumUnderMs = 0; sumWaited = sumUnder = 0; sumFirst = sumJit = 0; sumFirstMs = sumJitMs = 0; sumSlowTicks = sumSlowDraws = sumSched = 0;
         }
         public static void Close(string game)
         {
             if (!On) return;
             JitLog.Close();
-            Sum(game);
+            Sum(game); TickLine(game);
             // procalloc is approximate (the runtime counts a thread's bytes when its allocation buffer is handed back), so
             // `other` (the process's other threads: audio, read-ahead, pool workers) is a remainder, not a per-thread count.
             // The number of allocations is not available in-process: bytes, and how many ticks / frames allocated at all.
@@ -298,7 +355,7 @@ namespace HPEngine
             float[] t; System.Collections.Generic.List<float> asleep, invoked; lock (Gate) { t = s_ticks.ToArray(); asleep = new(s_asleep); invoked = new(s_invoked); }
             Array.Sort(t);
             float P(double q) => t.Length == 0 ? 0 : t[Math.Min(t.Length - 1, (int)(q * t.Length))];
-            Console.WriteLine(FormattableString.Invariant($"[BudgetRun] {game} ticks={t.Length} tick-p50={P(0.5):F2} tick-p90={P(0.9):F2} tick-p99={P(0.99):F2} first-frame={s_first:F2} jit-after-first-frame={System.Runtime.JitInfo.GetCompiledMethodCount(false) - s_jit0}/{System.Runtime.JitInfo.GetCompilationTime(false).TotalMilliseconds - s_jitMs0:F0}ms jit-before={s_jit0}/{s_jitMs0:F0}ms{Pcts("tick-asleep", asleep)}{Pcts("tick-invoke", invoked)}{Pcts("draw", s_draw)}{Pcts("frame-late", s_frameLate)} wflt-per-frame={s_playFaults / (double)Math.Max(1, s_playFrames):F1}{(s_late.Count > 0 ? Pcts("post-late", s_late) + Pcts("handoff", s_handoff) + Pcts("take", s_take) + Pcts("switch", s_switch) : "")} frames-waited={runWaited} underruns={runUnder}{Pcts("underrun", s_under)} anim-frames={s_animErr.Count}{Pcts("anim-err", s_animErr)}{Pcts("delay", s_delay)}"));
+            Console.WriteLine(FormattableString.Invariant($"[BudgetRun] {game} ticks={t.Length} tick-p50={P(0.5):F2} tick-p90={P(0.9):F2} tick-p99={P(0.99):F2} first-frame={s_first:F2} jit-after-first-frame={System.Runtime.JitInfo.GetCompiledMethodCount(false) - s_jit0}/{System.Runtime.JitInfo.GetCompilationTime(false).TotalMilliseconds - s_jitMs0:F0}ms jit-before={s_jit0}/{s_jitMs0:F0}ms{Pcts("tick-asleep", asleep)}{Pcts("tick-invoke", invoked)}{Pcts("draw", s_draw)}{(s_gpu.Count > 0 ? Pcts("gpu", s_gpu) : "")}{Pcts("frame-late", s_frameLate)} wflt-per-frame={s_playFaults / (double)Math.Max(1, s_playFrames):F1}{(s_late.Count > 0 ? Pcts("post-late", s_late) + Pcts("handoff", s_handoff) + Pcts("take", s_take) + Pcts("switch", s_switch) : "")} frames-waited={runWaited} underruns={runUnder}{Pcts("underrun", s_under)} anim-frames={s_animErr.Count}{Pcts("anim-err", s_animErr)}{Pcts("delay", s_delay)}"));
         }
     }
 }

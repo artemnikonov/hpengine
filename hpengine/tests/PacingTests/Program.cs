@@ -273,8 +273,8 @@ static class Program
             Check($"frames per second at {hz} Hz = draw rate {draw}", Math.Abs(frames / 10.0 - draw) <= draw * 0.02 && maxIv - minIv < 3e-4,
                 $"{frames / 10.0} fps, {ticks / 10.0} ticks/s, frame interval {minIv * 1000:F2}..{maxIv * 1000:F2} ms");
         }
-        // ── frame grid while interpolating: a frame's time is its grid point, whenever the loop woke; a frame over half a
-        // step late takes the next point; far behind restarts ──
+        // ── frame grid while interpolating: a frame's time is its grid point, whenever the loop woke; a frame half a step
+        // late or more restarts the grid at its own time (DECISIONS 2026-12-25 "the frame grid yields again") ──
         double gp = (1 + FramePacer.Slack) / 120.0;
         var grid = new FramePacer(60, 120); grid.RenderDone(1.0);
         Check("frame grid: a frame drawn 1 ms late has its due time", Math.Abs(grid.FrameTime(1.0 + 1 / 120.0 + 0.001) - (1.0 + gp)) < 1e-12, $"{grid.FrameTime(1.0 + 1 / 120.0 + 0.001)}");
@@ -283,11 +283,47 @@ static class Program
             grid.RenderDue(1.0 + 2 / 120.0 + 2e-5) && !grid.RenderDue(1.0 + 2 / 120.0 - 1e-5));
         double lateAt = 1.0 + 1 / 120.0 + 0.005;
         var behind = new FramePacer(60, 120); behind.RenderDone(1.0);
-        Check("frame grid: over half a step late is the next grid point", Math.Abs(behind.FrameTime(lateAt) - (1.0 + 2 * gp)) < 1e-12, $"{behind.FrameTime(lateAt)}");
+        Check("frame grid: half a step late or more restarts the grid at the frame", behind.FrameTime(lateAt) == lateAt && behind.FrameTime(2.0) == 2.0, $"{behind.FrameTime(lateAt)}");
         behind.RenderDone(lateAt);
-        Check("frame grid: the frame after a late one is a whole step on", !behind.RenderDue(1.0 + 3 / 120.0 - 1e-5) && behind.RenderDue(1.0 + 3 / 120.0 + 2e-5));
-        Check("frame grid: far behind restarts at the frame", behind.FrameTime(2.0) == 2.0);
+        Check("frame grid: the frame after a late one is due a step after it was drawn", !behind.RenderDue(lateAt + 1 / 120.0 - 1e-5) && behind.RenderDue(lateAt + 1 / 120.0 + 1e-9)
+            && Math.Abs(behind.FrameTime(lateAt + 1 / 120.0 + 0.0002) - (lateAt + gp)) < 1e-12);
         Check("frame grid: a frame per tick has the tick's wall time", new FramePacer(60, 0).FrameTime(3.25) == 3.25);
+        // ── the full queue on a display that misses refreshes while it is full (issue #21, 1.5.1 on a 120 Hz MacBook Pro: one
+        // held acquire in ten waited two refreshes). The frame grid starts late in the refresh, where an acquire that waits
+        // for the next refresh waits under half a step: TakeFull does not count those. A grid that keeps its phase stays
+        // there until its Slack has moved it; a grid that yields is in step with the refresh after the first missed one,
+        // every wait is then a whole step, and TakeFull empties the queue. Counted over the 10 s after the queue filled:
+        // acquires that waited at all, and frames not drawn. ──
+        static (int Waited, int Lost) Missing(double phase, int miss, double hz = 120, double build = 0.0007, double after = 0.0003)
+        {
+            var s = new FramePacer(60, hz); var clock = new PresentClock { Asked = hz }; var vs = new VsyncModel(hz) { Miss = miss };
+            vs.Present(1.0);   // the model starts full; its refreshes: 1.0 plus half a step, then whole steps
+            double t = 1.0 + 0.5 / hz + phase, end = t + 10; int waited = 0, frames = 0;
+            while (t < end)
+            {
+                bool tk = false;
+                if (s.LogicDue(t)) { s.LogicDone(t); tk = true; }
+                if (s.DrawNow(t, tk))
+                {
+                    double at = t; t += build;
+                    double w = vs.Present(t); clock.Acquired(t, t + w); t += w + after;
+                    if (w > PresentClock.Held) waited++;
+                    frames++;
+                    s.RenderDone(at, clock.TakeFull());
+                }
+                t += Math.Max(1e-5, s.SleepUntil(t)) + 0.00002;
+            }
+            return (waited, (int)Math.Round(10 * hz) - frames);
+        }
+        foreach (double phase in new[] { 0.0005, 0.003, 0.0055, 0.0065 })
+        {
+            var m = Missing(phase, miss: 10);
+            // at most `miss` acquires until the first missed refresh restarts the grid, then TakeFull's run; frames not drawn:
+            // the refreshes missed meanwhile and the step TakeFull leaves out
+            Check($"full queue, grid {phase * 1000:F1} ms into the refresh, a display that misses one held refresh in ten: left within {PresentClock.FullRun + 10} acquires",
+                m.Waited <= PresentClock.FullRun + 10 && m.Lost <= (PresentClock.FullRun + 10) / 10 + 2, $"{m.Waited} acquires waited, {m.Lost} frames not drawn in 10 s");
+            Console.WriteLine($"  full queue, grid {phase * 1000:F1} ms into the refresh: {m.Waited} acquires waited, {m.Lost} frames not drawn in 10 s");
+        }
         // ── the window loop against a VSYNC display (FIFO, `images` frames queued at most; an acquire waits for the refresh that
         // frees one), wakes 0.1 ms late, one slow frame of 40 ms every 5 s that leaves the queue full: refreshes that showed a new
         // frame, and acquires that waited over half a step ──
@@ -326,6 +362,23 @@ static class Program
         var always = new PresentClock { Asked = 90 }; int left = 0;
         for (int i = 0; i < 5400; i++) { always.Acquired(i / 90.0, i / 90.0 + 0.01); if (always.TakeFull()) left++; }
         Check("waits that a left-out step does not end: 7 steps in a minute at most", left is > 0 and <= 7, $"{left}");
+        // ── the present log (PresentClock.Logging): a run of held acquires is reported with the display's own period ──
+        {
+            var log = new PresentClock { Asked = 90 * (1 - 0.0005), Logging = true, Map = "T" }; var sb = new StringWriter(); var con = Console.Out; Console.SetOut(sb);
+            double disp = 1 / 90.0, app = 1 / log.Asked, t = 0; int leftOut = 0;
+            for (int i = 0; i < 40; i++) { log.Acquired(t, t + 0.0001); t += app; }
+            // 500 acquires that each return at the display's next refresh (11 ms the first, shorter each frame: the grid slips)
+            for (int i = 0; i < 500; i++) { double start = 40 * app + i * app, end = 40 * app + 0.0111 + i * disp; if (end - start < PresentClock.RunWait) break; log.Acquired(start, end); if (log.TakeFull()) leftOut++; }
+            for (int i = 0; i < 1000; i++) { log.Acquired(100 + i * app, 100 + i * app + 0.0001); log.Gpu(i % 100 != 0, 0.009); }
+            log.Flush(); Console.SetOut(con); string text = sb.ToString();
+            var held = System.Text.RegularExpressions.Regex.Match(text, @"\[Held\] map=T t=[\d.]+s acquires=500 waits ms: first 11\.1 .*display period (\d+\.\d+) ms over 499 refreshes.*steps left out (\d+) \(the next acquire under half a step after 0\)");
+            Check("present log: a held run with the display's period", held.Success && Math.Abs(double.Parse(held.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) - 1000 / 90.0) < 0.0002 && int.Parse(held.Groups[2].Value) == leftOut && leftOut == 3, text.Split('\n')[0]);
+            Check("present log: the window line counts the GPU probe", text.Contains("GPU not finished by the next frame 9 of 900 (max 9.0 ms after the submit)") && text.Contains("steps left out 3 (ended the waits 0); held runs 1 (longest 500)"), text);
+            var quiet = new PresentClock { Asked = 90 }; sb = new StringWriter(); Console.SetOut(sb);
+            for (int i = 0; i < 2000; i++) quiet.Acquired(i / 90.0, i / 90.0 + 0.01);
+            quiet.Flush(); Console.SetOut(con);
+            Check("present log: silent where no frame reaches a swapchain", sb.ToString().Length == 0);
+        }
         var gs = Window(89.89, 90, release: true, known: true);
         Check("gamescope's rate: the full queue is emptied sooner", gs.Held < 0.01 && gs.Shown > 89.89 * 0.998, $"held {gs.Held:P2}, {gs.Shown:F2} shown");
         var limited = Window(60, 90, release: true);
@@ -546,6 +599,91 @@ static class Program
                 Check("union at the display eye: the older tick drew no world - the newer tick's own set", leave == "3,4,5", leave);
                 Check("union at the display eye: the newer tick drew no world - no world", enter == "null", enter);
             }
+            // The pair's kept union is made with one level's planes: the same two frames under other planes are another
+            // pair (first planes none of the eyes cross, then fm5: the polygons must be dropped as for a new pair).
+            {
+                var flat = new Interp.NodePlanes { Normal = fm5.Normal, W = Enumerable.Repeat(-1000f, 6).ToArray(), BothSides = fm5.BothSides };
+                a0 = Fn(f0, new[] { 1, 2, 3 }, null); a1 = Fn(f1, new[] { 3, 4, 5 }, new[] { 4, 5 });
+                Interp.Facing = flat; string far = At(0.75f);
+                Interp.Facing = fm5; string near = At(0.75f);
+                Check("union at the display eye: the kept pair is not reused with another level's planes", far == "1,2,3,4,5|4,5" && near == "2,3,4|4", far + " / " + near);
+            }
+            // The display frames of one pair: the same set object while the same polygons are dropped, and a frame that
+            // drops polygons allocates exactly what a frame that drops none does (the rest of Interp.Frame is the same work).
+            {
+                a0 = Fn(f0, new[] { 1, 2, 3 }, null); a1 = Fn(f1, new[] { 3, 4, 5 }, new[] { 4, 5 });
+                long Bytes(float t, int n) { long b0 = GC.GetAllocatedBytesForCurrentThread(); for (int i = 0; i < n; i++) Interp.Frame(a0, a1, t, 1 / 60f); return GC.GetAllocatedBytesForCurrentThread() - b0; }
+                var s1 = Interp.Frame(a0, a1, 0.75f, 1 / 60f).Drawn; var s2 = Interp.Frame(a0, a1, 0.505f, 1 / 60f).Drawn; var s3 = Interp.Frame(a0, a1, 0.8f, 1 / 60f).Drawn;
+                Check("union at the display eye: one pair, the same polygons dropped - the same set; other polygons dropped - another",
+                    ReferenceEquals(s1, s3) && !ReferenceEquals(s1, s2) && ReferenceEquals(s2, Interp.Frame(a0, a1, 0.505f, 1 / 60f).Drawn));
+                Bytes(0.25f, 50); Bytes(0.75f, 50);
+                int d0 = Interp.FacingDropped;
+                long keep = Bytes(0.25f, 200), drop = Bytes(0.75f, 200);
+                Check("union at the display eye: repeated display frames of one pair allocate nothing for the dropped polygons",
+                    drop == keep && Interp.FacingDropped == d0 + 200, $"dropping {drop} bytes, not dropping {keep} bytes over 200 frames, dropped {Interp.FacingDropped - d0}");
+                // a new pair with turning polygons costs what a new pair without the planes costs (Turning's lists are reused)
+                WorldFrame[] pa = new WorldFrame[64], pb = new WorldFrame[64];
+                long Pairs(Interp.NodePlanes planes)
+                {
+                    for (int i = 0; i < 64; i++) { pa[i] = Fn(f0, new[] { 1, 2, 3 }, null); pb[i] = Fn(f1, new[] { 3, 4, 5 }, new[] { 4, 5 }); }
+                    Interp.Facing = planes;
+                    long b0 = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i = 0; i < 64; i++) Interp.Frame(pa[i], pb[i], 0.25f, 1 / 60f);
+                    return GC.GetAllocatedBytesForCurrentThread() - b0;
+                }
+                Pairs(null); Pairs(fm5);
+                int p0 = Interp.FacingPairs;
+                long plain = Pairs(null), turning = Pairs(fm5);
+                // the pair's record holds the planes' reference either way; nothing else may differ
+                Check("union at the display eye: a pair with turning polygons allocates what a pair without the planes does",
+                    turning == plain && Interp.FacingPairs == p0 + 64, $"with planes {turning} bytes, without {plain} bytes over 64 pairs, pairs {Interp.FacingPairs - p0}");
+            }
+            // The rule against its statement, on random pairs: every display frame's set is the plain union (no planes)
+            // without the one-sided polygons a tick's eye is not in front of, the display eye is not in front of, and
+            // that are not within 1 unit behind it with a tick having drawn them from behind; order kept.
+            {
+                var rnd = new Random(151); int cases = 0, droppedCases = 0; string bad = "";
+                for (int c = 0; c < 400 && bad.Length == 0; c++)
+                {
+                    int count = 24;
+                    var pl = new Interp.NodePlanes { Normal = Enumerable.Repeat(new UEVector(-1, 0, 0), count).ToArray(),
+                        W = Enumerable.Range(0, count).Select(_ => -(float)(rnd.NextDouble() * 120 - 10)).ToArray(),
+                        BothSides = Enumerable.Range(0, count).Select(_ => rnd.Next(5) == 0).ToArray() };
+                    int[] Pick() => Enumerable.Range(0, count + 2).Where(_ => rnd.Next(2) == 0).OrderBy(_ => rnd.Next()).ToArray();   // count, count + 1: no plane
+                    int[] na = Pick(), nb = Pick(), ba = na.Where(_ => rnd.Next(3) == 0).ToArray(), bb = nb.Where(_ => rnd.Next(3) == 0).ToArray();
+                    int[] wa = Pick().Except(na).ToArray(), wb = Pick().Except(nb).ToArray();
+                    WorldFrame Fw(WorldFrame f, int[] nodes, int[] back, int[] sky) => new(f.Tick, f.Label, f.Actors, f.Camera, f.Audio, f.Music, f.Hud, f.Particles,
+                        f.LocalPlayerId, drawn: new[] { new DrawnWorld(nodes, Array.Empty<ViewSource>(), sky, back) });
+                    // the plain union from frames of its own, so the case does not lean on the pair's key
+                    WorldFrame x0 = Fw(f0, na, ba, wa), x1 = Fw(f1, nb, bb, wb), y0 = Fw(f0, na, ba, wa), y1 = Fw(f1, nb, bb, wb);
+                    foreach (float t in new[] { (float)rnd.NextDouble(), (float)rnd.NextDouble(), 0.5f })
+                    {
+                        Interp.Facing = null; DrawnWorld plain = Interp.Frame(y0, y1, t, 1 / 60f).Drawn[0];
+                        Interp.Facing = pl; WorldFrame disp = Interp.Frame(x0, x1, t, 1 / 60f); DrawnWorld got = disp.Drawn[0];
+                        float Dist(int n, UEVector o) => ((o.z * pl.Normal[n].z + o.y * pl.Normal[n].y) + o.x * pl.Normal[n].x) - pl.W[n];
+                        bool Gone(int n) => n < count && !pl.BothSides[n] && (!(Dist(n, f0.Camera.Location) > 0f) || !(Dist(n, f1.Camera.Location) > 0f))
+                            && !(Dist(n, disp.Camera.Location) > 0f) && !(-1f <= Dist(n, disp.Camera.Location) && (ba.Contains(n) || bb.Contains(n)));
+                        cases++; if (plain.Nodes.Any(Gone)) droppedCases++;
+                        if (!got.Nodes.SequenceEqual(plain.Nodes.Where(n => !Gone(n))) || !got.SkyWindows.SequenceEqual(plain.SkyWindows.Where(n => !Gone(n)))
+                            || !got.BackNodes.SequenceEqual(plain.BackNodes.Where(n => !Gone(n))))
+                            bad = $"case {c} t={t}: {string.Join(",", got.Nodes)} of {string.Join(",", plain.Nodes)}";
+                    }
+                }
+                Check("union at the display eye: random pairs keep exactly what the rule states", bad.Length == 0 && droppedCases > 100, bad.Length > 0 ? bad : $"only {droppedCases} of {cases} cases dropped a polygon");
+            }
+            // FacingReport (the flash check's aid) on pairs with a tick that drew no world
+            {
+                WorldFrame n0 = new(f0.Tick, f0.Label, f0.Actors, f0.Camera, f0.Audio, f0.Music, f0.Hud, f0.Particles, f0.LocalPlayerId);
+                WorldFrame n1 = new(f1.Tick, f1.Label, f1.Actors, f1.Camera, f1.Audio, f1.Music, f1.Hud, f1.Particles, f1.LocalPlayerId);
+                WorldFrame w1 = Fn(f1, new[] { 3, 4, 5 }, new[] { 4, 5 }), w0 = Fn(f0, new[] { 1, 2, 3 }, null);
+                Interp.Facing = fm5;
+                string Report(WorldFrame p, WorldFrame c) { try { var f = Interp.Frame(p, c, 0.5f, 1 / 60f); return Interp.FacingReport(p, c, f.Camera.Location, 1000f); } catch (Exception e) { return e.GetType().Name; } }
+                string r1 = Report(n0, w1), r2 = Report(w0, n1), r3 = Report(n0, n1), r4 = Report(w0, w1);
+                Check("facing report: the older tick drew no world", r1.Contains(" n3(") && r1.Contains("c"), r1);
+                Check("facing report: the newer tick drew no world", r2.StartsWith("facing:") && !r2.Contains(" n1("), r2);
+                Check("facing report: neither tick drew a world", r3.StartsWith("facing:"), r3);
+                Check("facing report: both ticks drew a world", r4.Contains(" n1(") && r4.Contains("B)"), r4);
+            }
             Interp.Facing = null;
         }
         // Frame mesh vertices (WorldFrame.MeshPoses) come from the current tick: without them the frontend draws no mesh at all.
@@ -574,7 +712,7 @@ static class Program
             f1.Paused, new ViewFlashState(1, 2, 3, 4), f1.DrawWorld, f1.Reverb, f1.Views, f1.MeshPoses,
             new[] { 9 }, new UEGalaxyAudio.Playback[0], 5, new ActorViewSets(new Dictionary<int, int>(), new List<int[]>()),
             new CoronaInstance[0], f1.EnhancedVisuals, f1.Drawn, f1.DrawnTextures, new[] { 4 }, 0.25f, new[] { new[] { 1 } }, 3,
-            new Dictionary<string, string> { ["P.A00"] = "P.A01" }, pointerTracing: true, playerControl: true);
+            new Dictionary<string, string> { ["P.A00"] = "P.A01" }, pointerTracing: true, playerControl: true, pointerTracePoint: new TracePoint(true, 0.25f, -0.5f));
         var fxm = Interp.Frame(f0, fx, 0.5f, 1 / 60f);
         var bare = new WorldFrame(0, null, null, default, null, default, null, null, 0);
         var lerped = new HashSet<string> { "Camera", "Particles", "Views", "Drawn", "DrawnTextures" };

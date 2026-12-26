@@ -61,7 +61,17 @@ namespace HP1.UEScript
             List<string> files = Program();
             var hold = new List<string>();
             // A folder that cannot be listed (no rights, a broken link) loses only its own read-ahead, never the game's start.
-            try { files.AddRange(list(root)); if (UEHeldFiles.Enabled) hold = UEInstallPath.PackageFiles(root, "Sounds"); }
+            var songs = new List<string>();
+            try
+            {
+                files.AddRange(list(root));
+                if (UEHeldFiles.Enabled)
+                {
+                    hold = UEInstallPath.PackageFiles(root, "Sounds");
+                    // ... and the songs that are files of their own (HP2 / HP3: Music\*.ogg, opened whole when a song starts)
+                    if (UEInstallPath.Dir(Path.Combine(root, "Music")) is string music) songs.AddRange(Directory.GetFiles(music, "*.ogg", SearchOption.TopDirectoryOnly));
+                }
+            }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"[ReadAhead] game folder not listed: {e.GetType().Name}: {e.Message}"); }
             new Thread(() =>
             {
@@ -73,6 +83,20 @@ namespace HP1.UEScript
                 if (hold.Count > 0)
                     Console.WriteLine(FormattableString.Invariant($"[ReadAhead] sound packages held in memory: {heldFiles} of {hold.Count} files, {heldBytes >> 20} MB in {System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds:F0} ms"));
                 bytes += heldBytes;
+                // The songs after them, kept the same way (the OS drops them too: 31 of 94 MB of HP3's Music were resident 13
+                // minutes into a run, DECISIONS 2026-12-24), and each song's stream numbers made here (UEMusicCatalog.OggInfo):
+                // a song's first start read and set up its file inside the Core tick (35 ms of a sleeping disk and more).
+                if (songs.Count > 0)
+                {
+                    long s0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    var (songFiles, songBytes) = UEHeldFiles.Hold(songs);
+                    int infos = 0;
+                    foreach (string song in songs)
+                        try { UEMusicCatalog.Shared.OggInfoAhead(song); infos++; }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException) { }   // the song's own start reports it
+                    Console.WriteLine(FormattableString.Invariant($"[ReadAhead] songs held in memory: {songFiles} of {songs.Count} files, {songBytes >> 20} MB, stream numbers of {infos} made, in {System.Diagnostics.Stopwatch.GetElapsedTime(s0).TotalMilliseconds:F0} ms"));
+                    bytes += songBytes;
+                }
                 foreach (string file in files)
                     try
                     {

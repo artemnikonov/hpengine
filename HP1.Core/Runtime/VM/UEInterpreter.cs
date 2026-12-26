@@ -368,7 +368,8 @@ namespace HP1.UEScript
         // A virtual call token's last FindEventFunction answer (UEFrame.VirtualSites): the function for (Class, StateNode) of
         // the target and the token's name, kept while this interpreter's function memo is current (_fnMemoEpoch, which
         // ForgetReleasedClasses moves together with clearing the FindEventFunction caches). An entry is immutable.
-        internal sealed record VirtualSite(UClass Cls, UState State, UFunction Fn, int Epoch);
+        // One object per token, written again when the target changes (allocation only; an interpreter runs on one thread).
+        internal sealed class VirtualSite { public UClass Cls; public UState State; public UFunction Fn; public int Epoch; }
         internal sealed class NativeSite
         {
             internal UEClassRegistry Reg; internal int Gen, Epoch; internal ParamDesc Pd; internal bool IsNative;

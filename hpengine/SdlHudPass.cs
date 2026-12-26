@@ -92,7 +92,7 @@ namespace HPEngine
             si.address_mode_u = si.address_mode_v = si.address_mode_w = SDL_GPUSamplerAddressMode.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE; _hudLinearClamp = SDL_CreateGPUSampler(_dev, &si);
             _hudWhite = Tex(SDL_GPUTextureFormat.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1, 1, SDL_GPUTextureUsageFlags.SDL_GPU_TEXTUREUSAGE_SAMPLER);
             UploadLevels(_hudWhite, new[] { (1, 1, new byte[] { 255, 255, 255, 255 }) });
-            // NOT ORIGINAL: the touch controls' disc (Input/TouchControls.cs), white with an anti-aliased edge in alpha; only with touch controls (iOS).
+            // NOT ORIGINAL: the touch controls' disc (Input/TouchControls.cs), white with an anti-aliased edge in alpha.
             if (HPEngine.Input.TouchControls.Enabled)
             {
                 const int cs = 128;
@@ -162,6 +162,16 @@ namespace HPEngine
             return _hudTex.Count + _hudProc.Count != before;
         }
 
+        // A native font's glyph page (UENativeFonts) made now for glyphs drawn at `scale` screen pixels per texel, under the
+        // key HudTexture gives such a glyph quad. true: made here.
+        public bool PrepareNativeFontPage(string path, int scale)
+        {
+            if (!UERuntimeTextures.TryGet(path, out var rt) || UENativeFonts.OfPage(path) is null) return false;
+            if (_hudTex.ContainsKey("rtfont|" + path + "|" + rt.Version + "|" + scale)) return false;
+            HudTexture(path, HudQuadSource.Glyph, (float)rt.USize * scale);
+            return true;
+        }
+
         nint HudTexture(string path, HudQuadSource source, float pagePixels)
         {
             if (string.IsNullOrEmpty(path)) return (nint)_hudWhite;
@@ -224,8 +234,10 @@ namespace HPEngine
             string key = (source == HudQuadSource.Glyph ? "font|" : "hud|") + path;
             if (_hudTex.TryGetValue(key, out nint t)) return t;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            using var note = new HudNote(source == HudQuadSource.Glyph ? "font pages" : "hud textures", key, t0);
             UETextureSource.TextureData d = _src.Get(path);
+            // a procedural texture already made (HP2's menu cursor): its draw updates it, as in the world, and makes nothing
+            if (d is not null && d.State == "PROCEDURAL_NO_PIXELS" && source != HudQuadSource.Glyph && _hudProc.ContainsKey(path) && HudProc(path, d.Masked) is nint made) return made;
+            using var note = new HudNote(source == HudQuadSource.Glyph ? "font pages" : "hud textures", key, t0);
             if (d is not null && d.State == "EXPORTED_RGBA" && source != HudQuadSource.Glyph)
             {
                 // Non-P8 tile: the same D3DDrv 0x100022c0 texels as in the world (Core UETextureSource.ReadDirect).

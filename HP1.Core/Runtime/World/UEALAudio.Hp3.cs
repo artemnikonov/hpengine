@@ -418,6 +418,8 @@ namespace HP1.UEScript
         }
 
         struct Amb3 { public int Actor; public float Priority; public uint Flags; public int Id; }
+        // Update's working lists (allocation only: kept between calls, emptied at each use)
+        readonly List<Amb3> _amb3 = new(); readonly List<int> _amb3Static = new(); Amb3[] _amb3Sorted = new Amb3[16];
 
         // Original: ALAudio.dll ?UpdateAmbientSounds@UALAudioSubsystem@@QAEXAAV?$TArray@UALAmbient@@@@PAVAActor@@PAVULevel@@AAVFVector@@@Z [HP3 0x1000a680]
         // Nothing when a source has the actor's ambient Id (Index*16 + 8). Owned by the viewport actor's +0x5d8 (Owner
@@ -493,18 +495,23 @@ namespace HP1.UEScript
             }
             if (gameplay)
             {
-                var list = new List<Amb3>();
+                List<Amb3> list = _amb3; list.Clear();
                 IReadOnlyList<int> acts = w.LevelActors(level);
                 for (int k = w.FirstDynamicActor(level); k < acts.Count; k++)
                     if (acts[k] != 0 && AmbientOf3(acts[k]) is not null) UpdateAmbientSounds3(list, acts[k], level, origin);
-                foreach (int k in Hp3StaticAmbient.ToArray())
+                _amb3Static.Clear(); _amb3Static.AddRange(Hp3StaticAmbient);
+                foreach (int k in _amb3Static)
                     if (k != 0 && AmbientOf3(k) is not null) UpdateAmbientSounds3(list, k, level, origin);
                 if (list.Count != 0)
                 {
-                    Amb3[] e = list.ToArray();
-                    Sort(e, 0, e.Length, (x, y) => y.Priority >= x.Priority ? 1 : -1);   // FUN_10007370
-                    foreach (Amb3 en in e)
+                    int count = list.Count;
+                    if (_amb3Sorted.Length < count) _amb3Sorted = new Amb3[Math.Max(count, _amb3Sorted.Length * 2)];
+                    Amb3[] e = _amb3Sorted;
+                    list.CopyTo(e);
+                    Sort(e, 0, count, static (x, y) => y.Priority >= x.Priority ? 1 : -1);   // FUN_10007370
+                    for (int ei = 0; ei < count; ei++)
                     {
+                        Amb3 en = e[ei];
                         Hp3Actor a = A3(en.Actor);
                         float pitch = Clamp3((float)(a.SoundPitch * (double)Inv64), 0.5f, 2f);
                         float vol = (float)w.GetSoundVolume(en.Actor, AmbientVolume);   // fstp [0x1000b079]

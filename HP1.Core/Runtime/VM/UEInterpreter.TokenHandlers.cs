@@ -541,7 +541,13 @@ namespace HP1.UEScript
             Register<Tok.IteratorPopToken>((interp, frame, tok) =>
             {
                 if (frame.IteratorStack.Count > 0)
+                {
+                    UEIterator done = frame.IteratorStack[frame.IteratorStack.Count - 1];
                     frame.IteratorStack.RemoveAt(frame.IteratorStack.Count - 1);
+                    // Allocation only: the out-ref list the iterator native's call handed over (NativeCall) goes back to the
+                    // pool here, where the loop that read it ends.
+                    if (done.OutRefs is { } refs) { done.OutRefs = null; interp.Pool.ReleaseOutRefs(refs, NoOutRefs); }
+                }
                 return default;
             });
 

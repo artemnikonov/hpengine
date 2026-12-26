@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.5.2 — 2026-12-26
+
+New:
+
+- Linux with a touch screen and a gamepad (Steam Deck): the spell lessons of Philosopher's Stone can be traced with a
+  finger — touch the figure and follow it; the wand goes under the finger. Menus take taps. Nothing is drawn on the
+  screen and no flag is needed. The Linux touch path is by Fernando Tello (#32).
+
+Fixed:
+
+- Philosopher's Stone and Chamber of Secrets on a 120 Hz display (MacBook Pro): since 1.5.0 the game could lose frames
+  for a whole session (about 107 a second of 120 in Philosopher's Stone), with uneven motion (#21). A frame that comes half a refresh late or
+  more now restarts the frame grid at its own time again, as up to 1.4.5, so a full frame queue empties.
+- Launcher: when the setup stops unexpectedly, the message carries the last lines it printed, on macOS too (#35).
+- Launcher: moving the data folder to a FAT/exFAT drive finishes now (files are compared by contents when the drive
+  keeps another time). A move that was interrupted is reported at the next start, with Move Again / Remove Copy; a
+  folder that holds older data than the one in use is shown with both dates before it is used.
+
+Smoother play:
+
+- Prisoner of Azkaban: a logic step and a frame create far less garbage, so the collector runs a few times a minute
+  instead of about once a second (Steam Deck, hubs: 54-78 collections a minute before, 2-6 now).
+- Philosopher's Stone and Chamber of Secrets: the first step after a level loads is shorter — the light maps, the menu's
+  fonts and its textures are prepared behind the loading picture.
+- Chamber of Secrets and Prisoner of Azkaban: a song no longer holds a logic step while its file is read; the music
+  files are kept in memory (about 64 MB and 94 MB more).
+- The run log says more about late frames (`[Present]`, `[Held]`, the map on every `[Pace]` line).
+
 ## 1.5.1 — 2026-12-25
 
 Fixed:

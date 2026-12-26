@@ -427,10 +427,11 @@ namespace HP1.UEScript
 
         // _ftol of a finite register value: truncation; outside int64 -> 0x8000000000000000 (low dword 0), otherwise
         // the low dword.
+        static readonly System.Numerics.BigInteger TwoTo63 = System.Numerics.BigInteger.One << 63, MinusTwoTo63 = -(System.Numerics.BigInteger.One << 63);   // made once (allocation only)
         static int Ftol(X87Ext v)
         {
             System.Numerics.BigInteger t = v.TruncateToInteger();
-            if (t >= System.Numerics.BigInteger.One << 63 || t < -(System.Numerics.BigInteger.One << 63)) return 0;
+            if (t >= TwoTo63 || t < MinusTwoTo63) return 0;
             return unchecked((int)(long)t);
         }
     }

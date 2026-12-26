@@ -85,7 +85,18 @@ namespace HP1.Core
 
         // The Ziv evaluations live in their own methods: a lambda capturing Atan2's / SinCos's locals made the compiler
         // allocate its closure on EVERY call, fast path included (allocation only).
+        // Memo (port, allocation/CPU only): a pure function of (quarters 1..4, the sign) - eight values, each made once.
         static X87Ext AtanQuarters(int quarters, bool yNeg)
+        {
+            int k = quarters * 2 + (yNeg ? 1 : 0);
+            if (!NoFastPath && System.Threading.Volatile.Read(ref QuarterHave[k])) return QuarterMemo[k];
+            X87Ext v = AtanQuartersSlow(quarters, yNeg);
+            QuarterMemo[k] = v; System.Threading.Volatile.Write(ref QuarterHave[k], true);
+            return v;
+        }
+        static readonly X87Ext[] QuarterMemo = new X87Ext[10];
+        static readonly bool[] QuarterHave = new bool[10];
+        static X87Ext AtanQuartersSlow(int quarters, bool yNeg)
             => Ziv(p => { Approx v = Pi(p + 8); v = new Approx(v.V * quarters, v.Err * quarters, v.Exp - 2); return yNeg ? -v : v; });
 
         static X87Ext AtanSlow(BigInteger p, BigInteger q, int i, BigInteger dn, BigInteger nn, bool swap, bool xNeg, bool yNeg)
@@ -532,8 +543,11 @@ namespace HP1.Core
             // the same FOV every DrawWorld. Cleared past 4096 entries, like ExpMemo.
             if (TanMemo.TryGetValue((m, e), out X87Ext hit)) return hit;
             if (TanMemo.Count > 4096) TanMemo.Clear();
-            return TanMemo[(m, e)] = Ziv(prec => Div(SinCosAt(mag, e, top, neg, false, prec + 8), SinCosAt(mag, e, top, neg, true, prec + 8), prec));
+            return TanMemo[(m, e)] = TanSlow(mag, e, top, neg);
         }
+        // in its own method: the lambda's closure was made on every call, a memo hit included (allocation only)
+        static X87Ext TanSlow(BigInteger mag, int e, int top, bool neg)
+            => Ziv(prec => Div(SinCosAt(mag, e, top, neg, false, prec + 8), SinCosAt(mag, e, top, neg, true, prec + 8), prec));
         static readonly ConcurrentDictionary<(BigInteger, int), X87Ext> TanMemo = new();
 
         // a/b to about prec + 30 bits: |a/b − ã/b̃| <= (ea·|b̃| + |ã|·eb) / (|b̃|·(|b̃| − eb)), plus 1 for the quotient.

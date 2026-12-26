@@ -10,7 +10,9 @@
 // keeps the lazy order, and its logs carry the UELib loader prints of the music index.
 //
 // A warm call that throws is ignored and leaves its cache as it was (none of these caches stores a failure), so the
-// lazy call fails exactly where it failed before. NOT warmed: surface texture flags (SurfTexturePolyFlags) — they read
+// lazy call fails exactly where it failed before. The lightmap static parts (FillLightmapStaticsAhead) are not a by-key
+// cache: they are filled from the lights as they are at the end of the load, and the world's first frame takes a part
+// only when its own inputs are bit for bit those (LevelSurfLightmap.cs). NOT warmed: surface texture flags (SurfTexturePolyFlags) — they read
 // the script-written texture proxy and build class-default probe objects (UEObject ids), so their moment is behaviour.
 // HP1_LOAD_WARM=0 turns the warm-up off (A/B of the product path).
 using System;
@@ -112,6 +114,7 @@ namespace HP1.UEScript
                 UEPropLayout.WarmStructs(functions);
                 UEPortScriptOverrides.Warm(functions);
             });
+            Try(FillLightmapStaticsAhead);
         }
     }
 }

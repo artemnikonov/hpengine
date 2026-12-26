@@ -1461,6 +1461,7 @@ namespace HPEngine.Hp3
             SDL_GPUTexture* sc; uint sw, sh;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             double At(long t) => t / (double)System.Diagnostics.Stopwatch.Frequency;
+            Presents.Logging = _window != null || TestAcquireMs > 0;
             if (_window == null)
             {
                 if (TestAcquireMs <= 0) return;
@@ -1468,6 +1469,13 @@ namespace HPEngine.Hp3
                     if (TestAcquireMs - System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds > 2) System.Threading.Thread.Sleep(1); else System.Threading.Thread.SpinWait(200);
                 Presents.Acquired(At(t0), At(System.Diagnostics.Stopwatch.GetTimestamp()));
                 return;
+            }
+            // The GPU probe (a measurement): had the GPU finished the previous frame by now?
+            if (_newestFence && _inFlight.Count > 0)
+            {
+                nint newest = 0; foreach (nint f in _inFlight) newest = f;
+                if (newest != 0) Presents.Gpu(SDL_QueryGPUFence(_dev, (SDL_GPUFence*)newest), (t0 - _newestSubmit) / (double)System.Diagnostics.Stopwatch.Frequency);
+                t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             }
             if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, _window, &sc, &sw, &sh) || sc == null) return;   // minimized: nothing to show
             Presents.Acquired(At(t0), At(System.Diagnostics.Stopwatch.GetTimestamp()));
@@ -1877,6 +1885,7 @@ namespace HPEngine.Hp3
         int _endFrames;
         const int MaxFramesInFlight = 2;
         readonly Queue<nint> _inFlight = new();   // the fences of the frames submitted by EndFrame, oldest first
+        bool _newestFence; long _newestSubmit;   // the newest of them is the previous frame's, for the GPU probe (PresentClock.Gpu)
         public byte[] EndFrame(uint clearRgba, out bool debugCamera, bool download = true)
         {
             debugCamera = _frame.Exists(p => p.DebugCamera);
@@ -2199,6 +2208,7 @@ namespace HPEngine.Hp3
                 // frames faster than the GPU drew them, each holding its cycled copy of the frame buffers, until an
                 // allocation failed and SDL wrote through it). Render scheduling only.
                 _inFlight.Enqueue((nint)SDL_SubmitGPUCommandBufferAndAcquireFence(cmd));
+                _newestSubmit = System.Diagnostics.Stopwatch.GetTimestamp(); _newestFence = true;
                 while (_inFlight.Count > MaxFramesInFlight)
                 {
                     var old = (SDL_GPUFence*)_inFlight.Dequeue();

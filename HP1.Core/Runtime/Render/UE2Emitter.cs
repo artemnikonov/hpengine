@@ -5,6 +5,7 @@
 // bit: drawing an emitter clears Inactive (UParticleEmitter::RenderParticles [HP3 0x10464780]); Tick sets it again and
 // counts InactiveTime, and an emitter not drawn for longer than SecondsBeforeInactive is no longer updated.
 using System;
+using System.Runtime.CompilerServices;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
@@ -374,7 +375,7 @@ namespace HP1.UEScript.Render
         static readonly int K_DynamicHFNoisePointsRange = UEHp3View.Key("DynamicHFNoisePointsRange");
         static readonly int K_DynamicTimeBetweenNoiseRange = UEHp3View.Key("DynamicTimeBetweenNoiseRange");
         FRange _BeamDistanceRange; public FRange BeamDistanceRange { get => Obj is null ? _BeamDistanceRange : UE2EmitterView.Range(Obj, K_BeamDistanceRange); set { if (Obj is null) _BeamDistanceRange = value; else UE2EmitterView.NotWritten<FRange>("BeamDistanceRange"); } }                      // 0x4b0
-        List<ParticleBeamEndPoint> _BeamEndPoints = new(); public List<ParticleBeamEndPoint> BeamEndPoints { get => Obj is null ? _BeamEndPoints : UE2EmitterView.List<ParticleBeamEndPoint>(Obj, K_BeamEndPoints); set { if (Obj is null) _BeamEndPoints = value; else UE2EmitterView.NotWritten<List<ParticleBeamEndPoint>>("BeamEndPoints"); } }   // 0x4b8
+        List<ParticleBeamEndPoint> _BeamEndPoints = new(); public List<ParticleBeamEndPoint> BeamEndPoints { get => Obj is null ? _BeamEndPoints : UE2EmitterLoader.TickList<ParticleBeamEndPoint>(Obj, K_BeamEndPoints); set { if (Obj is null) _BeamEndPoints = value; else UE2EmitterView.NotWritten<List<ParticleBeamEndPoint>>("BeamEndPoints"); } }   // 0x4b8
         byte _DetermineEndPointBy; public byte DetermineEndPointBy { get => Obj is null ? _DetermineEndPointBy : UEHp3View.B(Obj, K_DetermineEndPointBy); set { if (Obj is null) _DetermineEndPointBy = value; else UEHp3View.Set(Obj, K_DetermineEndPointBy, (int)value); } }                      // 0x4c4  0 velocity, 1 distance, 2 offset, 3 actor, 4 trace offset, 5 absolute offset
         // read by the frame output only (UE2BeamRender)
         float _BeamTextureUScale; public float BeamTextureUScale { get => Obj is null ? _BeamTextureUScale : UEHp3View.F(Obj, K_BeamTextureUScale); set { if (Obj is null) _BeamTextureUScale = value; else UEHp3View.Set(Obj, K_BeamTextureUScale, value); } }   // 0x4c8
@@ -652,7 +653,7 @@ namespace HP1.UEScript.Render
         float _PointOriginOffset; public float PointOriginOffset { get => Obj is null ? _PointOriginOffset : UEHp3View.F(Obj, K_PointOriginOffset); set { if (Obj is null) _PointOriginOffset = value; else UEHp3View.Set(Obj, K_PointOriginOffset, value); } }   // 0x4d8
         float _RibbonTextureUScale; public float RibbonTextureUScale { get => Obj is null ? _RibbonTextureUScale : UEHp3View.F(Obj, K_RibbonTextureUScale); set { if (Obj is null) _RibbonTextureUScale = value; else UEHp3View.Set(Obj, K_RibbonTextureUScale, value); } }   // 0x4dc
         float _RibbonTextureVScale; public float RibbonTextureVScale { get => Obj is null ? _RibbonTextureVScale : UEHp3View.F(Obj, K_RibbonTextureVScale); set { if (Obj is null) _RibbonTextureVScale = value; else UEHp3View.Set(Obj, K_RibbonTextureVScale, value); } }   // 0x4e0
-        List<float> _SheetScale = new(); public List<float> SheetScale { get => Obj is null ? _SheetScale : UE2EmitterView.List<float>(Obj, K_SheetScale); set { if (Obj is null) _SheetScale = value; else UE2EmitterView.NotWritten<List<float>>("SheetScale"); } }   // 0x4e8
+        List<float> _SheetScale = new(); public List<float> SheetScale { get => Obj is null ? _SheetScale : UE2EmitterLoader.TickList<float>(Obj, K_SheetScale); set { if (Obj is null) _SheetScale = value; else UE2EmitterView.NotWritten<List<float>>("SheetScale"); } }   // 0x4e8
         bool _bLengthBasedTextureU; public bool bLengthBasedTextureU { get => Obj is null ? _bLengthBasedTextureU : UEHp3View.Z(Obj, K_bLengthBasedTextureU); set { if (Obj is null) _bLengthBasedTextureU = value; else UEHp3View.Set(Obj, K_bLengthBasedTextureU, value); } }   // 0x520 bit 4
         bool _bUseSheetScale; public bool bUseSheetScale { get => Obj is null ? _bUseSheetScale : UEHp3View.Z(Obj, K_bUseSheetScale); set { if (Obj is null) _bUseSheetScale = value; else UEHp3View.Set(Obj, K_bUseSheetScale, value); } }   // 0x520 bit 5
         int _NumSheets; public int NumSheets { get => Obj is null ? _NumSheets : UEHp3View.I(Obj, K_NumSheets); set { if (Obj is null) _NumSheets = value; else UEHp3View.Set(Obj, K_NumSheets, value); } }   // 0x4e4
@@ -924,39 +925,75 @@ namespace HP1.UEScript.Render
                     Width = Fl(m(v, "Width"))
                 };
             var src = (IList)v;
-            if (t == typeof(List<RibbonPoint>)) { var l = new List<RibbonPoint>(); foreach (object o in src) l.Add((RibbonPoint)Conv(o, typeof(RibbonPoint), m)); return l; }
-            if (t == typeof(List<float>)) { var l = new List<float>(); foreach (object o in src) l.Add(Fl(o)); return l; }
-            if (t == typeof(List<UEPlane>)) { var l = new List<UEPlane>(); foreach (object o in src) l.Add((UEPlane)Conv(o, typeof(UEPlane), m)); return l; }
-            if (t == typeof(List<ParticleBeamEndPoint>))
+            if (t == typeof(List<RibbonPoint>)) { var l = new List<RibbonPoint>(); FillList(src, m, l); return l; }
+            if (t == typeof(List<float>)) { var l = new List<float>(); FillList(src, m, l); return l; }
+            if (t == typeof(List<UEPlane>)) { var l = new List<UEPlane>(); FillList(src, m, l); return l; }
+            if (t == typeof(List<ParticleBeamEndPoint>)) { var l = new List<ParticleBeamEndPoint>(); FillList(src, m, l); return l; }
+            if (t == typeof(List<ParticleSizeScale>)) { var l = new List<ParticleSizeScale>(); FillList(src, m, l); return l; }
+            if (t == typeof(List<ParticleColorScale>)) { var l = new List<ParticleColorScale>(); FillList(src, m, l); return l; }
+            if (t == typeof(List<ParticleVectorScale>)) { var l = new List<ParticleVectorScale>(); FillList(src, m, l); return l; }
+            throw new NotSupportedException($"emitter loader: {t}");
+        }
+
+        // Conv's struct and list cases without a box per value and an enumerator per list (allocation only: the same reads in
+        // the same order, the same values).
+        static UEVector VectorOf(object v, Func<object, string, object> m) => v is UEVector vv ? vv : new UEVector(Fl(m(v, "X")), Fl(m(v, "Y")), Fl(m(v, "Z")));
+        internal static UEPlane PlaneOf(object v, Func<object, string, object> m) => v is UEPlane pp ? pp : new UEPlane(new UEVector(Fl(m(v, "X")), Fl(m(v, "Y")), Fl(m(v, "Z"))), Fl(m(v, "W")));
+        static RibbonPoint RibbonOf(object v, Func<object, string, object> m) => v == null ? default : new RibbonPoint
+        {
+            Location = m(v, "Location") is { } lo ? VectorOf(lo, m) : default,
+            AxisNormal = m(v, "AxisNormal") is { } an ? VectorOf(an, m) : default,
+            Width = Fl(m(v, "Width"))
+        };
+        static void FillList<T>(IList src, Func<object, string, object> m, List<T> into)
+        {
+            int n = src.Count;
+            if (typeof(T) == typeof(RibbonPoint)) { var l = Unsafe.As<List<RibbonPoint>>(into); for (int i = 0; i < n; i++) l.Add(RibbonOf(src[i], m)); }
+            else if (typeof(T) == typeof(float)) { var l = Unsafe.As<List<float>>(into); for (int i = 0; i < n; i++) l.Add(Fl(src[i])); }
+            else if (typeof(T) == typeof(UEPlane)) { var l = Unsafe.As<List<UEPlane>>(into); for (int i = 0; i < n; i++) l.Add(PlaneOf(src[i], m)); }
+            else if (typeof(T) == typeof(ParticleBeamEndPoint))
             {
-                var l = new List<ParticleBeamEndPoint>();
-                foreach (object o in src) l.Add(new ParticleBeamEndPoint { ActorTag = m(o, "ActorTag")?.ToString() ?? "None", Offset = (FRangeVector)Conv(m(o, "Offset"), typeof(FRangeVector), m), Weight = Fl(m(o, "Weight")) });
-                return l;
+                var l = Unsafe.As<List<ParticleBeamEndPoint>>(into);
+                for (int i = 0; i < n; i++) { object o = src[i]; l.Add(new ParticleBeamEndPoint { ActorTag = m(o, "ActorTag")?.ToString() ?? "None", Offset = (FRangeVector)Conv(m(o, "Offset"), typeof(FRangeVector), m), Weight = Fl(m(o, "Weight")) }); }
             }
-            if (t == typeof(List<ParticleSizeScale>)) { var l = new List<ParticleSizeScale>(); foreach (object o in src) l.Add(new ParticleSizeScale { RelativeTime = Fl(m(o, "RelativeTime")), RelativeSize = Fl(m(o, "RelativeSize")) }); return l; }
-            if (t == typeof(List<ParticleColorScale>))
+            else if (typeof(T) == typeof(ParticleSizeScale))
             {
-                var l = new List<ParticleColorScale>();
-                foreach (object o in src)
+                var l = Unsafe.As<List<ParticleSizeScale>>(into);
+                for (int i = 0; i < n; i++) { object o = src[i]; l.Add(new ParticleSizeScale { RelativeTime = Fl(m(o, "RelativeTime")), RelativeSize = Fl(m(o, "RelativeSize")) }); }
+            }
+            else if (typeof(T) == typeof(ParticleColorScale))
+            {
+                var l = Unsafe.As<List<ParticleColorScale>>(into);
+                for (int i = 0; i < n; i++)
                 {
+                    object o = src[i];
                     object c = m(o, "Color");
                     uint col = c == null ? 0u : By(m(c, "B")) | By(m(c, "G")) << 8 | By(m(c, "R")) << 16 | By(m(c, "A")) << 24;
                     l.Add(new ParticleColorScale { RelativeTime = Fl(m(o, "RelativeTime")), Color = col });
                 }
-                return l;
             }
-            if (t == typeof(List<ParticleVectorScale>))
+            else if (typeof(T) == typeof(ParticleVectorScale))
             {
-                var l = new List<ParticleVectorScale>();
-                foreach (object o in src)
+                var l = Unsafe.As<List<ParticleVectorScale>>(into);
+                for (int i = 0; i < n; i++)
                 {
+                    object o = src[i];
                     object vec = m(o, "RelativeRevolution") ?? m(o, "RelativeVelocity");
-                    l.Add(new ParticleVectorScale { RelativeTime = Fl(m(o, "RelativeTime")), Value = vec == null ? default : (UEVector)Conv(vec, typeof(UEVector), m) });
+                    l.Add(new ParticleVectorScale { RelativeTime = Fl(m(o, "RelativeTime")), Value = vec == null ? default : VectorOf(vec, m) });
                 }
-                return l;
             }
-            throw new NotSupportedException($"emitter loader: {t}");
+            else throw new NotSupportedException($"emitter loader: {typeof(List<T>)}");
         }
+        // A bound emitter's list / plane property read for use inside the tick only (UE2EmitterView.List / Plane without the
+        // allocations: the list is UE2TickScratch's, so the reader must not keep it past the tick).
+        static readonly Func<object, string, object> ViewMember = (v, n) => (v as UEObject)?.Props.Get(n);
+        public static List<T> TickList<T>(UEObject o, int k)
+        {
+            List<T> l = UE2TickScratch.List<T>();
+            if (o.Props.Get(k) is { } v) FillList((IList)v, ViewMember, l);
+            return l;
+        }
+        public static UEPlane TickPlane(UEObject o, int k) => PlaneOf(o.Props.Get(k), ViewMember);
 
         internal static float Fl(object o) => o == null ? 0f : Convert.ToSingle(o);
         static uint By(object o) => o == null ? 0u : Convert.ToUInt32(o);

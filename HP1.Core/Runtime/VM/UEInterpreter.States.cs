@@ -523,7 +523,8 @@ namespace HP1.UEScript
             if (s is not null && ReferenceEquals(s.Cls, obj.Class) && ReferenceEquals(s.State, stateNode) && s.Epoch == _fnMemoEpoch)
                 return s.Fn;
             UFunction fn = FindEventFunction(obj, name);
-            sites[i] = new VirtualSite(obj.Class, stateNode, fn, _fnMemoEpoch);
+            if (s is null) sites[i] = s = new VirtualSite();
+            s.Cls = obj.Class; s.State = stateNode; s.Fn = fn; s.Epoch = _fnMemoEpoch;
             return fn;
         }
 

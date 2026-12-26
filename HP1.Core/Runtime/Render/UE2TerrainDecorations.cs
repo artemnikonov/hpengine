@@ -141,8 +141,9 @@ namespace HP1.UEScript.Render
                             var di = list[i];
                             if (!(di.TempScale.x >= 0f)) continue;
                             // S(Scale) * FRotationMatrix(Rotation) * T(Location), Core's FMatrix::operator*
-                            float[] m = UE2Math.MatMul(UE2Math.MatMul(new float[] { di.Scale.x, 0, 0, 0, 0, di.Scale.y, 0, 0, 0, 0, di.Scale.z, 0, 0, 0, 0, 1 },
-                                UE2Math.RotationMatrix(di.Rotation)), UE2Math.TranslationMatrix(di.Location.x, di.Location.y, di.Location.z));
+                            // (the factors and the product are the tick's: SetTransform copies the product)
+                            float[] m = UE2Math.MatMul(UE2Math.MatMul(UEHp3Matrix.Set(UE2TickScratch.M16(), di.Scale.x, 0, 0, 0, 0, di.Scale.y, 0, 0, 0, 0, di.Scale.z, 0, 0, 0, 0, 1),
+                                UE2Math.RotationMatrix(di.Rotation, UE2TickScratch.M16()), UE2TickScratch.M16()), UE2Math.TranslationMatrix(di.Location.x, di.Location.y, di.Location.z, UE2TickScratch.M16()), UE2TickScratch.M16());
                             ri.SetTransform(0, m);
                             // [0x10532f91..0x10532fbb]: alpha = ftol(float(A) * fade)
                             byte a = unchecked((byte)UE2Math.Ftol((double)(int)(di.Color >> 24) * di.TempScale.x));

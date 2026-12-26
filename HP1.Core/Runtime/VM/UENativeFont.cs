@@ -1058,6 +1058,18 @@ namespace HP1.UEScript
             return null;
         }
 
+        // Frontend: the glyph page of every native font that has one (HP1 / HP2), in the order the fonts were made: their
+        // device textures are made behind a loading picture, not by the first frame that draws text in the font.
+        public static string[] AllPagePaths()
+        {
+            lock (_byName)
+            {
+                var pages = new List<string>(_byName.Count);
+                foreach (UENativeFont f in _byName.Values) if (f.HasPage) pages.Add(f.PagePath);
+                return pages.ToArray();
+            }
+        }
+
         // Frontend: glyph pages of a font by its leaf name (HudCommand.FontPath), or null.
         public static string[] PagePaths(string name)
         {

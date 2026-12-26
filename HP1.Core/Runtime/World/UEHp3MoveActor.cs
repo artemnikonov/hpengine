@@ -212,11 +212,11 @@ namespace HP1.UEScript
 
         // Original: Engine.dll not exported: FUN_103da7a0 [HP3 0x103da7a0] (thunk 0x1030924b; called by MoveActor with the
         // actor's Rotation): the rotation matrix of (Pitch, Yaw, Roll).
-        static float[] RotationMatrix(UERotator r)
+        static float[] RotationMatrix(UERotator r, float[] into = null)
         {
             double SR = UE2Math.SinTab(r.Roll), SP = UE2Math.SinTab(r.Pitch), SY = UE2Math.SinTab(r.Yaw);
             double CR = UE2Math.CosTab(r.Roll), CP = UE2Math.CosTab(r.Pitch), CY = UE2Math.CosTab(r.Yaw);
-            var m = new float[16];
+            float[] m = into ?? new float[16];   // into: zeroed (a tick scratch array)
             m[0] = F(CY * CP); m[1] = F(CP * SY); m[2] = (float)SP;
             float crsy = F(CR * SY);
             m[4] = F(CY * SP * SR - crsy);
@@ -316,8 +316,9 @@ namespace HP1.UEScript
             using var perf = UEHp3Perf.Enter(UEHp3Perf.Phase.Move);
             if ((a.bStatic || !a.bMovable) && !h.IsEditor) return false;
             bool plainAttached = false;
-            foreach (UEOctreeActor t in a.Attached)
-                if (t != null && !t.HasAttachmentBone) { plainAttached = true; break; }
+            UEHp3ActorList attached = a.Attached;
+            for (int i = 0; i < attached.Count; i++)
+                if (attached[i] is { } t && !t.HasAttachmentBone) { plainAttached = true; break; }
 
             // 0x10431301: a move that is only a rotation, on a primitive that rotates without a collision check
             if (delta.x == 0f && delta.y == 0f && delta.z == 0f)
@@ -453,7 +454,7 @@ namespace HP1.UEScript
         // The ADoor [HP3 0x1045c690], ALiftCenter [HP3 0x1045eb70] and ANavigationPoint [HP3 0x1045c3e0] overrides are not ported.
         public static void FindBase(IUEHp3MoveHost h, UEOctreeActor a)
         {
-            var hit = new UEOctreeCheckResult { Time = 1f, Item = -1 };
+            var hit = UEOctreeCheckResult.Take(1f);
             UEHp3LineCheck.SingleLineCheck(h, hit, a, new Vector3(a.Location.x, a.Location.y, F((double)a.Location.z - 8.0)), a.Location, 0xdf, a.GetCylinderExtent());
             if (a.Base != hit.Actor) h.SetBase(a, hit.Actor, hit.Normal, true);
         }
@@ -481,10 +482,10 @@ namespace HP1.UEScript
             float[] oldWorldToLocal = null, newLocalToWorld = null;
             if (a.IsEncroacher())
             {
-                oldWorldToLocal = UEHp3Matrix.WorldToLocal(a);
+                oldWorldToLocal = UEHp3Matrix.WorldToLocal(a, Render.UE2TickScratch.M16());
                 Vector3 l = a.Location; UERotator r = a.Rotation;
                 a.Location = testLocation; a.Rotation = testRotation;
-                newLocalToWorld = UEHp3Matrix.LocalToWorld(a);
+                newLocalToWorld = UEHp3Matrix.LocalToWorld(a, Render.UE2TickScratch.M16());
                 a.Location = l; a.Rotation = r;
             }
             UEOctreeCheckResult first = h.HasHash ? h.EncroachingCheck(a, testLocation, testRotation, 0x9f) : null;
@@ -507,7 +508,7 @@ namespace HP1.UEScript
                     h.MoveSmooth(o, new Vector3(dx, dy, dz));
                     (testLocation, a.Location) = (a.Location, testLocation);
                     (testRotation, a.Rotation) = (a.Rotation, testRotation);
-                    var res = new UEOctreeCheckResult { Time = 1f, Item = -1 };
+                    var res = UEOctreeCheckResult.Take(1f);
                     bool inside = o.HasBrush && o.IsAVolume()
                         ? o.GetPrimitive().PointCheck(res, o, a.Location, a.GetCylinderExtent(), 0)
                         : a.GetPrimitive().PointCheck(res, a, o.Location, o.GetCylinderExtent(), 0);
@@ -549,11 +550,11 @@ namespace HP1.UEScript
             if (rotated)
                 rotDelta = new UERotator((a.Rotation.Pitch & 0xfffc) - (oldRotation.Pitch & 0xfffc), (a.Rotation.Yaw & 0xfffc) - (oldRotation.Yaw & 0xfffc),
                     (a.Rotation.Roll & 0xfffc) - (oldRotation.Roll & 0xfffc));
-            var translation = new float[16];
+            float[] translation = Render.UE2TickScratch.M16();
             translation[0] = translation[5] = translation[10] = translation[15] = 1f;
             translation[12] = a.Location.x; translation[13] = a.Location.y; translation[14] = a.Location.z;
-            float[] world = UEHp3Matrix.Mul(RotationMatrix(a.Rotation), translation);
-            var sub = new UEOctreeCheckResult();
+            float[] world = UEHp3Matrix.Mul(RotationMatrix(a.Rotation, Render.UE2TickScratch.M16()), translation, Render.UE2TickScratch.M16());
+            var sub = UEOctreeCheckResult.Take();
 
             for (int i = 0; i < a.Attached.Count; i++)
             {
@@ -561,7 +562,7 @@ namespace HP1.UEScript
                 if (b == null) continue;
                 if (b.bHardAttach && !b.bBlockActors && !b.bBlockPlayers)
                 {
-                    float[] m = UEHp3Matrix.Mul(b.HardRelMatrix, world);
+                    float[] m = UEHp3Matrix.Mul(b.HardRelMatrix, world, Render.UE2TickScratch.M16());
                     // Core ?Coords@FMatrix@@QAE?AVFCoords@@XZ [HP3 0x10108d00]: the axes are the columns
                     var mc = new FCoords { Origin = new Vector3(m[12], m[13], m[14]), X = new Vector3(m[0], m[4], m[8]), Y = new Vector3(m[1], m[5], m[9]), Z = new Vector3(m[2], m[6], m[10]) };
                     FCoords c = UE2Math.Mul(UE2Math.Unit, mc);
@@ -602,7 +603,7 @@ namespace HP1.UEScript
                 }
 
                 if (bNoFail || !b.IsBlockedBy(a)) continue;
-                var pc = new UEOctreeCheckResult();
+                var pc = UEOctreeCheckResult.Take();
                 bool inside = b.HasBrush && b.IsAVolume()
                     ? b.GetPrimitive().PointCheck(pc, b, a.Location, a.GetCylinderExtent(), 0)
                     : a.GetPrimitive().PointCheck(pc, a, b.Location, b.GetCylinderExtent(), 0);

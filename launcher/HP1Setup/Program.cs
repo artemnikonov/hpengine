@@ -165,10 +165,16 @@ static class Program
     // --data resolve <launcher dir> <default root>
     //     -> "<default|custom|portable>\t<root>\t<problem or ->"                       (the mode at start, DataLocation.Resolve)
     // --data <check|move|fresh> <launcher dir> <default root> <default|custom|portable> [<chosen folder>] [--original <dir>]...
-    //   check -> "PLAN <move|adopt|empty>\t<from>\t<to>\t<bytes>\t<free bytes>"       (nothing is changed)
+    //   check -> "PLAN <move|adopt|empty>\t<from>\t<to>\t<bytes>\t<free bytes>\t<date>\t<date>"   (nothing is changed; the dates —
+    //            DataLocation.DateText — only when the folder to adopt holds older data than the one in use: of the data in
+    //            use, of the data to adopt; else "-")
     //   move  -> STEP <copy|verify|switch|clean>, PROGRESS <0..100>, then "DONE <to>" and "LEFT <old entry>" per entry not removed
     //   fresh -> the same without copying: the current data stays where it is
     //   a failure: "ERROR <code>\t<path>\t<detail>" (DataLocationException), exit 1. The line "cancel" on stdin stops a move.
+    // --data pending <launcher dir> <default root>
+    //     -> "PENDING <folder>\t<bytes>\t<files>": the unfinished copy a killed move left in a chosen folder (DataLocation.Interrupted); else "NONE"
+    // --data discard <launcher dir> <default root>
+    //     -> "DONE <folder>": that copy removed by its journal (DataLocation.Discard); "NONE": there is none; "ERROR copy\t<folder>\t<detail>"
     static int Data(string[] a)
     {
         string launcherDir = a[2], defaultRoot = a[3];
@@ -185,8 +191,21 @@ static class Program
             Console.WriteLine($"{current.Mode.ToString().ToLowerInvariant()}\t{current.Root}\t{current.Problem ?? "-"}");
             return 0;
         }
+        if (a[1] is "pending" or "discard" && a.Length == 4)
+        {
+            var log = new List<string>();
+            var pending = HPEngine.Packaging.DataLocation.Interrupted(launcherDir, defaultRoot, log);
+            try
+            {
+                if (pending != null && a[1] == "discard") HPEngine.Packaging.DataLocation.Discard(launcherDir, defaultRoot, log);
+                foreach (string l in log) Console.WriteLine("LOG " + l);
+                Console.WriteLine(pending == null ? "NONE" : a[1] == "discard" ? "DONE " + pending.To : $"PENDING {pending.To}\t{pending.Bytes}\t{pending.Files}");
+                return 0;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"ERROR copy\t{pending.To}\t{e.Message}"); return 1; }
+        }
         if (a[1] is not ("check" or "move" or "fresh") || a.Length < 5 || !Enum.TryParse<HPEngine.Packaging.DataMode>(a[4], true, out var mode))
-        { Console.WriteLine("ERROR usage\t\t--data resolve|recover|check|move|fresh <launcher dir> <default root> [default|custom|portable] [<folder>] [--original <dir>]..."); return 1; }
+        { Console.WriteLine("ERROR usage\t\t--data resolve|recover|pending|discard|check|move|fresh <launcher dir> <default root> [default|custom|portable] [<folder>] [--original <dir>]..."); return 1; }
         string target = null; var originals = new List<string>();
         for (int i = 5; i < a.Length; i++)
             if (a[i] == "--original" && i + 1 < a.Length) originals.Add(a[++i]); else target ??= a[i];
@@ -194,7 +213,12 @@ static class Program
         try
         {
             var plan = HPEngine.Packaging.DataLocation.Check(current, launcherDir, defaultRoot, mode, target, originals);
-            if (a[1] == "check") { Console.WriteLine($"PLAN {plan.Kind}\t{plan.From}\t{plan.To}\t{plan.Bytes}\t{plan.Free}"); return 0; }
+            if (a[1] == "check")
+            {
+                string D(long t) => plan.Older ? HPEngine.Packaging.DataLocation.DateText(t) : "-";
+                Console.WriteLine($"PLAN {plan.Kind}\t{plan.From}\t{plan.To}\t{plan.Bytes}\t{plan.Free}\t{D(plan.FromTime)}\t{D(plan.ToTime)}");
+                return 0;
+            }
             using var cancel = new CancellationTokenSource();
             new Thread(() => { try { string l; while ((l = Console.In.ReadLine()) != null) if (l.Trim() == "cancel") cancel.Cancel(); } catch (Exception e) when (e is IOException or ObjectDisposedException) { } }) { IsBackground = true }.Start();
             string shownStep = null; long shown = -1;
@@ -212,7 +236,20 @@ static class Program
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"ERROR copy\t\t{e.Message}"); return 1; }
     }
 
+    // An exception nothing below caught: not a signal (the launchers' "code 6") but exit 1 and three stdout lines no
+    // launcher recognises, which they show after "The setup stopped unexpectedly" (the last three: MainWindow, Launcher.swift).
     static int Main(string[] args)
+    {
+        try { return Command(args); }
+        catch (Exception e)
+        {
+            Console.WriteLine($"{e.GetType().Name}: {e.Message.ReplaceLineEndings(" ")}");
+            foreach (string frame in (e.StackTrace ?? "").Split('\n').Take(2)) Console.WriteLine(frame.Trim());
+            return 1;
+        }
+    }
+
+    static int Command(string[] args)
     {
         if (args.Length == 3 && args[0] == "--unpack-cab")   // launcher/test_setup.sh: InstallShield.cs against unshield
         {

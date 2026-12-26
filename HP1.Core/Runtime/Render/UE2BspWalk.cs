@@ -86,18 +86,21 @@ namespace HP1.UEScript.Render
         readonly Vector3 O; readonly float[] ScreenToWorld;
         readonly int ViewZone, ExcludeZone, Depth; readonly uint ShowFlags; readonly bool Stencil, NoVisibility; readonly float Fov;
         readonly HashSet<int> FrameStamped = new();                                               // FDynamicActor +0xc0 == GFrameNumber
-        sealed class ZoneVis { public readonly List<UEHp3ConvexVolume> A = new(), B = new(); }   // FUN_104b9910: +4, +8 (head first)
-        readonly ZoneVis[] Z = new ZoneVis[64];
-        readonly List<int> Visible = new(); ulong Mask;                                           // ctx +0x31c, +0x320
+        // FUN_104b9910: +4, +8 (head first). A zone's pair is made when the walk first touches the zone; the pairs' lists, the
+        // leaf arrays and the partitions' arrays are the running tick's (UE2TickScratch: the walk ends with its tick).
+        sealed class ZoneVis { public readonly List<UEHp3ConvexVolume> A = UE2TickScratch.List<UEHp3ConvexVolume>(), B = UE2TickScratch.List<UEHp3ConvexVolume>(); }
+        readonly ZoneVis[] ZoneLists = UE2TickScratch.RefArray<ZoneVis>(64);
+        ZoneVis Zv(int zone) => ZoneLists[zone] ??= new ZoneVis();
+        readonly List<int> Visible = UE2TickScratch.List<int>(); ulong Mask;                                           // ctx +0x31c, +0x320
         public ulong VisibleMask => Mask;
         readonly byte[] SurfDone;                                                                 // ctx +0x328
-        readonly Dictionary<int, (UE2WalkLight[] L, UE2WalkProjector[] P)> LeafLists = new();     // ctx +0x19c / +0x198 arrays
+        readonly UE2WalkLight[][] LeafL; readonly UE2WalkProjector[][] LeafP;                      // ctx +0x19c / +0x198 arrays, by leaf
         public readonly SortedDictionary<int, UE2BspDrawList> DrawLists = new();                 // ctx +0x354 by section
-        public readonly List<int> SkyNodes = new();                                              // ctx +0x32c, in creation order
-        public readonly List<int> DrawListOrder = new();                                         // ctx +0x358, in creation order
+        public readonly List<int> SkyNodes = UE2TickScratch.List<int>();                                             // ctx +0x32c, in creation order
+        public readonly List<int> DrawListOrder = UE2TickScratch.List<int>();                                       // ctx +0x358, in creation order
         // ctx +0x33c (param_1[0xcf]): the sorted list, here in reverse (the list head is the last element). A BSP node entry
         // has Node >= 0; an actor entry (the original's +0 == 0) has Node -1 and its FDynamicActor (+0x18) in Actor.
-        public readonly List<(int Node, UE2WalkLight[] L, UE2WalkProjector[] P, object Actor)> Sorted = new();
+        public readonly List<(int Node, UE2WalkLight[] L, UE2WalkProjector[] P, object Actor)> Sorted = UE2TickScratch.List<(int Node, UE2WalkLight[] L, UE2WalkProjector[] P, object Actor)>();
         Action<UE2BspWalk, int> LeafBody;                                                           // FUN_104bbf60 (the frame owner's)
         UE2RenderList Ri; Func<int, UE2VertexStream> StreamOf;
         UE2ProjectorBatches Batches;                                                             // the scene node's batch list (null: no draw recorded)
@@ -107,8 +110,8 @@ namespace HP1.UEScript.Render
         {
             M = m; S = s; O = o; ScreenToWorld = screenToWorld; ViewZone = viewZone; ExcludeZone = excludeZone; Depth = depth;
             ShowFlags = showFlags; Stencil = stencil; NoVisibility = noVisibility; Fov = fov;
-            for (int i = 0; i < 64; i++) Z[i] = new ZoneVis();
-            SurfDone = new byte[(m.Surfs.Length + 7) / 8 + 1];
+            SurfDone = UE2TickScratch.Array<byte>((m.Surfs.Length + 7) / 8 + 1);
+            LeafL = UE2TickScratch.RefArray<UE2WalkLight[]>(m.Leaves.Length); LeafP = UE2TickScratch.RefArray<UE2WalkProjector[]>(m.Leaves.Length);
         }
 
         // Original: Engine.dll not exported: FUN_104be510 [HP3 0x104be510] (RenderLevel), the part from the zone
@@ -116,22 +119,24 @@ namespace HP1.UEScript.Render
         // as events. noVisibility: the viewport's +0x158; stencil: its +0x154 byte; depth: the scene node's +0x10.
         // lights / projectors: RenderLevel's collected lists (the root element's), in order. fov: the viewport actor's
         // FovAngle (+0x404). Each walk is one frame (GFrameNumber differs from every anti-portal's stamp at the start).
+        static readonly int WatchWalk = UEHp3AllocWatch.Site("LevelWalk");   // inclusive of the leaf body (the actors' render data)
         public static UE2BspWalk Run(UE2Model m, IUE2WalkScene s, Vector3 origin, float[] screenToWorld, UEHp3ConvexVolume frustum,
             int viewZone, int excludeZone, bool child, int depth, uint showFlags, bool stencil, bool noVisibility, float fov,
             IList<UE2WalkLight> lights, IList<UE2WalkProjector> projectors, IList<UE2WalkAntiPortal> dynamicAntiPortals,
             UE2RenderList ri = null, Func<int, UE2VertexStream> streamOf = null, Action<UE2BspWalk, int> leafBody = null,
             UE2ProjectorBatches batches = null, bool recordEvents = false)
         {
+            using var watch = UEHp3AllocWatch.Enter(WatchWalk);
             var w = new UE2BspWalk(m, s, origin, screenToWorld, viewZone, excludeZone, depth, showFlags, stencil, noVisibility, fov) { Ri = ri, StreamOf = streamOf, LeafBody = leafBody, Batches = batches, Record = recordEvents };
             if (noVisibility)
             {
                 for (int i = 1; i < m.NumZones; i++) w.Visible.Insert(0, i);
                 w.Mask = (m.NumZones >= 64 ? 0 : 1UL << m.NumZones) - 1;
-                for (int i = 0; i < m.NumZones; i++) w.Z[i].A.Insert(0, new UEHp3ConvexVolume());
+                for (int i = 0; i < m.NumZones; i++) w.Zv(i).A.Insert(0, new UEHp3ConvexVolume());
             }
             else
             {
-                w.Z[viewZone].A.Insert(0, frustum);
+                w.Zv(viewZone).A.Insert(0, frustum);
                 w.Visible.Insert(0, viewZone);
                 w.Mask = 1UL << viewZone;
             }
@@ -144,8 +149,8 @@ namespace HP1.UEScript.Render
             // order): with ShowFlags 0x800, seen by zone 0 and kept by the cull distance, a volume in zone 0's list B
             if ((showFlags & 0x800) != 0)
                 foreach (var ap in dynamicAntiPortals)
-                    if (w.BoxVisible(0, ap.Box) && w.CullVisible(ap)) { w.Z[0].B.Insert(0, w.AntiPortalVolume(ap)); w.Events.Add($"APLIST {ap.Id:x}"); }
-            if (m.Nodes.Length != 0) w.WalkTree(lights.ToArray(), projectors.ToArray(), m.RootOutside != 0);
+                    if (w.BoxVisible(0, ap.Box) && w.CullVisible(ap)) { w.Zv(0).B.Insert(0, w.AntiPortalVolume(ap)); w.Events.Add($"APLIST {ap.Id:x}"); }
+            if (m.Nodes.Length != 0) w.WalkTree(Arr(lights), Arr(projectors), m.RootOutside != 0);
             if (w.Record)
                 foreach (var (sec, dl) in w.DrawLists)
                     foreach (var ld in dl.Lights) w.Events.Add($"LDL {sec} light={ld.Light.Id} nodes={string.Join(",", ld.Nodes)} tris={ld.NumTriangles}");
@@ -162,7 +167,7 @@ namespace HP1.UEScript.Render
             foreach (var ap in S.AntiPortals(zone))
             {
                 if (FrameStamped.Contains(ap.Id) || !BoxVisible(zone, ap.Box) || !CullVisible(ap)) continue;
-                Z[zone].B.Insert(0, AntiPortalVolume(ap));
+                Zv(zone).B.Insert(0, AntiPortalVolume(ap));
                 if (Record) Events.Add($"APACTOR {ap.Id:x} zone={zone}");
                 if (Record && (ShowFlags & 0x800000) != 0) Events.Add($"APDYNAMIC {ap.Id:x}");
                 FrameStamped.Add(ap.Id);
@@ -175,9 +180,10 @@ namespace HP1.UEScript.Render
         // 0x104ba0e4 and RenderLevel 0x104bf0a1): both distances 0 -> kept; the +0x2a4 one when set and the level renders in
         // software, else +0x2a0 (0 -> kept); kept unless d^2 < |box - O|^2 tan^2(FOV pi/360) (the compare's sense flips
         // when d <= 0: the status of d against 0 is still in the register).
-        bool CullVisible(UE2WalkAntiPortal ap)
+        bool CullVisible(UE2WalkAntiPortal ap) => CullVisible(ap.Box, ap.CullDistance, ap.CullDistance2A4);
+        bool CullVisible(FBox box, float d, float d2)
         {
-            float d = ap.CullDistance, d2 = ap.CullDistance2A4, use;
+            float use;
             if (IsZero(d) && IsZero(d2)) return true;
             if (IsZero(d2) || !S.IsSoftwareRendering)
             {
@@ -187,7 +193,7 @@ namespace HP1.UEScript.Render
             else use = d2;
             // tan(FOV * [0x10675f78] = 0.008726646259971648 (pi/360, a double)) through Core appTan; both stored as doubles
             X53 t = X53.From(UEX87Transcendental.AppTan(X87Ext.From(R(X(Fov) * X53.From(0.008726646259971648)).ToDouble())).ToDouble());
-            X53 v = R(R(SquaredDistance(ap.Box) * t) * t);
+            X53 v = R(R(SquaredDistance(box) * t) * t);
             int s1 = X53.Fcom(X(use), X(0f)), s2 = X53.Fcom(R(X(use) * X(use)), v);
             if ((s1 & 0x41) == 0) return (s2 & 1) == 0;
             int q = s2 & 0x41;
@@ -252,20 +258,20 @@ namespace HP1.UEScript.Render
         {
             Vector3 c = UE2Math.GetCenter(b);
             var e = new Vector3(R(X(b.Max.x) - X(c.x)).ToFloat(), R(X(b.Max.y) - X(c.y)).ToFloat(), R(X(b.Max.z) - X(c.z)).ToFloat());
-            foreach (var v in Z[zone].A) if ((v.BoxCheck(c, e) & 1) != 0) goto inA;   // Any, then All (no closure per call)
+            foreach (var v in Zv(zone).A) if ((v.BoxCheck(c, e) & 1) != 0) goto inA;   // Any, then All (no closure per call)
             return false;
         inA:
-            foreach (var v in Z[zone].B) if ((v.BoxCheck(c, e) & 2) == 0) return false;
+            foreach (var v in Zv(zone).B) if ((v.BoxCheck(c, e) & 2) == 0) return false;
             return true;
         }
 
         bool SphereVisible(int zone, FSphere s)
         {
             var c = new Vector3(s.X, s.Y, s.Z);
-            foreach (var v in Z[zone].A) if ((v.SphereCheck(c, s.W) & 1) != 0) goto inA;
+            foreach (var v in Zv(zone).A) if ((v.SphereCheck(c, s.W) & 1) != 0) goto inA;
             return false;
         inA:
-            foreach (var v in Z[zone].B) if ((v.SphereCheck(c, s.W) & 2) == 0) return false;
+            foreach (var v in Zv(zone).B) if ((v.SphereCheck(c, s.W) & 2) == 0) return false;
             return true;
         }
 
@@ -297,6 +303,14 @@ namespace HP1.UEScript.Render
             var next = top.Next;
             top.Lights = null; top.Projectors = null; top.Next = _free; _free = top;
             return next;
+        }
+
+        // a list's elements in an array of the running tick (exact length, as ToArray gives)
+        static T[] Arr<T>(IList<T> l) where T : class
+        {
+            T[] a = UE2TickScratch.RefArray<T>(l.Count);
+            l.CopyTo(a, 0);
+            return a;
         }
 
         void WalkTree(UE2WalkLight[] rootLights, UE2WalkProjector[] rootProj, bool rootOutside)
@@ -348,14 +362,14 @@ namespace HP1.UEScript.Render
                 top.FarOutside = side == 1 ? backOutside : frontOutside;
                 top.FarLeaf = side == 1 ? n.iLeaf0 : n.iLeaf1;
                 var nearL = side == 1 ? lf : lb; var nearP = side == 1 ? pf : pb;
-                top.Lights = (side == 1 ? lb : lf).ToArray(); top.Projectors = (side == 1 ? pb : pf).ToArray();
+                top.Lights = Arr(side == 1 ? lb : lf); top.Projectors = Arr(side == 1 ? pb : pf);
                 int near = side == 1 ? n.iFront : n.iBack;
                 if (near != -1)
-                    top = NewElem(top, near, side == 1 ? frontOutside : backOutside, nearL.ToArray(), nearP.ToArray());
+                    top = NewElem(top, near, side == 1 ? frontOutside : backOutside, Arr(nearL), Arr(nearP));
                 else
                 {
                     int leaf = side == 1 ? n.iLeaf1 : n.iLeaf0;
-                    if (leaf != -1) Leaf(leaf, nearL.ToArray(), nearP.ToArray());
+                    if (leaf != -1) Leaf(leaf, Arr(nearL), Arr(nearP));
                 }
             }
         }
@@ -363,23 +377,21 @@ namespace HP1.UEScript.Render
         // The per-leaf arrays are written only for a non-empty list [0x104bf5a8, 0x104bf6d3], then FUN_104bbf60(leaf).
         void Leaf(int leaf, UE2WalkLight[] l, UE2WalkProjector[] p)
         {
-            LeafLists.TryGetValue(leaf, out var cur);
-            if (l.Length != 0) cur.L = l;
-            if (p.Length != 0) cur.P = p;
-            LeafLists[leaf] = cur;
-            if (Record) Events.Add($"LEAF {leaf} L={Ids(cur.L)} P={Ids(cur.P)}");
+            if (l.Length != 0) LeafL[leaf] = l;
+            if (p.Length != 0) LeafP[leaf] = p;
+            if (Record) Events.Add($"LEAF {leaf} L={Ids(LeafL[leaf])} P={Ids(LeafP[leaf])}");
             LeafBody?.Invoke(this, leaf);
         }
 
         // The leaf's arrays FUN_104bb6b0 reads (ctx +0x330 / +0x334 [leaf]): null when the walk never wrote them.
-        internal (UE2WalkLight[] L, UE2WalkProjector[] P) LeafList(int leaf) => LeafLists.TryGetValue(leaf, out var v) ? v : default;
+        internal (UE2WalkLight[] L, UE2WalkProjector[] P) LeafList(int leaf) => (LeafL[leaf], LeafP[leaf]);
         internal int ViewZoneOf => ViewZone;
         internal int ExcludeZoneOf => ExcludeZone;
         internal Vector3 Origin => O;
         // FUN_104b9700 for an actor: its FDynamicActor box (+0x8c) and CullDistance / CullDistanceSW (+0x2a0 / +0x2a4)
         internal bool ActorVisible(int zone, FBox box, float cull, float cullSW)
-            => BoxVisible(zone, box) && CullVisible(new UE2WalkAntiPortal { Box = box, CullDistance = cull, CullDistance2A4 = cullSW });
-        internal bool CullOnly(FBox box, float cull, float cullSW) => CullVisible(new UE2WalkAntiPortal { Box = box, CullDistance = cull, CullDistance2A4 = cullSW });
+            => BoxVisible(zone, box) && CullVisible(box, cull, cullSW);
+        internal bool CullOnly(FBox box, float cull, float cullSW) => CullVisible(box, cull, cullSW);
         internal bool BoxOnly(int zone, FBox box) => BoxVisible(zone, box);
 
         // Original: Engine.dll not exported: FUN_104bce50 [HP3 0x104bce50] (ProcessNode; called from RenderLevel 0x104bf6ae)
@@ -447,7 +459,7 @@ namespace HP1.UEScript.Render
                         X53 dx = R(X(O.x) - X(poly.V[0].x)), dy = R(X(O.y) - X(poly.V[0].y)), dz = R(X(O.z) - X(poly.V[0].z));
                         X53 f = R(R(R(X(poly.Normal.y) * dy) + R(X(poly.Normal.z) * dz)) + R(dx * X(poly.Normal.x)));
                         if (Lt(f, X(0f))) Reverse(poly);
-                        Z[sideZone].B.Insert(0, PortalVolume(poly, false));
+                        Zv(sideZone).B.Insert(0, PortalVolume(poly, false));
                         MarkDone(n.iSurf);
                         if (Record) Events.Add($"ANTIPORTAL {n.iSurf} zone={sideZone}");
                     }
@@ -483,18 +495,18 @@ namespace HP1.UEScript.Render
             if ((za.Flags474 & 1) != 0 || (zc.Flags474 & 1) != 0) return;
             if (zc.Excludes.Contains(za.Id)) return;
             float area = Area(poly);
-            foreach (var v in Z[sideZone].B.ToArray())
+            foreach (var v in UE2TickScratch.List(Zv(sideZone).B))
             {
                 X53 a2 = AreaX(Clip(v, poly));
                 if ((X53.Fcom(a2, X(area)) & 1) == 0) return;        // fully behind an anti-portal
-                if (Gt(a2, X(0f))) Z[otherZone].B.Insert(0, v);
+                if (Gt(a2, X(0f))) Zv(otherZone).B.Insert(0, v);
             }
-            foreach (var v in Z[sideZone].A.ToArray())
+            foreach (var v in UE2TickScratch.List(Zv(sideZone).A))
             {
                 bool clip = Gt(X(distF), X(1f)) || (X53.Fcom(X(distF), X(-1f)) & 5) == 1;
-                if (!clip) { Z[otherZone].A.Insert(0, v); continue; }
+                if (!clip) { Zv(otherZone).A.Insert(0, v); continue; }
                 var c = Clip(v, poly);
-                if (c.V.Count != 0) Z[otherZone].A.Insert(0, PortalVolume(c, true));
+                if (c.V.Count != 0) Zv(otherZone).A.Insert(0, PortalVolume(c, true));
             }
             if ((Mask & (1UL << otherZone)) == 0)
             {
@@ -567,7 +579,7 @@ namespace HP1.UEScript.Render
         // FPoly::Split(-N, N * W, 1) [0x1040cfb0]; a poly wholly clipped comes back with no vertices.
         static UE2Poly Clip(UEHp3ConvexVolume v, UE2Poly src)
         {
-            var p = src.Clone();
+            var p = new UE2Poly { Normal = src.Normal, V = UE2TickScratch.List(src.V) };
             for (int i = 0; i < v.NumPlanes; i++)
             {
                 float nx = v.Planes[4 * i], ny = v.Planes[4 * i + 1], nz = v.Planes[4 * i + 2], w = v.Planes[4 * i + 3];

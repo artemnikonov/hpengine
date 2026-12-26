@@ -151,13 +151,15 @@ namespace HP1.UEScript
         //        drawn in its pawn's pass (it is drawn inside the pawn's DrawActorSprite), not by its own Style/Opacity.
         //   35 — WorldFrame.PointerTracing / PlayerControl (NOT ORIGINAL, iOS touch controls, public PR #9, D-91): Core says
         //        whether the player is in the spell lesson and whether he directly controls Harry; the touch overlay reads them.
-        public const int Version = 35;
+        //   36 — WorldFrame.PointerTracePoint (NOT ORIGINAL, touch controls on Linux, 2026-12-25): where the drawing lesson's
+        //        wand is in the view; the touch controls bring the wand under the finger.
+        public const int Version = 36;
 
         // Contract types. The order is fixed — it is also the print order.
         public static readonly Type[] Types =
         {
             typeof(WorldStatic), typeof(WorldFrame), typeof(ActorSnapshot),
-            typeof(CameraSnapshot), typeof(MusicState), typeof(AudioCommand),
+            typeof(CameraSnapshot), typeof(TracePoint), typeof(MusicState), typeof(AudioCommand),
             typeof(HudCommand), typeof(HudGlyph), typeof(ParticleInstance), typeof(DecalInstance),
             typeof(LightState),
             typeof(LevelAmbientState),
@@ -635,6 +637,15 @@ namespace HP1.UEScript
             { "CameraSnapshot.Cut", new ContractField(ContractFieldKind.Presentation,
                 "UEWorldFrameProducer.Build", "NOT ORIGINAL, render only: UEViewCut, the count of frames whose view is a cut (DECISIONS 2026-12-23 \"HP1/HP2 view cut marker\")", "frontend display interpolation",
                 ContractFieldStatus.Consumed, "hpengine Interp.ViewCut, Interp.Lerp") },
+            { "TracePoint.Valid", new ContractField(ContractFieldKind.Presentation,
+                "WorldFrameProjector.ProjectTracePoint", "NOT ORIGINAL (touch controls, 2026-12-25): a SpellLearnTrigger in state Draw for the viewport actor has its Wand in front of the frame camera", "hpengine TouchControls",
+                ContractFieldStatus.Consumed, "hpengine TouchControls.UpdateContext (the wand's place on the screen)") },
+            { "TracePoint.X", new ContractField(ContractFieldKind.Presentation,
+                "WorldFrameProjector.ProjectTracePoint", "NOT ORIGINAL (touch controls, 2026-12-25): the wand's Location in the frame camera's axes (V << Camera.Rotation), right / forward", "hpengine TouchControls",
+                ContractFieldStatus.Consumed, "hpengine TouchControls.UpdateContext (the wand's place on the screen)") },
+            { "TracePoint.Y", new ContractField(ContractFieldKind.Presentation,
+                "WorldFrameProjector.ProjectTracePoint", "NOT ORIGINAL (touch controls, 2026-12-25): the wand's Location in the frame camera's axes (V << Camera.Rotation), up / forward", "hpengine TouchControls",
+                ContractFieldStatus.Consumed, "hpengine TouchControls.UpdateContext (the wand's place on the screen)") },
             { "MusicState.Valid", new ContractField(ContractFieldKind.Presentation,
                 "UEWorldFrameProducer.Build", "Galaxy.dll.c:7312-7466", "HP1MusicManager",
                 ContractFieldStatus.Consumed, "HP1MusicManager.Consume") },
@@ -873,11 +884,14 @@ namespace HP1.UEScript
                 "UEWorldFrameProducer.SetScreen (canvas = screen / scale before the step)", "NOT ORIGINAL (D-44 Interface Size, author 2026-11-08): UEConfig.UIScaleFor(H, [HPEngine] UIScaleStep)", "hpengine HudBatcher.Build",
                 ContractFieldStatus.Consumed, "hpengine HudBatcher.Build (the frame's HUD commands scaled by it)") },
             { "WorldFrame.PointerTracing", new ContractField(ContractFieldKind.Presentation,
-                "WorldFrameProjector.ProjectWorld", "NOT ORIGINAL (D-91, iOS touch controls): the viewport actor's state is SpellLearning (Harry.uc state SpellLearning, entered by SpellLearnTrigger.uc GotoState('SpellLearning')); HP2 has no such state, never true there", "hpengine TouchControls.AppendOverlay",
+                "WorldFrameProjector.ProjectWorld", "NOT ORIGINAL (D-91, iOS touch controls): the viewport actor's state is SpellLearning (Harry.uc state SpellLearning, entered by SpellLearnTrigger.uc GotoState('SpellLearning')); HP2 has no such state, never true there; false while the console's UWindow is up (UEInput.MenuActive)", "hpengine TouchControls.AppendOverlay",
                 ContractFieldStatus.Consumed, "hpengine TouchControls.AppendOverlay (a touch draws with the mouse instead of the sticks; iOS only)") },
             { "WorldFrame.PlayerControl", new ContractField(ContractFieldKind.Presentation,
                 "WorldFrameProjector.ProjectWorld", "NOT ORIGINAL (D-91, iOS touch controls): viewport actor alive, LevelInfo.Pauser empty, DrawWorld, not PointerTracing, myHUD.bCutSceneMode false, Player.Console UWindow not up (UEInput.MenuActive)", "hpengine TouchControls.AppendOverlay",
                 ContractFieldStatus.Consumed, "hpengine TouchControls.AppendOverlay (the touch sticks and buttons work only then; iOS only)") },
+            { "WorldFrame.PointerTracePoint", new ContractField(ContractFieldKind.Presentation,
+                "WorldFrameProjector.ProjectWorld", "NOT ORIGINAL (touch controls, 2026-12-25): while PointerTracing, the Wand of the SpellLearnTrigger in state Draw whose Player is the viewport actor (SpellLearnTrigger.uc Draw: Wand.SetLocation(Cam.Location + (D >> Rotation))), in the frame camera's axes: X = right / forward, Y = up / forward", "hpengine TouchControls.UpdateContext",
+                ContractFieldStatus.Consumed, "hpengine TouchControls (a finger that lands away from the wand first moves the wand under it, as mouse motion)") },
             { "WorldFrame.ActorViews", new ContractField(ContractFieldKind.Presentation,
                 "UEWorldFrameProducer.DirectRenderStep (DrawFrame)", "each frame of the tree draws its own Frame->Sprite list (Render.dll.c:1011-1014): frames that drew each actor", "hpengine SdlRenderer/SdlActors",
                 ContractFieldStatus.Consumed, "hpengine SdlRenderer.DrawActors (actor batch only in passes of its view set)") },

@@ -402,13 +402,17 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
     // An object a frame names, for the frontend's log.
     public string Label(object o) => o switch
     {
-        UE2ModelRef r => reader.ObjectFullPath(r.Index),
+        UE2ModelRef r => modelLabels.TryGetValue(r.Index, out string p) ? p : modelLabels[r.Index] = reader.ObjectFullPath(r.Index),
         UEMaterialNode n => n.Id,
-        UE2BspLightmap l => $"lightmap {l.Index}{(l.Static ? " static" : "")}",
+        UE2BspLightmap l => madeLabels.TryGetValue(l, out string p) ? p : madeLabels[l] = $"lightmap {l.Index}{(l.Static ? " static" : "")}",
         UE2BspLightPass.AttenuationTexture t => t.ToString(),
-        FBspSection s => $"bsp section {Array.IndexOf(model.Sections, s)}",
+        FBspSection s => madeLabels.TryGetValue(s, out string p) ? p : madeLabels[s] = $"bsp section {Array.IndexOf(model.Sections, s)}",
         _ => o.ToString(),
     };
+    // the texts above, made once (allocation only): a lightmap's Index / Static and a section's place in the model do not
+    // change while the frame owner lives; a model reference's path is the map package's
+    readonly Dictionary<object, string> madeLabels = new(ReferenceEqualityComparer.Instance);
+    readonly Dictionary<int, string> modelLabels = new();
 
     // The pixels of a texture node as FD3DTexture::Cache uploads them (UE2TextureReader + UE2TextureData over the export's
     // native body), decoded once; null for any other object, or a texture Core cannot decode (the reason in ImageRefused).
@@ -766,7 +770,19 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
     public UE2FinishedFrame Finish(string name, UE2RenderList ri, UE2LevelFrame f, string refused)
     {
         using var perf = UEHp3Perf.Enter(UEHp3Perf.Phase.FrameCopy);
-        var ff = new UE2FinishedFrame { Name = name, List = refused is null ? ri : null, Refused = refused, NotPorted = f.NotPorted.Distinct().ToArray(), ViewCut = UEHp3ViewCut.Count, Seq = UE2FrameRecycle.Finished() };
+        // the list Draw made with a kept command list gets that set's tables (FrameTables)
+        FrameTables tables = drawTables is { } dt && refused is null && ReferenceEquals(dt.Commands, ri.Commands) ? dt : null;
+        drawTables = null;
+        var ff = tables is null ? new UE2FinishedFrame() : new UE2FinishedFrame(tables.Images, tables.Labels);
+        ff.Name = name; ff.List = refused is null ? ri : null; ff.Refused = refused;
+        ff.NotPorted = f.NotPorted.Count == 0 ? Array.Empty<string>() : f.NotPorted.Distinct().ToArray();
+        ff.ViewCut = UEHp3ViewCut.Count; ff.Seq = UE2FrameRecycle.Finished();
+        if (tables is not null)
+        {
+            tables.Seq = ff.Seq;
+            if (heldTables.Count >= KeepTables) heldTables.Dequeue();   // the consumer stopped releasing: left to the collector
+            heldTables.Enqueue(tables);
+        }
         if (drawLevelInfo is not null) ff.LevelTime = drawLevelInfo.GetF(PK.TimeSeconds);
         if (ff.List is null) return ff;
         // the tables sized as the last frame's at once (allocation only: no removals, so the order stays the insertion order)
@@ -797,6 +813,33 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         return ff;
     }
     int lastLabels, lastImages, lastCommands;
+
+    // NOT ORIGINAL, allocation only (UE2FrameRecycle's rule): the command list and the Labels / Images tables of a finished
+    // frame serve a later frame once the consumer holds no frame up to it (UE2FrameRecycle.ReleasedBefore); emptied when
+    // taken, so the later frame's tables fill in its own order. Without a consumer that releases frames nothing is kept
+    // (new objects per frame, as before). A list Draw made that never reached Finish is not taken again.
+    sealed class FrameTables
+    {
+        public long Seq;
+        public readonly List<UE2RenderCommand> Commands = new();
+        public readonly Dictionary<object, UE2TextureImage> Images = new(ReferenceEqualityComparer.Instance);
+        public readonly Dictionary<object, string> Labels = new(ReferenceEqualityComparer.Instance);
+    }
+    const int KeepTables = 8;
+    readonly Queue<FrameTables> heldTables = new();
+    FrameTables drawTables;
+    FrameTables TakeTables()
+    {
+        long released = UE2FrameRecycle.ReleasedBefore;
+        if (released == 0) return null;
+        if (heldTables.Count > 0 && heldTables.Peek().Seq < released)
+        {
+            FrameTables t = heldTables.Dequeue();
+            t.Commands.Clear(); t.Images.Clear(); t.Labels.Clear();
+            return t;
+        }
+        return new FrameTables();
+    }
 
     // ---- IUE2ActorAssets: the mesh data and objects the actor render reads
     UE2Model IUE2ActorAssets.Model => model;
@@ -875,7 +918,10 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         object[] refs = UEHp3AnimNatives.SkeletalMeshOf(mesh) is { } sk ? sk.Materials
             : UEHp3AnimNatives.VertMeshOf(mesh) is { } vm && UEHp3Assets.VertMeshMaterials.TryGetValue(vm, out var vr) ? vr
             : throw new NotSupportedException($"the Materials of a Mesh that is neither a SkeletalMesh nor a VertMesh ({mesh})");
-        return Array.ConvertAll(refs, r => r is null ? null : graph.Node(Resolve(r)));
+        // the tick's array (allocation only): read by the actor's draw only (UE2ActorRender)
+        UEMaterialNode[] nodes = UE2TickScratch.RefArray<UEMaterialNode>(refs.Length);
+        for (int i = 0; i < refs.Length; i++) nodes[i] = refs[i] is null ? null : graph.Node(Resolve(refs[i]));
+        return nodes;
     }
     UE2StaticMeshInstance IUE2ActorAssets.StaticMeshInstance(object r)
     {
@@ -935,7 +981,8 @@ public sealed class UEHp3FrameHost : IUE2ActorAssets
         movies.Interp = interp; movies.Level = lvl;
         binder.Time = () => levelInfo.GetF(PK.TimeSeconds);                       // Level +0x488
         binder.UseFallbacks = () => ((uint)Convert.ToInt64(pc.GetProp(PK.ShowFlags) ?? 0) & 0x40000000) == 0;   // Actor +0x5c4 bit 30
-        var ri = new UE2RenderList { Binder = binder, Scopes = RecordScopes ? new() : null, Notes = RecordScopes ? new() : null };
+        drawTables = TakeTables();
+        var ri = new UE2RenderList(drawTables?.Commands) { Binder = binder, Scopes = RecordScopes ? new() : null, Notes = RecordScopes ? new() : null };
         if (precache && ReachMaterials is { } reach) ri.ReachMaterials = () => ReachObjects(reach());
         ri.Commands.EnsureCapacity(lastCommands);   // sized as the last frame's list at once (allocation only)
         if (RecordScopes)
@@ -1074,6 +1121,9 @@ public sealed class UE2FinishedFrame
     // NOT ORIGINAL, render scheduling only: the frame's sequence number (UE2FrameRecycle): the frontend tells Core the lowest one
     // it still holds, so Core reuses the buffers of frames below it. Read by no judge.
     public long Seq;
-    public readonly Dictionary<object, UE2TextureImage> Images = new(ReferenceEqualityComparer.Instance);
-    public readonly Dictionary<object, string> Labels = new(ReferenceEqualityComparer.Instance);
+    public readonly Dictionary<object, UE2TextureImage> Images;
+    public readonly Dictionary<object, string> Labels;
+    public UE2FinishedFrame() { Images = new(ReferenceEqualityComparer.Instance); Labels = new(ReferenceEqualityComparer.Instance); }
+    // the frame owner's kept tables, empty (UEHp3FrameHost.FrameTables)
+    internal UE2FinishedFrame(Dictionary<object, UE2TextureImage> images, Dictionary<object, string> labels) { Images = images; Labels = labels; }
 }

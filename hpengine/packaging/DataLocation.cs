@@ -17,10 +17,12 @@
 //
 // Changing the location (Relocate): the target is checked (Check), the data is copied, every copy is read back and compared
 // by SHA-256 with what was read from the source, the pointer is switched, and only then the old copy is removed — file by
-// file from the list of what was copied, each only while it still has the size and time it was copied with. Links are
-// recreated as links and never followed; nothing is ever deleted recursively. A failed or cancelled move removes only what
-// it created in the target and leaves the old location in use. A move that was killed is settled at the next start (Recover)
-// by its journal .hpengine-move, which lists every entry with its size and time before the entry gets its name: see Settle.
+// file from the list of what was copied, each only while it still is the file that was copied (SameFile: size and time, or
+// the contents when a FAT drive shows another time). Links are recreated as links and never followed; nothing is ever
+// deleted recursively. A failed or cancelled move removes only what it created in the target and leaves the old location
+// in use. A move that was killed is settled at the next start (Recover) by its journal .hpengine-move, which lists every
+// entry with its size, time and hash before the entry gets its name: see Settle; one into a chosen folder is reported at
+// the next start and the player decides (Interrupted, Discard).
 // MIRROR: launcher/Launcher.swift DataLocation.resolve / start (launcher/test_update.sh compares --data-location, --data-start).
 using System;
 using System.Collections.Generic;
@@ -48,7 +50,13 @@ namespace HPEngine.Packaging
 
     // Kind: "move" (the current data is copied there), "adopt" (the target already holds HPEngine data: it is used as it is,
     // the current data stays where it is), "empty" (nothing to move). Bytes: what a move copies; Free: on the target's drive.
-    public sealed record DataPlan(DataMode Mode, string From, string To, string Kind, long Bytes, long Free);
+    // FromTime, ToTime ("adopt" only): when the data in use and the data to adopt were last changed (DataLocation.DataTime;
+    // 0: none). Older: the folder to adopt holds older data than the one in use — the Launcher says so with both dates
+    // before it is used (it may be a copy a killed move left, and the player has played since).
+    public sealed record DataPlan(DataMode Mode, string From, string To, string Kind, long Bytes, long Free, long FromTime = 0, long ToTime = 0)
+    {
+        public bool Older => Kind == "adopt" && ToTime > 0 && FromTime - ToTime >= 2 * TimeSpan.TicksPerSecond;   // (2 s: a FAT drive's step)
+    }
 
     public static class DataLocation
     {
@@ -57,10 +65,14 @@ namespace HPEngine.Packaging
         // A move's own names in its target: the file being copied (it gets its name only when it is complete), a journal that
         // was set aside (Settle), and the journal's first line.
         public const string Part = Journal + ".part", Stale = Journal + ".stale";
-        const string JournalHead = "HPEngine move 2";
+        // In the folder a move copies FROM, while the move runs: the chosen folder it copies into. A move that was killed
+        // leaves it, and the next start finds the unfinished copy by it (Interrupted).
+        public const string PendingFile = Journal + ".to";
+        const string JournalHead = "HPEngine move 3", JournalHead2 = "HPEngine move 2";
         // The install-folder pointers kept in the root ("Install location…"); a path inside the root is stored as "./<relative>".
         public static readonly string[] DirFiles = { "hp1-dir.txt", "hp2-dir.txt", "hp3-dir.txt" };
         const long Margin = 64L << 20;   // free space kept beyond the data's size
+        const int Rounds = 3;   // Copy: how often entries that appeared in the source during the copy are copied after it
 
         static StringComparison PathCase => OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         static string Norm(string p) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(p));
@@ -151,7 +163,10 @@ namespace HPEngine.Packaging
         // folder's own bookkeeping. ONE list for "the folder is empty" (Empty) and "what a move copies" (Entries): a file
         // that does not count is not copied either, so it can never be the reason a move fails.
         static readonly string[] Junk = { ".DS_Store", "desktop.ini", "Thumbs.db" };
-        static bool NotData(string name) => Junk.Contains(name) || name is PointerFile or Journal or Part or Stale;
+        static bool NotData(string name) => Junk.Contains(name) || Sidecar(name) || name is PointerFile or Journal or Part or Stale or PendingFile;
+        // "._<name>": what macOS writes next to <name> on a drive without extended attributes (FAT, exFAT), in every folder.
+        // Never data (as in HP1Setup, author 2026-11-18): not copied, not counted, and removed with the entry it belongs to.
+        static bool Sidecar(string name) => name.StartsWith("._", StringComparison.Ordinal);
         // The folder holds nothing but the files that are never data and `leftover`: the top-level entries an interrupted
         // move left there, which the next change removes first (Settle).
         static bool Empty(string dir, HashSet<string> leftover) => !Directory.Exists(dir)
@@ -177,7 +192,7 @@ namespace HPEngine.Packaging
                 foreach (var e in dir.EnumerateFileSystemInfos().OrderBy(e => e.Name, StringComparer.Ordinal))
                 {
                     string r = rel.Length == 0 ? e.Name : rel + "/" + e.Name;
-                    if (rel.Length == 0 && (e.Name == RootMarker || NotData(e.Name))) continue;
+                    if (Sidecar(e.Name) || (rel.Length == 0 && (e.Name == RootMarker || NotData(e.Name)))) continue;
                     if (IsLink(e)) { list.Add((r, 'l', 0)); continue; }
                     if (e is DirectoryInfo d)
                     {
@@ -190,6 +205,22 @@ namespace HPEngine.Packaging
             Walk(new DirectoryInfo(root), "");
             return list;
         }
+        // When a root's data was last changed: the newest write time (ticks, UTC) among the files a move copies — saves,
+        // settings, installed games — without the logs (written at every start) and the install pointers (rewritten by a
+        // move). 0: no such file.
+        public static long DataTime(string root)
+        {
+            long newest = 0;
+            foreach (var (rel, kind, _) in Entries(root))
+            {
+                if (kind != 'f' || rel.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || DirFiles.Contains(rel)) continue;
+                try { newest = Math.Max(newest, File.GetLastWriteTimeUtc(Path.Combine(root, rel)).Ticks); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+            return newest;
+        }
+        // A DataTime as the Launchers show it: the same text on every system and in every language, in local time.
+        public static string DateText(long ticks) => new DateTime(ticks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
         static bool IsWorkCopy(DirectoryInfo d) => d.Name == "modroot" && d.Parent?.Name == InstallRoot.DataDirName;
 
         // Where `mode` puts the data and what changing to it does; throws DataLocationException (see its codes) when the
@@ -225,7 +256,8 @@ namespace HPEngine.Packaging
             long freeBytes = (free ?? FreeBytes)(to);
             bool adopt = !same && (Marked(to) || (mode != DataMode.Custom && !Empty(to)));
             bool nothing = same || current.Problem != null || Entries(from).Count == 0;
-            if (adopt || nothing) return new DataPlan(mode, from, to, adopt ? "adopt" : "empty", 0, freeBytes);
+            if (adopt) return new DataPlan(mode, from, to, "adopt", 0, freeBytes, current.Problem == null ? DataTime(from) : 0, DataTime(to));
+            if (nothing) return new DataPlan(mode, from, to, "empty", 0, freeBytes);
             if (GameRunning(from)) throw new DataLocationException("game_running", from);
             long bytes = Entries(from).Sum(e => e.Size);
             if (bytes + Margin > freeBytes) throw new DataLocationException("no_space", to, $"{bytes + Margin}\t{freeBytes}");
@@ -240,12 +272,19 @@ namespace HPEngine.Packaging
             Action<string, long, long> progress = null, CancellationToken cancel = default, Action<string> step = null)
         {
             bool copy = move && plan.Kind == "move";
-            List<(string Rel, char Kind, long Size, DateTime Time)> copied = null;
+            List<Copied> copied = null;
             var made = new List<MoveEntry>();
             if (!Norm(plan.From).Equals(Norm(plan.To), PathCase))
                 try { Settle(plan.To, false, plan.Mode, defaultRoot); }   // what an interrupted move left there, before the folder is used
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new DataLocationException("copy", plan.To, e.Message); }
-            if (copy) copied = Copy(plan.From, plan.To, plan.Bytes, plan.Mode != DataMode.Default, made, progress, cancel, step);
+            if (copy)
+            {
+                if (plan.Mode == DataMode.Custom)   // (the per-user and the portable folder are known at every start: Recover)
+                    try { File.WriteAllText(Path.Combine(plan.From, PendingFile), Norm(plan.To) + "\n"); }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                try { copied = Copy(plan.From, plan.To, plan.Bytes, plan.Mode != DataMode.Default, made, progress, cancel, step); }
+                catch (DataLocationException) { RemoveEntry(Path.Combine(plan.From, PendingFile), false); throw; }
+            }
             try
             {
                 cancel.ThrowIfCancellationRequested();
@@ -259,7 +298,7 @@ namespace HPEngine.Packaging
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or OperationCanceledException)
             {
-                if (copy) Rollback(plan.To, made);
+                if (copy) { Rollback(plan.To, made); RemoveEntry(Path.Combine(plan.From, PendingFile), false); }
                 if (e is OperationCanceledException) throw new DataLocationException("cancelled", plan.To);
                 throw new DataLocationException("copy", plan.To, e.Message);
             }
@@ -273,15 +312,18 @@ namespace HPEngine.Packaging
             {
                 progress?.Invoke("clean", 0, 0); step?.Invoke("clean");
                 left = RemoveOld(plan.From, copied, plan.Mode == DataMode.Portable || !Norm(plan.From).Equals(Norm(defaultRoot), PathCase));
-                File.Delete(Path.Combine(plan.To, Journal));
+                File.Delete(Path.Combine(plan.To, Journal)); RemoveSidecar(Path.Combine(plan.To, Journal));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             return left;
         }
         const string MarkerText = "HPEngine data folder (games, saves, settings). Do not delete this file.\n";
 
-        // The pointer of each mode; Portable's marker is written last and removed first, so an interruption never leaves a
-        // marker without its folder. Leaving Default for Portable takes the Custom pointer out of the profile too.
+        // The pointer of each mode; Portable's marker is written last, so an interruption never leaves a marker without its
+        // folder. Leaving Default for Portable takes the Custom pointer out of the profile too. Leaving Portable for a
+        // chosen folder writes the Custom pointer first and removes portable.txt last (a kill in between leaves portable
+        // mode on its complete folder); when portable.txt cannot be removed the move has not happened and the pointer is
+        // put back as it was, so it never names the folder whose copy the caller is about to remove.
         static void Switch(DataMode mode, string to, string launcherDir, string defaultRoot)
         {
             string portable = Path.Combine(launcherDir, PortableMarker), pointer = Path.Combine(defaultRoot, PointerFile);
@@ -297,13 +339,32 @@ namespace HPEngine.Packaging
             }
             if (mode == DataMode.Custom)
             {
+                bool made = !Directory.Exists(defaultRoot), had = File.Exists(pointer);
+                string old = had ? Pointer(pointer) : null;
                 Directory.CreateDirectory(defaultRoot);
                 string tmp = pointer + ".new";
                 // on the disk before it takes the pointer's name: a power loss leaves the old pointer or the new one, never an empty file
-                using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write)) { f.Write(System.Text.Encoding.UTF8.GetBytes(Norm(to) + "\n")); f.Flush(true); }
-                File.Move(tmp, pointer, true);
+                void Write(string dir)
+                {
+                    using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write)) { f.Write(System.Text.Encoding.UTF8.GetBytes(dir + "\n")); f.Flush(true); }
+                    File.Move(tmp, pointer, true);
+                }
+                Write(Norm(to));
+                try { File.Delete(portable); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    try
+                    {
+                        if (old != null && !Norm(old).Equals(Norm(to), PathCase)) Write(old);
+                        else if (!had || old != null) File.Delete(pointer);   // (a pointer that could not be read is not ours to judge: left)
+                        if (made && !Directory.EnumerateFileSystemEntries(defaultRoot).Any()) Directory.Delete(defaultRoot, false);
+                    }
+                    catch (Exception x) when (x is IOException or UnauthorizedAccessException) { }
+                    throw;
+                }
+                return;
             }
-            else File.Delete(pointer);
+            File.Delete(pointer);
             File.Delete(portable);
         }
 
@@ -327,13 +388,14 @@ namespace HPEngine.Packaging
         }
 
         // marker: the root marker is this move's last entry (a chosen or portable folder). made: every entry this run
-        // journaled, for the caller's rollback when the switch fails.
-        static List<(string, char, long, DateTime)> Copy(string from, string to, long total, bool marker, List<MoveEntry> made,
+        // gave its name in the target, for the rollback when the copy or the switch fails. An entry is journaled BEFORE it
+        // gets its name and listed in `made` only AFTER: a name that could not be taken (a file another program put there
+        // during the copy) is not this run's to remove.
+        static List<Copied> Copy(string from, string to, long total, bool marker, List<MoveEntry> made,
             Action<string, long, long> progress, CancellationToken cancel, Action<string> step)
         {
             if (GameRunning(from)) throw new DataLocationException("game_running", from);
-            var done = new List<(string Rel, char Kind, long Size, DateTime Time)>();
-            var hashes = new List<byte[]>();
+            var done = new List<Copied>();
             try
             {
                 Directory.CreateDirectory(to);
@@ -343,80 +405,116 @@ namespace HPEngine.Packaging
                 {
                     // One line per entry, on the disk BEFORE the entry gets its name in the target.
                     void Line(string l) { file.Write(System.Text.Encoding.UTF8.GetBytes(l + "\n")); file.Flush(true); }
-                    void Note(char kind, long size, long sourceTime, long time, string rel)
+                    MoveEntry Note(char kind, long size, long sourceTime, long time, string hash, string rel)
                     {
-                        made.Add(new MoveEntry(kind, size, sourceTime, time, rel));
-                        Line($"{kind}\t{size}\t{sourceTime}\t{time}\t{rel}");
+                        Line($"{kind}\t{size}\t{sourceTime}\t{time}\t{hash ?? "-"}\t{rel}");
+                        return new MoveEntry(kind, size, sourceTime, time, rel, hash);
                     }
                     // The complete file `part` becomes <to>/<rel>; without replace a file that is already there stops the move.
-                    void Place(string rel, long sourceTime, bool replace)
+                    void Place(string rel, long sourceTime, string hash, bool replace)
                     {
                         var p = new FileInfo(part);
-                        Note('f', p.Length, sourceTime, p.LastWriteTimeUtc.Ticks, rel);
+                        var e = Note('f', p.Length, sourceTime, p.LastWriteTimeUtc.Ticks, hash, rel);
                         File.Move(part, Path.Combine(to, rel), replace);
+                        made.Add(e);
+                    }
+                    // A file the move writes itself in the target (an install pointer, the marker).
+                    void Write(string rel, string text, bool replace)
+                    {
+                        File.WriteAllText(part, text);
+                        Place(rel, 0, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(part))), replace);
                     }
                     Line(JournalHead + "\t" + Norm(from));
-                    long bytes = 0;
+                    long bytes = 0, checkedBytes = 0;
                     var buffer = new byte[1 << 20];
-                    foreach (var (rel, kind, size) in Entries(from))
+                    int compared = 0;
+                    // late: a round after the first (below); its bytes are beyond the plan's total and not in the progress.
+                    void Round(List<(string Rel, char Kind, long Size)> entries, bool late)
                     {
-                        cancel.ThrowIfCancellationRequested();
-                        string src = Path.Combine(from, rel), dst = Path.Combine(to, rel);
-                        if (kind == 'd') { Note('d', 0, 0, 0, rel); Directory.CreateDirectory(dst); done.Add((rel, kind, 0, default)); hashes.Add(null); continue; }
-                        if (kind == 'l')
+                        foreach (var (rel, kind, size) in entries)
                         {
-                            FileSystemInfo link = Directory.Exists(src) ? new DirectoryInfo(src) : new FileInfo(src);
-                            Note('l', 0, 0, 0, rel);
-                            try { if (link is DirectoryInfo) Directory.CreateSymbolicLink(dst, link.LinkTarget); else File.CreateSymbolicLink(dst, link.LinkTarget); }
-                            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { throw new DataLocationException("link", dst, e.Message); }
-                            done.Add((rel, kind, 0, default)); hashes.Add(null); continue;
+                            cancel.ThrowIfCancellationRequested();
+                            string src = Path.Combine(from, rel), dst = Path.Combine(to, rel);
+                            if (kind == 'd') { var e = Note('d', 0, 0, 0, null, rel); Directory.CreateDirectory(dst); made.Add(e); done.Add(new Copied(rel, kind, 0, default, null)); continue; }
+                            if (kind == 'l')
+                            {
+                                FileSystemInfo link = Directory.Exists(src) ? new DirectoryInfo(src) : new FileInfo(src);
+                                var noted = Note('l', 0, 0, 0, null, rel);
+                                try { if (link is DirectoryInfo) Directory.CreateSymbolicLink(dst, link.LinkTarget); else File.CreateSymbolicLink(dst, link.LinkTarget); }
+                                catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { throw new DataLocationException("link", dst, e.Message); }
+                                made.Add(noted);
+                                done.Add(new Copied(rel, kind, 0, default, null)); continue;
+                            }
+                            var time = File.GetLastWriteTimeUtc(src);
+                            string hash;
+                            using (var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+                            {
+                                using (var i = File.OpenRead(src))
+                                using (var o = new FileStream(part, FileMode.Create, FileAccess.Write))
+                                {
+                                    int n;
+                                    while ((n = i.Read(buffer, 0, buffer.Length)) > 0)
+                                    {
+                                        cancel.ThrowIfCancellationRequested();
+                                        o.Write(buffer, 0, n); sha.AppendData(buffer, 0, n);
+                                        bytes += n; if (!late) progress?.Invoke("copy", bytes, total);
+                                    }
+                                    o.Flush(true);
+                                }
+                                hash = Convert.ToHexString(sha.GetHashAndReset());
+                            }
+                            File.SetLastWriteTimeUtc(part, time);
+                            if (!OperatingSystem.IsWindows())
+                                try { File.SetUnixFileMode(part, File.GetUnixFileMode(src) | UnixFileMode.UserWrite); }
+                                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }   // a drive without Unix modes (exFAT)
+                            Place(rel, time.Ticks, hash, false);
+                            done.Add(new Copied(rel, kind, size, time, hash));
+                            step?.Invoke("copied " + rel);
                         }
-                        var time = File.GetLastWriteTimeUtc(src);
-                        using (var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+                        // Every copy read back from the target and compared with what was read from the source.
+                        for (int k = compared; k < done.Count; k++)
                         {
-                            using (var i = File.OpenRead(src))
-                            using (var o = new FileStream(part, FileMode.Create, FileAccess.Write))
+                            if (done[k].Kind != 'f') continue;
+                            cancel.ThrowIfCancellationRequested();
+                            string dst = Path.Combine(to, done[k].Rel);
+                            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                            long length = 0;
+                            using (var i = File.OpenRead(dst))
                             {
                                 int n;
                                 while ((n = i.Read(buffer, 0, buffer.Length)) > 0)
                                 {
                                     cancel.ThrowIfCancellationRequested();
-                                    o.Write(buffer, 0, n); sha.AppendData(buffer, 0, n);
-                                    bytes += n; progress?.Invoke("copy", bytes, total);
+                                    sha.AppendData(buffer, 0, n); length += n; checkedBytes += n; if (!late) progress?.Invoke("verify", checkedBytes, total);
                                 }
-                                o.Flush(true);
                             }
-                            hashes.Add(sha.GetHashAndReset());
+                            var src = new FileInfo(Path.Combine(from, done[k].Rel));
+                            if (length != done[k].Size || Convert.ToHexString(sha.GetHashAndReset()) != done[k].Hash || !src.Exists || src.Length != done[k].Size || src.LastWriteTimeUtc != done[k].Time)
+                                throw new DataLocationException("verify", dst);
                         }
-                        File.SetLastWriteTimeUtc(part, time);
-                        if (!OperatingSystem.IsWindows())
-                            try { File.SetUnixFileMode(part, File.GetUnixFileMode(src) | UnixFileMode.UserWrite); }
-                            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }   // a drive without Unix modes (exFAT)
-                        Place(rel, time.Ticks, false);
-                        done.Add((rel, kind, size, time));
-                        step?.Invoke("copied " + rel);
+                        compared = done.Count;
                     }
-                    // Every copy read back from the target and compared with what was read from the source.
-                    long checkedBytes = 0;
-                    for (int k = 0; k < done.Count; k++)
+                    Round(Entries(from), false);
+                    // Before the switch the source is listed once more (a game the lock test cannot see — GameRunning — may
+                    // have saved during the copy): an entry that was copied must still be there as it was copied, else the
+                    // move stops; an entry that appeared since is copied and compared too. A source that still grows after
+                    // Rounds more rounds is in use: the move stops.
+                    for (int round = 0; ; round++)
                     {
-                        if (done[k].Kind != 'f') continue;
                         cancel.ThrowIfCancellationRequested();
-                        string dst = Path.Combine(to, done[k].Rel);
-                        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                        long length = 0;
-                        using (var i = File.OpenRead(dst))
+                        var now = Entries(from);
+                        var known = done.ToDictionary(d => d.Rel);
+                        var late = now.Where(e => !known.ContainsKey(e.Rel)).ToList();
+                        foreach (var e in now)
                         {
-                            int n;
-                            while ((n = i.Read(buffer, 0, buffer.Length)) > 0)
-                            {
-                                cancel.ThrowIfCancellationRequested();
-                                sha.AppendData(buffer, 0, n); length += n; checkedBytes += n; progress?.Invoke("verify", checkedBytes, total);
-                            }
+                            if (!known.Remove(e.Rel, out var c)) continue;
+                            var f = new FileInfo(Path.Combine(from, e.Rel));
+                            if (c.Kind != e.Kind || (c.Kind == 'f' && (f.Length != c.Size || f.LastWriteTimeUtc != c.Time))) throw new DataLocationException("verify", Path.Combine(to, e.Rel));
                         }
-                        var src = new FileInfo(Path.Combine(from, done[k].Rel));
-                        if (length != done[k].Size || !sha.GetHashAndReset().AsSpan().SequenceEqual(hashes[k]) || !src.Exists || src.Length != done[k].Size || src.LastWriteTimeUtc != done[k].Time)
-                            throw new DataLocationException("verify", dst);
+                        if (known.Count > 0) throw new DataLocationException("verify", Path.Combine(to, known.Keys.First()));
+                        if (late.Count == 0) break;
+                        if (round == Rounds) throw new DataLocationException("game_running", from);
+                        Round(late, true);
                     }
                     // An install folder the player chose inside the old root moved with it: its pointer in the new root names it relative.
                     foreach (string name in DirFiles)
@@ -425,10 +523,9 @@ namespace HPEngine.Packaging
                         if (!File.Exists(f)) continue;
                         string dir = ReadDir(f, from, null);
                         if (dir == null || !Inside(dir, from)) continue;
-                        File.WriteAllText(part, DirText(Path.Combine(to, Path.GetRelativePath(Norm(from), Norm(dir))), to));
-                        Place(name, 0, true);
+                        Write(name, DirText(Path.Combine(to, Path.GetRelativePath(Norm(from), Norm(dir))), to), true);
                     }
-                    if (marker) { File.WriteAllText(part, MarkerText); Place(RootMarker, 0, false); }
+                    if (marker) Write(RootMarker, MarkerText, false);
                     Line("copied");
                 }
                 return done;
@@ -442,12 +539,15 @@ namespace HPEngine.Packaging
             }
         }
 
-        // ── The journal of a move, in its target. Line 1: "HPEngine move 2\t<the folder copied from>". Then one line per
+        // ── The journal of a move, in its target. Line 1: "HPEngine move 3\t<the folder copied from>". Then one line per
         // entry, written and flushed before the entry gets its name there: "<d|l|f>\t<size>\t<the source's time>\t<the
-        // copy's time>\t<relative path>" (times in ticks; a file rewritten in the target — an install pointer, the marker —
-        // has the source's time 0 and may be listed twice). "copied": everything was copied and compared, only the switch
-        // of the pointer and the removal of the old copy remain.
-        public sealed record MoveEntry(char Kind, long Size, long SourceTime, long Time, string Rel);
+        // copy's time>\t<SHA-256 of a file's contents, or ->\t<relative path>" (times in ticks; a file rewritten in the
+        // target — an install pointer, the marker — has the source's time 0 and may be listed twice). "copied": everything
+        // was copied and compared, only the switch of the pointer and the removal of the old copy remain. A journal of
+        // 1.5.0 ("HPEngine move 2": the same lines without the hash) is still read; its entries have Hash null.
+        public sealed record MoveEntry(char Kind, long Size, long SourceTime, long Time, string Rel, string Hash = null);
+        // A copied entry as the source had it: what the old copy's removal compares each old file with.
+        public sealed record Copied(string Rel, char Kind, long Size, DateTime Time, string Hash);
         sealed record MoveJournal(string From, List<MoveEntry> Entries, bool Copied);
 
         // null: unreadable, or not this format. A last line without its line end was torn by the kill: its entry never
@@ -459,43 +559,78 @@ namespace HPEngine.Packaging
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
             var lines = text.Split('\n');
             int n = lines.Length - 1;
-            if (n < 1 || !lines[0].StartsWith(JournalHead + "\t", StringComparison.Ordinal)) return null;
+            bool v2 = lines[0].StartsWith(JournalHead2 + "\t", StringComparison.Ordinal);
+            if (n < 1 || !(v2 || lines[0].StartsWith(JournalHead + "\t", StringComparison.Ordinal))) return null;
             var entries = new List<MoveEntry>(); bool copied = false;
             for (int i = 1; i < n; i++)
             {
                 if (copied) return null;
                 if (lines[i] == "copied") { copied = true; continue; }
-                var f = lines[i].Split('\t', 5);
-                if (f.Length != 5 || f[0] is not ("d" or "l" or "f") || !long.TryParse(f[1], out long size) || !long.TryParse(f[2], out long sourceTime) || !long.TryParse(f[3], out long time)
-                    || f[4].Length == 0 || f[4].Contains("..", StringComparison.Ordinal) || Path.IsPathRooted(f[4])) return null;
-                entries.Add(new MoveEntry(f[0][0], size, sourceTime, time, f[4]));
+                int w = v2 ? 5 : 6;
+                var f = lines[i].Split('\t', w);
+                string rel = f[^1], hash = v2 || f.Length != w || f[4] == "-" ? null : f[4];
+                if (f.Length != w || f[0] is not ("d" or "l" or "f") || !long.TryParse(f[1], out long size) || !long.TryParse(f[2], out long sourceTime) || !long.TryParse(f[3], out long time)
+                    || (hash != null && (hash.Length != 64 || f[0] != "f")) || rel.Length == 0 || rel.Contains("..", StringComparison.Ordinal) || Path.IsPathRooted(rel)) return null;
+                entries.Add(new MoveEntry(f[0][0], size, sourceTime, time, rel, hash));
             }
             return new MoveJournal(lines[0][(JournalHead.Length + 1)..], entries, copied);
         }
 
-        // Every listed entry that is in the folder is still what the move made: a folder, a link, a file with the size and
-        // time one of its lines names. And the folder was not a data folder before the move (a marker the journal does not list).
+        // The file is the one a journal line names: its size, and its time — or, when the time reads differently, its
+        // contents. FAT and exFAT keep a file's time in 2-second steps and as local time, so the same file shows another
+        // time after the drive was taken out and put back, on another system, or across a clock change. coarse: the
+        // folder is on such a drive (Coarse). A file up to SmallFile (a save, a settings file) with another time is always
+        // read and compared by its SHA-256; a larger one on such a drive is taken as the same within the drive's 2 seconds
+        // without reading it, and read otherwise. A line without a hash (a journal of 1.5.0) has only the 2 seconds.
+        public const long SmallFile = 16L << 20;
+        public static bool SameFile(string path, long size, long time, string hash, bool coarse)
+        {
+            var f = new FileInfo(path);
+            if (!f.Exists || f.Length != size) return false;
+            long d = Math.Abs(f.LastWriteTimeUtc.Ticks - time);
+            if (d == 0) return true;
+            bool near = coarse && d < 2 * TimeSpan.TicksPerSecond;
+            if (hash == null || (near && size > SmallFile)) return near;
+            try { using var i = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(i)) == hash; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        }
+        // The folder's drive keeps file times in 2-second steps (the FAT family, by the name the system gives its format).
+        public static bool Coarse(string dir)
+        {
+            try
+            {
+                string d = Norm(dir);
+                while (d != null && !Directory.Exists(d)) d = Path.GetDirectoryName(d);
+                string format = d == null ? "" : new DriveInfo(d).DriveFormat;
+                return format.Contains("fat", StringComparison.OrdinalIgnoreCase) || format.Contains("msdos", StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+        }
+
+        // Every listed entry that is in the folder is still what the move made: a folder, a link, a file that one of its
+        // lines names (SameFile). And the folder was not a data folder before the move (a marker the journal does not list).
         static bool Matches(string dir, MoveJournal j)
         {
+            bool coarse = Coarse(dir);
             foreach (var g in j.Entries.GroupBy(e => e.Rel))
             {
                 string p = Path.Combine(dir, g.Key);
                 FileSystemInfo i = Directory.Exists(p) ? new DirectoryInfo(p) : new FileInfo(p);
                 if (!i.Exists && i.LinkTarget == null) continue;
                 bool link = IsLink(i);
-                if (!g.Any(e => e.Kind == 'l' ? link : !link && (e.Kind == 'd' ? i is DirectoryInfo : i is FileInfo f && f.Length == e.Size && f.LastWriteTimeUtc.Ticks == e.Time))) return false;
+                if (!g.Any(e => e.Kind == 'l' ? link : !link && (e.Kind == 'd' ? i is DirectoryInfo : i is FileInfo && SameFile(p, e.Size, e.Time, e.Hash, coarse)))) return false;
             }
             return !Marked(dir) || j.Entries.Any(e => e.Rel == RootMarker);
         }
         // The files a move copied, as the source had them (not the ones it wrote itself in the target).
-        static List<(string Rel, char Kind, long Size, DateTime Time)> Sources(MoveJournal j) =>
+        static List<Copied> Sources(MoveJournal j) =>
             j.Entries.Where(e => e.Kind != 'f' || e.SourceTime != 0).GroupBy(e => e.Rel).Select(g => g.First())
-                .Select(e => (e.Rel, e.Kind, e.Size, new DateTime(e.SourceTime, DateTimeKind.Utc))).ToList();
-        static bool SourceHolds(MoveJournal j) => Sources(j).Where(e => e.Kind == 'f').All(e =>
+                .Select(e => new Copied(e.Rel, e.Kind, e.Size, new DateTime(e.SourceTime, DateTimeKind.Utc), e.Hash)).ToList();
+        static bool SourceHolds(MoveJournal j)
         {
-            var f = new FileInfo(Path.Combine(j.From, e.Rel));
-            return f.Exists && f.Length == e.Size && f.LastWriteTimeUtc == e.Time;
-        });
+            bool coarse = Coarse(j.From);
+            return Sources(j).Where(e => e.Kind == 'f').All(e => SameFile(Path.Combine(j.From, e.Rel), e.Size, e.Time.Ticks, e.Hash, coarse));
+        }
 
         // What to do with the journal an EARLIER run left in a folder. The rule (review L2): such a journal never drives a
         // delete unless the folder still is exactly what that move made.
@@ -547,7 +682,7 @@ namespace HPEngine.Packaging
                 int left = -1;
                 if (Directory.Exists(j.From) && !Norm(j.From).Equals(Norm(dir), PathCase))
                     left = RemoveOld(j.From, Sources(j), mode == DataMode.Portable || !Norm(j.From).Equals(Norm(defaultRoot), PathCase)).Count;
-                File.Delete(journal);
+                File.Delete(journal); RemoveSidecar(journal);
                 log?.Add($"[Data] an interrupted move from {j.From} to {dir} was finished: " + (left < 0 ? "the old folder is not available and was left as it is" : $"{left} old entries could not be removed"));
             }
         }
@@ -570,53 +705,123 @@ namespace HPEngine.Packaging
             return log;
         }
 
-        // Removes what a move created in `to`: the listed files and links, then the listed folders that are empty, then the
-        // file being copied, the journal and the folder itself when nothing else is in it. A link is removed as a link.
-        // Nothing that is not listed is touched. The caller knows the entries are this move's: its own run's list, or a
-        // journal that Matches.
+        // ── A move into a chosen folder that was killed before its switch (review of 1.5.0, D4.1). The Launcher does not
+        // know that folder at start (Recover), so the unfinished copy and its journal stayed there, unannounced, until the
+        // folder was chosen again. Now the folder in use names it (PendingFile) and every start looks: the copy that is
+        // still exactly what the move left — Decide: a rollback — is reported, and the Launcher asks the player whether to
+        // move again or to remove it (Discard). Bytes, Files: what of the copy is there. null: nothing to ask — no note;
+        // its folder is not there now (a drive that is not connected: asked when it is); or the copy was changed since,
+        // then nothing is removed, it is said in the log, and the folder is an ordinary one to choose again (Check).
+        public sealed record DataPending(string To, long Bytes, int Files);
+        public static DataPending Interrupted(string launcherDir, string defaultRoot, List<string> log = null)
+        {
+            var current = Resolve(launcherDir, defaultRoot);
+            if (current.Problem != null) return null;
+            string note = Path.Combine(current.Root, PendingFile);
+            if (!File.Exists(note)) return null;
+            string to = Pointer(note);
+            if (to != null && !Directory.Exists(to)) return null;
+            try
+            {
+                var (j, what) = to == null || Norm(to).Equals(Norm(current.Root), PathCase) ? (null, Settled.None) : Decide(to, false);
+                if (what == Settled.Rollback && Norm(j.From).Equals(Norm(current.Root), PathCase))
+                {
+                    var files = j.Entries.Where(e => e.Kind == 'f').GroupBy(e => e.Rel).Select(g => new FileInfo(Path.Combine(to, g.Key))).Where(f => f.Exists).ToList();
+                    return new DataPending(to, files.Sum(f => f.Length), files.Count);
+                }
+                if (what != Settled.None) log?.Add($"[Data] the copy an interrupted move left in {to} is no longer what that move made: left as it is, nothing deleted");
+                RemoveEntry(note, false);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log?.Add($"[Data] the copy an interrupted move left in {to} could not be read: {e.Message}"); }
+            return null;
+        }
+        // "Remove Copy": the unfinished copy goes by its journal — only what the journal proves the move wrote (Rollback).
+        // false: there is none (any more). Throws IOException / UnauthorizedAccessException when the folder cannot be changed.
+        public static bool Discard(string launcherDir, string defaultRoot, List<string> log = null)
+        {
+            var pending = Interrupted(launcherDir, defaultRoot, log);
+            if (pending == null) return false;
+            var current = Resolve(launcherDir, defaultRoot);
+            Settle(pending.To, false, current.Mode, defaultRoot, log);
+            // a move out of portable mode killed between its two pointers (Switch) left the Custom pointer naming this folder
+            string pointer = Path.Combine(defaultRoot, PointerFile);
+            if (current.Mode == DataMode.Portable && File.Exists(pointer) && Pointer(pointer) is { } named && Norm(named).Equals(Norm(pending.To), PathCase))
+            {
+                RemoveEntry(pointer, false);
+                RemoveEntry(defaultRoot, true);
+            }
+            RemoveEntry(Path.Combine(current.Root, PendingFile), false);
+            return true;
+        }
+
+        // Removes what a move created in `to`: the listed links and the listed files that still are what a line of theirs
+        // names (SameFile), then the listed folders that are empty, then the file being copied, the journal and the folder
+        // itself when nothing else is in it. A link is removed as a link. Nothing that is not listed is touched, and a
+        // file under a listed name that is not the move's stays. The entries are this run's own list, or a journal that Matches.
         static void Rollback(string to, IEnumerable<MoveEntry> entries)
         {
             if (!Directory.Exists(to)) return;
             var rels = entries.Select(e => e.Rel).Distinct().ToList();
-            foreach (string rel in rels) RemoveEntry(Path.Combine(to, rel), false);
+            bool coarse = Coarse(to);
+            foreach (var g in entries.Where(e => e.Kind != 'd').GroupBy(e => e.Rel))
+            {
+                string p = Path.Combine(to, g.Key);
+                FileSystemInfo i = Directory.Exists(p) ? new DirectoryInfo(p) : new FileInfo(p);
+                bool link = (i.Exists || i.LinkTarget != null) && IsLink(i);
+                if (g.Any(e => e.Kind == 'l' ? link : !link && i is FileInfo && SameFile(p, e.Size, e.Time, e.Hash, coarse))) RemoveEntry(p, false);
+            }
             foreach (string rel in rels.OrderByDescending(r => r.Length)) RemoveEntry(Path.Combine(to, rel), true);
             RemoveEntry(Path.Combine(to, Part), false); RemoveEntry(Path.Combine(to, Journal), false);
-            try { if (!Directory.EnumerateFileSystemEntries(to).Any()) Directory.Delete(to, false); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            RemoveEntry(to, true);
         }
-        // One entry, never recursive: a link (to a file or a folder) or a file; dirs: an EMPTY real folder only.
+        // One entry, never recursive: a link (to a file or a folder) or a file; dirs: an EMPTY real folder only. The
+        // entry's "._" file (Sidecar) goes with it.
         static bool RemoveEntry(string path, bool dirs)
         {
             try
             {
                 FileSystemInfo i = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
-                if (!i.Exists && i.LinkTarget == null) return true;
-                if (IsLink(i)) { if (!dirs) i.Delete(); return true; }
-                if (i is DirectoryInfo d) { if (dirs && !d.EnumerateFileSystemInfos().Any()) d.Delete(false); return !d.Exists || !dirs; }
+                if (!i.Exists && i.LinkTarget == null) { RemoveSidecar(path); return true; }
+                if (IsLink(i)) { if (!dirs) { i.Delete(); RemoveSidecar(path); } return true; }
+                if (i is DirectoryInfo d)
+                {
+                    if (dirs && !d.EnumerateFileSystemInfos().Any()) { d.Delete(false); RemoveSidecar(path); }
+                    return !d.Exists || !dirs;
+                }
                 if (dirs) return true;
-                InstallRoot.MakeWritable(path); File.Delete(path);
+                InstallRoot.MakeWritable(path); File.Delete(path); RemoveSidecar(path);
                 return true;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
         }
+        static void RemoveSidecar(string path)
+        {
+            try
+            {
+                var s = new FileInfo(Path.Combine(Path.GetDirectoryName(path), "._" + Path.GetFileName(path)));
+                if (s.Exists && !IsLink(s)) s.Delete();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
 
-        // The old copy, after the switch: each copied file only while it still has the size and time it was copied with,
+        // The old copy, after the switch: each copied file only while it still is the file that was copied (SameFile),
         // each link, then the folders that became empty; the mods' working copies (links into the old install) with them.
         // removeRoot: the old root itself when empty (not the default folder that holds the Custom pointer). The marker goes
         // FIRST: a clean that is interrupted leaves a folder that no longer says "HPEngine data" (and Recover finishes it).
-        static List<string> RemoveOld(string from, List<(string Rel, char Kind, long Size, DateTime Time)> copied, bool removeRoot)
+        static List<string> RemoveOld(string from, List<Copied> copied, bool removeRoot)
         {
             var left = new List<string>();
-            RemoveEntry(Path.Combine(from, RootMarker), false);
+            bool coarse = Coarse(from);
+            RemoveEntry(Path.Combine(from, RootMarker), false); RemoveEntry(Path.Combine(from, PendingFile), false);
             foreach (var d in WorkCopies(from)) GameLinks(d);
-            foreach (var (rel, kind, size, time) in copied)
+            foreach (var (rel, kind, size, time, hash) in copied)
             {
                 string p = Path.Combine(from, rel);
                 if (kind == 'd') continue;
-                if (kind == 'f') { var f = new FileInfo(p); if (f.Exists && (f.Length != size || f.LastWriteTimeUtc != time)) { left.Add(rel); continue; } }
+                if (kind == 'f' && File.Exists(p) && !SameFile(p, size, time.Ticks, hash, coarse)) { left.Add(rel); continue; }
                 if (!RemoveEntry(p, false)) left.Add(rel);
             }
-            foreach (var (rel, kind, _, _) in copied.Where(c => c.Kind == 'd').OrderByDescending(c => c.Rel.Length))
+            foreach (var (rel, _, _, _, _) in copied.Where(c => c.Kind == 'd').OrderByDescending(c => c.Rel.Length))
                 if (!RemoveEntry(Path.Combine(from, rel), true)) left.Add(rel);
             if (removeRoot) foreach (string name in Junk) RemoveEntry(Path.Combine(from, name), false);
             if (removeRoot) RemoveEntry(from, true);

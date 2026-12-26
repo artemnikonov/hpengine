@@ -23,8 +23,8 @@ static partial class T
     static void Seq(string name, IEnumerable<string> want, IEnumerable<string> got) => Eq(name, string.Join("|", want), string.Join("|", got));
 
     static IEnumerable<string> DataBranches => new[] { "data:checks", "data:failures", "data:move", "data:missing", "data:empty", "data:portable", "data:window-move", "data:window-portable",
-            "data:junk", "data:kill", "data:stale", "data:only-copy", "data:journal-io", "data:pointer", "data:running" }
-        .Concat(OperatingSystem.IsWindows() ? Array.Empty<string>() : new[] { "data:links" }).Concat(OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess ? Array.Empty<string>() : new[] { "data:readonly" });
+            "data:junk", "data:kill", "data:stale", "data:only-copy", "data:journal-io", "data:pointer", "data:running", "data:fat-times", "data:foreign", "data:late", "data:older-copy", "data:window-older", "data:interrupted", "data:window-interrupted" }
+        .Concat(OperatingSystem.IsWindows() ? Array.Empty<string>() : new[] { "data:links" }).Concat(OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess ? Array.Empty<string>() : new[] { "data:readonly", "data:portable-stuck" });
 
     // Windows lets an account make symbolic links only with the privilege (administrators, developer mode).
     static readonly bool CanLink = !OperatingSystem.IsWindows() || ((Func<bool>)(() =>
@@ -104,9 +104,9 @@ static partial class T
         }
         if (args.Length == 1 && args[0] == "--data-location-tests")   // the data folder and portable mode alone (DataLocationTests.cs)
         {
-            DataLocationCases(); DataReviewCases();
+            DataLocationCases(); DataReviewCases(); DataDebtCases();
             Avalonia.AppBuilder.Configure<App>().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true }).SetupWithoutStarting();
-            DataWindowCases();
+            DataWindowCases(); DataDebtWindowCases();
             Console.WriteLine("branches: " + string.Join(" ", fired.OrderBy(x => x)));
             if (fails > 0) return 1;
             foreach (var b in DataBranches) if (!fired.Contains(b)) { Console.WriteLine("NOVERDICT: branch did not execute: " + b); return 3; }
@@ -122,7 +122,7 @@ static partial class T
         }
         // The checks below run the preview build's HP2 tab; Hp2Off checks the release switch off.
         bool releaseDefault = Hp2Release.Available; Hp2Release.Available = true;
-        DataLocationCases(); DataReviewCases(); Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); DataWindowCases(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); LanguagesFolder(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); Hp3Tab(); Hp3Install(); InstallDirCases(); Hp3Teaser(); ReadOnlyInstall(); DiscLanguages(); Redesign();
+        DataLocationCases(); DataReviewCases(); DataDebtCases(); Protocol(); Ini(); Dirs(); Releases(); Removal(); Smoke(); DataWindowCases(); DataDebtWindowCases(); Hp2Off(releaseDefault); Notice(); Errors(); ModProblems(); ModConflicts(); StartMaps(); OwnGame(); PadResetRule(); PadCases(); ScopeCases(); SelfUpdateCases(); SteamCases(); TitleCases(); Languages(); LanguagesFolder(); Hp2Tab(); Hp2Install(); ErrorBannerWindow(); ModAdd(); Hp2Mods(); Hp3Tab(); Hp3Install(); InstallDirCases(); Hp3Teaser(); ReadOnlyInstall(); DiscLanguages(); Redesign();
         Console.WriteLine("branches: " + string.Join(" ", fired.OrderBy(x => x)));
         if (fails > 0) return 1;
         foreach (var b in new[] { "language:overlay", "language:window", "language:missing", "language:stale", "language:default", "language:readonly", "language:edition" })
@@ -836,6 +836,17 @@ static partial class T
             Check("files chosen: Install is the gold primary, Choose files steps back", Find<Button>(w, "InstallButton") is { IsVisible: true, IsEnabled: true } i && i.Classes.Contains("gold")
                 && !Find<Button>(w, "ChooseButton").Classes.Contains("gold"));
             Check("not installed: status", Find<TextBlock>(w, "Status").Text.Contains("Not installed"));
+            if (!OperatingSystem.IsWindows())
+            {
+                // issue #35: a stand-in HP1Setup that dies without an ERROR line; the banner holds its last three lines
+                var setup = Path.Combine(tmp, "HPEngine", "HP1Setup"); Directory.CreateDirectory(Path.GetDirectoryName(setup));
+                File.WriteAllText(setup, "#!/bin/sh\necho STEP find; echo one; echo 'IOException: two'; echo 'at three'; echo 'at four'; exit 1\n");
+                File.SetUnixFileMode(setup, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                Find<Button>(w, "InstallButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                for (int n = 0; n < 250 && Find<TextBlock>(w, "ErrorText").Text?.StartsWith("The setup stopped") != true; n++) { Thread.Sleep(20); Dispatcher.UIThread.RunJobs(); }
+                Eq("crashed setup: its output in the banner", "The setup stopped unexpectedly (code 1). Its output: IOException: two | at three | at four", Find<TextBlock>(w, "ErrorText").Text);
+                Directory.Delete(Path.GetDirectoryName(setup), true);
+            }
             w.Close(); fired.Add("smoke:not-installed");
 
             // installed, 3 mod folders, Beta then Alpha enabled

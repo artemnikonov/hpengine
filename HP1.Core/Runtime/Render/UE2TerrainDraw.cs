@@ -39,7 +39,7 @@ namespace HP1.Core
             if (t.CollapsedLayers != null && v.Viewport74_6C) { RenderCollapsed(t, v, ri); ri.PopState(); return; }
 
             // visible sectors [0x105308e2]
-            var visible = new List<int>();
+            var visible = UE2TickScratch.List<int>();
             int numRecs = 0;
             for (int k = 0; k < t.Sectors.Length; k++)
             {
@@ -149,9 +149,11 @@ namespace HP1.Core
                 ri.SetVertexStreams(0, new[] { Stream(t.VertexStreams[last.Stream]) });
                 // Original: not exported FUN_10526140 [HP3 0x10526140] (vtable 0x1067c170 slot 3, GetContents): each pass's
                 // indices in batch order; GetSize [0x105260e0] = 2 * their count.
-                var idx = new List<ushort>();
+                var idx = UE2TickScratch.List<ushort>();   // copied into the frame's array
                 foreach (var r in batch) idx.AddRange(r.Pass.Indices);
-                ri.SetDynamicIndexBuffer(new UE2IndexBuffer { Owner = batch, Kind = "TerrainPassIndexBuffer", Indices = idx.ToArray() }, 0);
+                ushort[] indices = UE2FrameRecycle.FrameUShorts(idx.Count, false);
+                idx.CopyTo(indices);
+                ri.SetDynamicIndexBuffer(new UE2IndexBuffer { Owner = batch, Kind = "TerrainPassIndexBuffer", Indices = indices }, 0);
                 var mat = new UE2TerrainMaterial
                 {
                     FirstPass = last.Field0 == 0,
@@ -198,7 +200,6 @@ namespace HP1.Core
             bool wire = UE2ViewportModes.IsWire(true, v.EngineFlag60, v.RendMap);
             if (!wire && (v.ShowFlags & 0x20000000) != 0)
             {
-                Func<object, UEMaterialNode> resolve = ri.Binder is { } b ? b.Node : o => o as UEMaterialNode;
                 foreach (int k in visible)
                 {
                     var s = t.Sectors[k];
@@ -229,7 +230,7 @@ namespace HP1.Core
                     {
                         var ib = l[j];
                         ri.EnableLighting(false, false, false, null, false, new FSphere4(0, 0, 0, 0));
-                        ri.SetMaterial(ib.Info.GetMaterial(null, resolve), ib.Info.InterpOwner);
+                        ri.SetMaterial(ib.Info.GetMaterial(null, ri.Binder), ib.Info.InterpOwner);
                         ri.SetVertexStreams(0, new[] { Stream(t.VertexStreams[s.StreamIndex]) });
                         ri.SetDynamicIndexBuffer(new UE2IndexBuffer { Owner = ib, Kind = "TerrainProjectorIndexBuffer", Indices = ib.Contents(t), Revision = 1 }, 0);
                         if (ib.NumPrims != 0) ri.DrawPrimitive(0, UE2RenderList.DynamicIndexBase, ib.NumPrims, ib.MinIndex, ib.MaxIndex);
@@ -262,7 +263,7 @@ namespace HP1.Core
             // for the turned quad's second) and MaxIndex the higher of i01 (i11 for the second triangles).
             public ushort[] Contents(UE2TerrainRenderData t)
             {
-                var r = new List<ushort>();
+                var r = UE2TickScratch.List<ushort>();   // copied into the frame's array
                 var s = Sector;
                 int hx = t.HeightmapX, W = s.QuadsX + 1;
                 FPlane[] pl = Info.FrustumPlanes;
@@ -285,7 +286,9 @@ namespace HP1.Core
                             if (Keep(o00, o11, o10)) Tri(r, i00, i11, i10, i00, i11);
                         }
                     }
-                return r.ToArray();
+                ushort[] o = UE2FrameRecycle.FrameUShorts(r.Count, false);
+                r.CopyTo(o);
+                return o;
             }
 
             static bool Keep(int a, int b, int c) => (a & b & c & 0x3f) == 0;

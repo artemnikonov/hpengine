@@ -28,7 +28,9 @@ namespace HP1.UEScript.Render
         // graph) starts without them, as UE2BspLightPass.ResetStatics.
         public static void ResetStatics() { _colorModifier = _wireShader = null; }
 
-        static float[] Scale(UEVector s) => new float[] { s.x, 0, 0, 0, 0, s.y, 0, 0, 0, 0, s.z, 0, 0, 0, 0, 1 };
+        // the matrices of Transform live in tick scratch: SetTransform copies the product into the frame
+        static float[] M() => UE2TickScratch.M16();
+        static float[] Scale(UEVector s) => UEHp3Matrix.Set(M(), s.x, 0, 0, 0, 0, s.y, 0, 0, 0, 0, s.z, 0, 0, 0, 0, 1);
 
         // Original: Engine.dll ?RenderParticles@UMeshEmitter@@UAEHPAVFDynamicActor@@PAVFLevelSceneNode@@PAV?$TList@PAVFDynamicLight@@@@PAVFRenderInterface@@@Z [HP3 0x10446e20]
         // Returns the number of (section, live particle) draws.
@@ -120,19 +122,19 @@ namespace HP1.UEScript.Render
         static float[] Transform(UE2MeshEmitter e, UE2Emitter o, in FParticle p)
         {
             UEVector pp = o.PrePivot;
-            float[] m = UE2Math.MatMul(UE2Math.TranslationMatrix(-pp.x, -pp.y, -pp.z), Scale(p.Size));
+            float[] m = UE2Math.MatMul(UE2Math.TranslationMatrix(-pp.x, -pp.y, -pp.z, M()), Scale(p.Size), M());
             if (e.SpinParticles)
             {
                 float t = p.Time;
                 int Spin(float sps, float start) => UE2Math.Ftol((double)sps * t + start);
                 var rot = new UERotator(Spin(p.SpinsPerSecond.y, p.StartSpin.y), Spin(p.SpinsPerSecond.x, p.StartSpin.x), Spin(p.SpinsPerSecond.z, p.StartSpin.z));
-                m = UE2Math.MatMul(m, UE2Math.RotationMatrix(rot));
+                m = UE2Math.MatMul(m, UE2Math.RotationMatrix(rot, M()), M());
             }
-            m = UE2Math.MatMul(m, UE2Math.TranslationMatrix(p.Location.x, p.Location.y, p.Location.z));
+            m = UE2Math.MatMul(m, UE2Math.TranslationMatrix(p.Location.x, p.Location.y, p.Location.z, M()), M());
             if (e.CoordinateSystem == 1)
             {
-                m = UE2Math.MatMul(m, UE2Math.RotationMatrix(o.Rotation));
-                m = UE2Math.MatMul(m, UE2Math.TranslationMatrix(o.Location.x, o.Location.y, o.Location.z));
+                m = UE2Math.MatMul(m, UE2Math.RotationMatrix(o.Rotation, M()), M());
+                m = UE2Math.MatMul(m, UE2Math.TranslationMatrix(o.Location.x, o.Location.y, o.Location.z, M()), M());
             }
             return m;
         }

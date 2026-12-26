@@ -312,9 +312,11 @@ namespace HP1.UEScript.Render
         // Original: Core.dll ??DFMatrix@@QBE?AV0@V0@@Z [HP3 0x10107e80]
         // R = A * B. Each element is summed in the register and stored once; the order of the four products is the body's:
         // row 0: ((A00 B0j + A01 B1j) + A03 B3j) + A02 B2j; rows 1..3: ((Ai3 B3j + Ai2 B2j) + Ai0 B0j) + Ai1 B1j.
-        public static float[] MatMul(float[] a, float[] b)
+        // into (allocation only, NOT ORIGINAL): the array the result is written to, every element (not one of the operands);
+        // null: a new one. A caller whose result does not outlive the tick passes UE2TickScratch.M16().
+        public static float[] MatMul(float[] a, float[] b, float[] into = null)
         {
-            var r = new float[16];
+            var r = into ?? new float[16];
             for (int i = 0; i < 4; i++)
                 for (int j = 0; j < 4; j++)
                 {
@@ -324,23 +326,21 @@ namespace HP1.UEScript.Render
             return r;
         }
 
-        public static float[] TranslationMatrix(float x, float y, float z) => new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1 };
+        public static float[] TranslationMatrix(float x, float y, float z, float[] into = null) => UEHp3Matrix.Set(into, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1);
 
         // Original: Engine.dll not exported: FUN_103da7a0 [HP3 0x103da7a0] (FRotationMatrix::FRotationMatrix(FRotator); thunk
         // 0x1030924b, called by UBeamEmitter::UpdateParticles at 0x103edb6b)
-        public static float[] RotationMatrix(UERotator rot)
+        public static float[] RotationMatrix(UERotator rot, float[] into = null)
         {
             double sr = SinTab(rot.Roll), sp = SinTab(rot.Pitch), sy = SinTab(rot.Yaw);
             float cr = CosTab(rot.Roll), cp = CosTab(rot.Pitch), cy = CosTab(rot.Yaw);
             float t = (float)(cr * sy);
             double cycr = (double)cy * cr;
-            return new float[]
-            {
+            return UEHp3Matrix.Set(into,
                 (float)((double)cy * cp), (float)(cp * sy), (float)sp, 0,
                 (float)((double)cy * sp * sr - t), (float)(sy * sp * sr + cycr), (float)-(cp * sr), 0,
                 (float)-(cycr * sp + sy * sr), (float)((double)cy * sr - (double)t * sp), (float)((double)cp * cr), 0,
-                0, 0, 0, 1,
-            };
+                0, 0, 0, 1);
         }
 
         // Original: Core.dll ?TransformBy@FBox@@QBE?AV1@ABVFMatrix@@@Z [HP3 0x1010cf70]

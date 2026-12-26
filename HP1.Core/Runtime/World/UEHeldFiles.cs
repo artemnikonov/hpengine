@@ -12,6 +12,8 @@
 // instead of the file. The same bytes either way; nothing of Core's
 // state is involved; a file not held (the pass not there yet, over the cap, unreadable) is read from the disk as before.
 // Cost: the size of Sounds' packages the game can open (HP1 ~75 MB, HP2 ~150 MB, HP3 ~155 MB), up to Cap, for the process.
+// The songs that are files of their own (HP2 / HP3 Music\*.ogg, 64 / 94 MB) are held the same way since 2026-12-25
+// (DECISIONS "A logic tick fits its step": a song's first start read its file inside the Core tick, 47-80 ms ticks).
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -22,7 +24,7 @@ namespace HP1.UEScript
 {
     public static class UEHeldFiles
     {
-        public const long Cap = 256L << 20;
+        public const long Cap = 320L << 20;   // HP3 RU: 192 MB of sound packages + 94 MB of songs
 
         // One file's bytes, kept until the process ends.
         public sealed class Held

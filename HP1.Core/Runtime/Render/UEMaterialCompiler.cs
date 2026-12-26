@@ -65,7 +65,12 @@ namespace HP1.UEScript
         }
         object _renderInterface;
         // FColor in memory is B, G, R, A (the script struct declares them in that order): the dword the original copies.
-        public uint Color(string k) => U(k + ".B") | U(k + ".G") << 8 | U(k + ".R") << 16 | U(k + ".A") << 24;
+        public uint Color(string k)
+        {
+            if (!s_colorKeys.TryGetValue(k, out string[] c)) s_colorKeys.TryAdd(k, c = new[] { k + ".B", k + ".G", k + ".R", k + ".A" });
+            return U(c[0]) | U(c[1]) << 8 | U(c[2]) << 16 | U(c[3]) << 24;
+        }
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string[]> s_colorKeys = new();   // a colour field's four keys
     }
 
     // A node's V or R: the dictionary as before (same order, same answers), every write that changes a value or removes a key
@@ -318,7 +323,11 @@ namespace HP1.UEScript
         sealed class Info
         {
             public bool ModifyTextureTransforms, ModifyFramebufferBlending, ModifyColor, ModifyOpacity;
-            public float[] Matrix = Identity();
+            public float[] Matrix;
+            // NOT ORIGINAL, allocation only: an Info is the compiler's own object, taken again by a later SetMaterial
+            // (NewInfo / CloneInfo); Own is its matrix until a modifier's product replaces it, Steps its TimeSteps list
+            readonly float[] Own = new float[16];
+            List<UEMaterialTimeStep> Steps;
             public int TexCoordSource, TexCoordCount;
             public bool TexCoordProjected;
             public int FrameBufferBlending;
@@ -331,13 +340,40 @@ namespace HP1.UEScript
             // on (TimeBase: Matrix before it); null: Matrix does not depend on the time
             public float[] TimeBase;
             public List<UEMaterialTimeStep> TimeSteps;
-            public Info Clone()
+            public List<UEMaterialTimeStep> NewSteps() { (Steps ??= new()).Clear(); return Steps; }
+            // the constructor's state
+            public Info Init()
             {
-                var c = (Info)MemberwiseClone(); c.Matrix = (float[])Matrix.Clone();
-                if (TimeSteps is not null) c.TimeSteps = new(TimeSteps);
-                return c;
+                ModifyTextureTransforms = ModifyFramebufferBlending = ModifyColor = ModifyOpacity = false;
+                Array.Clear(Own); Own[0] = Own[5] = Own[10] = Own[15] = 1f; Matrix = Own;
+                TexCoordSource = TexCoordCount = 0; TexCoordProjected = false; FrameBufferBlending = 0;
+                ZWrite = ZTest = true; AlphaTest = TwoSided = false; AlphaRef = TFactorColor = 0; AlphaBlend = false;
+                BestFallbackPoint = Opacity = null; OverrideTexModifier = false; TimeBase = null; TimeSteps = null;
+                return this;
+            }
+            // a copy of o (its matrix and its list of steps copied)
+            public Info Copy(Info o)
+            {
+                ModifyTextureTransforms = o.ModifyTextureTransforms; ModifyFramebufferBlending = o.ModifyFramebufferBlending;
+                ModifyColor = o.ModifyColor; ModifyOpacity = o.ModifyOpacity;
+                Array.Copy(o.Matrix, Own, 16); Matrix = Own;
+                TexCoordSource = o.TexCoordSource; TexCoordCount = o.TexCoordCount; TexCoordProjected = o.TexCoordProjected;
+                FrameBufferBlending = o.FrameBufferBlending; ZWrite = o.ZWrite; ZTest = o.ZTest; AlphaTest = o.AlphaTest; TwoSided = o.TwoSided;
+                AlphaRef = o.AlphaRef; TFactorColor = o.TFactorColor; AlphaBlend = o.AlphaBlend;
+                BestFallbackPoint = o.BestFallbackPoint; Opacity = o.Opacity; OverrideTexModifier = o.OverrideTexModifier;
+                TimeBase = o.TimeBase; TimeSteps = null;
+                if (o.TimeSteps is not null) { TimeSteps = NewSteps(); TimeSteps.AddRange(o.TimeSteps); }
+                return this;
             }
         }
+        // The Infos of one SetMaterial (none outlives it; a nested compile has its own compiler)
+        readonly List<Info> _infos = new();
+        int _infosUsed;
+        Info TakeInfo() { if (_infosUsed == _infos.Count) _infos.Add(new Info()); return _infos[_infosUsed++]; }
+        Info NewInfo() => TakeInfo().Init();
+        Info CloneInfo(Info o) => TakeInfo().Copy(o);
+        // 16 floats, zeroed, of the tick's lifetime (allocation only): for a matrix nothing keeps after the compile
+        static float[] T16() => HP1.UEScript.Render.UE2TickScratch.M16();
         internal static float[] MulMatrix(float[] a, float[] b) => Mul(a, b);
 
         static float[] Identity() => new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
@@ -500,15 +536,18 @@ namespace HP1.UEScript
 
         static readonly string[] Planes = { "XPlane", "YPlane", "ZPlane", "WPlane" };
         static readonly string[] Axes = { "X", "Y", "Z", "W" };
-        static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string[]> matrixKeys = new();   // LoadMatrix's 16 keys per field
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string[]> matrixKeys = new();   // a matrix field's 16 keys
+        static string[] MatrixKeys(string field) => matrixKeys.TryGetValue(field, out string[] keys) ? keys
+            : matrixKeys.GetOrAdd(field, static f => { var k = new string[16]; for (int i = 0; i < 16; i++) k[i] = $"{f}.{Planes[i / 4]}.{Axes[i % 4]}"; return k; });
         static void StoreMatrix(UEMaterialNode m, string field, float[] v)
         {
-            for (int i = 0; i < 16; i++) m.SetF($"{field}.{Planes[i / 4]}.{Axes[i % 4]}", v[i]);
+            string[] keys = MatrixKeys(field);
+            for (int i = 0; i < 16; i++) m.SetF(keys[i], v[i]);
         }
         static float[] LoadMatrix(UEMaterialNode m, string field)
         {
-            var v = new float[16];
-            string[] keys = matrixKeys.GetOrAdd(field, f => { var k = new string[16]; for (int i = 0; i < 16; i++) k[i] = $"{f}.{Planes[i / 4]}.{Axes[i % 4]}"; return k; });
+            var v = T16();
+            string[] keys = MatrixKeys(field);
             for (int i = 0; i < 16; i++) v[i] = m.F(keys[i]);
             return v;
         }
@@ -734,7 +773,7 @@ namespace HP1.UEScript
         // Original: Engine.dll ?GetMatrix@UTexScaler@@UAEPAVFMatrix@@M@Z [HP3 0x104421d0]
         static float[] ScalerMatrix(UEMaterialNode m)
         {
-            var v = new float[16];
+            var v = T16();
             v[0] = (float)(1.0 / m.F("UScale"));
             v[5] = (float)(1.0 / m.F("VScale"));
             v[8] = (float)((double)m.F("UOffset") / MaterialSize(m, "USize"));
@@ -826,9 +865,10 @@ namespace HP1.UEScript
                     if (mm is not null)
                     {
                         info.ModifyTextureTransforms = true;
-                        if (step is not null && info.TimeSteps is null) { info.TimeBase = info.Matrix; info.TimeSteps = new(); }
-                        info.TimeSteps?.Add(step ?? new ConstantStep(mm));
-                        info.Matrix = Mul(info.Matrix, mm);
+                        // (a pass keeps TimeBase and a ConstantStep's matrix: their own arrays, not the compile's)
+                        if (step is not null && info.TimeSteps is null) { info.TimeBase = (float[])info.Matrix.Clone(); info.TimeSteps = info.NewSteps(); }
+                        info.TimeSteps?.Add(step ?? new ConstantStep((float[])mm.Clone()));
+                        info.Matrix = Mul(info.Matrix, mm, T16());
                     }
                     if (first && m.U("TexCoordSource") != 13)
                     {
@@ -863,9 +903,9 @@ namespace HP1.UEScript
         // Original: Core.dll ??XFMatrix@@QAEXV0@@Z [HP3 0x10108130] (this = a, Other = b; result[r][c] = sum a[r][k] b[k][c]).
         // One x87 register chain per element (PC64, a rounding at each faddp, one fstp dword); the terms are summed in the
         // order k = 1, 0, 3, 2 in row 0 and k = 3, 2, 0, 1 in rows 1..3 [HP3 0x1010813b.. / 0x101081d4..].
-        static float[] Mul(float[] a, float[] b)
+        static float[] Mul(float[] a, float[] b, float[] o = null)
         {
-            var o = new float[16];
+            o ??= new float[16];
             for (int r = 0; r < 4; r++)
                 for (int c = 0; c < 4; c++)
                 {
@@ -1066,7 +1106,7 @@ namespace HP1.UEScript
             }
             float[] CameraMatrix()
             {
-                var cam = new float[16];
+                var cam = T16();
                 for (int i = 0; i < 16; i++) cam[i] = BitConverter.UInt32BitsToSingle(C.Camera[i]);
                 return cam;
             }
@@ -1077,7 +1117,7 @@ namespace HP1.UEScript
         // single precision, row by row, the terms k = 0..3 added left to right.
         static float[] D3DXMultiply(float[] a, float[] b)
         {
-            var o = new float[16];
+            var o = T16();
             for (int r = 0; r < 4; r++)
                 for (int c = 0; c < 4; c++)
                 {
@@ -1101,7 +1141,7 @@ namespace HP1.UEScript
         static float[] D3DXInverse(float[] m)
         {
             static Vector4 Sh(Vector4 a, Vector4 b, int i) => new(a[i & 3], a[i >> 2 & 3], b[i >> 4 & 3], b[i >> 6 & 3]);   // shufps
-            var o = new float[16];
+            var o = T16();
             Vector4 x0 = default, x1 = default, x2, x3 = default, x4 = default, x5, x6, x7, s10, s20, s30, s40, s50, s60, s70, s80, s90, sa0, sb0, sc0, sd0, se0;
             x0 = new(m[2], m[3], x0.Z, x0.W); x4 = new(m[10], m[11], x4.Z, x4.W); x0 = new(x0.X, x0.Y, m[6], m[7]);
             x4 = new(x4.X, x4.Y, m[14], m[15]); x3 = new(m[8], m[9], x3.Z, x3.W); x1 = new(m[0], m[1], x1.Z, x1.W);
@@ -1242,7 +1282,7 @@ namespace HP1.UEScript
             if (b1 is not null && b2 is null) { firstMat = m2; bitmapMat = m1; swapped = true; }
             else if (invertMask && b1 is not null && mask == m2) { bitmapMat = m1; firstMat = m2; swapped = true; }
             else { bitmapMat = m2; firstMat = m1; swapped = false; }
-            if (!HandleCombined(firstMat, passes, ref stages, ref third, info.Clone(), mask == firstMat && invertMask)) return false;
+            if (!HandleCombined(firstMat, passes, ref stages, ref third, CloneInfo(info), mask == firstMat && invertMask)) return false;
             bool maskIsBitmapAlpha = false, maskIsConstant = false, maskIsVertex = false;
             if (mask is not null && mask != firstMat)
             {
@@ -1253,7 +1293,7 @@ namespace HP1.UEScript
                     {
                         if (stages >= third + MaxTex)
                             return Fail(swapped ? "No stages left for inverted Mask which is the same as Material1" : "No stages left for inverted Mask which is the same as Material2", material);
-                        Info i2 = info.Clone();
+                        Info i2 = CloneInfo(info);
                         mb = Check("BitmapMaterial", mask, i2, false);
                         SetStageTexture(passes, stages, mb);
                         ApplyTexModifier(passes, stages, i2);
@@ -1270,7 +1310,7 @@ namespace HP1.UEScript
                 else if (Check("BitmapMaterial", mask, null, false) is not null)
                 {
                     if (stages >= third + MaxTex) return Fail("No stages left for Mask bitmap", material);
-                    Info i2 = info.Clone();
+                    Info i2 = CloneInfo(info);
                     mb = Check("BitmapMaterial", mask, i2, false);
                     SetStageTexture(passes, stages, mb);
                     ApplyTexModifier(passes, stages, i2);
@@ -1293,7 +1333,7 @@ namespace HP1.UEScript
                 else return Fail("Combiner Mask must be a bitmap material, a vertex color, a constant color, Material1 or Material2.", material);
             }
             if (stages >= third + MaxTex) return Fail(swapped ? "No stages left for Bitmap Material1" : "No stages left for Bitmap Material2", material);
-            Info i3 = info.Clone();
+            Info i3 = CloneInfo(info);
             UEMaterialNode bm = Check("BitmapMaterial", bitmapMat, i3, false);
             SetStageTexture(passes, stages, bm);
             ApplyTexModifier(passes, stages, i3);
@@ -1354,7 +1394,7 @@ namespace HP1.UEScript
                 }
             }
             int passes = 0, stages = 0, third = 0;
-            if (!HandleCombined(material, passes, ref stages, ref third, info.Clone(), false)) return false;
+            if (!HandleCombined(material, passes, ref stages, ref third, CloneInfo(info), false)) return false;
             if (C.UseStaticLighting || C.UseDynamicLighting) DiffuseLitStage(passes, 0);
             if (C.Lightmap)
             {
@@ -1383,7 +1423,7 @@ namespace HP1.UEScript
             }
             if (C.DetailTextures && C.DetailEnable && detail is not null)
             {
-                Info i2 = info.Clone();
+                Info i2 = CloneInfo(info);
                 ScaleDetail(i2, detailScale);
                 UEMaterialNode b = Check("BitmapMaterial", detail, i2, false);
                 if (b is not null) HandleDetail(b, ref passes, ref stages, ref third, i2, false);
@@ -1429,7 +1469,7 @@ namespace HP1.UEScript
             bool mod2x = shader.B("ModulateStaticLighting2X");
             int passes = 0, stages = 0, third = 0;
             bool singlePassSelfIllum = false;
-            if (!HandleCombined(diffuse, passes, ref stages, ref third, info.Clone(), false)) return false;
+            if (!HandleCombined(diffuse, passes, ref stages, ref third, CloneInfo(info), false)) return false;
             if (opacity is null)
             {
                 if (stages == 1)
@@ -1447,7 +1487,7 @@ namespace HP1.UEScript
 
                 if (!selfIllumOnly && selfIllum is not null)
                 {
-                    Info ia = info.Clone(), ib = info.Clone();
+                    Info ia = CloneInfo(info), ib = CloneInfo(info);
                     UEMaterialNode si = Check("BitmapMaterial", selfIllum, ia, false);
                     UEMaterialNode sim = selfIllumMask is null ? null : Check("BitmapMaterial", selfIllumMask, ib, false);
                     if (passes == 0 && stages < MaxTex - 1 && si is not null && sim is not null)
@@ -1463,7 +1503,7 @@ namespace HP1.UEScript
                     else
                     {
                         NewPassAfter(ref passes, ref stages, shader);
-                        if (!HandleCombined(selfIllum, passes, ref stages, ref third, info.Clone(), false)) return false;
+                        if (!HandleCombined(selfIllum, passes, ref stages, ref third, CloneInfo(info), false)) return false;
                         if (selfIllumMask != selfIllum)
                         {
                             if (sim is null) return Fail("SelfIllimunationMask must be a simple bitmap", shader);
@@ -1476,7 +1516,7 @@ namespace HP1.UEScript
                 Detail(ref passes, ref stages, ref third);
                 if (specular is not null)
                 {
-                    Info ib = info.Clone(), ia = info.Clone();
+                    Info ib = CloneInfo(info), ia = CloneInfo(info);
                     UEMaterialNode specB = Check("BitmapMaterial", specular, ib, false);
                     UEMaterialNode maskB = specMask is null ? null : Check("BitmapMaterial", specMask, ia, false);
                     UEMaterialNode maskC = specMask is null ? null : Check("ConstantMaterial", specMask, ia, false);
@@ -1516,7 +1556,7 @@ namespace HP1.UEScript
                 }
                 if (opacity != diffuse)
                 {
-                    Info ia = infoForOpacity ? info.Clone() : new Info();
+                    Info ia = infoForOpacity ? CloneInfo(info) : NewInfo();
                     UEMaterialNode o;
                     if ((o = Check("BitmapMaterial", opacity, ia, false)) is not null)
                     {
@@ -1544,12 +1584,12 @@ namespace HP1.UEScript
                 if (!selfIllumOnly && selfIllum is not null)
                 {
                     NewPassAfter(ref passes, ref stages, shader);
-                    Info ib = infoForOpacity ? info.Clone() : new Info();
+                    Info ib = infoForOpacity ? CloneInfo(info) : NewInfo();
                     UEMaterialNode o2 = Check("BitmapMaterial", opacity, ib, false);
                     if (o2 is null) return Fail("Opacity must be a simple bitmap when using SelfIllumination", opacity);
-                    Info ia = info.Clone();
+                    Info ia = CloneInfo(info);
                     UEMaterialNode sim = Check("BitmapMaterial", selfIllumMask, ia, false);
-                    if (!HandleCombined(selfIllum, passes, ref stages, ref third, info.Clone(), false)) return false;
+                    if (!HandleCombined(selfIllum, passes, ref stages, ref third, CloneInfo(info), false)) return false;
                     if (sim is null) return Fail("SelfIllimunationMask must be a simple bitmap", shader);
                     if (stages >= MaxTex - 1) return Fail($"No room for SelfIllimunationMask in multipass SelfIllumination (StagesUsed was {stages})", shader);
                     MaskStage(passes, stages, sim, ia); stages++;
@@ -1561,7 +1601,7 @@ namespace HP1.UEScript
                 }
                 if (specular is not null)
                 {
-                    Info ia = info.Clone();
+                    Info ia = CloneInfo(info);
                     UEMaterialNode maskB = specMask is null ? null : Check("BitmapMaterial", specMask, ia, false);
                     UEMaterialNode maskC = specMask is null ? null : Check("ConstantMaterial", specMask, ia, false);
                     if (!SpecularPass(ref passes, ref stages, ref third, maskB, maskC, ia)) return false;
@@ -1613,7 +1653,7 @@ namespace HP1.UEScript
                     detail = t.O("Detail"); scale = t.F("DetailScale");
                     if (detail is null) return;
                 }
-                Info i2 = info.Clone();
+                Info i2 = CloneInfo(info);
                 ScaleDetail(i2, scale);
                 UEMaterialNode b = Check("BitmapMaterial", detail, i2, false);
                 if (b is not null) HandleDetail(b, ref ps, ref st, ref th, i2, false);
@@ -1622,7 +1662,7 @@ namespace HP1.UEScript
             bool SpecularPass(ref int ps, ref int st, ref int th, UEMaterialNode maskB, UEMaterialNode maskC, Info maskInfo)
             {
                 NewPassAfter(ref ps, ref st, shader);
-                if (!HandleCombined(specular, ps, ref st, ref th, info.Clone(), false)) return false;
+                if (!HandleCombined(specular, ps, ref st, ref th, CloneInfo(info), false)) return false;
                 if (specMask is not null)
                 {
                     if (maskC is not null) return Fail("TODO: constant SpecularityMask with multipass specular", shader);
@@ -1699,7 +1739,7 @@ namespace HP1.UEScript
                 S(0, stages, SAlphaOp) = 3;
                 uint mode = pm.U(e + "BlendMode");
                 S(0, stages, SColorOp) = mode == 2 ? 0xdu : mode == 3 ? C.Modulate2XOp : 4u;
-                var cam = new float[16];
+                var cam = T16();
                 for (int k = 0; k < 16; k++) cam[k] = BitConverter.UInt32BitsToSingle(C.Camera[k]);
                 float[] m = D3DXMultiply(D3DXInverse(cam), LoadMatrix(pm, e + "Matrix"));
                 for (int k = 0; k < 16; k++) S(0, stages, SMatrix + k) = BitConverter.SingleToUInt32Bits(m[k]);
@@ -1762,13 +1802,13 @@ namespace HP1.UEScript
             int Free() => third + MaxTex;
             if (pm.B("bStaticProjector"))
             {
-                var pi = new Info();
+                var pi = NewInfo();
                 UEMaterialNode proj = Check("BitmapMaterial", pm.O("Projected"), pi, false);
                 if (proj is not null)
                 {
                     if (bmb != 0 && baseM is not null)
                     {
-                        Info ib = info.Clone(); ib.ModifyTextureTransforms = true; ib.TexCoordSource = 1;
+                        Info ib = CloneInfo(info); ib.ModifyTextureTransforms = true; ib.TexCoordSource = 1;
                         if (!HandleCombined(baseM, pass, ref stages, ref third, ib, false)) return false;
                     }
                     if (stages >= Free()) return Fail("No stages left for projected texture", pm);
@@ -1788,7 +1828,7 @@ namespace HP1.UEScript
                     if (!HandleCombined(pm.O("Projected"), pass, ref stages, ref third, pi, false)) return false;
                     if (bmb != 0 && baseM is not null)
                     {
-                        Info ib = info.Clone();
+                        Info ib = CloneInfo(info);
                         UEMaterialNode b = Check("BitmapMaterial", baseM, ib, false);
                         if (b is null) return Fail("Either projected texture or base material must be simple.", pm);
                         if (stages >= Free()) return Fail("No stages left for base material", baseM);
@@ -1803,7 +1843,7 @@ namespace HP1.UEScript
                 if (opacity is not null)
                 {
                     if (stages >= Free()) return Fail("No stages left for base opacity", pm);
-                    Info ib = info.Clone();
+                    Info ib = CloneInfo(info);
                     UEMaterialNode o = Check("BitmapMaterial", opacity, null, false);
                     if (o is null) return Fail("Base opacity isn't bitmap", opacity);
                     SetStageTexture(pass, stages, o);
@@ -1826,15 +1866,15 @@ namespace HP1.UEScript
             else
             {
                 // D3DXMatrixInverse(Camera) [0x1000ae8c], then D3DXMatrixMultiply(inverse, Matrix) [0x1000aea6]
-                var cam = new float[16];
+                var cam = T16();
                 for (int i = 0; i < 16; i++) cam[i] = BitConverter.UInt32BitsToSingle(C.Camera[i]);
                 float[] inv = D3DXInverse(cam);
                 float[] toProj = D3DXMultiply(inv, LoadMatrix(pm, "Matrix"));
-                var pi = new Info();
+                var pi = NewInfo();
                 UEMaterialNode proj = Check("BitmapMaterial", pm.O("Projected"), pi, false);
                 if (proj is not null)
                 {
-                    if (bmb != 0 && baseM is not null && !HandleCombined(baseM, pass, ref stages, ref third, info.Clone(), false)) return false;
+                    if (bmb != 0 && baseM is not null && !HandleCombined(baseM, pass, ref stages, ref third, CloneInfo(info), false)) return false;
                     if (stages >= Free()) return Fail("No stages left for projected texture", pm);
                     SetStageTexture(pass, stages, proj);
                     SetMatrix(D3DXMultiply(toProj, pi.Matrix));
@@ -1852,7 +1892,7 @@ namespace HP1.UEScript
                     if (!HandleCombined(pm.O("Projected"), pass, ref stages, ref third, pi, false)) return false;
                     if (bmb != 0 && baseM is not null)
                     {
-                        Info ib = info.Clone();
+                        Info ib = CloneInfo(info);
                         UEMaterialNode b = Check("BitmapMaterial", baseM, ib, false);
                         if (b is null) return Fail("Either projected texture or base material must be simple.", pm);
                         if (stages >= Free()) return Fail("No stages left for base material", baseM);
@@ -1877,7 +1917,7 @@ namespace HP1.UEScript
                 if (pm.B("bProjectOnAlpha") && opacity is not null)
                 {
                     if (stages >= Free()) return Fail("No stages left for base opacity", pm);
-                    Info ib = info.Clone();
+                    Info ib = CloneInfo(info);
                     UEMaterialNode o = Check("BitmapMaterial", opacity, null, false);
                     if (o is null) return Fail("Base opacity isn't bitmap", opacity);
                     SetStageTexture(pass, stages, o);
@@ -1967,8 +2007,8 @@ namespace HP1.UEScript
             if (num < 1) throw new UEMaterialUnported("TerrainMaterial without layers (the original reads Layers[0] of an empty array)");
             UEMaterialNode Tex(int i) => tm.O($"Layers#{i}.Texture");
             UEMaterialNode Weight(int i) => tm.O($"Layers#{i}.AlphaWeight");
-            Info LayerInfo(int i) => new Info { ModifyTextureTransforms = true, Matrix = LoadMatrix(tm, $"Layers#{i}.TextureMatrix"), TexCoordSource = 8 };
-            Info WeightInfo() => new Info { ModifyTextureTransforms = true };
+            Info LayerInfo(int i) { Info x = NewInfo(); x.ModifyTextureTransforms = true; x.Matrix = LoadMatrix(tm, $"Layers#{i}.TextureMatrix"); x.TexCoordSource = 8; return x; }
+            Info WeightInfo() { Info x = NewInfo(); x.ModifyTextureTransforms = true; return x; }
             bool first = tm.B("FirstPass");
             uint method = tm.U("RenderMethod");
             if (method == 2)
@@ -1992,7 +2032,7 @@ namespace HP1.UEScript
                     StoreMatrix(TerrainWeightMatrix, "Matrix", Identity());
                     TerrainWeightMatrix.V["TexCoordSource"] = 0;
                     SetRef(TerrainOpacity, "Material", TerrainLayerMatrix); SetRef(TerrainOpacity, "Opacity", TerrainWeightMatrix);
-                    var si = new Info();
+                    var si = NewInfo();
                     UEMaterialNode shader = Check("Shader", first ? TerrainLayerMatrix : TerrainOpacity, si, false);
                     if (shader is null) return Fail("Terrain layers must be Shaders or a BitmapMaterials.", Tex(0));
                     if (!SetShaderMaterial(shader, si)) return false;
@@ -2102,22 +2142,22 @@ namespace HP1.UEScript
         // by the default) and the GIsEditor circular-reference check are not modelled: the game leaves them 1 and 0.
         public int SetMaterial(UEMaterialNode material)
         {
-            Fresh();
+            Fresh(); _infosUsed = 0;
             material ??= _default;
             if (C.LightingOnly) { SetLightingOnlyMaterial(); return NumPasses; }
             for (int guard = 0; ; guard++)
             {
                 if (guard > 64) throw new UEMaterialUnported("SetMaterial: the fallback loop does not end (the original would hang)");
-                var info = new Info();
+                var info = NewInfo();
                 PreSetMaterial(CheckFallback(material), C);   // the time is read where a sequence uses it
                 UEMaterialNode r; bool ok;
-                if ((r = Check("Shader", material, info, C.UseFallbacks)) is not null) ok = SetShaderMaterial(r, info.Clone());
+                if ((r = Check("Shader", material, info, C.UseFallbacks)) is not null) ok = SetShaderMaterial(r, CloneInfo(info));
                 else if ((r = Check("Combiner", material, info, C.UseFallbacks)) is not null
                     || (r = Check("ConstantMaterial", material, info, C.UseFallbacks)) is not null
-                    || (r = Check("BitmapMaterial", material, info, C.UseFallbacks)) is not null) ok = SetSimpleMaterial(r, info.Clone());
+                    || (r = Check("BitmapMaterial", material, info, C.UseFallbacks)) is not null) ok = SetSimpleMaterial(r, CloneInfo(info));
                 else if ((r = Check("TerrainMaterial", material, info, C.UseFallbacks)) is not null) ok = SetTerrainMaterial(r);
                 else if ((r = Check("ParticleMaterial", material, info, C.UseFallbacks)) is not null) ok = SetParticleMaterial(r);
-                else if ((r = Check("ProjectorMaterial", material, info, C.UseFallbacks)) is not null) ok = SetProjectorMaterial(r, info.Clone());
+                else if ((r = Check("ProjectorMaterial", material, info, C.UseFallbacks)) is not null) ok = SetProjectorMaterial(r, CloneInfo(info));
                 else return NumPasses;
                 if (ok) return NumPasses;
                 if (!C.UseFallbacks) { Fresh(); return NumPasses; }

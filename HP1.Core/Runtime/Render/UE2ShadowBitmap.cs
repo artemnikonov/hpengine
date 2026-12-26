@@ -230,7 +230,7 @@ namespace HP1.UEScript.Render
             for (int k = 0; k < 9; k++)
             {
                 var cu = first is null ? first = new UE2CanvasUtil(t[0].Width, t[0].Height, ri) : new UE2CanvasUtil(first, 0);
-                cu.Emit(0, s_blend, (float[])tiles[k].Clone(), 2);                            // DrawTile, then ~FCanvasUtil's Flush
+                cu.Emit(0, s_blend, UE2FrameRecycle.FrameFloatsCopy(tiles[k]), 2);                            // DrawTile, then ~FCanvasUtil's Flush
             }
         }
 

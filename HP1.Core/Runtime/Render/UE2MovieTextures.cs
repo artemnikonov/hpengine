@@ -61,12 +61,22 @@ namespace HP1.UEScript.Render
                 t = _live[n] = new Tex { Obj = _object(n) ?? throw new NotSupportedException("a movie texture node without its object"), LastUpdateTime = LoadTime };
                 CaseLog?.WriteLine($"L\t{n.Id}\t{BitConverter.DoubleToInt64Bits(LoadTime):x16}");
             }
-            List<double> secs = null; Func<double> clock = UEHp3Movie.AppSeconds;
-            if (CaseLog is not null)
+            if (CaseLog is not null) { UpdateLogged(n, t, time); return; }
+            bool changedBefore = t.Changed; t.Changed = false;
+            if (t.LastUpdateTime < time)
             {
-                _events = new(); secs = new();
-                UEHp3Movie.AppSeconds = () => { double v = clock(); secs.Add(v); return v; };
+                if (n.B("bRealtime")) t.Changed = true;
+                Tick(n, t, (float)(time - t.LastUpdateTime));
             }
+            t.LastUpdateTime = time;
+            t.Changed |= changedBefore;
+        }
+        // Update with the case log (apart: its lambda's captured variables make an object at the method's entry)
+        void UpdateLogged(UEMaterialNode n, Tex t, double time)
+        {
+            List<double> secs = new(); Func<double> clock = UEHp3Movie.AppSeconds;
+            _events = new();
+            UEHp3Movie.AppSeconds = () => { double v = clock(); secs.Add(v); return v; };
             try
             {
                 bool changedBefore = t.Changed; t.Changed = false;
@@ -76,10 +86,10 @@ namespace HP1.UEScript.Render
                     Tick(n, t, (float)(time - t.LastUpdateTime));
                 }
                 t.LastUpdateTime = time;
-                if (CaseLog is not null) CaseLog.WriteLine(Case(n, t, time, secs));
+                CaseLog.WriteLine(Case(n, t, time, secs));
                 t.Changed |= changedBefore;
             }
-            finally { if (CaseLog is not null) { UEHp3Movie.AppSeconds = clock; _events = null; } }
+            finally { UEHp3Movie.AppSeconds = clock; _events = null; }
         }
 
         // Original: Engine.dll ?Tick@UTexture@@UAEXM@Z [HP3 thunk 0x103074d7, body 0x10538ef0]
@@ -158,7 +168,11 @@ namespace HP1.UEScript.Render
             if (!_live.TryGetValue(n, out Tex t) || t.Mip0 is null) return null;
             if (t.Image is null || t.Changed)
             {
-                t.Image = new UE2TextureImage { D3DFormat = UE2TextureData.D3DFMT_A8R8G8B8, Width = t.Size, Height = t.Size, Mips = new[] { (byte[])t.Mip0.Clone() } };
+                // NOT ORIGINAL, allocation only: the replaced image's pixels are a later image's once no held frame carries them
+                if (t.Image is { Mips: { Length: 1 } old }) UE2FrameRecycle.RetireBytes(old[0]);
+                byte[] px = UE2FrameRecycle.RentBytes(t.Mip0.Length) ?? new byte[t.Mip0.Length];
+                t.Mip0.CopyTo(px, 0);
+                t.Image = new UE2TextureImage { D3DFormat = UE2TextureData.D3DFMT_A8R8G8B8, Width = t.Size, Height = t.Size, Mips = new[] { px } };
                 t.Changed = false;
             }
             return t.Image;

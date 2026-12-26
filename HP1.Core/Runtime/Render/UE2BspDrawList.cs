@@ -39,7 +39,8 @@ namespace HP1.UEScript.Render
     {
         public readonly UE2Model Model;
         public readonly int Section;                    // +0x04
-        public readonly List<int> Nodes = new();        // +0x08 count, +0x10 data
+        // (a list of the running tick: the frame's commands keep this draw list as their index buffer's owner, never its nodes)
+        public readonly List<int> Nodes = UE2TickScratch.List<int>();   // +0x08 count, +0x10 data
         public int NumTriangles;                        // +0x0c
         public readonly UE2VertexStream Stream;         // the section's FBspVertexStream (SetVertexStreams' one stream)
         public readonly List<UE2BspLightDrawList> Lights = new();   // +0x14, head first
@@ -98,8 +99,9 @@ namespace HP1.UEScript.Render
             if (n.Int64 != -1) { Nodes.Add(iNode); NumTriangles += n.NumVertices - 2; }
             FBspSection s = Model.Sections[Section];
             if ((s.Dword28 & 0x400000) == 0 && s.Int2C != -1 && lights != null)
-                foreach (var l in lights)
+                for (int li = 0; li < lights.Count; li++)
                 {
+                    UE2WalkLight l = lights[li];
                     if (!l.Field34) continue;
                     if (l.Effect == 0x13)
                     {
@@ -115,7 +117,8 @@ namespace HP1.UEScript.Render
                         float r = R(X(l.Radius) + X(n.Sphere2C.W)).ToFloat();
                         if ((X53.Fcom(R(X(r) * X(r)), X53.From(UE2Math.SizeSquared(diff))) & 0x45) == 1) continue;
                     }
-                    var ld = Lights.Find(x => x.Light == l);
+                    UE2BspLightDrawList ld = null;
+                    foreach (UE2BspLightDrawList x in Lights) if (x.Light == l) { ld = x; break; }
                     if (ld == null) Lights.Insert(0, ld = new UE2BspLightDrawList { Light = l });
                     if (n.Int64 != -1) { ld.Nodes.Add(iNode); ld.NumTriangles += n.NumVertices - 2; }
                 }
@@ -133,8 +136,8 @@ namespace HP1.UEScript.Render
         // MaterialBlendingOp is set, else as UModel::AttachProjector chooses it from the section's; a dynamic item (the
         // vertices reversed) into the batch keyed likewise. Without batches (the walk judges; a frame without the projector world,
         // listed in its NotPorted) none.
-        readonly UE2Poly _projPoly = new();
-        List<UEVector> _projSpare = new();
+        UE2Poly _projPoly;
+        List<UEVector> _projSpare;
         void AddProjectors(int iNode, FBspSection s, IReadOnlyList<UE2WalkProjector> projectors, UE2ProjectorBatches batches)
         {
             ref FBspNode n = ref Model.Nodes[iNode];
@@ -150,13 +153,15 @@ namespace HP1.UEScript.Render
                 }
             }
             if (projectors == null) return;
-            foreach (UE2WalkProjector wp in projectors)
+            for (int pi = 0; pi < projectors.Count; pi++)
             {
+                UE2WalkProjector wp = projectors[pi];
                 UE2ProjectorRenderInfo ri = batches.Infos[wp.Id];
                 if (unlit && (ri.Flags & 2) == 0) continue;
                 if (n.NumVertices > 16) throw new NotSupportedException($"FBspDrawList::AddNode: node {iNode} has {n.NumVertices} vertices (FPoly holds 16)");
                 // the FPoly is scratch of this draw list (its vertices leave as the array below): one poly and a spare list
-                var poly = _projPoly;
+                var poly = _projPoly ??= new UE2Poly { V = UE2TickScratch.List<UEVector>() };
+                _projSpare ??= UE2TickScratch.List<UEVector>();
                 poly.Normal = new UEVector(n.Plane.X, n.Plane.Y, n.Plane.Z);
                 poly.V.Clear();
                 for (int k = 0; k < n.NumVertices; k++) poly.V.Add(Model.Points[Model.Verts[n.iVertPool + k].pVertex]);
@@ -178,8 +183,9 @@ namespace HP1.UEScript.Render
                         ?? throw new NotSupportedException("FBspDrawList::AddNode: the section material's class is needed and there is no material binder");
                     mat = ri.MaterialBlendingOp != 0 ? sm : UE2ProjectorAttach.ProjectedBase(sm, out twoSided);
                 }
-                var verts = poly.V.ToArray();
-                Array.Reverse(verts);
+                // (the item's vertices live until its batch is rendered and cleared, in this frame's build)
+                UEVector[] verts = UE2TickScratch.Array<UEVector>(poly.V.Count);
+                for (int k = 0; k < verts.Length; k++) verts[k] = poly.V[verts.Length - 1 - k];
                 batches.Add(ri, mat, twoSided, new UE2ProjectorBatch.DynamicItem
                 {
                     Material = mat,
@@ -201,7 +207,7 @@ namespace HP1.UEScript.Render
         // 0x7fff) and max (+0x12, from 0) index to first and first + n - 1, as 16-bit unsigned values.
         public (ushort[] Indices, ushort Min, ushort Max) IndexContents()
         {
-            var idx = new ushort[Math.Max(NumTriangles, 0) * 3];
+            ushort[] idx = UE2FrameRecycle.FrameUShorts(Math.Max(NumTriangles, 0) * 3);   // carried by the frame's index buffer
             int o = 0;
             ushort min = 0x7fff, max = 0;
             foreach (int iNode in Nodes)
@@ -274,7 +280,7 @@ namespace HP1.UEScript.Render
     public sealed class UE2BspLightDrawList
     {
         public UE2WalkLight Light;                      // +0x14
-        public readonly List<int> Nodes = new();        // +0x08 count, +0x10 data
+        public readonly List<int> Nodes = UE2TickScratch.List<int>();   // +0x08 count, +0x10 data (a list of the running tick)
         public int NumTriangles;                        // +0x0c
     }
 

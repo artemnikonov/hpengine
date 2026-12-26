@@ -147,19 +147,19 @@ namespace HP1.UEScript.Render
             }
 
             bool showProjectors = (v.ShowFlags & 0x20000000) != 0;   // IsWire is refused above
-            Func<object, UEMaterialNode> resolve = ri.Binder is { } b ? b.Node : o => o as UEMaterialNode;
             // one projector pass of section s: lighting off, the info's projector material over the section's, the draw
-            void Pass(UE2ProjectorRenderInfo info, int s, Action draw)
+            // (the draw is DrawPrimitive's arguments, not a delegate: no object per call)
+            void Pass(UE2ProjectorRenderInfo info, int s, int type, int first, int count, int min, int max)
             {
                 ri.EnableLighting(false, false, false, null, false, default);
-                ri.SetMaterial(info.GetMaterial(SectionMaterial(a, s, dflt), resolve), info.InterpOwner);
-                draw();
+                ri.SetMaterial(info.GetMaterial(SectionMaterial(a, s, dflt), ri.Binder), info.InterpOwner);
+                ri.DrawPrimitive(type, first, count, min, max);
             }
             // [0x104b1cd4..0x104b2089] after a batched section's draw (`draw` repeats it): the projector base's projectors
             // inside PushState / PopState, an expired one (FProjectorRenderInfo::Render false) removed from the base's
             // Projectors (TArray::Remove, the index steps back); then the dynamic list inside PushState / PopState, an expired
             // one skipped.
-            void BatchedProjectorPasses(int s, Action draw)
+            void BatchedProjectorPasses(int s, int type, int first, int count, int min, int max)
             {
                 if (!showProjectors) return;
                 var bp = a.ProjectorBaseProjectors;
@@ -169,12 +169,12 @@ namespace HP1.UEScript.Render
                     for (int i = 0; i < bp.Count; i++)
                     {
                         if (!bp[i].Render(time, engineRenders)) { bp.RemoveAt(i); i--; continue; }
-                        Pass(bp[i], s, draw);
+                        Pass(bp[i], s, type, first, count, min, max);
                     }
                     ri.PopState();
                 }
                 ri.PushState();
-                foreach (var info in projectors) if (info.Render(time, engineRenders)) Pass(info, s, draw);
+                for (int i = 0; i < projectors.Count; i++) { var info = projectors[i]; if (info.Render(time, engineRenders)) Pass(info, s, type, first, count, min, max); }
                 ri.PopState();
             }
             // [0x104b240c..0x104b28a5] after the unbatched mesh: the base's projectors with the mesh index buffer and z bias 1
@@ -187,7 +187,10 @@ namespace HP1.UEScript.Render
                 void Sections(UE2ProjectorRenderInfo info)
                 {
                     for (int s = 0; s < mesh.Sections.Length; s++)
-                        if (mesh.Sections[s].Word10 != 0) Pass(info, s, () => DrawSection(ri, mesh.Sections[s]));
+                    {
+                        FStaticMeshSection sec = mesh.Sections[s];   // DrawSection's draw
+                        if (sec.Word10 != 0) Pass(info, s, sec.Int04 != 0 ? 1 : 0, sec.Word08, sec.Word10, sec.Word0A, sec.Word0C);
+                    }
                 }
                 if (bp.Count != 0)
                 {
@@ -203,7 +206,7 @@ namespace HP1.UEScript.Render
                 ri.SetIndexBuffer(MeshIndexBuffer(sm), 0);
                 ri.PushState();
                 ri.SetZBias(1);
-                foreach (var info in projectors) if (info.Render(time, engineRenders)) Sections(info);
+                for (int i = 0; i < projectors.Count; i++) { var info = projectors[i]; if (info.Render(time, engineRenders)) Sections(info); }
                 ri.PopState();
             }
             void DebugTail()
@@ -253,9 +256,8 @@ namespace HP1.UEScript.Render
                             }, 0);
                             first = UE2RenderList.DynamicIndexBase;
                         }
-                        void Draw() => ri.DrawPrimitive(0, first, el.NumTriangles, (ushort)el.MinVertexIndex, (ushort)el.MaxVertexIndex);
-                        Draw();
-                        BatchedProjectorPasses(s, Draw);
+                        ri.DrawPrimitive(0, first, el.NumTriangles, (ushort)el.MinVertexIndex, (ushort)el.MaxVertexIndex);
+                        BatchedProjectorPasses(s, 0, first, el.NumTriangles, (ushort)el.MinVertexIndex, (ushort)el.MaxVertexIndex);
                     }
                 DebugTail();
                 return;
@@ -265,15 +267,14 @@ namespace HP1.UEScript.Render
             ri.SetTransform(0, rd.LocalToWorld, ri.InterpActor);
             byte uvMask = 0;
             for (int s = 0; s < sm.Materials.Length; s++) uvMask |= UE2MaterialProps.RequiredUVStreams(SectionMaterial(a, s, dflt));
-            var streams = new List<UE2VertexStream>
-            {
-                MeshStream(sm, "StaticMeshVertexStream", 0x18, () => VertexData(mesh), VertexComponents),
-                sm.UseVertexColor ? MeshStream(sm, "StaticMeshColorStream", 4, () => ColorData(mesh.ColorStream), ColorComponents)
-                                  : MeshStream(sm, "StaticMeshAlphaStream", 4, () => ColorData(mesh.AlphaStream), ColorComponents),
-            };
-            if (inst is not null) streams.Add(new UE2VertexStream { Owner = inst, Kind = "StaticMeshInstanceColorStream", Stride = 4, Data = ColorData(inst.ColorStream), Components = RawColorComponents });
+            var streams = UE2TickScratch.List<UE2VertexStream>();   // copied out below
+            streams.Add(MeshVertexStream(sm));
+            streams.Add(sm.UseVertexColor ? Kept(sm, "StaticMeshColorStream") ?? Keep(sm, "StaticMeshColorStream", 4, ColorData(mesh.ColorStream), ColorComponents)
+                                          : Kept(sm, "StaticMeshAlphaStream") ?? Keep(sm, "StaticMeshAlphaStream", 4, ColorData(mesh.AlphaStream), ColorComponents));
+            // this draw's own stream object: its data is this frame's alone
+            if (inst is not null) streams.Add(new UE2VertexStream { Owner = inst, Kind = "StaticMeshInstanceColorStream", Stride = 4, Data = ColorData(inst.ColorStream, frame: true), Components = RawColorComponents });
             for (int i = 0, bit = 0xff; i < mesh.UVStreams.Length; i++, bit = (bit << 1) & 0xff)
-                if ((uvMask & bit) != 0) { int n = i; streams.Add(MeshStream(sm, "StaticMeshUVStream" + n, 8, () => UVData(mesh.UVStreams[n]), new[] { new UE2VertexComponent(2, 4 + mesh.UVStreams[n].Int14) })); }
+                if ((uvMask & bit) != 0) streams.Add(MeshUVStream(sm, i));
             int opacity = Lumos(lumos);
             if (lumos?.bHidden ?? a.bHidden) return;   // !GIsEditor && bHidden (the fade may just have written it)
             if (opacity != -1 && opacity != 0xff) setOpacity((float)(opacity * (double)0.003921568859368563f));
@@ -320,7 +321,7 @@ namespace HP1.UEScript.Render
 
         static UEVector LocalOrigin(UE2SmRenderData rd, UEVector o)
         {
-            var b = new uint[3];
+            var b = UE2TickScratch.Array<uint>(3);
             UE2StaticMeshBatch.Transform(rd.WorldToLocal, o, 1f, b, 0);
             return V3(b);
         }
@@ -344,19 +345,29 @@ namespace HP1.UEScript.Render
         // Original: Engine.dll ?GetComponents@FStaticMeshUVStream@@UAEHPAUFVertexComponent@@@Z [HP3 thunk 0x1030b258, body
         //   0x1033d8a0]: (Float2, TexCoord0 + CoordinateIndex (+0x14))
         static readonly UE2VertexComponent[] VertexComponents = { new(1, 0), new(1, 1) }, ColorComponents = { new(4, 3) }, RawColorComponents = { new(4, 2) };
-        static UE2VertexStream MeshStream(UE2SmMesh m, string kind, int stride, Func<float[]> data, UE2VertexComponent[] components)
+        // A mesh's stream object, made once per mesh and kind: Kept ?? Keep(.., its data, ..) (the data is built only when missing)
+        static UE2VertexStream Kept(UE2SmMesh m, string kind) => Cache.GetOrCreateValue(m).TryGetValue(kind, out object s) ? (UE2VertexStream)s : null;
+        static UE2VertexStream Keep(UE2SmMesh m, string kind, int stride, float[] data, UE2VertexComponent[] components)
         {
-            var d = Cache.GetOrCreateValue(m);
-            if (!d.TryGetValue(kind, out object s)) d[kind] = s = new UE2VertexStream { Owner = m, Kind = kind, Stride = stride, Data = data(), Components = components };
-            return (UE2VertexStream)s;
+            var s = new UE2VertexStream { Owner = m, Kind = kind, Stride = stride, Data = data, Components = components };
+            Cache.GetOrCreateValue(m)[kind] = s;
+            return s;
+        }
+        static UE2VertexStream MeshVertexStream(UE2SmMesh m) => Kept(m, "StaticMeshVertexStream") ?? Keep(m, "StaticMeshVertexStream", 0x18, VertexData(m.Data), VertexComponents);
+        static readonly string[] UVKinds = BuildUVKinds();
+        static string[] BuildUVKinds() { var k = new string[8]; for (int i = 0; i < 8; i++) k[i] = "StaticMeshUVStream" + i; return k; }
+        static UE2VertexStream MeshUVStream(UE2SmMesh m, int n)
+        {
+            string kind = n < UVKinds.Length ? UVKinds[n] : "StaticMeshUVStream" + n;
+            return Kept(m, kind) ?? Keep(m, kind, 8, UVData(m.Data.UVStreams[n]), new[] { new UE2VertexComponent(2, 4 + m.Data.UVStreams[n].Int14) });
         }
         // UMeshEmitter::RenderParticles' streams: the vertex stream (+0x64) and every UV stream (+0xc4), the same objects as here
         internal static UE2VertexStream[] VertexAndUVStreams(UE2SmMesh sm)
         {
             UE2StaticMesh mesh = sm.Data;
             var s = new UE2VertexStream[1 + mesh.UVStreams.Length];
-            s[0] = MeshStream(sm, "StaticMeshVertexStream", 0x18, () => VertexData(mesh), VertexComponents);
-            for (int i = 0; i < mesh.UVStreams.Length; i++) { int n = i; s[1 + n] = MeshStream(sm, "StaticMeshUVStream" + n, 8, () => UVData(mesh.UVStreams[n]), new[] { new UE2VertexComponent(2, 4 + mesh.UVStreams[n].Int14) }); }
+            s[0] = MeshVertexStream(sm);
+            for (int i = 0; i < mesh.UVStreams.Length; i++) s[1 + i] = MeshUVStream(sm, i);
             return s;
         }
         internal static UE2IndexBuffer MeshIndexBuffer(UE2SmMesh m)
@@ -375,7 +386,15 @@ namespace HP1.UEScript.Render
             }
             return o;
         }
-        static float[] ColorData(FRawColorStream c) => Array.ConvertAll(c.Colors, BitConverter.UInt32BitsToSingle);
+        // frame: for a stream object made for one frame's draw (the array is the frame's, UE2FrameRecycle)
+        static float[] ColorData(FRawColorStream c, bool frame = false)
+        {
+            if (!frame) return Array.ConvertAll(c.Colors, BitConverter.UInt32BitsToSingle);
+            uint[] src = c.Colors;
+            float[] o = UE2FrameRecycle.FrameFloats(src.Length, false);
+            for (int i = 0; i < src.Length; i++) o[i] = BitConverter.UInt32BitsToSingle(src[i]);
+            return o;
+        }
         static float[] UVData(FStaticMeshUVStream s)
         {
             var o = new float[s.UVs.Length * 2];
@@ -391,7 +410,7 @@ namespace HP1.UEScript.Render
         {
             FStaticMeshSection sec = m.Sections[s];
             ushort[] ib = m.IndexBuffer.Indices;
-            var t = new SortTri[sec.Word0E];
+            var t = UE2TickScratch.Array<SortTri>(sec.Word0E);   // sorted here, read into the frame's indices below
             for (int i = 0; i < t.Length; i++)
             {
                 int p = sec.Word08 + 3 * i;
@@ -408,7 +427,7 @@ namespace HP1.UEScript.Render
                 t[i] = new SortTri { Key = k, A = ib[p], B = ib[p + 1], C = ib[p + 2] };
             }
             Sort(t);
-            var o2 = new ushort[t.Length * 3];
+            var o2 = UE2FrameRecycle.FrameUShorts(t.Length * 3, false);   // every element written; a new index buffer object's, per frame
             short d = (short)(baseIndex - (short)sec.Word0A);
             for (int i = 0; i < t.Length; i++)
             {
@@ -427,11 +446,13 @@ namespace HP1.UEScript.Render
         // Original: not exported: FUN_104b0050 [HP3 0x104b0050] (the sorted triangles' sort: explicit stack; a run of more
         //   than 8 is partitioned around its middle element swapped to the front, the smaller side pushed; a run of 8 or
         //   fewer is a selection sort moving the smallest key (Cmp > 0) to its end). Far keys end up first.
+        [ThreadStatic] static Stack<(int, int)> t_sortStack;
         static void Sort(SortTri[] a)
         {
             int n = a.Length;
             if (n < 2) return;
-            var stack = new Stack<(int, int)>();
+            var stack = t_sortStack ??= new Stack<(int, int)>();   // empty between calls (the loop ends when it is)
+            stack.Clear();
             stack.Push((0, n - 1));
             while (stack.Count > 0)
             {

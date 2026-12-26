@@ -732,9 +732,10 @@ namespace HP1.UEScript
             var q = new Vector3(F((double)F((double)p.x - hxf) - F(hn * w.x)), F((double)F(p.y - hy) - F(w.y * hn)), F((double)F((double)p.z - hzf) - F(w.z * hn)));
             Vector3 s = default;
             bool ok = false;
-            foreach (uint flags in new[] { 0x86u, 1u })
+            for (int pass = 0; pass < 2; pass++)
             {
-                var r = new UEOctreeCheckResult();
+                uint flags = pass == 0 ? 0x86u : 1u;
+                var r = UEOctreeCheckResult.Take();
                 if (UEHp3LineCheck.SingleLineCheck(h, r, a, q, p, flags, ext)) continue;
                 float minUp = a.Physics == 2 ? 0f : a.MaxStepHeight;
                 if (!((double)r.Location.z - l.z >= minUp)) continue;

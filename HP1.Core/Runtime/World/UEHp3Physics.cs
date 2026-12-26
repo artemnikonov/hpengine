@@ -244,7 +244,7 @@ namespace HP1.UEScript
         static Vector3 Sub(Vector3 a, Vector3 b) => new Vector3(F((double)a.x - b.x), F((double)a.y - b.y), F((double)a.z - b.z));
         static bool Same(UERotator a, UERotator b) => a.Pitch == b.Pitch && a.Yaw == b.Yaw && a.Roll == b.Roll;   // Core ??8FRotator [HP3 0x101051e0]
         static bool IsZero(Vector3 v) => v.x == 0f && v.y == 0f && v.z == 0f;                                       // Core ?IsZero@FVector [HP3 0x10104230]
-        static UEOctreeCheckResult NewHit() => new UEOctreeCheckResult { Time = 1f, Item = -1 };
+        static UEOctreeCheckResult NewHit() => UEOctreeCheckResult.Take(1f);
         static bool Move(IUEHp3PhysHost h, UEOctreeActor a, Vector3 delta, UEOctreeCheckResult hit) => h.MoveActor(a, delta, a.Rotation, hit, false, false, false, false);
 
         // Original: Engine.dll ?eventHitWall@AActor@@QAEXVFVector@@PAV1@@Z [HP3 0x103480c0]

@@ -67,7 +67,7 @@ namespace HP1.UEScript
             if ((traceFlags & 4) != 0 && levelInfo != null)
             {
                 var r = Fresh();
-                if (!h.ModelLineCheck(r, end, start, extent, traceFlags)) t_spare = r;
+                if (!h.ModelLineCheck(r, end, start, extent, traceFlags)) Spare(r);
                 else
                 {
                     r.Actor = levelInfo;
@@ -91,8 +91,8 @@ namespace HP1.UEScript
                         {
                             UEOctreeActor terrain = terrains[t];
                             var r = Fresh();
-                            if (!h.TerrainLineCheck(terrain, r, end, start, extent, traceFlags)) { t_spare = r; continue; }
-                            if (h.PointRegionZone(r.Location) != zi) { t_spare = r; continue; }
+                            if (!h.TerrainLineCheck(terrain, r, end, start, extent, traceFlags)) { Spare(r); continue; }
+                            if (h.PointRegionZone(r.Location) != zi) { Spare(r); continue; }
                             r.Time = F((double)dilation * r.Time);
                             r.Actor = terrain;
                             dilation = Dilation(r, start, 20.0);
@@ -121,11 +121,14 @@ namespace HP1.UEScript
         [ThreadStatic] static List<UEOctreeCheckResult> t_hits;
         [ThreadStatic] static UEOctreeCheckResult t_spare;
         // A level travel (UEHp3Travel.LoadMap): the spare is a result a missed check filled; Fresh resets it when it is taken.
-        internal static void LevelGone() { if (t_spare is { } r) { r.Next = null; r.Actor = null; r.Primitive = null; r.Material = null; } }
+        internal static void LevelGone() { if (t_spare is { } r) { r.Next = null; r.Actor = null; r.Primitive = null; r.Material = null; } UEOctreeCheckResult.LevelGone(); }
+        // a missed check's result: the spare outside a tick (a tick's results are the tick store's)
+        static void Spare(UEOctreeCheckResult r) { if (Render.UE2TickScratch.Tick == 0) t_spare = r; }
         static readonly int ResultFields = typeof(UEOctreeCheckResult).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).Length;
         // a new result's values (the spare taken, or a new one)
         static UEOctreeCheckResult Fresh()
         {
+            if (Render.UE2TickScratch.Tick != 0) return UEOctreeCheckResult.Take();   // in a tick: the tick's store
             var r = t_spare;
             if (r is null) return new UEOctreeCheckResult();
             if (ResultFields != 8) throw new InvalidOperationException($"UEHp3LineCheck.Fresh resets 8 fields, UEOctreeCheckResult has {ResultFields}");
@@ -144,7 +147,7 @@ namespace HP1.UEScript
             UEOctreeCheckResult result = null;
             if (levelInfo != null)
             {
-                var r = new UEOctreeCheckResult();
+                var r = UEOctreeCheckResult.Take();
                 if (h.ModelPointCheck(r, location, extent))
                 {
                     r.Next = null; r.Actor = levelInfo; result = r;
@@ -159,7 +162,7 @@ namespace HP1.UEScript
                 for (int t = 0; t < terrains.Count; t++)
                 {
                     UEOctreeActor terrain = terrains[t];
-                    var r = new UEOctreeCheckResult();
+                    var r = UEOctreeCheckResult.Take();
                     if (!h.TerrainPointCheck(terrain, r, location, extent)) continue;
                     if (h.PointRegionZone(r.Location) != zi) continue;
                     r.Next = result; r.Actor = terrain; result = r;

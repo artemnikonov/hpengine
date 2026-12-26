@@ -1542,7 +1542,9 @@ namespace HPEngine
                 SDL_EndGPUCopyPass(cp);
             }
             var fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+            long g0 = System.Diagnostics.Stopwatch.GetTimestamp();
             SDL_WaitForGPUFences(_dev, true, &fence, 1);
+            LastGpuWait = (System.Diagnostics.Stopwatch.GetTimestamp() - g0) / (double)System.Diagnostics.Stopwatch.Frequency;
             SDL_ReleaseGPUFence(_dev, fence);
             if (!download) return;
             rgba = new byte[Width * Height * 4];
@@ -1593,14 +1595,23 @@ namespace HPEngine
         }
 
         public readonly PresentClock Presents = new();   // the window swapchain's measured refresh (FramePacing.cs)
+        SDL_GPUFence* _lastFrameFence; long _lastFrameSubmit;   // the last window frame's fence, for the GPU probe
+        public double LastGpuWait;   // offscreen: seconds the last frame's submit waited for the GPU to finish it (PlayBudget gpu=)
 
         public void RenderToWindow(Camera cam)
         {
             if (Offscreen) { RenderOffscreen(cam, out _, download: false); return; }
             var cmd = SDL_AcquireGPUCommandBuffer(_dev);
             if (cmd == null) { FrameNotShown("no command buffer"); return; }
+            Presents.Logging = true;
             SDL_GPUTexture* sc; uint w, h;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            // The GPU probe (PresentClock.Gpu, a measurement): had the GPU finished the previous window frame by now?
+            if (_lastFrameFence != null)
+            {
+                Presents.Gpu(SDL_QueryGPUFence(_dev, _lastFrameFence), (t0 - _lastFrameSubmit) / (double)System.Diagnostics.Stopwatch.Frequency);
+                SDL_ReleaseGPUFence(_dev, _lastFrameFence); _lastFrameFence = null;
+            }
             // The first half of the acquire below on its own (SDL waits the same fence there: the GPU has finished the frame two
             // back), timed for the hitch record: the rest of the acquire is the wait for the display to release a drawable.
             SDL_WaitForGPUSwapchain(_dev, Window);
@@ -1609,7 +1620,8 @@ namespace HPEngine
             if (sc == null) { FrameNotShown("no swapchain texture (a minimised or zero-size window gives none)", error: false); SDL_SubmitGPUCommandBuffer(cmd); return; }
             Presents.Acquired(t0 / (double)System.Diagnostics.Stopwatch.Frequency, System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency);
             Draw(cmd, sc, (int)w, (int)h, cam);
-            if (!SDL_SubmitGPUCommandBuffer(cmd)) { FrameNotShown("command buffer not submitted"); return; }
+            _lastFrameFence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd); _lastFrameSubmit = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (_lastFrameFence == null) { FrameNotShown("command buffer not submitted"); return; }
             if (!_shownSaid)
             {
                 _shownSaid = true;

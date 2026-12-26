@@ -54,6 +54,43 @@ namespace HP1.UEScript
         public float Time;
         public int Item = -1;
         public object Material;
+
+        // NOT ORIGINAL, allocation only: a result with a new one's values (and the given Time, Actor). Inside an engine tick
+        // (UE2TickScratch) it is one of the thread's results of the tick before, so it must not be reachable after the tick
+        // (the original's are on the memory stack a check's caller marks and pops). Outside a tick: a new one.
+        // HP3_SCRATCH_VERIFY=1: always new, and the ones of the tick before are overwritten when the next tick takes its first.
+        public static UEOctreeCheckResult Take(float time = 0f, UEOctreeActor actor = null)
+        {
+            int tick = Render.UE2TickScratch.Tick;
+            if (tick == 0) return new UEOctreeCheckResult { Time = time, Actor = actor };
+            if (tick != t_tick)
+            {
+                if (Render.UE2TickScratch.Verify)
+                {
+                    for (int i = 0; i < t_used; i++)
+                    {
+                        UEOctreeCheckResult p = t_pool[i]; t_pool[i] = null;
+                        p.Next = null; p.Actor = null; p.Primitive = null; p.Material = null; p.Time = float.NaN; p.Item = int.MinValue;
+                        p.Location = p.Normal = new Vector3(float.NaN, float.NaN, float.NaN);
+                    }
+                }
+                t_tick = tick; t_used = 0;
+            }
+            t_pool ??= new UEOctreeCheckResult[64];
+            if (t_used == t_pool.Length) Array.Resize(ref t_pool, t_used * 2);
+            UEOctreeCheckResult r = t_pool[t_used] ??= new UEOctreeCheckResult();
+            t_used++;
+            r.Next = null; r.Actor = actor; r.Location = default; r.Normal = default; r.Primitive = null; r.Time = time; r.Item = -1; r.Material = null;
+            return r;
+        }
+        [ThreadStatic] static UEOctreeCheckResult[] t_pool;
+        [ThreadStatic] static int t_used, t_tick;
+        // A level travel, on the thread that ran the level: the store's results name actors of the level left.
+        internal static void LevelGone()
+        {
+            if (t_pool is null) return;
+            foreach (UEOctreeCheckResult r in t_pool) if (r is not null) { r.Next = null; r.Actor = null; r.Primitive = null; r.Material = null; }
+        }
     }
 
     // The UPrimitive vtable slots the octree and AActor::IsOverlapping call [HP3 ??_7UPrimitive@@6B@ 0x10652048]:
@@ -389,7 +426,7 @@ namespace HP1.UEScript
             UEOctreePrimitive Of(UEOctreeActor x) => x == this && ownPrimitive != null ? ownPrimitive : x.GetPrimitive();
             UEOctreePrimitive cp = Of(cyl);
             Vector3 extent = cp.GetEncroachExtent(cyl), centre = cp.GetEncroachCenter(cyl);
-            return Of(prim).PointCheck(result ?? new UEOctreeCheckResult(), prim, centre, extent, 0);
+            return Of(prim).PointCheck(result ?? UEOctreeCheckResult.Take(), prim, centre, extent, 0);
         }
 
         static X53 X(float v) => X53.From(v);
@@ -809,7 +846,11 @@ namespace HP1.UEScript
                     Warn?.Invoke($"Octree Warning (RemoveActor): {actor.Name} moved without proper hashing");
                 }
             }
-            foreach (UEOctreeNode n in actor.OctreeNodes) n.Actors.RemoveAll(x => x == actor);
+            foreach (UEOctreeNode n in actor.OctreeNodes)
+            {
+                List<UEOctreeActor> l = n.Actors;   // every entry of the actor, the others in their order (no closure)
+                for (int i = l.Count - 1; i >= 0; i--) if (l[i] == actor) l.RemoveAt(i);
+            }
             actor.OctreeNodes.Clear();
         }
 
@@ -835,7 +876,13 @@ namespace HP1.UEScript
         // and filters its actors and the new one again, in their stored order.
         void StoreActor(UEOctreeNode node, UEOctreeActor actor, in Cube bounds)
         {
-            if (node.Actors.Count > 2 && node.Children == null && bounds.W * 0.5f > 100f)
+            if (node.Actors.Count > 2 && node.Children == null && bounds.W * 0.5f > 100f) { SplitNode(node, actor, bounds); return; }
+            node.Actors.Add(actor);
+            actor.OctreeNodes.Add(node);
+        }
+        // StoreActor's split, in its own method: its lambda's closure was made on every StoreActor call (allocation only)
+        void SplitNode(UEOctreeNode node, UEOctreeActor actor, in Cube bounds)
+        {
             {
                 node.Children = new UEOctreeNode[8];
                 for (int i = 0; i < 8; i++) node.Children[i] = new UEOctreeNode();
@@ -847,10 +894,7 @@ namespace HP1.UEScript
                     if (a.bWasSNFiltered) SingleNodeFilter(node, a, bounds);
                     else MultiNodeFilter(node, a, bounds);
                 }
-                return;
             }
-            node.Actors.Add(actor);
-            actor.OctreeNodes.Add(node);
         }
 
         // ---- queries --------------------------------------------------------------------------------------------
@@ -970,7 +1014,7 @@ namespace HP1.UEScript
                 a.CollisionTag = _tag;
                 if (!a.bBlockZeroExtentTraces || a == _source || UEOctreeActor.IsOwnedBy(_source, a)) continue;
                 if (!a.ShouldTrace(_source, _traceFlags) || !LineTouchesBox(a.OctreeBoxCenter, a.OctreeBoxRadii)) continue;
-                var hit = new UEOctreeCheckResult { Time = 0f };
+                var hit = UEOctreeCheckResult.Take();
                 if (!a.GetPrimitive().LineCheck(hit, a, _end, _start, _extent, _extraNodeFlags, _traceFlags)) continue;
                 Push(hit);
                 if (_nearest == null || hit.Time < _nearest.Time) _nearest = hit;
@@ -1014,7 +1058,7 @@ namespace HP1.UEScript
                 if (!a.ShouldTrace(_source, _traceFlags)) continue;
                 Vector3 r = a.OctreeBoxRadii;
                 if (!LineTouchesBox(a.OctreeBoxCenter, new Vector3(F(X(_extent.x) + X(r.x)), F(X(_extent.y) + X(r.y)), F(X(_extent.z) + X(r.z))))) continue;
-                var hit = new UEOctreeCheckResult { Time = 0f };
+                var hit = UEOctreeCheckResult.Take();
                 if (!a.GetPrimitive().LineCheck(hit, a, _end, _start, _extent, _extraNodeFlags, _traceFlags)) continue;
                 Push(hit);
                 if ((_traceFlags & 0x200) != 0) return;
@@ -1054,7 +1098,7 @@ namespace HP1.UEScript
                 if (!a.bBlockNonZeroExtentTraces || a.CollisionTag == _tag || !a.ShouldTrace(null, _traceFlags)) continue;
                 a.CollisionTag = _tag;
                 if (!BoxesOverlap(_box, a.OctreeBox)) continue;
-                var hit = new UEOctreeCheckResult { Time = 1f };
+                var hit = UEOctreeCheckResult.Take(1f);
                 if (!a.GetPrimitive().PointCheck(hit, a, _start, _extent, 0)) continue;
                 if (hit.Actor != a) throw new InvalidOperationException("TestHit.Actor == testActor (UnOctree.cpp 0x4ba)");
                 Push(hit);
@@ -1093,7 +1137,7 @@ namespace HP1.UEScript
                 float cx = F(R(X(b.Max.x) + X(b.Min.x)) * X(0.5f)), cy = F(R(X(b.Max.y) + X(b.Min.y)) * X(0.5f)), cz = F(R(X(b.Max.z) + X(b.Min.z)) * X(0.5f));
                 float dx = F(X(cx) - X(_start.x)), dy = F(X(cy) - X(_start.y)), dz = F(X(cz) - X(_start.z));
                 X53 d2 = R(R(R(X(dx) * X(dx)) + R(X(dy) * X(dy))) + R(X(dz) * X(dz)));
-                if ((X53.Fcom(d2, X(_radiusSq)) & 5) == 1) Push(new UEOctreeCheckResult { Actor = a });
+                if ((X53.Fcom(d2, X(_radiusSq)) & 5) == 1) Push(UEOctreeCheckResult.Take(0f, a));
             }
             if (node.Children == null) return;
             Span<int> kids = stackalloc int[8];
@@ -1135,7 +1179,7 @@ namespace HP1.UEScript
                 if (_source.IsEncroacher() && a.bWorldGeometry) continue;
                 a.CollisionTag = _tag;
                 if (!BoxesOverlap(_box, a.OctreeBox)) continue;
-                var hit = new UEOctreeCheckResult { Time = 1f };
+                var hit = UEOctreeCheckResult.Take(1f);
                 if (!_source.IsOverlapping(a, hit, _sourcePrimitive)) continue;
                 hit.Actor = a;
                 hit.Primitive = null;
@@ -1168,7 +1212,7 @@ namespace HP1.UEScript
                 UEOctreeActor a = node.Actors[i];
                 if (a == _source || a.CollisionTag == _tag) continue;
                 a.CollisionTag = _tag;
-                if ((!_onlyBlockKarma || a.bBlockKarma) && BoxesOverlap(_box, a.OctreeBox)) Push(new UEOctreeCheckResult { Actor = a });
+                if ((!_onlyBlockKarma || a.bBlockKarma) && BoxesOverlap(_box, a.OctreeBox)) Push(UEOctreeCheckResult.Take(0f, a));
             }
             if (node.Children == null) return;
             Span<int> kids = stackalloc int[8];

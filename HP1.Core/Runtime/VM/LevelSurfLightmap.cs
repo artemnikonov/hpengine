@@ -261,6 +261,8 @@ namespace HP1.UEScript
             return touched;
         }
 
+        // The light as FillStatic fills it (the load's fill compares its inputs with the first frame's by this).
+        internal static SurfLightmap.Light StaticLightOf(in MoverMode3.LightIn l) => LightOf(in l);
         static SurfLightmap.Light LightOf(in MoverMode3.LightIn l)
         {
             SurfLightmap.Light L = l.L;
@@ -405,6 +407,183 @@ namespace HP1.UEScript
                     if (e >= _referenced.Length) Array.Resize(ref _referenced, Math.Max(e + 1, _referenced.Length * 2));
                     _referenced[e] = true;
                 }
+        }
+
+        // ── THE STATIC PARTS, FILLED AT THE LOAD (port scheduling: DECISIONS 2026-12-25 "Lightmap static parts at the load") ──
+        // Cache 0x18 is made from the light state of the world's first frame, and after a travel or a load that frame comes
+        // after the level's first tick (UELevelRuntime.EngineFrameOwedAfterLoad), so the level's first tick filled the
+        // static part of every lightmap: 37-87 ms in the author's play of 2026-12-25, the level already running. A part
+        // is a pure function of the surface, the LightBits masks, the zone's ambient seed, the list's category-0 records in
+        // list order and Level.Brightness (FillStatic; a category-0 record whose effect reads the frame, NeedsFrame, also
+        // of that frame's tables and time). At the end of the load the caller reads those inputs as they are then and a
+        // pool thread fills the parts from that copy. The first frame builds its own inputs exactly as before and takes a
+        // part filled ahead only where they are, bit for bit, the inputs the part was filled from (TakeAhead); any other
+        // part it fills itself, as before. Nothing is decided here and no frame state is read ahead: a part that is taken
+        // is the array the first frame would have filled. HP1_FRAME_CACHE_VERIFY=1 fills every taken part again and compares.
+        sealed class AheadPart
+        {
+            public int[] Zones;                       // _zonesOf[lm] when read (a lightmap without nodes: one part, zone -1)
+            public UEVector[] Seed;
+            public UEVector[][] Acc;                  // null element: not filled (the fill threw: left to the first frame)
+            public MoverMode3.LightIn?[] List;
+            public List<LevelSurfLightmap.Entry> Accepted;
+            public (int ListIndex, SurfLightmap.Light L)[] Cat0;
+            public int Match;                         // 0 not compared yet, 1 the first frame's category-0 records are these, 2 not
+        }
+        AheadPart[] _ahead;
+        float _aheadBrightness;
+        System.Threading.Tasks.Task _aheadTask;
+        readonly Dictionary<long, float[]> _aheadMasks = new Dictionary<long, float[]>();
+        double _aheadFillMs, _aheadWaitMs;
+        bool _aheadReported;
+        public int StaticAheadParts { get; private set; }     // parts the load filled
+        public int StaticAheadTaken { get; private set; }     // of them taken by a frame
+        public int StaticFilledInFrame { get; private set; }  // parts a frame filled itself (all of them without the load's fill)
+        public int StaticFilledThisFrame { get; private set; }
+
+        // lightOf(export): the list light as the first frame would see it if nothing changes it until then, null for one
+        // whose state then cannot be known now (anything but a steady light) or that is not there.
+        public void FillStaticAhead(Func<int, MoverMode3.LightIn?> lightOf, float levelBrightness, bool noDynamicLights,
+                                    Func<int, (int h, int s, int b)> zoneAmbient)
+        {
+            if (_snapshotTaken || _ahead != null) return;
+            // The lightmap's surface, as SurfaceOfLightMap finds it; a lightmap two surfaces reference is that function's
+            // refusal in the first frame, so nothing is filled ahead for such a level.
+            var surfOf = new int[_list.Length];
+            Array.Fill(surfOf, -1);
+            for (int sI = 0; sI < _g.Surfaces.Length; sI++)
+            {
+                int l = _g.Surfaces[sI].LightMap;
+                if (l < 0 || l >= surfOf.Length) continue;
+                if (surfOf[l] >= 0) return;
+                surfOf[l] = sI;
+            }
+            var parts = new AheadPart[_list.Length];
+            for (int lm = 0; lm < _list.Length; lm++)
+            {
+                StaticLightMap rec = _g.LightMaps[lm];
+                if (surfOf[lm] < 0 || rec.UClamp <= 0 || rec.VClamp <= 0) continue;
+                int[] refs = _list[lm];
+                var p = new AheadPart { List = new MoverMode3.LightIn?[refs.Length], Accepted = new List<LevelSurfLightmap.Entry>() };
+                for (int k = 0; k < refs.Length; k++) p.List[k] = lightOf(refs[k]);
+                int missing = 0;
+                try { LevelSurfLightmap.Classify(p.List, p.Accepted, ref missing, noDynamicLights); }
+                catch (InvalidOperationException) { continue; }   // over the record limit: the first frame's refusal
+                bool frameState = false; int n0 = 0;
+                foreach (LevelSurfLightmap.Entry e in p.Accepted)
+                    if (e.Cat == 0) { n0++; frameState |= SurfLightmap.NeedsFrame(p.List[e.ListIndex].Value.L.Effect); }
+                if (frameState) continue;   // its part reads the first frame's tables and time
+                p.Cat0 = new (int, SurfLightmap.Light)[n0]; n0 = 0;
+                foreach (LevelSurfLightmap.Entry e in p.Accepted)
+                    if (e.Cat == 0) p.Cat0[n0++] = (e.ListIndex, LevelSurfLightmap.StaticLightOf(p.List[e.ListIndex].Value));
+                p.Zones = _zonesOf[lm].Length == 0 ? new[] { -1 } : (int[])_zonesOf[lm].Clone();
+                p.Seed = new UEVector[p.Zones.Length];
+                p.Acc = new UEVector[p.Zones.Length][];
+                for (int zi = 0; zi < p.Zones.Length; zi++)
+                {
+                    (int h, int s, int b) amb = zoneAmbient(p.Zones[zi] < 0 ? 0 : p.Zones[zi]);
+                    p.Seed[zi] = SurfLightmap.AmbientSeed(amb.h, amb.s, amb.b);
+                }
+                parts[lm] = p;
+            }
+            _ahead = parts;
+            _aheadBrightness = levelBrightness;
+            // Tables null: a category-0 record of these parts reads only Level.Brightness of the frame state (NeedsFrame is
+            // false for each); a read of anything else would throw here and leave the part to the first frame.
+            var fx = new SurfLightmap.FrameFx { LevelBrightness = levelBrightness, NoDynamicLights = noDynamicLights, TimeSeconds = float.NaN };
+            _aheadTask = System.Threading.Tasks.Task.Run(() =>
+            {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                for (int lm = 0; lm < parts.Length; lm++)
+                {
+                    AheadPart p = parts[lm];
+                    if (p is null) continue;
+                    try
+                    {
+                        StaticLightMap rec = _g.LightMaps[lm];
+                        SurfLightmap.Surface sf = LevelSurfLightmap.SurfaceOf(_g, in _g.Surfaces[surfOf[lm]]);
+                        SurfLightmap.Map map = LevelSurfLightmap.MapOf(in rec);
+                        SurfLightmap.Basis basis = SurfLightmap.ComputeBasis(in sf, in map);
+                        int at = lm;
+                        Func<int, float[]> maskAt = k =>
+                        {
+                            long key = ((long)at << 32) | (uint)k;
+                            if (!_aheadMasks.TryGetValue(key, out float[] m))
+                                _aheadMasks[key] = m = LevelSurfLightmap.ExpandShadowMask(_bits, LevelSurfLightmap.ShadowOffset(in rec, k), rec.UClamp, rec.VClamp);
+                            return m;
+                        };
+                        for (int zi = 0; zi < p.Zones.Length; zi++)
+                        {
+                            var acc = new UEVector[map.Width * map.Height];
+                            LevelSurfLightmap.FillStatic(acc, in sf, in map, in basis, p.Seed[zi], p.List, p.Accepted, maskAt, fx);
+                            p.Acc[zi] = acc;
+                        }
+                    }
+                    catch (Exception e) when (e is InvalidOperationException or NullReferenceException or IndexOutOfRangeException or ArgumentException)
+                    {
+                        Array.Clear(p.Acc);   // the first frame fills this lightmap and reports what it finds
+                    }
+                }
+                _aheadFillMs = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+            });
+        }
+
+        // The first frame, before it builds anything: the load's fill is finished (waited for when it is not) and its
+        // masks, the same pure function of (lightmap, list index) as MaskOf's, are this runtime's.
+        void JoinAhead()
+        {
+            if (_aheadTask is null) return;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            _aheadTask.Wait();
+            _aheadTask = null;
+            _aheadWaitMs = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+            foreach (var kv in _aheadMasks) _masks.TryAdd(kv.Key, kv.Value);
+            _aheadMasks.Clear();
+            foreach (AheadPart p in _ahead) if (p is not null) foreach (UEVector[] a in p.Acc) if (a is not null) StaticAheadParts++;
+        }
+
+        // The part of (lm, zone index zi, zone) the load filled, if the inputs the frame is about to fill it from (sp: its
+        // list snapshot, accepted records and frame state; seed) are the ones it was filled from; else null.
+        UEVector[] TakeAhead(int lm, int zi, int zone, StaticPart sp, UEVector seed)
+        {
+            AheadPart p = _ahead?[lm];
+            if (p is null || zi >= p.Zones.Length || p.Zones[zi] != zone || p.Acc[zi] is null) return null;
+            if (!SameBits(p.Seed[zi].x, seed.x) || !SameBits(p.Seed[zi].y, seed.y) || !SameBits(p.Seed[zi].z, seed.z)) return null;
+            if (p.Match == 0)
+            {
+                bool same = SameBits(_aheadBrightness, sp.Fx.LevelBrightness);
+                int n0 = 0;
+                for (int e = 0; same && e < sp.Accepted.Count; e++)
+                {
+                    if (sp.Accepted[e].Cat != 0) continue;
+                    same = n0 < p.Cat0.Length && p.Cat0[n0].ListIndex == sp.Accepted[e].ListIndex
+                           && SameLight(in p.Cat0[n0].L, LevelSurfLightmap.StaticLightOf(sp.List[sp.Accepted[e].ListIndex].Value));
+                    n0++;
+                }
+                p.Match = same && n0 == p.Cat0.Length ? 1 : 2;
+            }
+            if (p.Match != 1) return null;
+            UEVector[] acc = p.Acc[zi];
+            p.Acc[zi] = null;   // owned by the static part from here on
+            return acc;
+        }
+
+        static bool SameBits(float a, float b) => BitConverter.SingleToInt32Bits(a) == BitConverter.SingleToInt32Bits(b);
+        // Every field of the light the fill reads (all but the name, which only an error message carries).
+        static bool SameLight(in SurfLightmap.Light a, in SurfLightmap.Light b)
+            => SameBits(a.Pos.x, b.Pos.x) && SameBits(a.Pos.y, b.Pos.y) && SameBits(a.Pos.z, b.Pos.z) && SameBits(a.DrawScale, b.DrawScale)
+               && a.Pitch == b.Pitch && a.Yaw == b.Yaw && a.Roll == b.Roll && a.Type == b.Type && a.Effect == b.Effect
+               && a.Brightness == b.Brightness && a.Hue == b.Hue && a.Saturation == b.Saturation && a.Radius == b.Radius
+               && a.RadiusInner == b.RadiusInner && a.Cone == b.Cone && a.DarkLight == b.DarkLight && a.Source == b.Source
+               && SameBits(a.BrightnessScale, b.BrightnessScale) && a.Period == b.Period && a.Phase == b.Phase && a.Palette == b.Palette;
+
+        // Once per world, after the frame that took the snapshot: what the load filled and what that frame filled itself
+        // (null before that frame and after the first call).
+        public string TakeAheadReport()
+        {
+            if (!_snapshotTaken || _aheadReported) return null;
+            _aheadReported = true;
+            return FormattableString.Invariant($"lightmap static parts {StaticAheadTaken + StaticFilledInFrame}: filled at the load {StaticAheadParts} ({_aheadFillMs:F0} ms on a pool thread, the first frame waited {_aheadWaitMs:F1} ms for it), taken by the first frame {StaticAheadTaken}, filled in the first frame {StaticFilledInFrame}");
         }
 
         public int LightMapCount => _list.Length;
@@ -592,6 +771,8 @@ namespace HP1.UEScript
             _generation++;
             bool first = !_snapshotTaken;
             _snapshotTaken = true;
+            StaticFilledThisFrame = 0;
+            if (first) JoinAhead();
             // The categories depend on UClient.NoDynamicLights: a change re-classifies every lightmap.
             bool skipOk = _skipValid && !DisableSkip && !first && fx.LevelBrightness.Equals(_lastLevelBrightness)
                           && fx.NoDynamicLights == _lastNoDynamicLights;
@@ -677,6 +858,7 @@ namespace HP1.UEScript
                     Refusals.Add($"lightmap {lm}: {e.Message}");
                 }
             }
+            if (first) _ahead = null;   // a part the first frame did not take is never taken (a zone added later is filled then)
         }
 
         // Static lightmap tile on the first frame. list != null — snapshot for a lightmap without
@@ -752,10 +934,24 @@ namespace HP1.UEScript
                 {
                     (int h, int s, int b) amb = zoneAmbient(zone < 0 ? 0 : zone);
                     sp.Seed[zi] = SurfLightmap.AmbientSeed(amb.h, amb.s, amb.b);
-                    sp.Acc[zi] = new UEVector[n];
-                    _maskLm = lm; _maskLen = int.MaxValue;
-                    LevelSurfLightmap.FillStatic(sp.Acc[zi], in sf, in map, in basis, sp.Seed[zi], sp.List, sp.Accepted,
-                        _maskAt ??= MaskAt, sp.Fx);
+                    UEVector[] ahead = TakeAhead(lm, zi, zone, sp, sp.Seed[zi]);
+                    if (ahead is null || FrameCacheVerify.Enabled)
+                    {
+                        sp.Acc[zi] = new UEVector[n];
+                        _maskLm = lm; _maskLen = int.MaxValue;
+                        LevelSurfLightmap.FillStatic(sp.Acc[zi], in sf, in map, in basis, sp.Seed[zi], sp.List, sp.Accepted,
+                            _maskAt ??= MaskAt, sp.Fx);
+                    }
+                    if (ahead is null) { StaticFilledInFrame++; StaticFilledThisFrame++; }
+                    else
+                    {
+                        if (FrameCacheVerify.Enabled)
+                            FrameCacheVerify.Hit("lightmap_static_ahead", System.Runtime.InteropServices.MemoryMarshal.AsBytes(ahead.AsSpan())
+                                .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(sp.Acc[zi].AsSpan()))
+                                    ? null : $"lightmap {lm} zone {zone}: the part filled at the load differs from the first frame's fill");
+                        sp.Acc[zi] = ahead;
+                        StaticAheadTaken++;
+                    }
                 }
                 // A +0x48 record (index past the iLightActors list) has mask pointer 0: the categoriser zeroes it
                 // (DAT_10b5b67c[0x13] = 0, R:7877) and only the list loop sets it (R:19886).

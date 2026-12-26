@@ -127,7 +127,21 @@ namespace HP1.UEScript
             string root = _root ?? throw new InvalidOperationException("music catalog without an install root — the frontend did not set the source");
             string path = UEInstallPath.File(Path.GetFullPath(Path.Combine(root, "System", file.Replace('\\', '/'))))
                 ?? throw new FileNotFoundException($"HP2 music file {file} is not in the install (fopen fails: no stream)");
-            return new UEOggVorbis(File.ReadAllBytes(path), file);
+            return new UEOggVorbis(OggBytes(path), file);
+        }
+        // The file's bytes: from the copy held in memory (UEHeldFiles, NOT ORIGINAL scheduling: the same bytes, no disk in
+        // the tick or frame a song starts in), else the file.
+        static byte[] OggBytes(string path) => UEHeldFiles.Get(path) is { } held ? held.Slice(0, held.Length) : File.ReadAllBytes(path);
+
+        // OggInfo's numbers of a file made ahead (UEReadAhead's thread, after it holds the music files): the same function
+        // of the file's bytes, so that a song's first PlayMusic sets up no stream in the Core tick. `path`: the file itself.
+        public void OggInfoAhead(string path)
+        {
+            var fi = new FileInfo(path);
+            var key = (HP1.Core.UEClassRegistry.PhysicalPath(path), fi.Length, fi.LastWriteTimeUtc);
+            lock (_lock) if (_oggInfo.ContainsKey(key)) return;
+            var ogg = new UEOggVorbis(OggBytes(path), Path.GetFileName(path));
+            lock (_lock) _oggInfo[key] = (ogg.Channels, ogg.SampleRate, ogg.PcmTotal);
         }
 
         // What HP3's RegisterSound OGG branch reads of a music file (ov_info's channels and rate, ov_pcm_total), kept per file:
@@ -142,9 +156,11 @@ namespace HP1.UEScript
             string path = UEInstallPath.File(Path.GetFullPath(Path.Combine(root, "System", file.Replace('\\', '/'))))
                 ?? throw new FileNotFoundException($"HP2 music file {file} is not in the install (fopen fails: no stream)");
             var fi = new FileInfo(path);
-            var key = (path, fi.Length, fi.LastWriteTimeUtc);
+            var key = (HP1.Core.UEClassRegistry.PhysicalPath(path), fi.Length, fi.LastWriteTimeUtc);
             lock (_lock) if (_oggInfo.TryGetValue(key, out var hit)) return hit;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             UEOggVorbis ogg = OpenOggStream(file);
+            UESlow.Note("music files", file, t0);   // rule 3's counter: a song's stream set up in play
             var info = (ogg.Channels, ogg.SampleRate, ogg.PcmTotal);
             lock (_lock) _oggInfo[key] = info;
             return info;

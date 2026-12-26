@@ -168,12 +168,14 @@ namespace HP1.Core
             return Math.Min(t.Mips.Length, bits);
         }
         public static int UnwrittenLevels;
-        public static byte[][] CacheMips(UE2Texture t, byte texf, UE2Palette palette, bool masked)
+        // recycled (allocation only, NOT ORIGINAL): a level's bytes are written into a buffer no held frame carries
+        // (UE2FrameRecycle.RentBytes) when there is one; the caller retires the levels it replaces.
+        public static byte[][] CacheMips(UE2Texture t, byte texf, UE2Palette palette, bool masked, bool recycled = false)
         {
             var mips = new byte[CacheLevels(t)][];
             for (int i = 0; i < mips.Length; i++)
             {
-                mips[i] = GetTextureData(t, i, texf, palette, masked);
+                mips[i] = GetTextureData(t, i, texf, palette, masked, recycled);
                 if (mips[i] != null) continue;
                 FMipmap m = t.Mips[i];
                 int d3d = Format(texf).d3d;
@@ -190,7 +192,7 @@ namespace HP1.Core
         // [Engine 0x10954e58] filled with the palette's Num entries: a palette of another size would leave earlier
         // textures' entries in it (history, not ported: refused).
         // Original: Engine.dll ?GetTextureData@FStaticTexture@@UAEXHPAXHW4ETextureFormat@@H@Z [HP3 0x1053A890] (thunk 0x10309DC2)
-        public static byte[] GetTextureData(UE2Texture t, int mip, byte texf, UE2Palette palette, bool masked)
+        public static byte[] GetTextureData(UE2Texture t, int mip, byte texf, UE2Palette palette, bool masked, bool recycled = false)
         {
             FMipmap m = t.Mips[mip];
             if (m.DataArray is null || m.DataArray.Length == 0) return null;   // "is corrupt": logs and writes nothing [0x1053a8f1]
@@ -198,7 +200,8 @@ namespace HP1.Core
             if (texf == asked) return (byte[])m.DataArray.Clone();
             if (texf == TEXF_RGBA7) throw new NotSupportedException("GetTextureData: RGBA7 asked as RGBA8 writes nothing (no shipped texture)");
             int n = m.USize * m.VSize;
-            var o = new byte[n * 4];
+            // every byte of o is written below
+            var o = (recycled ? HP1.UEScript.Render.UE2FrameRecycle.RentBytes(n * 4) : null) ?? new byte[n * 4];
             if (texf == TEXF_P8)
             {
                 if (palette?.Colors is not { Length: 256 }) throw new NotSupportedException($"GetTextureData: P8 with a palette of {palette?.Colors?.Length.ToString() ?? "none"} entries (the static table's history is not ported)");

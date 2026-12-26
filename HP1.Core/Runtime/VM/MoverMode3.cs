@@ -64,17 +64,20 @@ namespace HP1.UEScript
         // frame fields to light fields.
         // Period/Phase — LightPeriod/LightPhase (+0x1e7/+0x1e8), read by the
         // SlowWave/Interference fillers; Scale — the frame's type function.
-        public static LightIn FromSnapshot(in ActorSnapshot a)
+        public static LightIn FromSnapshot(in ActorSnapshot a) => From(a.ExportIndex, a.Name, a.Location, a.DrawScale, a.Light);
+
+        // The same mapping from the snapshot's five light inputs (WorldFrameProjector.SteadyLightIn reads them off a live
+        // actor at the end of a load, for the lightmap static parts filled then).
+        public static LightIn From(int exportIndex, string name, UEVector location, float drawScale, in LightState L)
         {
-            LightState L = a.Light;
             return new LightIn
             {
-                Export = a.ExportIndex,
+                Export = exportIndex,
                 L = new SurfLightmap.Light
                 {
-                    Name = a.Name,
-                    Pos = a.Location,
-                    DrawScale = a.DrawScale,
+                    Name = name,
+                    Pos = location,
+                    DrawScale = drawScale,
                     // Spot / LightSource 1 direction: AActor::GetViewRotation (LightState.ViewRotation).
                     Pitch = L.ViewRotation.Pitch,
                     Yaw = L.ViewRotation.Yaw,

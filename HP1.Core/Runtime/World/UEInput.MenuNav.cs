@@ -245,6 +245,7 @@ namespace HP1.UEScript
         // moved Root's mouse there (Root.MoveMouse), then released when the finger lifts (at the earliest one poll later).
         // A drag moves the cursor while held (sliders). Without an open menu it does nothing.
         int _tapPhase;   // 0 none, 1 moved this poll, 2 press due, 3 pressed
+        int _tapsLogged;
         bool _tapUp;
         public void MenuTap(UEInterpreter interp, UEObject console, UEObject pawn, float canvasX, float canvasY, bool? down)
         {
@@ -253,8 +254,17 @@ namespace HP1.UEScript
             if (down is null && _tapPhase == 0) return;
             float scale = root.GetF("GUIScale");
             if (!(scale > 0f)) return;
+            float fromX = console.GetF("MouseX"), fromY = console.GetF("MouseY");
             MoveCursor(interp, console, pawn, canvasX / scale, canvasY / scale);
             if (down == true) { _tapPhase = 1; _tapUp = false; }
+            // The run log's record of the first taps (a touch screen cannot be tried here): where the cursor was asked to go and went.
+            if (down == true && _tapsLogged < 3)
+            {
+                _tapsLogged++;
+                HP1.Core.UETrace.Info($"[MenuTap] {_tapsLogged}: canvas {canvasX:F1},{canvasY:F1} over GUIScale {scale} = {canvasX / scale:F1},{canvasY / scale:F1}; "
+                    + $"cursor {fromX:F1},{fromY:F1} -> {console.GetF("MouseX"):F1},{console.GetF("MouseY"):F1} (MouseScale {console.GetF("MouseScale")}, "
+                    + $"root {root.GetF("WinWidth")}x{root.GetF("WinHeight")})");
+            }
         }
         // Per poll (PollGamepad, before the virtual keys): whether the tap holds LeftMouse now.
         bool TapPoll()

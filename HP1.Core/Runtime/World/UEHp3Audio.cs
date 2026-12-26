@@ -75,22 +75,25 @@ namespace HP1.UEScript
             UEObject a = Obj(id);   // already the table's entry for id (ObjectId is readonly): no Known() write
             if (a is null) return null;
             var shadow = UEObject.ShadowMap(a.Class);   // A's key lookup, made once for the ten reads below
-            object A(UEObject a, string n) => a.GetProp(UEObject.ShadowKey(shadow, "Actor", n));
-            return new UEALAudio.Hp3Actor
-            {
-                Owner = Id(A(a, "Owner")),
-                Level = Id(A(a, "Level")),
-                XLevel = 1,   // every actor of the level: XLevel this level
-                Location = UEValue.AsVector3(A(a, "Location")),
-                Velocity = UEValue.AsVector3(A(a, "Velocity")),
-                AmbientSound = SoundOf(A(a, "AmbientSound")),
-                SoundRadius = UEValue.AsFloat(A(a, "SoundRadius")),
-                SoundPitch = UEValue.AsByte(A(a, "SoundPitch")),
-                SoundOcclusion = UEValue.AsByte(A(a, "SoundOcclusion")),
-                B2f = UEValue.AsByte(A(a, "LightType")),
-                F34 = UEValue.AsFloat(A(a, "LightBrightness")),   // +0x2f, +0x34
-            };
+            string K(string n) => UEObject.ShadowKey(shadow, "Actor", n);
+            object A(UEObject a, string n) => a.GetProp(K(n));
+            // NOT ORIGINAL, allocation only: one record per actor id, written anew by every call (the device reads the fields at
+            // once and keeps no record; the original reads the actor's own memory at each use)
+            if (!_views.TryGetValue(id, out UEALAudio.Hp3Actor v)) _views[id] = v = new UEALAudio.Hp3Actor();
+            v.Owner = Id(A(a, "Owner"));
+            v.Level = Id(A(a, "Level"));
+            v.XLevel = 1;   // every actor of the level: XLevel this level
+            v.Location = a.GetV(K("Location"));
+            v.Velocity = a.GetV(K("Velocity"));
+            v.AmbientSound = SoundOf(A(a, "AmbientSound"));
+            v.SoundRadius = a.GetF(K("SoundRadius"));
+            v.SoundPitch = UEValue.AsByte(A(a, "SoundPitch"));
+            v.SoundOcclusion = UEValue.AsByte(A(a, "SoundOcclusion"));
+            v.B2f = UEValue.AsByte(A(a, "LightType"));
+            v.F34 = a.GetF(K("LightBrightness"));   // +0x2f, +0x34
+            return v;
         }
+        readonly Dictionary<int, UEALAudio.Hp3Actor> _views = new();
         public bool AmbientSound(int id, out UEALAudio.Sound sound)
         {
             UEObject a = Obj(id);   // already the table's entry for id: no Known() write
@@ -105,10 +108,14 @@ namespace HP1.UEScript
         public int GetViewTarget() => Id(((UEHp3PlayerControllerActor)_lvl.Views.Octree(Pc)).GetViewTarget(_lvl.World)?.Obj);
         public IReadOnlyList<int> LevelActors(int xlevel)
         {
-            var ids = new int[_lvl.Actors.Count];
-            for (int i = 0; i < ids.Length; i++) ids[i] = Id(_lvl.Actors[i]);
-            return ids;
+            // NOT ORIGINAL, allocation only: the list of the call before is written anew (the device reads it inside the call
+            // that asked for it: SetViewport, Update)
+            _ids.Clear();
+            var actors = _lvl.Actors;
+            for (int i = 0; i < actors.Count; i++) _ids.Add(Id(actors[i]));
+            return _ids;
         }
+        readonly List<int> _ids = new();
         public int FirstDynamicActor(int xlevel) => _lvl.FirstDynamicActor;
         public bool IsAudibleAt(int xlevel, UEVector sound, UEVector listener, int actor, byte occlusion)
             => UEHp3Hearing.IsAudibleAt(_lvl.World, sound, listener, actor == 0 ? null : _lvl.Views.Octree(Obj(actor)), occlusion);

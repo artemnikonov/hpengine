@@ -43,13 +43,16 @@ namespace HP1.UEScript
         // bars drawn by script to the canvas edge left the bottom screen row open.
         public void SetScreen(int screenW, int screenH)
         {
-            int scale = UEConfig.UIScaleFor(screenH, UEConfig.Global?.UIScaleStep ?? 0);
+            int scale = CanvasScaleFor(screenH);
             SetViewport((screenW + scale - 1) / scale, (screenH + scale - 1) / scale);
             _canvasScale = scale;
             _screenX = screenW; _screenY = screenH;
             int standard = UEConfig.UIScaleFor(screenH, 0);
             _standardCanvasY = (screenH + standard - 1) / standard;
         }
+        // The interface scale SetScreen picks for a window screenH pixels high (a frontend prepares the native fonts' glyph
+        // pages at it before the first SetScreen: the first level's prepare comes before the first step).
+        public static int CanvasScaleFor(int screenH) => UEConfig.UIScaleFor(screenH, UEConfig.Global?.UIScaleStep ?? 0);
         int _canvasScale = 1, _screenX, _screenY, _standardCanvasY;
         // The canvas height the Standard Interface Size step makes on this screen (the canvas height itself without an interface
         // scale): HP2's HUD scale is capped at it (NOT ORIGINAL, DECISIONS 2026-12-18 "HP2 HUD scale", UEPortScriptOverrides.Hp2Hud).

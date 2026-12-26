@@ -74,6 +74,10 @@ namespace HP1.UEScript.Render
             public readonly int[] IntUsed = new int[MaxInts + 1];
             public readonly List<float[]>[] Floats = new List<float[]>[MaxCmdFloats + 1];
             public readonly int[] FloatUsed = new int[MaxCmdFloats + 1];
+            // arrays of any length a frame carries (FrameArray): per element type, by exact length, taken in order
+            public int Stamp;
+            public readonly Bag<float> BagFloats = new(); public readonly Bag<int> BagInts = new(); public readonly Bag<ushort> BagUShorts = new();
+            public readonly Bag<byte> BagBytes = new(); public readonly Bag<uint> BagUInts = new(); public readonly Bag<UEVector> BagVectors = new();
             public Rents()
             {
                 for (int i = 0; i <= MaxInts; i++) Ints[i] = new List<int[]>();
@@ -81,6 +85,53 @@ namespace HP1.UEScript.Render
             }
         }
         const int KeepFrames = 8, MaxInts = 6, MaxCmdFloats = 16;
+
+        // ── Arrays of any length that go to the frontend inside a frame (vertex and index data, texture pixels) ──
+        // Same lifetime and order rule as the commands: a set's arrays are a later frame's once the consumer released the
+        // frame that took them. An array comes zeroed unless the caller says it writes every element. A length a frame
+        // asks for more often than the set holds makes new arrays, kept up to the bounds below (past them: the collector's).
+        internal sealed class Bag<T> where T : unmanaged
+        {
+            sealed class Slot { public T[][] A = new T[2][]; public int Used, Stamp, Count; }
+            readonly Dictionary<int, Slot> _byLength = new();
+            long _bytes;
+            const int MaxPerLength = 4096; const long MaxBytes = 32L << 20;
+            public T[] Rent(int n, int stamp, bool clear)
+            {
+                if (!_byLength.TryGetValue(n, out Slot s))
+                {
+                    // lengths never asked for again (a buffer sized by a count that changes every frame) are dropped with the set's
+                    // table when it grows large; the arrays in use stay with their frames
+                    if (_byLength.Count >= 2048) { _byLength.Clear(); _bytes = 0; }
+                    _byLength[n] = s = new Slot();
+                }
+                if (s.Stamp != stamp) { s.Stamp = stamp; s.Used = 0; }
+                int k = s.Used;
+                if (k < s.Count) { s.Used = k + 1; T[] a = s.A[k]; if (clear) Array.Clear(a); return a; }
+                T[] made = new T[n];
+                long size = (long)n * System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+                if (k >= MaxPerLength || _bytes + size > MaxBytes) return made;
+                if (k >= s.A.Length) Array.Resize(ref s.A, s.A.Length * 2);
+                s.A[k] = made; s.Count = k + 1; s.Used = k + 1; _bytes += size;
+                return made;
+            }
+            public void Drop() { _byLength.Clear(); _bytes = 0; }
+        }
+        // new T[n] for a frame: zeroed (clear: false: the caller writes every element before the frame is finished)
+        public static float[] FrameFloats(int n, bool clear = true)
+        { if (t_released == 0 || n <= 0) return new float[Math.Max(n, 0)]; Rents r = t_rents ?? Current(); return r.BagFloats.Rent(n, r.Stamp, clear); }
+        public static int[] FrameInts(int n, bool clear = true)
+        { if (t_released == 0 || n <= 0) return new int[Math.Max(n, 0)]; Rents r = t_rents ?? Current(); return r.BagInts.Rent(n, r.Stamp, clear); }
+        public static ushort[] FrameUShorts(int n, bool clear = true)
+        { if (t_released == 0 || n <= 0) return new ushort[Math.Max(n, 0)]; Rents r = t_rents ?? Current(); return r.BagUShorts.Rent(n, r.Stamp, clear); }
+        public static byte[] FrameBytes(int n, bool clear = true)
+        { if (t_released == 0 || n <= 0) return new byte[Math.Max(n, 0)]; Rents r = t_rents ?? Current(); return r.BagBytes.Rent(n, r.Stamp, clear); }
+        public static uint[] FrameUInts(int n, bool clear = true)
+        { if (t_released == 0 || n <= 0) return new uint[Math.Max(n, 0)]; Rents r = t_rents ?? Current(); return r.BagUInts.Rent(n, r.Stamp, clear); }
+        public static UEVector[] FrameVectors(int n, bool clear = true)
+        { if (t_released == 0 || n <= 0) return new UEVector[Math.Max(n, 0)]; Rents r = t_rents ?? Current(); return r.BagVectors.Rent(n, r.Stamp, clear); }
+        // (float[])source.Clone() for a frame
+        public static float[] FrameFloatsCopy(float[] source) { float[] r = FrameFloats(source.Length, false); Array.Copy(source, r, r.Length); return r; }
         [ThreadStatic] static Rents t_rents;
         [ThreadStatic] static Queue<Rents> t_held;
         [ThreadStatic] static Stack<Rents> t_free;
@@ -100,6 +151,8 @@ namespace HP1.UEScript.Render
         {
             for (int i = Math.Max(r.CmdUsed, r.CmdDirty) - 1; i >= 0; i--) Clear(r.Cmds[i]);
             r.CmdDirty = 0;
+            // the level left's buffer lengths are not the next level's
+            r.BagFloats.Drop(); r.BagInts.Drop(); r.BagUShorts.Drop(); r.BagBytes.Drop(); r.BagUInts.Drop(); r.BagVectors.Drop();
         }
 
         static void Clear(UE2RenderCommand c)
@@ -109,6 +162,7 @@ namespace HP1.UEScript.Render
             if (t_rents is { } r) return r;
             r = t_free is { Count: > 0 } ? t_free.Pop() : new Rents();
             r.CmdUsed = 0; Array.Clear(r.IntUsed); Array.Clear(r.FloatUsed);
+            r.Stamp++;
             return t_rents = r;
         }
 
@@ -174,6 +228,30 @@ namespace HP1.UEScript.Render
             t_reused++;
             return q.Dequeue().A;
         }
+
+        // The same for byte buffers (a ticking texture's pixels: UE2ProceduralTextures / UE2MovieTextures hand a new image
+        // whenever the texture changed; the image before it travels only with frames up to the one being built).
+        [ThreadStatic] static Dictionary<int, Queue<(byte[] A, long Tag)>> t_bytes;
+        public static byte[] RentBytes(int length)
+        {
+            if (t_released == 0 || t_bytes is null || !t_bytes.TryGetValue(length, out var q) || q.Count == 0) return null;
+            if (q.Peek().Tag >= t_released) return null;
+            t_reused++;
+            return q.Dequeue().A;
+        }
+        public static void RetireBytes(byte[] a)
+        {
+            if (t_released == 0 || a is null || a.Length == 0) return;
+            t_bytes ??= new Dictionary<int, Queue<(byte[], long)>>();
+            if (!t_bytes.TryGetValue(a.Length, out var q)) t_bytes[a.Length] = q = new Queue<(byte[], long)>();
+            if (q.Count >= KeepPerLength) return;
+            q.Enqueue((a, t_next == 0 ? 1 : t_next));
+            t_retired++;
+        }
+        // The consumer holds no finished frame with a sequence number below this (0: no consumer has said so).
+        public static long ReleasedBefore => t_released;
+        // The sequence number the frame being built will get.
+        public static long Building => t_next == 0 ? 1 : t_next;
 
         // A float buffer Core no longer references (only finished frames up to the one being built may carry it).
         public static void RetireFloats(float[] a)

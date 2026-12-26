@@ -30,7 +30,7 @@ namespace HP1.UEScript
             UEResourceRef p => "p:" + p.ObjectPath,
             _ => "obj",   // obj: an actor or a class
         };
-        static bool Set(object o) => RefOf(o) != "0";
+        static bool Set(object o) => o is not null && o is not UEMapRef { Index: 0 };   // RefOf(o) != "0", without the string
         static int Iv(object o) => o is null ? 0 : Convert.ToInt32(o);
         static bool B(UEObject a, string n) => a.GetZ(n);
 
@@ -153,7 +153,16 @@ namespace HP1.UEScript
                 if (UE2TerrainReader.ReadTerrainInfo(new RawReader(reader.Data) { Position = e.Offset + d.End, Names = reader.NameTable }, reader.Version).Sectors.Length != 0)
                     withSectors.Add(a);
             }
-            UEOctreePrimitive Brush(UEObject a) => Set(a.GetProp(PK.Brush)) ? assets.Model(reader, RefOf(a.GetProp(PK.Brush))) : null;
+            // the model of a Brush reference, kept per reference object like the meshes below
+            var modelOf = new Dictionary<object, UEHp3ModelPrimitive>(ReferenceEqualityComparer.Instance);
+            UEOctreePrimitive Brush(UEObject a)
+            {
+                object r = a.GetProp(PK.Brush);
+                if (!Set(r)) return null;
+                if (r is not (UEMapRef or UEResourceRef)) return assets.Model(reader, RefOf(r));
+                if (!modelOf.TryGetValue(r, out var m)) modelOf[r] = m = assets.Model(reader, RefOf(r));
+                return m;
+            }
             // the mesh of a StaticMesh reference (immutable UEMapRef / UEResourceRef), kept per reference object: Prim runs per
             // actor per collision query, and the reference text, its parse and the import path were made again each time
             var meshOf = new Dictionary<object, UEHp3StaticMeshPrimitive>(ReferenceEqualityComparer.Instance);
@@ -188,9 +197,10 @@ namespace HP1.UEScript
             var exportOf = new Dictionary<UEObject, int>(ReferenceEqualityComparer.Instance);
             for (int k = 0; k < loaded.Count; k++) if (loaded[k] is { } o) exportOf[o] = level.Actors[k];
             static uint[] Bits(object o) => o is IList l ? l.Cast<object>().Select(x => unchecked((uint)Convert.ToInt32(x))).ToArray() : Array.Empty<uint>();
-            return a =>
+            // the miss in its own function: its lambda's closure over `a` was made on every call, a hit included (allocation only)
+            return a => made.TryGetValue(a, out var t) ? t : Make(a);
+            UEHp3Terrain Make(UEObject a)
             {
-                if (made.TryGetValue(a, out var t)) return t;
                 if (!exportOf.TryGetValue(a, out int idx)) throw new InvalidOperationException($"{a.GetProp("Name")}: a TerrainInfo not placed in the map");
                 PackageExport e = reader.Exports[idx - 1];
                 var d = UETaggedProperties.Export(reader, e, a.Class, i => i);
@@ -222,7 +232,7 @@ namespace HP1.UEScript
                         UEHp3TerrainLoad.Load(tc, reader, e, UEHp3TerrainLoad.Flat(reader, e, a.Class).Tags, d.End, objCls, $"{reader.PackageName}:{idx}").T,
                         i => ((a.GetProp("Layers") as IList)?[i] as UEObject)?.GetProp("Texture")),
                 };
-            };
+            }
         }
 
         // A booted level's resolver for UEHp3AnimNatives.SkeletalMeshOf / VertMeshOf: a Mesh property value (an export or

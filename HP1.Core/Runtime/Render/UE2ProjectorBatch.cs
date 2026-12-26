@@ -199,7 +199,7 @@ namespace HP1.UEScript.Render
         // 0x106767fc slot 7): every item's GetVertices, the destination advancing by its vertices * stride.
         public float[] StreamData()
         {
-            var d = new float[VertexBytes / 4];
+            var d = UE2FrameRecycle.FrameFloats(VertexBytes / 4);   // the frame's own (made for this frame's stream)
             int o = 0;
             foreach (var it in Items) { it.GetVertices(d, o, Stride); o += it.NumVertices * Stride / 4; }
             return d;
@@ -214,7 +214,7 @@ namespace HP1.UEScript.Render
             foreach (var it in Items)
             {
                 if (it is DynamicItem d && d.RenderInfo.InterpOwner is { } owner)
-                    (r ??= new()).Add(new UE2InterpProjected { First = o, Count = it.NumVertices, Owner = owner, Matrix = (float[])d.RenderInfo.Matrix.Clone() });
+                    (r ??= UE2TickScratch.List<UE2InterpProjected>()).Add(new UE2InterpProjected { First = o, Count = it.NumVertices, Owner = owner, Matrix = UE2FrameRecycle.FrameFloatsCopy(d.RenderInfo.Matrix) });
                 o += it.NumVertices;
             }
             return r?.ToArray();
@@ -225,7 +225,7 @@ namespace HP1.UEScript.Render
         // index count.
         public ushort[] IndexContents()
         {
-            var idx = new ushort[IndexBytes / 2];
+            var idx = UE2FrameRecycle.FrameUShorts(IndexBytes / 2);
             int o = 0;
             ushort bas = 0;
             foreach (var it in Items)
@@ -259,9 +259,8 @@ namespace HP1.UEScript.Render
         // +0x24 / +0x20 - 1); the stat counters [0x10951edc] (not drawn); PopState.
         public void Render(UE2RenderList ri)
         {
-            Func<object, UEMaterialNode> resolve = ri.Binder is { } bd ? bd.Node : o => o as UEMaterialNode;
             var m = BatchMaterial;
-            UEMaterialNode projected = Projected is null ? null : resolve(Projected);
+            UEMaterialNode projected = Projected is null ? null : ri.Binder is { } bd ? bd.Node(Projected) : Projected as UEMaterialNode;
             if (projected is null) m.R.Remove("Projected"); else m.R["Projected"] = projected;
             if (Material is null) m.R.Remove("BaseMaterial"); else m.R["BaseMaterial"] = Material;
             m.V["BaseMaterialBlending"] = MaterialBlendingOp; m.V["FrameBufferBlending"] = FrameBufferBlendingOp;

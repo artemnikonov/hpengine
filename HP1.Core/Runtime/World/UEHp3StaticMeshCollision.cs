@@ -20,15 +20,27 @@ namespace HP1.UEScript
 
         // Original: Core.dll ??DFMatrix@@QBE?AV0@V0@@Z [HP3 0x10107e80] (the first row adds its products in another
         // order than the other three)
-        public static float[] Mul(float[] t, float[] o)
+        // into (here and below; allocation only, NOT ORIGINAL): the array the result is written to, every element (not one of
+        // the operands); null: a new one. A caller whose result does not outlive the tick passes UE2TickScratch.M16().
+        public static float[] Mul(float[] t, float[] o, float[] into = null)
         {
-            var r = new float[16];
+            var r = into ?? new float[16];
             for (int c = 0; c < 4; c++)
             {
                 r[c] = F(R(R(R(X(o[4 + c]) * X(t[1])) + R(X(o[c]) * X(t[0]))) + R(X(o[12 + c]) * X(t[3]))) + R(X(o[8 + c]) * X(t[2])));
                 for (int k = 4; k < 16; k += 4)
                     r[k + c] = F(R(R(R(X(o[12 + c]) * X(t[k + 3])) + R(X(o[8 + c]) * X(t[k + 2]))) + R(X(o[c]) * X(t[k]))) + R(X(o[4 + c]) * X(t[k + 1])));
             }
+            return r;
+        }
+
+        // `new float[] { m0 .. m15 }` written into `into` (null: a new array)
+        internal static float[] Set(float[] into, float m0, float m1, float m2, float m3, float m4, float m5, float m6, float m7,
+            float m8, float m9, float m10, float m11, float m12, float m13, float m14, float m15)
+        {
+            var r = into ?? new float[16];
+            r[0] = m0; r[1] = m1; r[2] = m2; r[3] = m3; r[4] = m4; r[5] = m5; r[6] = m6; r[7] = m7;
+            r[8] = m8; r[9] = m9; r[10] = m10; r[11] = m11; r[12] = m12; r[13] = m13; r[14] = m14; r[15] = m15;
             return r;
         }
 
@@ -40,15 +52,16 @@ namespace HP1.UEScript
         }
 
         // Original: Engine.dll ?LocalToWorld@AActor@@UBE?AVFMatrix@@XZ [HP3 0x10321510] (export thunk 0x10306c80)
-        public static float[] LocalToWorld(UEOctreeActor a) => LocalToWorld(a.Location, a.Rotation, a.DrawScale, a.DrawScale3D, a.PrePivot);
+        public static float[] LocalToWorld(UEOctreeActor a, float[] into = null) => LocalToWorld(a.Location, a.Rotation, a.DrawScale, a.DrawScale3D, a.PrePivot, into);
         // The same body over the five actor fields it reads (an actor object's own values: no view of the actor is made)
-        public static float[] LocalToWorld(Vector3 location, UERotator rotation, float drawScale, Vector3 drawScale3D, Vector3 prePivot)
+        public static float[] LocalToWorld(Vector3 location, UERotator rotation, float drawScale, Vector3 drawScale3D, Vector3 prePivot, float[] into = null)
         {
             float[] tab = Tab;
             float SR = tab[(rotation.Roll >> 2) & 0x3fff], SP = tab[(rotation.Pitch >> 2) & 0x3fff], SY = tab[(rotation.Yaw >> 2) & 0x3fff];
             float CR = tab[((rotation.Roll + 0x4000) >> 2) & 0x3fff], CP = tab[((rotation.Pitch + 0x4000) >> 2) & 0x3fff], CY = tab[((rotation.Yaw + 0x4000) >> 2) & 0x3fff];
             float sx = F(X(drawScale3D.x) * X(drawScale)), sy = F(X(drawScale3D.y) * X(drawScale)), sz = F(X(drawScale3D.z) * X(drawScale));
-            var m = new float[16];
+            var m = into;
+            if (m is null) m = new float[16]; else { m[3] = 0; m[7] = 0; m[11] = 0; }
             m[0] = F(R(X(sx) * X(CY)) * X(CP));
             m[1] = F(R(X(sx) * X(CP)) * X(SY));
             m[2] = F(X(sx) * X(SP));
@@ -76,33 +89,33 @@ namespace HP1.UEScript
 
         // Original: Engine.dll not exported: FUN_1031a600 [HP3 0x1031a600] (thunk 0x103081f7, called by
         // AActor::WorldToLocal with the actor's Rotation): yaw * pitch * roll of the negated angles.
-        internal static float[] InverseRotation(UERotator rot)
+        internal static float[] InverseRotation(UERotator rot, float[] into = null)
         {
             float[] tab = Tab;
             float C(int a) => tab[((0x4000 - a) >> 2) & 0x3fff];
             float S(int a) => tab[(unchecked(-a) >> 2) & 0x3fff];
             float c = C(rot.Roll), s = S(rot.Roll);
-            var roll = new float[] { 1, 0, 0, 0, 0, c, -s, 0, 0, s, c, 0, 0, 0, 0, 1 };
+            var roll = Set(HP1.UEScript.Render.UE2TickScratch.M16(), 1, 0, 0, 0, 0, c, -s, 0, 0, s, c, 0, 0, 0, 0, 1);
             c = C(rot.Pitch); s = S(rot.Pitch);
-            var pitch = new float[] { c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0, 0, 0, 0, 1 };
+            var pitch = Set(HP1.UEScript.Render.UE2TickScratch.M16(), c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0, 0, 0, 0, 1);
             c = C(rot.Yaw); s = S(rot.Yaw);
-            var yaw = new float[] { c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
-            return Mul(Mul(yaw, pitch), roll);
+            var yaw = Set(HP1.UEScript.Render.UE2TickScratch.M16(), c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+            return Mul(Mul(yaw, pitch, HP1.UEScript.Render.UE2TickScratch.M16()), roll, into);
         }
 
         // Original: Engine.dll ?WorldToLocal@AActor@@UBE?AVFMatrix@@XZ [HP3 0x103482b0] (export thunk 0x1030c7e3):
         // Translate(-Location) * InverseRotation * Scale((1 / DrawScale3D) / DrawScale) * Translate(PrePivot).
-        public static float[] WorldToLocal(UEOctreeActor a)
+        public static float[] WorldToLocal(UEOctreeActor a, float[] into = null)
         {
-            var pre = new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, a.PrePivot.x, a.PrePivot.y, a.PrePivot.z, 1 };
+            var pre = Set(HP1.UEScript.Render.UE2TickScratch.M16(), 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, a.PrePivot.x, a.PrePivot.y, a.PrePivot.z, 1);
             float ix = X53.Div53(X(1f), X(a.DrawScale3D.x)).ToFloat(), iy = X53.Div53(X(1f), X(a.DrawScale3D.y)).ToFloat(),
                   iz = X53.Div53(X(1f), X(a.DrawScale3D.z)).ToFloat();
             // Original: Core.dll ??KFVector@@QBE?AV0@M@Z [HP3 0x10103eb0]: X and Y use the stored reciprocal, Z the register.
             X53 inv = X53.Div53(X(1f), X(a.DrawScale));
             float invF = inv.ToFloat();
-            var scale = new float[] { F(X(invF) * X(ix)), 0, 0, 0, 0, F(X(invF) * X(iy)), 0, 0, 0, 0, F(inv * X(iz)), 0, 0, 0, 0, 1 };
-            var loc = new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -a.Location.x, -a.Location.y, -a.Location.z, 1 };
-            return Mul(Mul(Mul(loc, InverseRotation(a.Rotation)), scale), pre);
+            var scale = Set(HP1.UEScript.Render.UE2TickScratch.M16(), F(X(invF) * X(ix)), 0, 0, 0, 0, F(X(invF) * X(iy)), 0, 0, 0, 0, F(inv * X(iz)), 0, 0, 0, 0, 1);
+            var loc = Set(HP1.UEScript.Render.UE2TickScratch.M16(), 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -a.Location.x, -a.Location.y, -a.Location.z, 1);
+            return Mul(Mul(Mul(loc, InverseRotation(a.Rotation, HP1.UEScript.Render.UE2TickScratch.M16()), HP1.UEScript.Render.UE2TickScratch.M16()), scale, HP1.UEScript.Render.UE2TickScratch.M16()), pre, into);
         }
     }
 
@@ -131,6 +144,10 @@ namespace HP1.UEScript
             public UEOctreeActor Owner;
             public Vector3 LocalStart, LocalEnd, LocalDir, OneOverDir;
         }
+        // NOT ORIGINAL, allocation only: the contexts of the check before, free between checks
+        [ThreadStatic] static LineContext t_line;
+        [ThreadStatic] static BoxContext t_box;
+        [ThreadStatic] static SweepContext t_sweep;
 
         // Original: Engine.dll ?GetEncroachExtent@UStaticMesh@@UAE?AVFVector@@PAVAActor@@@Z [HP3 0x10508b10]
         public override Vector3 GetEncroachExtent(UEOctreeActor owner) => BoxEncroachExtent(owner);
@@ -147,7 +164,10 @@ namespace HP1.UEScript
             if (CollisionModel != null && UseSimpleBoxCollision) return CollisionModel.PointCheck(r, o, location, extent, extraNodeFlags);
             if (Mesh.CollisionNodes.Length == 0) return false;
             // 0x10516234: the walk [HP3 0x10514da0, UEHp3StaticMeshBoxCollision.cs]
-            if (!PointWalk(MakeBoxContext(r, o, location, extent), 0)) return false;
+            BoxContext bc = t_box ?? new BoxContext(); t_box = null;   // taken (allocation only; a nested check makes its own)
+            bool any = PointWalk(MakeBoxContext(bc, r, o, location, extent), 0);
+            bc.Result = null; bc.Owner = null; t_box = bc;
+            if (!any) return false;
             r.Actor = o;
             r.Primitive = this;
             r.Normal = UEOctreeCylinderPrimitive.Normalize(r.Normal);
@@ -166,19 +186,25 @@ namespace HP1.UEScript
             if (!zeroExtent)
             {
                 // 0x10515df7: the swept box [HP3 0x10510df0, 0x10515400, UEHp3StaticMeshSweep.cs]
-                if (!SweepWalk(MakeSweepContext(r, o, start, end, extent), 0)) return false;
+                SweepContext sc = t_sweep ?? new SweepContext(); t_sweep = null;   // taken (allocation only)
+                bool any = SweepWalk(MakeSweepContext(sc, r, o, start, end, extent), 0);
+                sc.Box.Result = null; sc.Box.Owner = null; t_sweep = sc;
+                if (!any) return false;
             }
             else
             {
-                var c = new LineContext { Result = r, Owner = o };
+                LineContext c = t_line ?? new LineContext(); t_line = null;   // taken (allocation only)
+                c.Result = r; c.Owner = o;
                 // 0x1050ff40
-                float[] w2l = UEHp3Matrix.WorldToLocal(o);
+                float[] w2l = UEHp3Matrix.WorldToLocal(o, Render.UE2TickScratch.M16());
                 c.LocalStart = UEHp3Matrix.Transform(start, 1f, w2l);
                 c.LocalEnd = UEHp3Matrix.Transform(end, 1f, w2l);
                 c.LocalDir = new Vector3(F(X(c.LocalEnd.x) - X(c.LocalStart.x)), F(X(c.LocalEnd.y) - X(c.LocalStart.y)), F(X(c.LocalEnd.z) - X(c.LocalStart.z)));
                 c.OneOverDir = new Vector3(X53.Div53(X(1f), X(c.LocalDir.x)).ToFloat(), X53.Div53(X(1f), X(c.LocalDir.y)).ToFloat(),
                     X53.Div53(X(1f), X(c.LocalDir.z)).ToFloat());
-                if (!LineWalk(c, 0)) return false;
+                bool any = LineWalk(c, 0);
+                c.Result = null; c.Owner = null; t_line = c;
+                if (!any) return false;
             }
 
             // 0x10515e74
@@ -276,18 +302,18 @@ namespace HP1.UEScript
                 var max = new Vector3(B(3, Mesh.Float12C), B(4, Mesh.Float130), B(5, Mesh.Float134));
                 if (!LineBox(min, max, c.LocalStart, c.LocalDir, c.OneOverDir)) return false;
 
-                var v = new[] { Mesh.Vertices[tri.Word00].Position, Mesh.Vertices[tri.Word02].Position, Mesh.Vertices[tri.Word04].Position };
+                Vector3 v0 = Mesh.Vertices[tri.Word00].Position, v1 = Mesh.Vertices[tri.Word02].Position, v2 = Mesh.Vertices[tri.Word04].Position;
                 // 0x105120e7: the two edges from the third vertex; only the second edge's X stays in the register.
-                float e0z = F(X(v[0].z) - X(v[2].z)), e0y = F(X(v[0].y) - X(v[2].y)), e0x = F(X(v[0].x) - X(v[2].x));
-                float e1z = F(X(v[1].z) - X(v[2].z)), e1y = F(X(v[1].y) - X(v[2].y));
-                X53 e1xReg = R(X(v[1].x) - X(v[2].x));
+                float e0z = F(X(v0.z) - X(v2.z)), e0y = F(X(v0.y) - X(v2.y)), e0x = F(X(v0.x) - X(v2.x));
+                float e1z = F(X(v1.z) - X(v2.z)), e1y = F(X(v1.y) - X(v2.y));
+                X53 e1xReg = R(X(v1.x) - X(v2.x));
                 float e1x = e1xReg.ToFloat();
                 float nz = F(R(e1xReg * X(e0y)) - R(X(e1y) * X(e0x)));
                 float ny = F(R(X(e1z) * X(e0x)) - R(X(e1x) * X(e0z)));
                 float nx = F(R(X(e1y) * X(e0z)) - R(X(e1z) * X(e0y)));
                 var normal = new Vector3(nx, ny, nz);
                 Vector3 n = UEOctreeCylinderPrimitive.SafeNormal(normal);
-                X53 w = R(R(R(X(v[0].y) * X(n.y)) + R(X(v[0].z) * X(n.z))) + R(X(v[0].x) * X(n.x)));
+                X53 w = R(R(R(X(v0.y) * X(n.y)) + R(X(v0.z) * X(n.z))) + R(X(v0.x) * X(n.x)));
                 float Dist(Vector3 p) => F(R(R(R(X(n.y) * X(p.y)) + R(X(n.z) * X(p.z))) + R(X(n.x) * X(p.x))) - w);
                 float d0 = Dist(c.LocalStart), d1 = Dist(c.LocalEnd);
                 if (d0 > -eps && d1 > -eps) { index = node.Word06; continue; }
@@ -304,7 +330,7 @@ namespace HP1.UEScript
                 bool inside = true;
                 for (int i = 0; i < 3 && inside; i++)
                 {
-                    Vector3 vi = v[i], vj = v[(i + 1) % 3];
+                    Vector3 vi = i == 0 ? v0 : i == 1 ? v1 : v2, vj = i == 0 ? v1 : i == 1 ? v2 : v0;
                     X53 ez = R(X(vj.z) - X(vi.z)), ey = R(X(vj.y) - X(vi.y)), ex = R(X(vj.x) - X(vi.x));
                     float cz = F(R(ey * X(nx)) - R(X(ny) * ex));
                     float cy = F(R(X(nz) * ex) - R(ez * X(nx)));
@@ -316,7 +342,7 @@ namespace HP1.UEScript
                 if (inside)
                 {
                     // 0x10512409: the normal in world space ((n, 0) * LocalToWorld), not normalised here.
-                    c.Result.Normal = UEHp3Matrix.Transform(UEOctreeCylinderPrimitive.SafeNormal(normal), 0f, UEHp3Matrix.LocalToWorld(c.Owner));
+                    c.Result.Normal = UEHp3Matrix.Transform(UEOctreeCylinderPrimitive.SafeNormal(normal), 0f, UEHp3Matrix.LocalToWorld(c.Owner, Render.UE2TickScratch.M16()));
                     c.Result.Time = time;
                     c.Result.Item = node.Word00;
                     c.Result.Material = c.Owner.GetSkin(tri.Index08) ?? Materials[tri.Index08] ?? DefaultMaterial;

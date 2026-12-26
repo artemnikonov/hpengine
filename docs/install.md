@@ -72,6 +72,11 @@ HPEngine/HPEngine                                        # plays
 files, or InstallShield `data1.cab`) is unpacked, never run. HP1Setup prints the edition it found and refuses to write
 into a folder that holds a game it did not install.
 
+On Linux with a touch screen and a gamepad connected at start (a Steam Deck), a finger taps the menus and traces the
+spell patterns of Harry Potter 1; nothing is drawn on the screen and the gamepad plays as usual (`--no-touch-controls`
+turns it off). Without a gamepad add `--touch-controls`: the on-screen controls then appear after the first touch. No SDL
+environment variable is needed.
+
 ## Without the launcher: Harry Potter 2
 
 ```sh

@@ -338,7 +338,7 @@ public sealed partial class MainWindow : Window
                 if (f.TryGetLocalPath() is { } p) { if (_modsOpen && ModsReady) AddMod(p); else Add(p); }
         });
         Closing += (_, _) => { if (_setup is { HasExited: false }) try { _setup.Kill(true); } catch { } };   // HP1Setup resumes an interrupted copy
-        Opened += (_, _) => KeepFocus();
+        Opened += (_, _) => { KeepFocus(); _ = AskInterrupted(); };
         Refresh();
         if (checkUpdates) _ = CheckForUpdate(false);
     }

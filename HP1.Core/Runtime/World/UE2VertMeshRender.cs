@@ -105,7 +105,7 @@ namespace HP1.Core
         {
             UE2VertMesh m = inst.Mesh;                                   // the actor's Mesh (+0xb8)
             if (m.Sections1D8 == null || m.Sections1D8.Count == 0) RenderPreProcess(m);
-            ri.SetTransform(0, inst.MeshToWorldMatrix(a.Pose), ri.InterpActor);
+            ri.SetTransform(0, inst.MeshToWorldMatrix(a.Pose, UE2TickScratch.M16()), ri.InterpActor);   // SetTransform copies it
             int lod = LodVerts(m, a, view);
             if (m.Sections1D8.Count == 0) return;
             if (!a.HasTexture && !a.ZoneEnvironmentMap && !a.LevelEnvironmentMap) return;   // +0x25c, Region.Zone +0x464, Level +0x464

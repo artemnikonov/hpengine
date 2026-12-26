@@ -102,14 +102,17 @@ namespace HP1.UEScript
             public Vector3 Location, Extent, LocalLocation, LocalExtent;
             public float Best = 100000f;
             public float[] LocalToWorld, WorldToLocal;   // the cache item's +8 and +0x48
+            public readonly float[] L2W = new float[16], W2L = new float[16];   // their storage
             public float Determinant;                    // +0x88
         }
 
         // Original: Engine.dll not exported: FUN_10510860 [HP3 0x10510860] (thunk 0x10301cfd, called by UStaticMesh::PointCheck)
         // with the cache item's matrices [HP3 0x1050fb70]
-        static BoxContext MakeBoxContext(UEOctreeCheckResult r, UEOctreeActor o, Vector3 location, Vector3 extent)
+        // c: the context to fill (allocation only: every field is written; its matrices live as long as the check)
+        static BoxContext MakeBoxContext(BoxContext c, UEOctreeCheckResult r, UEOctreeActor o, Vector3 location, Vector3 extent)
         {
-            var c = new BoxContext { Result = r, Owner = o, Location = location, Extent = extent, LocalToWorld = UEHp3Matrix.LocalToWorld(o), WorldToLocal = UEHp3Matrix.WorldToLocal(o) };
+            c.Result = r; c.Owner = o; c.Location = location; c.Extent = extent; c.Best = 100000f;
+            c.LocalToWorld = UEHp3Matrix.LocalToWorld(o, c.L2W); c.WorldToLocal = UEHp3Matrix.WorldToLocal(o, c.W2L);
             c.Determinant = UEHp3CoreMath.Determinant(c.LocalToWorld);
             c.LocalLocation = UEHp3Matrix.Transform(location, 1f, c.WorldToLocal);
             c.LocalExtent = UEHp3CoreMath.GetExtent(UEHp3CoreMath.TransformBy(new Vector3(-extent.x, -extent.y, -extent.z), extent, c.WorldToLocal));
@@ -123,7 +126,7 @@ namespace HP1.UEScript
             if (owner.bUseCylinderCollision) box = UEOctreeCylinderPrimitive.Instance.GetCollisionBoundingBox(owner);
             else
             {
-                box = UEHp3CoreMath.TransformBy(Mesh.BoundingBox.Min, Mesh.BoundingBox.Max, UEHp3Matrix.LocalToWorld(owner));
+                box = UEHp3CoreMath.TransformBy(Mesh.BoundingBox.Min, Mesh.BoundingBox.Max, UEHp3Matrix.LocalToWorld(owner, Render.UE2TickScratch.M16()));
                 if (CollisionModel != null) box = UEHp3CoreMath.Add(box, CollisionModel.GetCollisionBoundingBox(owner));
             }
             // 0x1051042d: with the owner's flag 0x800 at +0x2ec and a Karma body (AActor vtable +0x148 not null) the body's
@@ -164,14 +167,14 @@ namespace HP1.UEScript
 
         // The triangle's plane as the cache item holds it (+4 of its 0x18-byte triangle entry) and its corners in world
         // space, turned over when the owner's matrix mirrors [HP3 0x10512f72..0x10513782].
-        void WorldTriangle(BoxContext c, FStaticMeshCollisionTriangle tri, out Vector3 n, out float w, out Vector3[] v)
+        void WorldTriangle(BoxContext c, FStaticMeshCollisionTriangle tri, out Vector3 n, out float w, out Vector3 v0, out Vector3 v1, out Vector3 v2)
         {
-            v = new[] { World(c, tri.Word00), World(c, tri.Word02), World(c, tri.Word04) };
-            (n, w) = UEHp3CoreMath.Plane(v[2], v[1], v[0]);
+            v0 = World(c, tri.Word00); v1 = World(c, tri.Word02); v2 = World(c, tri.Word04);
+            (n, w) = UEHp3CoreMath.Plane(v2, v1, v0);
             if (c.Determinant < 0f)
             {
                 n = new Vector3(-n.x, -n.y, -n.z); w = -w;   // Core ?Flip@FPlane@@QBE?AV1@XZ [HP3 0x10104a60]
-                (v[0], v[2]) = (v[2], v[0]);
+                (v0, v2) = (v2, v0);
             }
         }
 
@@ -181,16 +184,16 @@ namespace HP1.UEScript
         // triangle's plane and its opposite, then each edge against each box axis.
         bool TriangleAxes<T>(BoxContext c, FStaticMeshCollisionTriangle tri, ref T k, AxisTest<T> axis)
         {
-            WorldTriangle(c, tri, out Vector3 n, out float w, out Vector3[] v);
+            WorldTriangle(c, tri, out Vector3 n, out float w, out Vector3 v0, out Vector3 v1, out Vector3 v2);
             var box = new UEOctreeBox();
-            box.Add(v[0]); box.Add(v[1]); box.Add(v[2]);
+            box.Add(v0); box.Add(v1); box.Add(v2);
             if (!axis(new Vector3(-1f, 0f, 0f), -box.Min.x, ref k) || !axis(new Vector3(1f, 0f, 0f), box.Max.x, ref k)
                 || !axis(new Vector3(0f, -1f, 0f), -box.Min.y, ref k) || !axis(new Vector3(0f, 1f, 0f), box.Max.y, ref k)
                 || !axis(new Vector3(0f, 0f, -1f), -box.Min.z, ref k) || !axis(new Vector3(0f, 0f, 1f), box.Max.z, ref k)) return false;
             if (!axis(n, w, ref k) || !axis(new Vector3(-n.x, -n.y, -n.z), -w, ref k)) return false;
             for (int i = 0; i < 3; i++)
             {
-                Vector3 p = v[i], q = v[(i + 1) % 3];
+                Vector3 p = i == 0 ? v0 : i == 1 ? v1 : v2, q = i == 0 ? v1 : i == 1 ? v2 : v0;
                 var e = new Vector3(F(X(q.x) - X(p.x)), F(X(q.y) - X(p.y)), F(X(q.z) - X(p.z)));
                 var t = new Vector3(F(R(X(n.y) * X(e.z)) - R(X(n.z) * X(e.y))), F(R(X(n.z) * X(e.x)) - R(X(n.x) * X(e.z))), F(R(X(n.x) * X(e.y)) - R(X(n.y) * X(e.x))));
                 if ((e.y != 0f || e.z != 0f) && !axis(EdgeAxisNormal(p, e, t, new Vector3(1f, 0f, 0f), out float wx), wx, ref k)) return false;

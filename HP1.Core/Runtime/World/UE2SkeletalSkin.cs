@@ -75,8 +75,9 @@ namespace HP1.Core
             if (!d.TryGetValue(n, out float[] a)) d[n] = a = new float[n];
             return a;
         }
-        // into: a buffer to write the output into when it is exactly the LOD's vertex count x 8 floats (UE2FrameRecycle: every
-        // float of it is written below, as a new array's would be); null or another length: a new array
+        // into: a buffer to write the output into when it is exactly the floats the LOD's stream wrote the last time
+        // (SkinFloats; before that the LOD's vertex count x 8) (UE2FrameRecycle: every float of it is written below, as a new
+        // array's would be, or it is trimmed / grown into a new array as before); null or another length: a new array
         public static float[] Skin(UE2SkeletalMesh mesh, FCoords[] boneCoords, int lod, float[] into = null)
         {
             FSkelLodModel L = mesh.LodModels1F0[lod];
@@ -108,7 +109,7 @@ namespace HP1.Core
             int cacheAt = 0, si = 0, vi = 0;
             // the output written in place (the LOD's vertex count, grown if the stream emits more; trimmed at the end)
             int outLen = Math.Max(0, L.Int18) * 8;
-            var outv = into is not null && into.Length == outLen ? into : new float[outLen];
+            var outv = into is not null && into.Length == (L.SkinFloats > 0 ? L.SkinFloats : outLen) ? into : new float[outLen];
             int outAt = 0;
             double nx = 0, ny = 0, nz = 0;
             void Normal(in FSkelLodItem0C v)
@@ -237,6 +238,7 @@ namespace HP1.Core
                     throw new InvalidOperationException($"UE2SkeletalSkin: influence word {h:x8} matches no branch of FUN_104edb60 (unreachable: every top nibble has one)");
             }
             if (outAt != outv.Length) Array.Resize(ref outv, outAt);
+            L.SkinFloats = outAt;
             return outv;
         }
     }

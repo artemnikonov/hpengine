@@ -378,6 +378,7 @@ namespace HPEngine.Hp3
             };
             var pace = new Hp3Pacer(PaceHz(), MinTickSeconds, perTickWork: interp is not null, paceMode);
             if (!hidden || pace.Hz > 0) Console.WriteLine($"[HP3] frame pacing: {pace}");
+            if (pace.Hz > 0) dev.Presents.Asked = pace.Hz;
             HPEngine.WindowsTimer.Log("[HP3]");
             HPEngine.SystemLoad.Start();
             // HP3_FRAME_LOG=1 (a measurement aid): one line per presented frame - its tick's wall start, DeltaTime and Core ms, the
@@ -442,6 +443,7 @@ namespace HPEngine.Hp3
             int pendingTick = 0;
             bool frameSeq = Environment.GetEnvironmentVariable("HP3_FRAME_SEQ") == "1";
             bool overlapCheck = Environment.GetEnvironmentVariable("HP3_OVERLAP_CHECK") == "1";
+            int allocWatchFrom = int.TryParse(Environment.GetEnvironmentVariable("HP3_ALLOC_WATCH_FROM"), out int awf) ? awf : 600;
             using var frameDigest = Hp3FrameDigest.FromEnv();   // HP3_FRAME_DIGEST=<file>: a check aid, inert unset
             UE2FinishedFrame checkFrame = null; long[] checkFp = null; int overlapChecked = 0, overlapChanged = 0;
             // the same check over every frame the window holds when it posts a tick (UE2FrameRecycle: Core reuses only the buffers
@@ -456,6 +458,7 @@ namespace HPEngine.Hp3
             UE2Interp timeProbe = null;
             var levelsSeen = new List<WeakReference<object>>();   // the [Mem] line: the levels visited that are still in memory
             string LevelsInMemory() { levelsSeen.RemoveAll(w => !w.TryGetTarget(out _)); return $"levels in memory {levelsSeen.Count}; {dev.TextureMemory()}"; }
+            int budgetEntry = 1;   // PlayBudget.Presented's entry: 1 the next frame is a level's first, 2 the excused frames after it
             int budgetLoadUntil = LoadSettle.Again + 2;   // PlayBudget: frames up to this tick belong to a level load (its first two ticks and first frame)
             void Show(UE2FinishedFrame f, int tick, bool between = false, IReadOnlyList<UE2RenderCommand> cmds = null, string betweenShot = null)
             {
@@ -518,7 +521,8 @@ namespace HPEngine.Hp3
                     Console.WriteLine($"[HP3] present shot {presentShot} after tick {tick} (gamma ramp {(dev.GammaRamp is null ? "none" : "applied")})");
                 }
                 frames++;
-                HPEngine.PlayBudget.Presented("hp3", hMap, tick, pace.Hz > 0 ? 1000 / pace.Hz : 1000 * MinTickSeconds, load: tick <= budgetLoadUntil, dev.Presents.LastWait * 1000, drawMs: (fEnd - f0) * 1000.0 / Stopwatch.Frequency, lateMs: budgetLate);
+                HPEngine.PlayBudget.Presented("hp3", hMap, tick, pace.Hz > 0 ? 1000 / pace.Hz : 1000 * MinTickSeconds, load: tick <= budgetLoadUntil, dev.Presents.LastWait * 1000, drawMs: (fEnd - f0) * 1000.0 / Stopwatch.Frequency, lateMs: budgetLate, entry: tick <= budgetLoadUntil ? budgetEntry : 0);
+                if (budgetEntry == 1) budgetEntry = 2;
                 // HP3_FRAME_SEQ=1 (a check aid): one line per presented frame - the tick it is of, the wall time, movie or not
                 if (frameLog) Console.WriteLine(FormattableString.Invariant($"[HP3frame] {frames} tick={tick} start={pendStart * 1000:F3} dt={pendDt * 1000:F3} core={pendCore:F3} exec={(f1 - f0) * 1000.0 / Stopwatch.Frequency:F3} end={(fEnd - f1) * 1000.0 / Stopwatch.Frequency:F3} done={wall.Elapsed.TotalMilliseconds:F3} div={pace.Div}"));
                 if (frameLog)
@@ -709,7 +713,7 @@ namespace HPEngine.Hp3
                 next = Math.Max(next + step, now - 0.25);   // a late fixed tick catches up at most 1/4 s
                 float dt = fixedStep ? step : (float)(now - lastTime);
                 HitchEnd(now, pace);
-                hStart = now; hTick = ticks; hMap = game.Map.Name; hDiv = pace.Div; hWall = DateTime.Now; hCore = hExec = hPresent = hPumpGap = hPumpServe = hPumpShow = hPumpOs = 0; hWaitFrom = double.NaN; s_hitchPrepMs = s_hitchAudioMs = 0; Hp3Sounds.TakeWaitMs(); sounds?.TakeLargest();
+                hStart = now; hTick = ticks; hMap = game.Map.Name; dev.Presents.Flush(hMap); hDiv = pace.Div; hWall = DateTime.Now; hCore = hExec = hPresent = hPumpGap = hPumpServe = hPumpShow = hPumpOs = 0; hWaitFrom = double.NaN; s_hitchPrepMs = s_hitchAudioMs = 0; Hp3Sounds.TakeWaitMs(); sounds?.TakeLargest();
                 hTravel = null; hSave = false; hLoadsAtStart = hLoads; dev.TakeNewPipelines(); hG0 = GC.CollectionCount(0); hG1 = GC.CollectionCount(1); hG2 = GC.CollectionCount(2);
                 hDropped = audio is null ? 0 : (long)audio.QueueDropped;
                 if (!fixedStep)
@@ -824,11 +828,13 @@ namespace HPEngine.Hp3
                 SlowTick(tickMs, ticks, game.Map.Name, wall.Elapsed.TotalSeconds);
                 fpsCore += tickMs;
                 ticks++;
+                // HP3_ALLOC_WATCH (a check aid): steady play is counted from tick HP3_ALLOC_WATCH_FROM (600)
+                if (UEHp3AllocWatch.On) { if (ticks == allocWatchFrom) UEHp3AllocWatch.Reset(); else UEHp3AllocWatch.Tick(); }
                 if (game.Map.Name != mapBefore) hTravel = $"{mapBefore}->{game.Map.Name}";
                 // a travel or a loading frame: the next display frames do not reach back across it
                 if (game.Map.Name != mapBefore || hLoads != hLoadsAtStart) { FinishSeq(); interp?.Reset(); }
                 if (game.Map.Name != mapBefore || hLoads != hLoadsAtStart) { dev.LevelGone(); gapHost = null; }
-                if (ticks == 1 || game.Map.Name != mapBefore || hLoads != hLoadsAtStart) budgetLoadUntil = ticks + LoadSettle.Again + 1;
+                if (ticks == 1 || game.Map.Name != mapBefore || hLoads != hLoadsAtStart) { budgetLoadUntil = ticks + LoadSettle.Again + 1; budgetEntry = 1; HPEngine.PlayBudget.LevelLoaded(); }
                 if (ticks == 1 || game.Map.Name != mapBefore || hLoads != hLoadsAtStart) PrepareReach(ticks - 1);
                 if (ticks == 1 || game.Map.Name != mapBefore || hLoads != hLoadsAtStart)
                 {
@@ -892,6 +898,7 @@ namespace HPEngine.Hp3
             DueAudio();
             FinishSeq();
             if (pending is not null) Show(pending, pendingTick);
+            dev.Presents.Flush();
             HPEngine.PlayBudget.Close("hp3");
             Console.WriteLine(interp is null ? "[HP3] display interpolation: off ([HPEngine] SmoothMotion=False)"
                 : $"[HP3] display interpolation: on; {betweenFrames} display frames between ticks ({interp.InterpFrames} interpolated), {interp.Lerped} transforms interpolated, {interp.Cuts} cut, {interp.Unmatched} without a previous tick; {interp.RunSummary()}");
@@ -903,6 +910,9 @@ namespace HPEngine.Hp3
                 Console.WriteLine($"[HP3] state digest {digest}");
             }
             try { OnCore(core, () => Console.WriteLine($"[HP3] frame recycle: {HP1.UEScript.Render.UE2FrameRecycle.Reused} buffers reused, {HP1.UEScript.Render.UE2FrameRecycle.Retired} retired")); }
+            catch (Exception) { }
+            if (UEHp3AllocWatch.On) Console.WriteLine(UEHp3AllocWatch.Line());
+            try { OnCore(core, () => Console.WriteLine($"[HP3] tick scratch: {HP1.UEScript.Render.UE2TickScratch.Taken} taken, {HP1.UEScript.Render.UE2TickScratch.Made} made{(HP1.UEScript.Render.UE2TickScratch.Verify ? " (HP3_SCRATCH_VERIFY: none reused, each overwritten after its tick)" : "")}")); }
             catch (Exception) { }
             if (hSuppressed > 0) Console.WriteLine($"[HP3] hitch: {hSuppressed} more suppressed");
             if (overlapCheck) Console.WriteLine($"[HP3] overlap check: {overlapChecked} frames checked across the next tick, {overlapChanged} changes; {heldChecked} held frames and poses checked across a tick, {heldChanged} changes");

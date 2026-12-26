@@ -10,6 +10,14 @@ using HP1.Core;
 
 namespace HP1.UEScript.Render
 {
+    // What Select asks of the level's render data (UE2LevelRender): lineClear(source, end, start): XLevel->SingleLineCheck
+    // (TraceFlags 0x304, no extent) found nothing; Light(a): AActor::GetLightRenderData.
+    public interface IUE2LightSelectHost
+    {
+        bool LightLineClear(UEObject source, UEVector end, UEVector start);
+        UE2DynamicLight GetLightRenderData(UEObject a);
+    }
+
     public sealed class UE2LightSelect
     {
         // a cache entry (0x20 bytes): +0 the light actor, +4 its index, +8 its class (the validity check: the port keeps the
@@ -53,16 +61,27 @@ namespace HP1.UEScript.Render
         // Original: Engine.dll not exported: FUN_104ba580 [HP3 0x104ba580] (Sort of FDynamicLight*) and FUN_104ba750
         //   [HP3 0x104ba750] (Sort of the cache entries by their light's +0x3c): Compare(A, B) = B.+0x3c - A.+0x3c (brightest
         //   first); the template's sort: an explicit stack, a selection sort for 8 or fewer, else the middle as pivot.
-        static void Sort<T>(List<T> a, Func<T, int> key)
+        // (the key as a struct and the explicit stack on the machine stack: no allocation; the larger part is pushed and the
+        // smaller one continued, so the stack holds at most log2(count) ranges)
+        interface IKey<T> { int Of(T x); }
+        readonly struct LightKey : IKey<UE2DynamicLight> { public int Of(UE2DynamicLight l) => l.Int3C; }
+        readonly struct EntryKey : IKey<Entry>
+        {
+            readonly IUE2LightSelectHost host;
+            public EntryKey(IUE2LightSelectHost host) { this.host = host; }
+            public int Of(Entry x) => host.GetLightRenderData(x.Actor).Int3C;
+        }
+        static void Sort<T, TKey>(List<T> a, TKey key) where TKey : struct, IKey<T>
         {
             if (a.Count < 2) return;
-            int Cmp(int i, int j) => key(a[j]) - key(a[i]);
+            int Cmp(int i, int j) => key.Of(a[j]) - key.Of(a[i]);
             void Swap(int i, int j) { (a[i], a[j]) = (a[j], a[i]); }
-            var stack = new Stack<(int Min, int Max)>();
-            stack.Push((0, a.Count - 1));
-            while (stack.Count > 0)
+            Span<(int Min, int Max)> stack = stackalloc (int, int)[64];
+            int depth = 0;
+            stack[depth++] = (0, a.Count - 1);
+            while (depth > 0)
             {
-                var (min, max) = stack.Pop();
+                var (min, max) = stack[--depth];
                 for (; ; )
                 {
                     int count = max - min + 1;
@@ -88,12 +107,12 @@ namespace HP1.UEScript.Render
                     Swap(min, hi);
                     if (hi - 1 - min >= max - lo)
                     {
-                        if (min + 1 < hi) stack.Push((min, hi - 1));
+                        if (min + 1 < hi) stack[depth++] = (min, hi - 1);
                         if (max > lo) { min = lo; continue; }
                     }
                     else
                     {
-                        if (max > lo) stack.Push((lo, max));
+                        if (max > lo) stack[depth++] = (lo, max);
                         if (min + 1 < hi) { max = hi - 1; continue; }
                     }
                     break;
@@ -104,13 +123,13 @@ namespace HP1.UEScript.Render
         // Original: Engine.dll not exported: FUN_104baae0 [HP3 0x104baae0] (thunk 0x10302149; called by FUN_104bb6b0 at
         //   0x104bbc87 with the actor's lights picked from its leaves)
         // actor: the lit actor; sphere: its bounding sphere as the caller left it; picked: the lights; now: Viewport +0x13c
-        // CurrentTime; lineClear(source, end, start): XLevel->SingleLineCheck(TraceFlags 0x304, no extent) found nothing;
-        // light(a): AActor::GetLightRenderData. Returns the TList the original builds, head first.
+        // CurrentTime; host: the line check with the actor as its source and AActor::GetLightRenderData. Returns the TList
+        // the original builds, head first: a list of the running tick (UE2TickScratch), not to be kept past it.
         public List<UE2DynamicLight> Select(UEObject actor, FSphere sphere, List<UE2DynamicLight> picked, double now,
-            Func<UEVector, UEVector, bool> lineClear, Func<UEObject, UE2DynamicLight> light, bool showLightStats)
+            IUE2LightSelectHost host, bool showLightStats)
         {
-            bool B(UEObject o, string n) => o.GetZ(n);
-            void Bright(UE2DynamicLight l)
+            static bool B(UEObject o, string n) => o.GetZ(n);
+            static void Bright(UE2DynamicLight l, in FSphere sphere)
                 => Brightness(l, sphere, (byte)IntOr0(l.Actor.GetProp(PK.LightEffect)), l.Actor.GetF(PK.LightBrightness),
                               (byte)IntOr0(l.Actor.GetProp(PK.LightCone)));
             int transition = B(actor, "bNoLightTransitionEffect") ? 1 : 0;   // +0x70 bit 0x80
@@ -124,17 +143,18 @@ namespace HP1.UEScript.Render
                 if (x.Actor is null || B(x.Actor, "bDeleteMe")) continue;
                 if (kept != i) e[kept] = x;
                 x.Seen = false;
-                var l = light(x.Actor);
-                Bright(l);
+                var l = host.GetLightRenderData(x.Actor);
+                Bright(l, sphere);
                 if (l.Int3C > 0) kept++;
             }
             e.RemoveRange(kept, e.Count - kept);
-            foreach (var l in picked) Bright(l);
-            var sorted = new List<UE2DynamicLight>(picked);
-            Sort(sorted, l => l.Int3C);
+            foreach (var l in picked) Bright(l, sphere);
+            List<UE2DynamicLight> sorted = UE2TickScratch.List(picked);
+            Sort(sorted, default(LightKey));
             foreach (var l in sorted)
             {
-                int at = e.FindIndex(x => x.Actor == l.Actor);
+                int at = -1;
+                for (int i = 0; i < e.Count; i++) if (e[i].Actor == l.Actor) { at = i; break; }
                 if (at == -1)
                 {
                     if (l.Int3C <= 0) continue;
@@ -142,7 +162,7 @@ namespace HP1.UEScript.Render
                     else
                     {
                         int min = l.Int3C, w = -1;
-                        for (int i = 0; i < e.Count; i++) { int b = light(e[i].Actor).Int3C; if (b < min) { min = b; w = i; } }
+                        for (int i = 0; i < e.Count; i++) { int b = host.GetLightRenderData(e[i].Actor).Int3C; if (b < min) { min = b; w = i; } }
                         if (w == -1) continue;
                         at = w;
                     }
@@ -150,11 +170,11 @@ namespace HP1.UEScript.Render
                 }
                 e[at].Seen = true;
             }
-            Sort(e, x => light(x.Actor).Int3C);
+            Sort(e, new EntryKey(host));
             // the visibility update, at most every 0.35 s per light [0x104bae6e..]
             foreach (var x in e)
             {
-                var l = light(x.Actor);
+                var l = host.GetLightRenderData(x.Actor);
                 if (now - 0.3499999940395355 < x.Time) continue;
                 UEVector end = l.Position;
                 if (IntOr0(x.Actor.GetProp(PK.LightEffect)) == 0x13)
@@ -164,15 +184,15 @@ namespace HP1.UEScript.Render
                     end = new UEVector((float)((double)sphere.X - fx), (float)((double)sphere.Y - fy), (float)((double)sphere.Z - (double)l.Direction.z * 65536f));
                 }
                 x.PrevVis = x.Vis;
-                x.Vis = x.Seen && (!B(actor, "bLightingVisibility") || !B(x.Actor, "bStatic") || lineClear(end, new UEVector(sphere.X, sphere.Y, sphere.Z))) ? 1 : 0;
+                x.Vis = x.Seen && (!B(actor, "bLightingVisibility") || !B(x.Actor, "bStatic") || host.LightLineClear(actor, end, new UEVector(sphere.X, sphere.Y, sphere.Z))) ? 1 : 0;
                 x.Time = now - transition * (double)0.35f;
             }
             // the list: the first min(MaxLights, 8) lights visible now or before, each with its fade in +0x40 [0x104bb03c..]
             int max = Math.Min(IntOr0(actor.GetProp(PK.MaxLights)), 8), n = 0;
-            var list = new List<UE2DynamicLight>();
+            List<UE2DynamicLight> list = UE2TickScratch.List<UE2DynamicLight>();
             foreach (var x in e)
             {
-                var l = light(x.Actor);
+                var l = host.GetLightRenderData(x.Actor);
                 if (n >= max || (x.Vis == 0 && x.PrevVis == 0)) continue;
                 l.Float40 = (float)((now - x.Time) * 2.857142905799711 * ((double)x.Vis - x.PrevVis) + x.PrevVis);
                 l.Sm.Float40 = l.Float40;

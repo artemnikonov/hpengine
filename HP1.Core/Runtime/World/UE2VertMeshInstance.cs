@@ -444,17 +444,19 @@ namespace HP1.Core
         // ((ox r1 + oy r5) + oz r9) + r13 (each sum in the register, stored once). No z-offset or physics term (the skeletal
         // body's). FMatrix::operator* is Core's [HP3 0x10107e80], FRotationMatrix the thunk 0x1030924b.
         // Original: Engine.dll ?MeshToWorld@UVertMeshInstance@@UAE?AVFMatrix@@XZ [HP3 thunk 0x10309b29, body 0x10549690]
-        public float[] MeshToWorldMatrix(in UE2PoseActor a)
+        // into (allocation only, NOT ORIGINAL): the array the result is written to; null: a new one
+        public float[] MeshToWorldMatrix(in UE2PoseActor a, float[] into = null)
         {
+            static float[] T() => HP1.UEScript.Render.UE2TickScratch.M16();   // the factors and partial products die here
             UE2VertMesh m = Mesh;
             float ds = a.DrawScale;
             float dz = (float)((double)ds * a.DrawScale3D.z), dy = (float)((double)ds * a.DrawScale3D.y), dx = (float)((double)ds * a.DrawScale3D.x);
-            float[] s = { (float)((double)dx * m.Float7C), 0, 0, 0, 0, (float)((double)dy * m.Float80), 0, 0, 0, 0, (float)((double)dz * m.Float84), 0, 0, 0, 0, 1 };
+            float[] s = UEHp3Matrix.Set(T(), (float)((double)dx * m.Float7C), 0, 0, 0, 0, (float)((double)dy * m.Float80), 0, 0, 0, 0, (float)((double)dz * m.Float84), 0, 0, 0, 0, 1);
             if (Int7C != 0)
-                return UE2Math.MatMul(UE2Math.MatMul(s, UE2Math.RotationMatrix(a.Rotation)), UE2Math.TranslationMatrix(a.Location.x, a.Location.y, a.Location.z));
+                return UE2Math.MatMul(UE2Math.MatMul(s, UE2Math.RotationMatrix(a.Rotation, T()), T()), UE2Math.TranslationMatrix(a.Location.x, a.Location.y, a.Location.z, T()), into);
             float tx = (float)((double)a.Location.x + a.PrePivot.x), ty = (float)((double)a.Location.y + a.PrePivot.y), tz = (float)((double)a.PrePivot.z + a.Location.z);
-            float[] r = UE2Math.MatMul(UE2Math.MatMul(UE2Math.MatMul(s, UE2Math.RotationMatrix(new UERotator(m.Int94, m.Int98, m.Int9C))),
-                UE2Math.RotationMatrix(a.Rotation)), UE2Math.TranslationMatrix(tx, ty, tz));
+            float[] r = UE2Math.MatMul(UE2Math.MatMul(UE2Math.MatMul(s, UE2Math.RotationMatrix(new UERotator(m.Int94, m.Int98, m.Int9C), T()), T()),
+                UE2Math.RotationMatrix(a.Rotation, T()), T()), UE2Math.TranslationMatrix(tx, ty, tz, T()), into);
             double ox = -(double)m.Float88, oy = -(double)m.Float8C, oz = -(double)m.Float90;   // fchs on each load
             r[12] = (float)(((ox * r[0] + oz * r[8]) + oy * r[4]) + r[12]);
             r[13] = (float)(((ox * r[1] + oy * r[5]) + oz * r[9]) + r[13]);

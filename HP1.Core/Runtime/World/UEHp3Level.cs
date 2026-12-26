@@ -121,7 +121,7 @@ namespace HP1.UEScript
         // The actor light selection's visibility test (FUN_104baae0 [HP3 0x104baf73]): XLevel->SingleLineCheck(Hit, source, end,
         // start, TraceFlags 0x304, no extent) found nothing.
         public bool LightLineClear(UEObject source, Vector3 end, Vector3 start)
-            => UEHp3LineCheck.SingleLineCheck(W, new UEOctreeCheckResult { Time = 1f, Item = -1 }, View(source), end, start, 0x304, default);
+            => UEHp3LineCheck.SingleLineCheck(W, UEOctreeCheckResult.Take(1f), View(source), end, start, 0x304, default);
 
         static bool B(UEObject a, string prop) => a.GetZ(prop);
         static int I(UEObject a, string prop) => a.GetI(prop);
@@ -269,7 +269,7 @@ namespace HP1.UEScript
             UEOctreeActor v = View(volume);
             if (!v.HasBrush) return false;
             if (v.GetPrimitive() is not { } brush) { Seam("AVolume::Encompasses: brush without a loaded model -> outside"); return false; }
-            return brush.PointCheck(new UEOctreeCheckResult { Time = 1f, Item = -1 }, v, point, default, 0);
+            return brush.PointCheck(UEOctreeCheckResult.Take(1f), v, point, default, 0);
         }
 
         // Original: Engine.dll ?SetOwner@AActor@@UAEXPAV1@@Z [HP3 0x103e2840]
@@ -1279,7 +1279,7 @@ namespace HP1.UEScript
                 return UEInterpreter.Box(true);
             });
             // The movement natives: the ported ULevel bodies on the actor's view (UEHp3MoveActor, UEHp3Physics).
-            UEOctreeCheckResult Fresh() => new UEOctreeCheckResult { Time = 1f, Item = -1 };
+            UEOctreeCheckResult Fresh() => UEOctreeCheckResult.Take(1f);
             // Original: Engine.dll ?execMove@AActor@@QAEXAAUFFrame@@QAX@Z [HP3 0x104d6190]: MoveActor(this, Delta, Rotation, Hit, 0, 0, 0, 0)
             pairV(266, "Move", (interp, frame, args) =>
             {
@@ -1401,7 +1401,8 @@ namespace HP1.UEScript
                 Vector3 start = args.Length > 5 && !args[5].IsNull ? UEInterpreter.AsVector3(args[5]) : Loc(self);
                 Vector3 extent = args.Length > 6 && !args[6].IsNull ? UEInterpreter.AsVector3(args[6]) : default;
                 uint flags = args.Length > 7 && !args[7].IsNull && UEInterpreter.ToBool(args[7]) ? 0x93u : 0x9fu;
-                var hits = new List<(UEObject Actor, Vector3 Loc, Vector3 Norm)>();
+                // the tick's list: the script loop that walks it ends inside this call's tick (a foreach body is not latent)
+                List<(UEObject Actor, Vector3 Loc, Vector3 Norm)> hits = Render.UE2TickScratch.List<(UEObject Actor, Vector3 Loc, Vector3 Norm)>();
                 for (UEOctreeCheckResult c = W.MultiLineCheck(end, start, extent, View((UEObject)self.GetProp("Level")), flags, View(self)); c != null; c = c.Next)
                     hits.Add((c.Actor?.Obj, c.Location, c.Normal));
                 interp.PendingIterator = new TraceWalk(hits, cls);
@@ -1424,7 +1425,7 @@ namespace HP1.UEScript
                 uint flags = (iFlags != 0 ? (uint)iFlags : traceActors ? 0xbfu : 0x86u) | 0x1000u;
                 UEOctreeActor source = View(self);
                 if (UEInterpreter.ClassIsA(self.Class, "Controller") && ((UEHp3ControllerActor)source).Pawn is { } pawn) source = pawn;
-                var hit = new UEOctreeCheckResult { Time = 1f, Item = -1 };
+                var hit = UEOctreeCheckResult.Take(1f);
                 UEHp3LineCheck.SingleLineCheck(W, hit, source, end, start, flags, extent);
                 if (args.Length > 0) args[0] = hit.Location;
                 if (args.Length > 1) args[1] = hit.Normal;
@@ -1442,7 +1443,7 @@ namespace HP1.UEScript
                 UEObject self = Self(frame);
                 Vector3 end = UEInterpreter.AsVector3(args.Length > 0 ? args[0] : null);
                 Vector3 start = args.Length > 1 && args[1] is not null ? UEInterpreter.AsVector3(args[1]) : Loc(self);
-                var hit = new UEOctreeCheckResult { Time = 1f, Item = -1 };
+                var hit = UEOctreeCheckResult.Take(1f);
                 UEHp3LineCheck.SingleLineCheck(W, hit, View(self), end, start, 0x286, default);
                 return hit.Actor == null;
             });

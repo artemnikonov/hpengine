@@ -9,8 +9,16 @@ namespace HP1.Core
 {
     internal sealed class Msvcr70PowSse2
     {
-        public static double Pow(double x, double y) =>
-            BitConverter.Int64BitsToDouble((long)new Msvcr70PowSse2().Run((ulong)BitConverter.DoubleToInt64Bits(x), (ulong)BitConverter.DoubleToInt64Bits(y)));
+        public static double Pow(double x, double y)
+        {
+            // NOT ORIGINAL, allocation only: one machine state per thread, set back to a new one's before each call
+            Msvcr70PowSse2 m = t_m ??= new Msvcr70PowSse2();
+            m.eax = m.ecx = m.edx = m.esi = m.edi = 0; m.esp = 0x100;
+            m.cf = m.zf = m.sf = m.of = false;
+            Array.Clear(m.x); Array.Clear(m.stack);
+            return BitConverter.Int64BitsToDouble((long)m.Run((ulong)BitConverter.DoubleToInt64Bits(x), (ulong)BitConverter.DoubleToInt64Bits(y)));
+        }
+        [ThreadStatic] static Msvcr70PowSse2 t_m;
 
         const uint TabLo = 0x7c042c40, TabHi = 0x7c046570;
         uint eax, ecx, edx, esi, edi, esp = 0x100;

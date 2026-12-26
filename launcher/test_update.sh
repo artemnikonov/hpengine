@@ -451,6 +451,10 @@ D1=$(chosen hp1-dir.txt "$HD/game"); D2=$(chosen hp2-dir.txt "$HD/HP2Data/game")
     && [ "$("$L" --setup-args 3 /a | paste -sd'|' -)" = "--game|hp3|--dest|$D3|/a" ] \
     && [ "$("$L" --setup-args 1 --language fr /a | paste -sd'|' -)" = "--game|hp2|--dest|$D2|--language|fr|/a" ] \
     && ok hp2_setup_arguments || bad "hp2_setup_arguments: $("$L" --setup-args 1 /a | paste -sd'|' -)"
+# A setup that ended without an ERROR line (issue #35): its last three unrecognised lines are in the banner.
+got=$("$L" --setup-stopped 6 one "IOException: two" "at three" "at four")
+[ "$got" = "The setup stopped unexpectedly (code 6). Its output: IOException: two | at three | at four" ] \
+    && ok setup_stopped_shows_output || bad "setup_stopped_shows_output: '$got'"
 # The game-error banner's × (author 2026-11-17): a pad target; B on it clears the HP1 tab's error only (HP2's stays).
 "$L" --pad-check | grep -qx 'banner_b: dismiss_target=1 hp1=- hp2=e2 dismiss_after=0' && ok pad_b_dismisses_banner || bad pad_b_dismisses_banner
 "$L" --pad-check | grep -q '^start: focus=play ring=0' && "$L" --pad-check | grep -q '^up: focus=menu ring=1' && ok pad_ring_after_first_press || bad pad_ring_after_first_press
@@ -528,6 +532,29 @@ ks=$("$L" --data-start "$K/swift/app" "$K/swift/profile/HPEngine" /usr/bin/false
 [ "$("$L" --data-ended 0 "$K/swift/profile/HPEngine" "$K/swift/app" "$K/swift/profile/HPEngine")" = restart ] \
     && [ "$("$L" --data-ended 0 "$K/swift/disk/Data" "$K/swift/app" "$K/swift/profile/HPEngine")" = stay ] \
     && [ "$("$L" --data-ended 1 "$K/swift/disk/Data" "$K/swift/app" "$K/swift/profile/HPEngine")" = restart ] && ok data_change_ended_restart || bad data_change_ended_restart
+# An older copy is not adopted without saying so (review of 1.5.0, D4.2): a move killed before the switch leaves a complete
+# copy; the player plays on; the folder chosen again is "adopt", and the owner's plan carries both dates, which the question names.
+O="$T/dataolder"; DT --data-killed "$O" switch > /dev/null || bad data_older_setup
+echo "a later save" > "$O/profile/HPEngine/game/Save/save0.hp1sav"; touch -t 203001010000 "$O/profile/HPEngine/game/Save/save0.hp1sav"
+plan=$(SETUPDLL --data check "$O/app" "$O/profile/HPEngine" custom "$O/disk/Data" | tail -1)
+q=$("$L" --data-question "$plan")
+[ "$(printf '%s' "$plan" | cut -f1,6)" = "PLAN adopt	2030-01-01 00:00" ] && printf '%s' "$plan" | cut -f7 | grep -qE '^20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$' \
+    && [ "$(printf '%s\n' "$q" | head -1)" = "Use the data in this folder?" ] && printf '%s' "$q" | grep -q "is newer (last changed 2030-01-01 00:00)" \
+    && printf '%s' "$q" | grep -qF "$O/disk/Data already holds HPEngine data, last changed $(printf '%s' "$plan" | cut -f7)." \
+    && "$L" --data-question "PLAN adopt	/a	/b	0	5	-	-" | grep -q "/b already holds HPEngine data. HPEngine will use it as it is. Your current data stays in /a." \
+    && ok data_older_copy_question || bad "data_older_copy_question: '$plan' / '$q'"
+# The start after a move into a chosen folder was killed mid-copy (review of 1.5.0, D4.1): the folder in use names the
+# folder the move went to; the Launcher asks the owner (HP1Setup --data pending) only then, and shows the question with both
+# folders; "Remove Copy" is the owner's --data discard: the copy goes by its journal, the data in use is untouched.
+I="$T/datapending"; DT --data-killed "$I" "copied game/Save/save0.hp1sav" > /dev/null || bad data_interrupted_setup
+pi=$("$L" --data-interrupted "$I/app" "$I/profile/HPEngine" /usr/bin/env dotnet run --no-build --project "$HERE/HP1Setup" -c Release -- 2>/dev/null)
+po=$(SETUPDLL --data pending "$I/app" "$I/profile/HPEngine" | tail -1)
+[ "$(printf '%s\n' "$pi" | sed -n 1,2p | paste -sd/ -)" = "pending asked/$I/disk/Data" ] && [ "$(printf '%s' "$po" | cut -f1)" = "PENDING $I/disk/Data" ] \
+    && printf '%s' "$pi" | grep -qF "The move of your data to $I/disk/Data was interrupted, and an unfinished copy (1 MB) was left there. Nothing was lost: HPEngine still uses $I/profile/HPEngine." \
+    && [ -f "$I/disk/Data/game/Save/save0.hp1sav" ] && [ -f "$I/disk/Data/.hpengine-move" ] && ok data_interrupted_asked_at_start || bad "data_interrupted_asked_at_start: '$pi' / '$po'"
+[ "$(SETUPDLL --data discard "$I/app" "$I/profile/HPEngine" | grep -v '^LOG ')" = "DONE $I/disk/Data" ] && [ ! -e "$I/disk/Data" ] && [ ! -e "$I/profile/HPEngine/.hpengine-move.to" ] \
+    && [ "$(cat "$I/profile/HPEngine/game/Save/save0.hp1sav")" = "slot one" ] && [ "$(SETUPDLL --data pending "$I/app" "$I/profile/HPEngine")" = NONE ] \
+    && [ "$("$L" --data-interrupted "$I/app" "$I/profile/HPEngine" /usr/bin/false)" = none ] && ok data_interrupted_remove_copy || bad data_interrupted_remove_copy
 "$L" --data-texts > "$T/dtswift"; DT --data-texts > "$T/dtowner"
 cmp -s "$T/dtswift" "$T/dtowner" && grep -qx 'size 3865470566	3.6 GB' "$T/dtswift" && [ "$(grep -c '^error ' "$T/dtswift")" = 12 ] && ok data_texts_as_owner || { bad data_texts_as_owner; diff "$T/dtswift" "$T/dtowner" | head -5; }
 mkdir -p "$T/res/shots"; cp "$HERE"/shots/*.jpg "$T/res/shots/"

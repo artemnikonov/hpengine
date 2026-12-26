@@ -132,6 +132,12 @@ namespace HP1.UEScript.Render
         public float[] View = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
         // View is shared with the copy: it is never written in place (SetTransform 1 stores a new array, Compile only reads it)
         public UE2MaterialState Clone() => (UE2MaterialState)MemberwiseClone();
+        public UE2MaterialState CopyFrom(UE2MaterialState o)
+        {
+            DetailEnable = o.DetailEnable; UseDynamicLighting = o.UseDynamicLighting; UseStaticLighting = o.UseStaticLighting;
+            Modulate2X = o.Modulate2X; LightingOnly = o.LightingOnly; Lightmap = o.Lightmap; View = o.View;
+            return this;
+        }
     }
 
     // Core's SetMaterial: compiles the material with UEMaterialCompiler under the recorded interface state, the device caps
@@ -259,7 +265,7 @@ namespace HP1.UEScript.Render
             if (_depth > 0)
             {
                 var saved = (_cfg.DetailEnable, _cfg.UseDynamicLighting, _cfg.UseStaticLighting, _cfg.Modulate2X, _cfg.LightingOnly, _cfg.Lightmap,
-                             (uint[])_cfg.Camera.Clone(), _cfg.UseFallbacks, _cfg.Time, _cfg.ShadowGet);
+                             UE2TickScratch.Copy(_cfg.Camera), _cfg.UseFallbacks, _cfg.Time, _cfg.ShadowGet);
                 while (_nested.Count < _depth) _nested.Add(new UEMaterialCompiler(_cfg, _defaultMaterial));
                 var outer = _compiler;
                 _compiler = _nested[_depth - 1];
@@ -341,9 +347,11 @@ namespace HP1.UEScript.Render
         // keeps its own list, as a new one per compile did, and reads ShadowGet when called)
         Func<UEMaterialNode, UEMaterialNode> ShadowGetFor(UE2RenderList list)
         {
-            if (_sgFn is null || !ReferenceEquals(_sgList, list)) { _sgList = list; _sgFn = n => ShadowGet(list, n); }
+            if (_sgFn is null || !ReferenceEquals(_sgList, list)) { _sgList = list; _sgFn = NewShadowGet(list); }
             return _sgFn;
         }
+        // apart: a lambda's captured variable makes its holder object at the method's entry, on every call
+        Func<UEMaterialNode, UEMaterialNode> NewShadowGet(UE2RenderList list) => n => ShadowGet(list, n);
         UE2RenderList _sgList; Func<UEMaterialNode, UEMaterialNode> _sgFn;
 
         UEMaterialPass[] CompileNode(UEMaterialNode node)
@@ -418,42 +426,45 @@ namespace HP1.UEScript.Render
         // a function of the key and the slot)
         void Store(UEMaterialNode slot, uint canvasKey, UEMaterialPass[] p)
         {
-            var nodes = new List<UEMaterialNode>();
-            var seen = new HashSet<UEMaterialNode>(ReferenceEqualityComparer.Instance);
-            void Walk(UEMaterialNode x) { if (x is null || !seen.Add(x)) return; nodes.Add(x); foreach (UEMaterialNode c in x.R.Values) Walk(c); }
+            List<UEMaterialNode> nodes = _walkNodes; nodes.Clear(); _walkSeen.Clear();
             Walk(slot); Walk(_defaultMaterial);
-            var versions = new int[nodes.Count];
-            for (int i = 0; i < versions.Length; i++) versions[i] = nodes[i].Version;
             // the slot's other entries of this binder and epoch, newest first, without the one of this key; at most MemoEntries
-            BindMemo head = null, tail = null; int kept = 1;
+            BindMemo head = null, tail = null, replaced = null; int kept = 1;
             for (BindMemo e = slot.BindMemo as BindMemo, next; e is not null && kept < MemoEntries; e = next)
             {
                 next = e.Next;
-                if (e.Binder != _id || e.FrozenEpoch != _frozenEpoch || SameKey(e, canvasKey)) continue;
+                if (e.Binder != _id || e.FrozenEpoch != _frozenEpoch) continue;
+                if (SameKey(e, canvasKey)) { replaced ??= e; continue; }
                 e.Next = null;
                 if (tail is null) head = e; else tail.Next = e;
                 tail = e; kept++;
             }
-            slot.BindMemo = new BindMemo
-            {
-                Next = head,
-                Binder = _id,
-                DetailEnable = _cfg.DetailEnable,
-                UseDynamicLighting = _cfg.UseDynamicLighting,
-                UseStaticLighting = _cfg.UseStaticLighting,
-                Modulate2X = _cfg.Modulate2X,
-                LightingOnly = _cfg.LightingOnly,
-                Lightmap = _cfg.Lightmap,
-                UseFallbacks = _cfg.UseFallbacks,
-                Camera = _cfg.CameraRead ? (uint[])_cfg.CameraRaw.Clone() : null,
-                TimeRead = _cfg.TimeRead,
-                Time = _cfg.TimeRaw,
-                Nodes = nodes.ToArray(),
-                Versions = versions,
-                FrozenEpoch = _frozenEpoch,
-                Passes = p,
-                CanvasKey = canvasKey,
-            };
+            // allocation only: the entry of this key that the new one replaces (a material whose compile reads the time or the
+            // camera is stored again every frame) is written over, with its arrays where their lengths fit; nothing but the
+            // slot's chain refers to an entry (Lookup's caller takes Passes, an array this never writes into)
+            BindMemo m = replaced ?? new BindMemo();
+            m.Next = head;
+            m.Binder = _id;
+            m.DetailEnable = _cfg.DetailEnable; m.UseDynamicLighting = _cfg.UseDynamicLighting; m.UseStaticLighting = _cfg.UseStaticLighting;
+            m.Modulate2X = _cfg.Modulate2X; m.LightingOnly = _cfg.LightingOnly; m.Lightmap = _cfg.Lightmap; m.UseFallbacks = _cfg.UseFallbacks;
+            if (!_cfg.CameraRead) m.Camera = null;
+            else if (m.Camera is { Length: 16 } cam) Array.Copy(_cfg.CameraRaw, cam, 16);
+            else m.Camera = (uint[])_cfg.CameraRaw.Clone();
+            m.TimeRead = _cfg.TimeRead; m.Time = _cfg.TimeRaw;
+            if (m.Nodes is null || m.Nodes.Length != nodes.Count) { m.Nodes = new UEMaterialNode[nodes.Count]; m.Versions = new int[nodes.Count]; }
+            for (int i = 0; i < m.Nodes.Length; i++) { m.Nodes[i] = nodes[i]; m.Versions[i] = nodes[i].Version; }
+            m.FrozenEpoch = _frozenEpoch; m.Passes = p; m.CanvasKey = canvasKey;
+            slot.BindMemo = m;
+            nodes.Clear(); _walkSeen.Clear();
+        }
+        // Store's walk (no compile runs inside it)
+        readonly List<UEMaterialNode> _walkNodes = new();
+        readonly HashSet<UEMaterialNode> _walkSeen = new(ReferenceEqualityComparer.Instance);
+        void Walk(UEMaterialNode x)
+        {
+            if (x is null || !_walkSeen.Add(x)) return;
+            _walkNodes.Add(x);
+            foreach (UEMaterialNode c in x.R.Values) Walk(c);
         }
 
         static void CheckHit(UEMaterialNode node, BindMemo hit, UEMaterialPass[] p, bool cacheable)
@@ -551,6 +562,18 @@ namespace HP1.UEScript.Render
             // the node's R values in order as of the node's Version KidsVersion (allocation and lookup only: R changes only
             // through UEMaterialFields, which bumps Version on every change; -1: not taken)
             public UEMaterialNode[] Kids; public int KidsVersion = -1;
+            // allocation only: the read this one replaced, emptied and filled again by the node's next re-read (an object
+            // script writes every tick is read again every frame); the snapshots of its lists by length, for Watch
+            public Read Spare;
+            public readonly List<object[]> FreeItems = new();
+            public void Reset()
+            {
+                V.Clear(); R.Clear(); Bags.Clear();
+                FreeItems.Clear();
+                foreach (var w in Lists) FreeItems.Add(w.Items);
+                Lists.Clear();
+                KidsVersion = -1; Spare = null;
+            }
             public bool Changed()
             {
                 foreach (var (bag, ver) in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Bags)) if (bag.Version != ver) return true;
@@ -618,7 +641,8 @@ namespace HP1.UEScript.Render
             if (old.Changed())
             {
                 Rereads++;
-                Read now = ReadObject(Objects[n]);
+                Read now = ReadObject(Objects[n], old.Spare);
+                old.Spare = null; now.Spare = old;
                 n.GraphRead = cur = now;
                 now.Stamp = _stamp;
                 foreach (var kv in now.V) if (!old.V.TryGetValue(kv.Key, out uint was) || was != kv.Value) n.V[kv.Key] = kv.Value;
@@ -630,27 +654,64 @@ namespace HP1.UEScript.Render
             // before its own children (the stamp), so the walk reads the values in place, in the same order
             if (cur.KidsVersion != n.Version || cur.Kids is null)
             {
-                var kids = n.R.Count == 0 ? Array.Empty<UEMaterialNode>() : new UEMaterialNode[n.R.Count];
+                var kids = n.R.Count == 0 ? Array.Empty<UEMaterialNode>() : cur.Kids is { } was && was.Length == n.R.Count ? was : new UEMaterialNode[n.R.Count];
                 int k = 0; foreach (UEMaterialNode c in n.R.Values) kids[k++] = c;
                 cur.Kids = kids; cur.KidsVersion = n.Version;
             }
             foreach (UEMaterialNode c in cur.Kids) Refresh(c);
         }
 
-        Read ReadObject(UEObject o)
+        // reuse: a read no node holds any more, filled again (null: a new one)
+        Read ReadObject(UEObject o, Read reuse = null)
         {
-            var rd = new Read(this);
+            Read rd = reuse ?? new Read(this);
+            if (reuse is not null) rd.Reset();
             rd.Bags.Add((o.Props, o.Props.Version));
-            for (UELib.Core.UClass c = o.Class; c != null; c = UEInterpreter.CanonicalSuper(c))
-                foreach (var (p, name, outer) in FieldsOf(c))
-                {
-                    object v = o.Props.TryGetValue(UEObject.PropKey(o.Class, outer, name), out object x) ? x : null;
-                    if (p.ArrayDim <= 1) { Put(rd, name, p, v); continue; }
-                    var list = v as System.Collections.IList;
-                    if (list != null) Watch(rd, list);
-                    for (int k = 0; k < p.ArrayDim; k++) Put(rd, $"{name}[{k}]", p, list != null && k < list.Count ? list[k] : null);
-                }
+            foreach (var (p, name, propKey) in PlanOf(o.Class))
+            {
+                object v = o.Props.TryGetValue(propKey, out object x) ? x : null;
+                if (p.ArrayDim <= 1) { Put(rd, name, p, v); continue; }
+                var list = v as System.Collections.IList;
+                if (list != null) Watch(rd, list);
+                for (int k = 0; k < p.ArrayDim; k++) Put(rd, Key(name, '[', k), p, list != null && k < list.Count ? list[k] : null);
+            }
             return rd;
+        }
+
+        // An object class's properties as ReadObject walks them - the class's own, then each super's (FieldsOf) - with the
+        // key of each in the object's bag (UEObject.PropKey: a function of the object's class, the declaring class and the
+        // name), made once per class.
+        readonly Dictionary<UELib.Core.UClass, (UELib.Core.UProperty P, string Name, string PropKey)[]> _plans = new(ReferenceEqualityComparer.Instance);
+        (UELib.Core.UProperty P, string Name, string PropKey)[] PlanOf(UELib.Core.UClass cls)
+        {
+            if (_plans.TryGetValue(cls, out var plan)) return plan;
+            var l = new List<(UELib.Core.UProperty, string, string)>();
+            for (UELib.Core.UClass c = cls; c != null; c = UEInterpreter.CanonicalSuper(c))
+                foreach (var (p, name, outer) in FieldsOf(c)) l.Add((p, name, UEObject.PropKey(cls, outer, name)));
+            return _plans[cls] = l.ToArray();
+        }
+
+        // The field keys "<name>[k]" (sep '['), "<name>#k" ('#') and "<name>.<member>", each text made once
+        readonly Dictionary<(string, char, int), string> _indexKeys = new();
+        readonly Dictionary<(string, string), string> _memberKeys = new();
+        string Key(string name, char sep, int k)
+        {
+            if (_indexKeys.TryGetValue((name, sep, k), out string s)) return s;
+            return _indexKeys[(name, sep, k)] = sep == '[' ? $"{name}[{k}]" : $"{name}#{k}";
+        }
+        string Key(string name, string member)
+        {
+            if (_memberKeys.TryGetValue((name, member), out string s)) return s;
+            return _memberKeys[(name, member)] = $"{name}.{member}";
+        }
+        // A struct's fields in UStruct::SerializeBin's order with their names, read once per struct (as FieldsOf)
+        readonly Dictionary<UELib.Core.UStruct, (UELib.Core.UProperty P, string Name)[]> _structFields = new(ReferenceEqualityComparer.Instance);
+        (UELib.Core.UProperty P, string Name)[] StructFieldsOf(UELib.Core.UStruct def)
+        {
+            if (_structFields.TryGetValue(def, out var f)) return f;
+            var l = new List<(UELib.Core.UProperty, string)>();
+            foreach (UELib.Core.UProperty p in UEObject.SerializeBinFields(def)) l.Add((p, p.Name.ToString()));
+            return _structFields[def] = l.ToArray();
         }
 
         // A class's own properties in declaration order with their names, read once per class (a loaded class's field list
@@ -666,7 +727,10 @@ namespace HP1.UEScript.Render
 
         static void Watch(Read rd, System.Collections.IList list)
         {
-            var items = new object[list.Count];
+            object[] items = null;
+            for (int i = rd.FreeItems.Count - 1; i >= 0 && items is null; i--)
+                if (rd.FreeItems[i].Length == list.Count) { items = rd.FreeItems[i]; rd.FreeItems.RemoveAt(i); }
+            items ??= new object[list.Count];
             list.CopyTo(items, 0);
             rd.Lists.Add((list, items, list is List<object> typed ? ListVersions.Of(typed) : -1));
         }
@@ -705,7 +769,7 @@ namespace HP1.UEScript.Render
                     {
                         var list = v as System.Collections.IList;
                         n.V[key] = (uint)(list?.Count ?? 0);
-                        if (list != null) { Watch(n, list); for (int k = 0; k < list.Count; k++) Put(n, $"{key}#{k}", ap.InnerProperty, list[k]); }
+                        if (list != null) { Watch(n, list); for (int k = 0; k < list.Count; k++) Put(n, Key(key, '#', k), ap.InnerProperty, list[k]); }
                         return;
                     }
                 case UELib.Core.UStructProperty sp:
@@ -713,11 +777,8 @@ namespace HP1.UEScript.Render
                         if (v is null) return;
                         if (v is UEObject sb) n.Bags.Add((sb.Props, sb.Props.Version));
                         var (def, _) = ShippedLayout.ResolveStruct(sp.Struct);
-                        foreach (UELib.Core.UProperty f in UEObject.SerializeBinFields(def))
-                        {
-                            string fn = f.Name.ToString();
-                            Put(n, $"{key}.{fn}", f, v is UEObject bag ? bag.GetProp(fn) : UEValue.GetStructMember(v, fn));
-                        }
+                        foreach (var (f, fn) in StructFieldsOf(def))
+                            Put(n, Key(key, fn), f, v is UEObject bag ? bag.GetProp(fn) : UEValue.GetStructMember(v, fn));
                         return;
                     }
                 default: return;   // names, strings, delegates, classes: the compiler reads none of a material's
@@ -728,7 +789,9 @@ namespace HP1.UEScript.Render
     // The recorder: one method per slot, the original's argument order.
     public sealed class UE2RenderList
     {
-        public readonly List<UE2RenderCommand> Commands = new();
+        public readonly List<UE2RenderCommand> Commands;
+        // commands: an empty list to record into (the frame owner's kept one); null: a new list
+        public UE2RenderList(List<UE2RenderCommand> commands = null) { Commands = commands ?? new(); }
         // Cache ids the render device flushes after this list's commands (URenderDevice vtable +0x80 with the id, from the
         // vertex pool's tick: UE2SkeletalRender.EndScene). The frontend drops its cached resource for each.
         public readonly List<object> FlushedResources = new();
@@ -770,12 +833,20 @@ namespace HP1.UEScript.Render
             c.Slot = s; c.I = i ?? System.Array.Empty<int>(); c.F = f ?? System.Array.Empty<float>(); c.Ref = r;
             Commands.Add(c); OnCommand?.Invoke(c); return c;
         }
-        public void PushState() { Add(UE2RenderSlot.PushState); _msSaved.Push(_ms); _ms = _ms.Clone(); }
+        public void PushState()
+        {
+            Add(UE2RenderSlot.PushState); _msSaved.Push(_ms);
+            _ms = t_freeStates is { Count: > 0 } free ? free.Pop().CopyFrom(_ms) : _ms.Clone();
+        }
+        // allocation only: the state a PopState left (nothing but the list's _ms refers to a state) is the copy of a later PushState
+        [ThreadStatic] static Stack<UE2MaterialState> t_freeStates;
         // An empty stack: the original stops with GError "PopState stack underflow" [HP3 D3DDrv 0x1001dc62].
         public void PopState()
         {
             if (_msSaved.Count == 0) throw new InvalidOperationException("PopState stack underflow");
-            Add(UE2RenderSlot.PopState); _ms = _msSaved.Pop();
+            Add(UE2RenderSlot.PopState);
+            if ((t_freeStates ??= new()).Count < 64) t_freeStates.Push(_ms);
+            _ms = _msSaved.Pop();
         }
         // SetRenderTarget(FRenderTarget*) (slot 2): the frontend draws into the target object (UE2RenderTarget) until a
         // PopState restores the saved one. D3DDrv's answer (false when it cannot make the target) is not modelled: true.
@@ -813,7 +884,7 @@ namespace HP1.UEScript.Render
         public void SetTransform(int type, float[] matrix16)
         {
             Add(UE2RenderSlot.SetTransform, UE2FrameRecycle.Ints(type), UE2FrameRecycle.FloatsCopy(matrix16));
-            if (type == 1) _ms.View = (float[])matrix16.Clone();
+            if (type == 1) _ms.View = UE2TickScratch.Copy(matrix16);   // read by the SetMaterial compiles of this list's recording only
         }
         // NOT ORIGINAL, render only (D-93 "HP3 display interpolation"): SetTransform with UE2RenderCommand.InterpKey; inside
         // an FShadowRenderInterface only a world transform's, as InterpShadow (the bitmap's own view stays the tick's). InterpActor: the actor

@@ -21,7 +21,14 @@ namespace HP1.UEScript.Render
         public byte FrameBufferBlending;     // +0x40
         public uint Flags44;                 // +0x44: ZWrite 1, ZTest 2, AlphaTest 4, TwoSided 8
         public byte AlphaRef;                // +0x48
-        public override string ToString() => $"FinalBlend({FrameBufferBlending},{Flags44:x},{AlphaRef})";
+        public override string ToString()
+        {
+            ulong key = (ulong)Flags44 << 16 | (ulong)FrameBufferBlending << 8 | AlphaRef;
+            if (!s_texts.TryGetValue(key, out string t)) s_texts.TryAdd(key, t = $"FinalBlend({FrameBufferBlending},{Flags44:x},{AlphaRef})");
+            return t;
+        }
+        // the text per (flags, blending, alpha ref), made once (a copy is made per canvas flush and named in every frame)
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, string> s_texts = new();
     }
 
     // FCanvasUtil: one per canvas frame. The vertex stream it hands SetDynamicStream is itself.

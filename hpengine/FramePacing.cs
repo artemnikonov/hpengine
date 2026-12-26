@@ -71,20 +71,27 @@ namespace HPEngine
         public double RenderLate(double now) => double.IsNegativeInfinity(_lastRender) ? 0 : Math.Max(0, now - _lastRender - RenderStep);
         // THE FRAME GRID. A frame's time is a point of a grid of RenderStep (plus Slack of it), not the moment the loop got
         // to draw it: the display shows frames a refresh apart whenever the loop woke, so the time a frame interpolates at
-        // (Shown) advances by whole steps - the step nearest to `now`, at least one. A wake's lateness, the tick hand-off
-        // before the draw or a collector pause then do not move the picture's time (they did: Alpha(now)); a frame over half
-        // a step late takes the next point, as the refresh it reaches is the next one. Over Catchup steps behind (a load, a
-        // hold) the grid restarts at `now`. Not interpolating, a frame belongs to its tick and its time is `now`.
+        // (Shown) advances by whole steps. A wake's lateness or the tick hand-off before the draw then do not move the
+        // picture's time (they did: Alpha(now)). Not interpolating, a frame belongs to its tick and its time is `now`.
+        // THE GRID YIELDS: a frame half a step late or more restarts the grid at its own `now` (as until 1.4.5; DECISIONS
+        // 2026-12-25 "the frame grid yields again"). What makes a frame that late in steady play is the swapchain: the
+        // acquire of the frame before it was held to a refresh, or past one. The frame after it is then drawn in step with
+        // that refresh, and so are the frames of a full queue, each right after the refresh that let the one before it
+        // through; the full queue's run of long waits is what TakeFull counts. 1.5.0 kept the grid's own phase instead (a
+        // late frame took the nearest grid point): on a 120 Hz MacBook Pro the window thread then stayed in held acquires for
+        // whole sessions, 107 frames a second of 120 (issue #21).
         // The grid is Slack slower than the refresh so that it never runs ahead of the display and fills the VSYNC swapchain
         // (1.4.0, issue #21); a queue that is full anyway is emptied by `held` (PresentClock.TakeFull): the next frame waits
         // one step more, once, so one queued frame leaves unreplaced.
-        public const double Slack = 0.0005;
-        public const int Catchup = 8;
+        // HPENGINE_TEST_SLACK=<fraction> (a test hook, inert unset; printed by "[Pace] logic ..."): another Slack for one session,
+        // to tell whether the swapchain's holds follow the grid's slip against the display (one refresh per 1 / Slack frames).
+        public static readonly double Slack = double.TryParse(Environment.GetEnvironmentVariable("HPENGINE_TEST_SLACK"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double sl) && sl >= 0 && sl <= 0.01 ? sl : DefaultSlack;
+        public const double DefaultSlack = 0.0005;
         public double FrameTime(double now)
         {
             if (!Interpolates || double.IsNegativeInfinity(_lastRender)) return now;
-            double p = RenderStep * (1 + Slack), n = Math.Round((now - _lastRender) / p);
-            return n > Catchup ? now : _lastRender + Math.Max(1, n) * p;
+            double due = _lastRender + RenderStep * (1 + Slack);
+            return now - due < RenderStep / 2 ? due : now;
         }
         // The grid time of the next frame to be drawn: the due one's, else the point after the last frame's.
         public double NextFrameTime(double now) => !Interpolates || RenderDue(now) ? FrameTime(now) : _lastRender + RenderStep * (1 + Slack);
@@ -244,12 +251,17 @@ namespace HPEngine
     // as a queue. The display takes one queued frame per refresh; a refresh that finds none shows the previous frame again
     // (Empty: what the player sees as a repeated frame). A frame presented while Depth frames wait is held until the next
     // refresh (the acquire's wait, which the window loop then sees as on a display). A model: the real compositor is not it.
+    // Miss (HPENGINE_TEST_VSYNC_MISS=<n>, 0: none): the queue is full when the run starts, and of the refreshes a held
+    // present waits for, every n-th frees nothing, so that present waits a refresh more - what a 120 Hz MacBook Pro's run
+    // log shows of its display while the queue is full (issue #21, 1.5.1: one acquire in ten held for two refreshes; why
+    // the display does it is not known).
     public sealed class VsyncModel
     {
         public const int Depth = 2;   // CAMetalLayer: three drawables, one of them on the screen
         public static readonly double TestHz = double.TryParse(Environment.GetEnvironmentVariable("HPENGINE_TEST_VSYNC"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double hz) ? hz : 0;
-        readonly double _step; double _next = double.NaN; int _queued;
-        public int Empty, Held;
+        public static readonly int TestMiss = int.TryParse(Environment.GetEnvironmentVariable("HPENGINE_TEST_VSYNC_MISS"), out int miss) ? miss : 0;
+        readonly double _step; double _next = double.NaN; int _queued, _waited;
+        public int Empty, Held, Miss;
         public double LastShown;   // the refresh the last presented frame is shown at
         public VsyncModel(double hz) { _step = 1.0 / hz; }
         void Advance(double now)
@@ -259,10 +271,14 @@ namespace HPEngine
         // The seconds the acquire of a frame presented at `now` waits.
         public double Present(double now)
         {
-            if (double.IsNaN(_next)) _next = now + _step / 2;
+            if (double.IsNaN(_next)) { _next = now + _step / 2; if (Miss > 0) _queued = Depth; }
             Advance(now);
             double wait = 0;
-            if (_queued >= Depth) { wait = _next - now; Advance(_next); Held++; }
+            if (_queued >= Depth)
+            {
+                if (Miss > 0 && ++_waited % Miss == 0) _next += _step;
+                wait = _next - now; Advance(_next); Held++;
+            }
             LastShown = _next + _queued * _step;
             _queued++;
             return wait;
@@ -372,6 +388,7 @@ namespace HPEngine
         public void Acquired(double start, double end)
         {
             LastWait = end - start;
+            Log(start, end);
             if (end - start < Held)
             {
                 _lastHeld = double.NaN;
@@ -417,7 +434,93 @@ namespace HPEngine
             _free = 0;
             if (++_full < Run << _times) return false;
             _full = 0; _times = Math.Min(_times + 1, 10);
+            if (Logging) { _wLeft++; _rLeft++; _leftPending = true; }
             return true;
+        }
+
+        // THE PRESENT LOG (a measurement, always on where frames reach a swapchain; it decides nothing). DECISIONS 2026-12-25
+        // "Missed refreshes outside rules 1-3": a hidden run has no swapchain, so the class `present` (a frame the swapchain
+        // held) is filled from ordinary play. Per Every seconds and per map one "[Present]" line: the acquires, how many waited
+        // (Held or more; half the asked step or more: "held"), the presents that came 1.5 steps or more after the previous
+        // one split by whether their own acquire held them, the steps the pacer left out (TakeFull) and how many of them
+        // ended the waits at once, and the GPU probe (Gpu). Per run of acquires that each waited RunWait or more one "[Held]"
+        // line (at most MaxRuns a session): its length, the waits (first ones, lowest, highest, last ones), the display's period
+        // as the run's acquires returned (they return when the display releases an image: a clock of the display itself),
+        // the left-out steps inside it (and after how many the next acquire was free), and the window thread's cadence just before it (the gaps between the starts of the
+        // acquires before the run: a frame that started late shows here).
+        public const double Every = 10, RunWait = 0.002;
+        public const int MaxRuns = 300, Listed = 6;
+        public bool Logging;   // set where frames reach a swapchain (a window; the hidden runs' swapchain models)
+        public string Map = "?";
+        public double Origin = double.NaN;   // the run clock's zero on the acquire's clock (the lines' t=); unset: the first acquire
+        double _wFrom = double.NaN, _wSum, _wMax, _lastStart = double.NaN, _lastEnd = double.NaN;
+        int _wN, _wWaited, _wHeld, _wLate, _wLateHeld, _wLeft, _wLeftEnded, _wRuns, _wRunMax, _wGpuN, _wGpuLate; double _wGpuMax;
+        bool _leftPending;
+        readonly double[] _before = new double[4], _firstWaits = new double[Listed], _lastWaits = new double[Listed], _beforeRun = new double[4];
+        int _rN, _rLeft, _rLeftEnded, _rLogged; double _rStart, _rFirstEnd, _rLastEnd, _rMin, _rMax, _rSum;
+        void Log(double start, double end)
+        {
+            if (!Logging) return;
+            double w = end - start, step = Asked > 0 ? 1 / Asked : 0;
+            if (double.IsNaN(Origin)) Origin = start;
+            if (double.IsNaN(_wFrom)) _wFrom = start;
+            _wN++; _wSum += w; if (w > _wMax) _wMax = w;
+            if (w >= Held) _wWaited++;
+            bool held = step > 0 && w >= step / 2;
+            if (held) _wHeld++;
+            if (step > 0 && !double.IsNaN(_lastEnd) && end - _lastEnd >= 1.5 * step) { _wLate++; if (held) _wLateHeld++; }
+            if (_leftPending) { _leftPending = false; if (!held) { _wLeftEnded++; _rLeftEnded++; } }
+            if (w >= RunWait)
+            {
+                if (_rN == 0) { _rStart = start; _rFirstEnd = end; _rMin = w; _rMax = w; _rSum = 0; _rLeft = _rLeftEnded = 0; Array.Copy(_before, _beforeRun, _before.Length); }
+                if (_rN < Listed) _firstWaits[_rN] = w;
+                _lastWaits[_rN % Listed] = w;
+                _rN++; _rLastEnd = end; _rSum += w; if (w < _rMin) _rMin = w; if (w > _rMax) _rMax = w;
+            }
+            else if (_rN > 0) EndRun();
+            if (!double.IsNaN(_lastStart)) { for (int i = 0; i < _before.Length - 1; i++) _before[i] = _before[i + 1]; _before[^1] = start - _lastStart; }
+            _lastStart = start; _lastEnd = end;
+            if (end - _wFrom >= Every) Window(end);
+        }
+        void EndRun()
+        {
+            _wRuns++; if (_rN > _wRunMax) _wRunMax = _rN;
+            if (_rN > 1 && _rLogged++ < MaxRuns)
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.Append(System.FormattableString.Invariant($"[Held] map={Map} t={_rStart - Origin:F2}s acquires={_rN} waits ms: first"));
+                for (int i = 0; i < Math.Min(_rN, Listed); i++) sb.Append(System.FormattableString.Invariant($" {_firstWaits[i] * 1000:F1}"));
+                sb.Append(System.FormattableString.Invariant($"; min {_rMin * 1000:F1} max {_rMax * 1000:F1} mean {_rSum / _rN * 1000:F1}; last"));
+                for (int i = Math.Max(0, _rN - Listed); i < _rN; i++) sb.Append(System.FormattableString.Invariant($" {_lastWaits[i % Listed] * 1000:F1}"));
+                // the display's period: the run's acquires returned one refresh apart each (whole refreshes at the asked rate)
+                double span = _rLastEnd - _rFirstEnd; int refreshes = Asked > 0 ? (int)Math.Round(span * Asked) : 0;
+                if (refreshes > 0) sb.Append(System.FormattableString.Invariant($"; display period {span / refreshes * 1000:F4} ms over {refreshes} refreshes (asked {1000 / Asked:F4})"));
+                sb.Append(System.FormattableString.Invariant($"; steps left out {_rLeft} (the next acquire under half a step after {_rLeftEnded}); starts before it, ms apart:"));
+                foreach (double g in _beforeRun) sb.Append(System.FormattableString.Invariant($" {g * 1000:F1}"));
+                Console.WriteLine(sb.ToString());
+            }
+            _rN = 0;
+        }
+        // The GPU probe: at the start of a window frame, whether the GPU had finished the previous one (its fence), `after`
+        // seconds after it was submitted. A frame not finished by then took the GPU that long or longer.
+        public void Gpu(bool finished, double after)
+        {
+            _wGpuN++;
+            if (!finished) { _wGpuLate++; if (after > _wGpuMax) _wGpuMax = after; }
+        }
+        void Window(double end)
+        {
+            if (_wN > 0)
+                Console.WriteLine(System.FormattableString.Invariant($"[Present] map={Map} {end - _wFrom:F1} s: acquires {_wN}, waited {_wWaited} (held {_wHeld}, max {_wMax * 1000:F1} ms, mean {_wSum / _wN * 1000:F2} ms); late presents {_wLate} (held by their acquire {_wLateHeld}); steps left out {_wLeft} (ended the waits {_wLeftEnded}); held runs {_wRuns} (longest {_wRunMax}); GPU not finished by the next frame {_wGpuLate} of {_wGpuN} (max {_wGpuMax * 1000:F1} ms after the submit)"));
+            _wFrom = end; _wN = _wWaited = _wHeld = _wLate = _wLateHeld = _wLeft = _wLeftEnded = _wRuns = _wRunMax = _wGpuN = _wGpuLate = 0; _wSum = _wMax = _wGpuMax = 0;
+        }
+        // a map change or the end of the run: the window so far is the old map's
+        public void Flush(string map = null)
+        {
+            if (map is not null && map == Map) return;
+            if (_rN > 0) EndRun();
+            if (!double.IsNaN(_lastEnd)) Window(_lastEnd);
+            if (map is not null) Map = map;
         }
 
         public void Reset() { _n = 0; _full = _free = _times = 0; _lastHeld = double.NaN; Hz = 0; }
@@ -877,17 +980,19 @@ namespace HPEngine
         static bool OneSided(NodePlanes m, int n) => (uint)n < (uint)m.BothSides.Length && !m.BothSides[n];
 
         // The union's one-sided nodes that one of the two ticks' eyes is not in front of: the only ones a display eye
-        // between them can be behind. nearBack: those of them a tick drew from behind.
-        static int[] Turning(NodePlanes m, DrawnWorld u, DrawnWorld a, DrawnWorld b, UEVector eyeA, UEVector eyeB, out HashSet<int> nearBack)
+        // between them can be behind. nearBack: those of them a tick drew from behind. Both are the window thread's
+        // scratch, owned by the one pair kept (_pair) and refilled for the next (a pair allocates nothing here).
+        static readonly List<int> _turning = new(), _dropped = new();
+        static readonly HashSet<int> _nearBack = new();
+        static List<int> Turning(NodePlanes m, DrawnWorld u, DrawnWorld a, DrawnWorld b, UEVector eyeA, UEVector eyeB, out HashSet<int> nearBack)
         {
-            nearBack = null;
-            _unionOut.Clear();
-            foreach (int n in u.Nodes) if (OneSided(m, n) && (!(PlaneDist(m, n, eyeA) > 0f) || !(PlaneDist(m, n, eyeB) > 0f))) _unionOut.Add(n);
-            foreach (int n in u.SkyWindows) if (OneSided(m, n) && (!(PlaneDist(m, n, eyeA) > 0f) || !(PlaneDist(m, n, eyeB) > 0f))) _unionOut.Add(n);
-            if (_unionOut.Count == 0) return Array.Empty<int>();
-            foreach (int n in _unionOut)
-                if (Array.IndexOf(a.BackNodes, n) >= 0 || Array.IndexOf(b.BackNodes, n) >= 0) (nearBack ??= new()).Add(n);
-            return _unionOut.ToArray();
+            nearBack = _nearBack;
+            _turning.Clear(); _nearBack.Clear();
+            foreach (int n in u.Nodes) if (OneSided(m, n) && (!(PlaneDist(m, n, eyeA) > 0f) || !(PlaneDist(m, n, eyeB) > 0f))) _turning.Add(n);
+            foreach (int n in u.SkyWindows) if (OneSided(m, n) && (!(PlaneDist(m, n, eyeA) > 0f) || !(PlaneDist(m, n, eyeB) > 0f))) _turning.Add(n);
+            foreach (int n in _turning)
+                if (Array.IndexOf(a.BackNodes, n) >= 0 || Array.IndexOf(b.BackNodes, n) >= 0) _nearBack.Add(n);
+            return _turning;
         }
 
         // FlashLog (a check aid; reads the frame as drawn, whatever AtEye did): the master view's one-sided polygons of a
@@ -909,15 +1014,17 @@ namespace HPEngine
             NodePlanes m = Facing;
             if (m is null || _pair is null || prev is null || cur is null) return "facing: off";
             float D(int n, UEVector o) { UEVector p = m.Normal[n]; return ((o.z * p.z + o.y * p.y) + o.x * p.x) - m.W[n]; }
-            var sb = new System.Text.StringBuilder($"facing: turning {_pair.Turning?.Length ?? -1}, frames dropped so far {FacingDropped}:");
+            static bool Has(IReadOnlyList<DrawnWorld> d, int n, bool back = false) => d is { Count: > 0 } && (back ? d[0].BackNodes : d[0].Nodes).Contains(n);
+            var sb = new System.Text.StringBuilder($"facing: turning {_pair.Turning?.Count ?? -1}, frames dropped so far {FacingDropped}:");
             if (_pair.Turning is not null) foreach (int n in _pair.Turning.Take(12)) sb.Append(FormattableString.Invariant($" n{n}({D(n, prev.Camera.Location):F2},{D(n, eye):F2},{D(n, cur.Camera.Location):F2})"));
             sb.Append(" near:");
             int k = 0;
-            foreach (int n in _pair.Drawn[0].Nodes)
+            // a tick that drew no world (the menu over the screen) has no set to name
+            if (_pair.Drawn is { Count: > 0 } pairDrawn) foreach (int n in pairDrawn[0].Nodes)
             {
                 if ((uint)n >= (uint)m.BothSides.Length) continue;
                 float d = D(n, eye);
-                if (MathF.Abs(d) < near && k++ < 12) sb.Append(FormattableString.Invariant($" n{n}{(m.BothSides[n] ? "*" : "")}({D(n, prev.Camera.Location):F2},{d:F2},{D(n, cur.Camera.Location):F2}{(prev.Drawn[0].Nodes.Contains(n) ? "a" : "")}{(cur.Drawn[0].Nodes.Contains(n) ? "c" : "")}{(_pair.Drawn[0].BackNodes.Contains(n) ? "B" : "")})"));
+                if (MathF.Abs(d) < near && k++ < 12) sb.Append(FormattableString.Invariant($" n{n}{(m.BothSides[n] ? "*" : "")}({D(n, prev.Camera.Location):F2},{d:F2},{D(n, cur.Camera.Location):F2}{(Has(prev.Drawn, n) ? "a" : "")}{(Has(cur.Drawn, n) ? "c" : "")}{(Has(pairDrawn, n, back: true) ? "B" : "")})"));
             }
             return sb.ToString();
         }
@@ -928,23 +1035,31 @@ namespace HPEngine
         public static int FacingDropped, FacingPairs, LastDropped;
         static IReadOnlyList<DrawnWorld> AtEye(IReadOnlyList<DrawnWorld> drawn, PairUnion u, UEVector eye)
         {
-            NodePlanes m = Facing;
-            int[] turning = u.Turning;
+            NodePlanes m = u.Facing;
+            List<int> turning = u.Turning;
             LastDropped = 0;
-            if (m is null || turning is null || turning.Length == 0 || drawn is null || drawn.Count == 0 || IgnoreFacing) return drawn;
-            _unionNot.Clear();
+            if (m is null || turning is null || turning.Count == 0 || drawn is null || drawn.Count == 0 || IgnoreFacing) return drawn;
+            _dropped.Clear();
             foreach (int n in turning)
             {
                 float dist = PlaneDist(m, n, eye);
-                if (!(dist > 0f) && !(-1f <= dist && u.NearBack is not null && u.NearBack.Contains(n))) _unionNot.Add(n);
+                if (!(dist > 0f) && !(-1f <= dist && u.NearBack.Contains(n))) _dropped.Add(n);
             }
-            if (_unionNot.Count == 0) return drawn;
-            FacingDropped++; LastDropped = _unionNot.Count;
+            if (_dropped.Count == 0) return drawn;
+            FacingDropped++; LastDropped = _dropped.Count;
+            // The set depends on the pair and on which of its turning polygons are dropped: built once and shared by the
+            // pair's display frames that drop the same ones (a display frame of a known pair allocates nothing here).
+            if (u.AtEye is not null)
+                foreach ((int[] dropped, DrawnWorld[] set) in u.AtEye)
+                    if (System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_dropped).SequenceEqual(dropped)) return set;
+            _unionNot.Clear();
+            foreach (int n in _dropped) _unionNot.Add(n);
             DrawnWorld d = drawn[0];
             var r = new DrawnWorld[drawn.Count];
             for (int i = 1; i < r.Length; i++) r[i] = drawn[i];
             r[0] = new DrawnWorld(Array.FindAll(d.Nodes, n => !_unionNot.Contains(n)), d.Movers, Array.FindAll(d.SkyWindows, n => !_unionNot.Contains(n)),
                 Array.FindAll(d.BackNodes, n => !_unionNot.Contains(n)), d.Reflagged, d.Lumos);
+            (u.AtEye ??= new()).Add((_dropped.ToArray(), r));
             return r;
         }
 
@@ -987,7 +1102,7 @@ namespace HPEngine
                 drawn,
                 lerps ? u.Textures : cur.DrawnTextures,
                 cur.AudioCallStops, cur.AudioMixDt, cur.DrawOrder, cur.CanvasScale, cur.TextureFrames, cur.ScriptedTexels,
-                cur.PointerTracing, cur.PlayerControl, cur.PrecacheBits, cur.CanvasFovAngle, cur.CanvasFrameSize)
+                cur.PointerTracing, cur.PlayerControl, cur.PrecacheBits, cur.CanvasFovAngle, cur.CanvasFrameSize, cur.PointerTracePoint)
             { Arrays = cur.Arrays };
         }
         static WorldFrame _pairPrev, _pairCur;
@@ -1000,7 +1115,9 @@ namespace HPEngine
             public IReadOnlyList<DrawnWorld> PrevDrawn, CurDrawn, Drawn;
             public IReadOnlyList<string> PrevTextures, CurTextures, Textures;
             public bool SameTree;
-            public int[] Turning; public HashSet<int> NearBack;   // AtEye: the master view's nodes one of the two eyes is not in front of; those a tick drew from behind
+            public NodePlanes Facing;   // the level's planes Turning was made with (part of the key: another level's planes are another pair)
+            public List<int> Turning; public HashSet<int> NearBack;   // AtEye: the master view's nodes one of the two eyes is not in front of; those a tick drew from behind
+            public List<(int[] Dropped, DrawnWorld[] Set)> AtEye;   // AtEye's sets of this pair, by the turning polygons dropped
         }
         static PairUnion _pair;
 
@@ -1009,7 +1126,7 @@ namespace HPEngine
         static PairUnion UnionOf(WorldFrame prev, WorldFrame cur, bool sameTree)
         {
             PairUnion u = _pair;
-            if (u is not null && u.SameTree == sameTree && ReferenceEquals(u.PrevDrawn, prev.Drawn) && ReferenceEquals(u.CurDrawn, cur.Drawn)
+            if (u is not null && u.SameTree == sameTree && ReferenceEquals(u.Facing, Facing) && ReferenceEquals(u.PrevDrawn, prev.Drawn) && ReferenceEquals(u.CurDrawn, cur.Drawn)
                 && ReferenceEquals(u.PrevTextures, prev.DrawnTextures) && ReferenceEquals(u.CurTextures, cur.DrawnTextures))
                 return u;
             _pair = u = new PairUnion
@@ -1019,6 +1136,7 @@ namespace HPEngine
                 PrevTextures = prev.DrawnTextures,
                 CurTextures = cur.DrawnTextures,
                 SameTree = sameTree,
+                Facing = Facing,
                 Drawn = Drawn(prev.Drawn, cur.Drawn, sameTree),
                 Textures = cur.DrawnTextures.Union(prev.DrawnTextures, StringComparer.OrdinalIgnoreCase).ToArray(),
             };
@@ -1027,7 +1145,7 @@ namespace HPEngine
             if (Facing is { } m && u.Drawn is { Count: > 0 } && prev.Drawn is { Count: > 0 } pd && cur.Drawn is { Count: > 0 } cd)
             {
                 u.Turning = Turning(m, u.Drawn[0], pd[0], cd[0], prev.Camera.Location, cur.Camera.Location, out u.NearBack);
-                if (u.Turning.Length > 0) FacingPairs++;
+                if (u.Turning.Count > 0) FacingPairs++;
             }
             return u;
         }
@@ -1051,7 +1169,7 @@ namespace HPEngine
                 f.Views, f.MeshPoses, f.SpriteActors,
                 f.AudioChannels, f.AudioResumeSerial, f.ActorViews, f.Coronas, f.EnhancedVisuals,
                 f.Drawn, f.DrawnTextures, f.AudioCallStops, f.AudioMixDt, f.DrawOrder, f.CanvasScale, f.TextureFrames, f.ScriptedTexels,
-                f.PointerTracing, f.PlayerControl, f.PrecacheBits, f.CanvasFovAngle, f.CanvasFrameSize)
+                f.PointerTracing, f.PlayerControl, f.PrecacheBits, f.CanvasFovAngle, f.CanvasFrameSize, f.PointerTracePoint)
             { Arrays = f.Arrays };
         }
 

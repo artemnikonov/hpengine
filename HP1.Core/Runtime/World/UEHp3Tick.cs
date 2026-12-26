@@ -175,6 +175,7 @@ namespace HP1.UEScript
         public int InTick { get => Level is null ? _inTick : Level.InTick ? 1 : 0; set { if (Level is null) _inTick = value; else Level.InTick = value != 0; } }   // 0xfc
         public int Ticked { get => Level is null ? _ticked : Level.Ticked ? 1 : 0; set { if (Level is null) _ticked = value; else Level.Ticked = value != 0; } }   // 0x100
         public int FirstDynamicActor { get => Level is null ? _firstDynamicActor : Level.FirstDynamicActor; set { if (Level is null) _firstDynamicActor = value; else Level.FirstDynamicActor = value; } }   // 0x108
+        internal readonly List<Node> Nodes = new(); internal int NodesUsed;   // the list's nodes (allocation only)
         internal Node NewlySpawned;          // 0xf8: actors whose owner has not ticked yet, last deferred first
         float _timeDilation, _infoTimeSeconds; uint _f520, _f528; byte _netMode;
         public float TimeDilation { get => Level is null ? _timeDilation : UEHp3View.F(Info, K_TimeDilation); set { if (Level is null) _timeDilation = value; else UEHp3View.Set(Info, K_TimeDilation, value); } }   // LevelInfo 0x484
@@ -238,7 +239,21 @@ namespace HP1.UEScript
     {
         static void SetTicked(UEHp3TickActor a, UEHp3TickLevel l) => a.Set70(UEHp3TickActor.bTicked, l.Ticked != 0);
         static bool TickedThisFrame(UEHp3TickActor a, UEHp3TickLevel l) => (a.Has70(UEHp3TickActor.bTicked) ? 1 : 0) == l.Ticked;   // bTicked = bit 13
-        internal static void Defer(UEHp3TickActor a, UEHp3TickLevel l) => l.NewlySpawned = new UEHp3TickLevel.Node { Actor = a, Next = l.NewlySpawned };
+        internal static void Defer(UEHp3TickActor a, UEHp3TickLevel l)
+        {
+            // NOT ORIGINAL, allocation only: a node of the level's store; LevelTick takes the store back when it empties the list
+            if (l.NodesUsed == l.Nodes.Count) l.Nodes.Add(new UEHp3TickLevel.Node());
+            UEHp3TickLevel.Node n = l.Nodes[l.NodesUsed++];
+            n.Actor = a; n.Next = l.NewlySpawned;
+            l.NewlySpawned = n;
+        }
+        // LevelTick's `NewlySpawned = NULL` at the start of its actor pass: no list of the tick before is walked any more
+        static void DropNewlySpawned(UEHp3TickLevel l)
+        {
+            for (int i = 0; i < l.NodesUsed; i++) { l.Nodes[i].Actor = null; l.Nodes[i].Next = null; }
+            l.NodesUsed = 0;
+            l.NewlySpawned = null;
+        }
 
         // Original: Core.dll ?SizeSquared@FVector@@QBEMXZ [HP3 0x101041c0] — (x*x + y*y) + z*z, returned in the register.
         static double SizeSquared(float x, float y, float z) => ((double)x * x + (double)y * y) + (double)z * z;
@@ -265,7 +280,7 @@ namespace HP1.UEScript
 
             if (tickType != 0 && !h.IsPaused())
             {
-                l.NewlySpawned = null;
+                DropNewlySpawned(l);
                 int updated = 1;
                 h.KarmaTick(dt);
                 for (int i = l.FirstDynamicActor; i < l.ActorCount; i++)
@@ -302,7 +317,7 @@ namespace HP1.UEScript
             }
             else if (h.IsPaused())
             {
-                l.NewlySpawned = null;
+                DropNewlySpawned(l);
                 int updated = 1;
                 for (int i = l.FirstDynamicActor; i < l.ActorCount; i++)
                 {

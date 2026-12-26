@@ -1394,8 +1394,10 @@ namespace HP1.UEScript
 
         // The viewport's frame at its size now (SizeX / SizeY: ResizeViewport's, UEHp3Map.ToggleFullscreen); the finished frame
         // carries that size for the frontend's device.
+        static readonly int WatchTick = UEHp3AllocWatch.Site("EngineTick"), WatchFrame = UEHp3AllocWatch.Site("FrameBuild");   // EngineTick holds FrameBuild
         static UE2FinishedFrame FrameAtViewportSize(UEHp3Map m, string label)
         {
+            using var watch = UEHp3AllocWatch.Enter(WatchFrame);
             int w = m.SizeX, h = m.SizeY;
             var (ri, f, refused) = m.Draw(w, h);
             var frame = m.Frames.Finish($"{m.Name} {label}", ri, f, refused);
@@ -1447,7 +1449,10 @@ namespace HP1.UEScript
             UEHp3Map before = Map;
             int width = before.SizeX, height = before.SizeY;
             UE2FinishedFrame frame = null;
-            Map.EngineTick(dt, null, () => frame = FrameAtViewportSize(Map, $"tick {Ticks}"));
+            // NOT ORIGINAL, allocation only: the tick's working arrays (UE2TickScratch) are the next tick's again
+            bool scratch = HP1.UEScript.Render.UE2TickScratch.Begin();
+            try { using var watch = UEHp3AllocWatch.Enter(WatchTick); Map.EngineTick(dt, null, () => frame = FrameAtViewportSize(Map, $"tick {Ticks}")); }
+            finally { HP1.UEScript.Render.UE2TickScratch.End(scratch); }
             Ticks++;
             if (!ReferenceEquals(before, Map))
             {

@@ -15,9 +15,8 @@ namespace HPEngine.Input
         static SDL_Gamepad* _pad;
         static bool _init, _initOk;
 
-        public static bool Read(out UEInput.GamepadState s)
+        internal static bool IsConnected()
         {
-            s = default;
             if (!_init)
             {
                 _init = true;
@@ -37,6 +36,13 @@ namespace HPEngine.Input
                 if (_pad == null) return false;
                 Console.WriteLine($"[Input] gamepad opened: {SDL3.SDL_GetGamepadName(_pad)} (of {ids.Count})");   // run log: which device Core reads
             }
+            return true;
+        }
+
+        public static bool Read(out UEInput.GamepadState s)
+        {
+            s = default;
+            if (!IsConnected()) return false;
             s.LeftX = SDL3.SDL_GetGamepadAxis(_pad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFTX);
             s.LeftY = SDL3.SDL_GetGamepadAxis(_pad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFTY);
             s.RightX = SDL3.SDL_GetGamepadAxis(_pad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHTX);

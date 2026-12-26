@@ -83,11 +83,12 @@ namespace HP1.UEScript.Render
             p.FrustumPlanes[2] = Plane(o, v[2], v[1]);
             p.FrustumPlanes[3] = Plane(o, v[3], v[2]);
             p.FrustumPlanes[4] = Plane(o, v[0], v[3]);
-            float[] frame = UE2SkeletalMeshInstance.CoordsMatrix(new FCoords { Origin = o, X = c.Y, Y = new UEVector(-Z.x, -Z.y, -Z.z), Z = X });
+            float[] frame = UE2SkeletalMeshInstance.CoordsMatrix(new FCoords { Origin = o, X = c.Y, Y = new UEVector(-Z.x, -Z.y, -Z.z), Z = X }, UE2TickScratch.M16());
             float s = F(0.5 / tanF);
-            var proj = new float[16];
+            var proj = UE2TickScratch.M16();
             proj[0] = s; proj[5] = s; proj[8] = 0.5f; proj[9] = 0.5f; proj[10] = 1f; proj[15] = 1f;
-            p.Matrix = UEHp3Matrix.Mul(frame, proj);   // Core ??DFMatrix@@QBE?AV0@V0@@Z [HP3 0x10107e80]
+            // written into the projector's own array (nothing else holds it: the render info and the particle info copy it)
+            p.Matrix = UEHp3Matrix.Mul(frame, proj, p.Matrix is { Length: 16 } ? p.Matrix : null);   // Core ??DFMatrix@@QBE?AV0@V0@@Z [HP3 0x10107e80]
             for (int i = 0; i < 4; i++)
             {
                 UEVector n = UE2Math.SafeNormal(new UEVector(F((double)v[i].x - o.x), F((double)v[i].y - o.y), F((double)v[i].z - o.z)));
@@ -103,7 +104,7 @@ namespace HP1.UEScript.Render
                 int q = p.MaxTraceDistance / p.GradientVSize;
                 var g = new UEVector(F((double)L.x - F((double)X.x * q)), F((double)L.y - F((double)X.y * q)), F((double)L.z - F((double)X.z * q)));
                 float gs = F((double)(p.GradientVSize * p.MaxTraceDistance) / (p.GradientVSize - 2));
-                p.GradientMatrix = UE2SkeletalMeshInstance.CoordsMatrix(new FCoords { Origin = g, Y = UE2Math.Div(X, gs) });
+                p.GradientMatrix = UE2SkeletalMeshInstance.CoordsMatrix(new FCoords { Origin = g, Y = UE2Math.Div(X, gs) }, p.GradientMatrix is { Length: 16 } ? p.GradientMatrix : null);
             }
             p.Box = UE2Math.BoxInit();
             for (int i = 0; i < 8; i++) UE2Math.Add(ref p.Box, v[i]);
@@ -207,7 +208,7 @@ namespace HP1.UEScript.Render
             List<(UEOctreeActor Actor, UE2StaticMeshProjectorTarget Static)> toActors = null;
             if ((p.Flags410 & 1) == 0 && (p.Flags408 & 0x14) != 0 && w.EncroachingActors != null)
             {
-                toActors = new();
+                toActors = UE2TickScratch.List<(UEOctreeActor Actor, UE2StaticMeshProjectorTarget Static)>();
                 foreach (UEOctreeActor a in w.EncroachingActors(p))
                 {
                     if (!a.bAcceptsProjectors) continue;
@@ -252,7 +253,7 @@ namespace HP1.UEScript.Render
             {
                 // [0x10494858..0x10494923]: ConvexVolumeMultiCheck(Box +0x4d4, planes +0x414, 6, Rotation.Vector()) on
                 // Level.XLevel.Model, then AttachProjector per node with the planes only under bClipBSP (0x40)
-                var nodes = new List<int>();
+                var nodes = UE2TickScratch.List<int>();
                 ConvexVolumeMultiCheck(w.Model, p.Box, p.FrustumPlanes, 6, UE2Math.Div(UE2Math.Unit, p.Actor.Rotation).X, nodes);
                 foreach (int n in nodes) AttachToNode(w.Model, n, ri, (p.Flags408 & 0x40) != 0 ? p.FrustumPlanes : null, w);
             }
@@ -443,7 +444,7 @@ namespace HP1.UEScript.Render
                 for (int pl = 0; pl < 6; pl++)
                 {
                     FPlane P = clip[pl];
-                    var dist = new List<float>(verts.Count);
+                    var dist = UE2TickScratch.List<float>();
                     foreach (var (v, _) in verts) dist.Add((float)(((double)v.z * P.Z + (double)v.y * P.Y) + (double)P.X * v.x - P.W));
                     int prev = verts.Count - 1;
                     for (int i = 0; i < verts.Count;)
@@ -643,13 +644,17 @@ namespace HP1.UEScript.Render
         // BaseMaterial (+0x44) = base, the blending ops (+0x48 / +0x49), Matrix (+0x4c), GradientMatrix (+0x8c), UseFallback
         // (+0x34 bit 0) cleared, +0xcc bits 0..4 = the info's Flags bits 0..4, bStaticProjector (0x20) cleared, bTwoSided (0x40).
         // Then m1 and m2 lose bGradient (4); m2 gets bProjectOnBackfaces (0x10). Returns m0. resolve: an object -> its node.
-        public UEMaterialNode GetMaterial(UEMaterialNode baseMaterial, Func<object, UEMaterialNode> resolve)
+        public UEMaterialNode GetMaterial(UEMaterialNode baseMaterial, Func<object, UEMaterialNode> resolve) => GetMaterial(baseMaterial, resolve, null);
+        // the render list's binder (null: a node is its own object) as the resolver, with no delegate made per call
+        public UEMaterialNode GetMaterial(UEMaterialNode baseMaterial, UE2MaterialBinder binder) => GetMaterial(baseMaterial, null, binder);
+        UEMaterialNode GetMaterial(UEMaterialNode baseMaterial, Func<object, UEMaterialNode> resolve, UE2MaterialBinder binder)
         {
+            UEMaterialNode Res(object o) => resolve is not null ? resolve(o) : binder is not null ? binder.Node(o) : o as UEMaterialNode;
             var m = ProjectorMaterials;
             m[0].R["FallbackMaterial"] = m[1];
             m[1].R["FallbackMaterial"] = m[2];
             bool twoSided = baseMaterial != null && (baseMaterial.IsA("Shader") ? baseMaterial.B("TwoSided") : baseMaterial.IsA("FinalBlend") && baseMaterial.B("TwoSided"));
-            UEMaterialNode gradient = GradientTexture is null ? null : resolve(GradientTexture), projected = Material is null ? null : resolve(Material);
+            UEMaterialNode gradient = GradientTexture is null ? null : Res(GradientTexture), projected = Material is null ? null : Res(Material);
             foreach (var n in m)
             {
                 Set(n, "Gradient", gradient); Set(n, "Projected", projected); Set(n, "BaseMaterial", baseMaterial);

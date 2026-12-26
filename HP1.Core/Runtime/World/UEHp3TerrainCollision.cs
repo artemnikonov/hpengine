@@ -9,6 +9,7 @@
 // (BuildQuadDomMaterial); a terrain without it built throws.
 // Judge: tools/hp3/terrain_judge.py (the real bodies under unicorn over every shipped terrain).
 using System;
+using System.Collections.Generic;
 using HP1.Core;
 using HP1.UEScript.Render;
 using Vector3 = HP1.UEScript.UEVector;
@@ -230,9 +231,16 @@ namespace HP1.UEScript
             Vector3 wdir = default, oneOver = default;
             if (Equal(extent, default))
             {
-                // the sectors' line-box results of this check: a per-thread buffer of the exact length, cleared to a new array's zeros
+                // the sectors' line-box results of this check: a per-thread buffer of the exact length (one per length:
+                // terrains of two sizes no longer make a new one at each turn), cleared to a new array's zeros
                 int ns = t.SectorsY * t.SectorsX;
-                seen = t_seen is { } sb && sb.Length == ns ? sb : t_seen = new byte[ns];
+                if (t_seen is { } sb && sb.Length == ns) seen = sb;
+                else
+                {
+                    t_seenByLength ??= new Dictionary<int, byte[]>();
+                    if (!t_seenByLength.TryGetValue(ns, out seen)) t_seenByLength[ns] = seen = new byte[ns];
+                    t_seen = seen;
+                }
                 Array.Clear(seen);
                 double wdz = (double)end.z - start.z;
                 wdir = new Vector3(F((double)end.x - start.x), F((double)end.y - start.y), F(wdz));
@@ -291,6 +299,7 @@ namespace HP1.UEScript
         }
 
         [ThreadStatic] static byte[] t_seen;
+        [ThreadStatic] static Dictionary<int, byte[]> t_seenByLength;
         // LineCheck's quad test (a sector the zero-extent line's box test rules out is skipped), without a closure
         struct QuadCheck
         {
