@@ -9,7 +9,8 @@ namespace HPEngine.Launcher;
 public static unsafe class Gamepad
 {
     static delegate* unmanaged[Cdecl]<uint, byte> _init;
-    static delegate* unmanaged[Cdecl]<void> _update;
+    static delegate* unmanaged[Cdecl]<void> _pump;
+    static delegate* unmanaged[Cdecl]<uint, uint, void> _flush;
     static delegate* unmanaged[Cdecl]<int*, uint*> _list;
     static delegate* unmanaged[Cdecl]<void*, void> _free;
     static delegate* unmanaged[Cdecl]<uint, nint> _open;
@@ -17,7 +18,7 @@ public static unsafe class Gamepad
     static delegate* unmanaged[Cdecl]<nint, void> _close;
     static delegate* unmanaged[Cdecl]<nint, int, byte> _button;
     static delegate* unmanaged[Cdecl]<nint, int, short> _axis;
-    static nint _pad;
+    static readonly Dictionary<uint, nint> _pads = new();   // SDL instance id -> the open pad
 
     public static bool Load(string dir)
     {
@@ -27,7 +28,8 @@ public static unsafe class Gamepad
                 try
                 {
                     _init = (delegate* unmanaged[Cdecl]<uint, byte>)NativeLibrary.GetExport(lib, "SDL_InitSubSystem");
-                    _update = (delegate* unmanaged[Cdecl]<void>)NativeLibrary.GetExport(lib, "SDL_UpdateGamepads");
+                    _pump = (delegate* unmanaged[Cdecl]<void>)NativeLibrary.GetExport(lib, "SDL_PumpEvents");
+                    _flush = (delegate* unmanaged[Cdecl]<uint, uint, void>)NativeLibrary.GetExport(lib, "SDL_FlushEvents");
                     _list = (delegate* unmanaged[Cdecl]<int*, uint*>)NativeLibrary.GetExport(lib, "SDL_GetGamepads");
                     _free = (delegate* unmanaged[Cdecl]<void*, void>)NativeLibrary.GetExport(lib, "SDL_free");
                     _open = (delegate* unmanaged[Cdecl]<uint, nint>)NativeLibrary.GetExport(lib, "SDL_OpenGamepad");
@@ -42,19 +44,28 @@ public static unsafe class Gamepad
         return false;
     }
 
-    // The pressed buttons as bits (1 << button); null: no pad connected.
+    // The pressed buttons of every connected pad together, as bits (1 << button): a Steam Deck's own controls are always
+    // connected, and can be listed before a controller used beside them. null: no pad connected.
     public static uint? Read()
     {
-        _update();
-        if (_pad != 0 && _connected(_pad) == 0) { _close(_pad); _pad = 0; }
-        if (_pad == 0)
+        // SDL_UpdateGamepads alone reads the known pads, but on Linux does not find one connected later. The events are not used.
+        _pump(); _flush(0, 0xFFFF);
+        foreach (var (id, pad) in _pads)
+            if (_connected(pad) == 0) { _close(pad); _pads.Remove(id); }
+        int n; uint* ids = _list(&n);
+        if (ids != null)
         {
-            int n; uint* ids = _list(&n);
-            if (ids != null) { if (n > 0) _pad = _open(ids[0]); _free(ids); }
-            if (_pad == 0) return null;
+            for (int i = 0; i < n; i++)
+                if (!_pads.ContainsKey(ids[i]) && _open(ids[i]) is var pad && pad != 0) _pads[ids[i]] = pad;
+            _free(ids);
         }
+        if (_pads.Count == 0) return null;
         uint bits = 0;
-        for (int b = 0; b <= PadMap.Right; b++) if (_button(_pad, b) != 0) bits |= 1u << b;
-        return bits | PadMap.Stick(_axis(_pad, 0) / 32767.0, _axis(_pad, 1) / 32767.0);
+        foreach (var pad in _pads.Values)
+        {
+            for (int b = 0; b <= PadMap.Right; b++) if (_button(pad, b) != 0) bits |= 1u << b;
+            bits |= PadMap.Stick(_axis(pad, 0) / 32767.0, _axis(pad, 1) / 32767.0);
+        }
+        return bits;
     }
 }
