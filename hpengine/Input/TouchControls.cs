@@ -668,7 +668,7 @@ namespace HPEngine.Input
         {
             SetPhysicalPad(connected);
             if (!Enabled || (LinuxEnabled && (!_touchUsed || (!LinuxVirtualPad && !_physicalPad && !Held(Role.Draw))))) return _physicalPad;
-            if (!_physicalPad) { s = default; s.Type = "SDL_GAMEPAD_TYPE_STANDARD"; s.Faces = "A B X Y"; }
+            if (!_physicalPad) { s = default; s.Type = UEInput.PadTypeTouch; s.Faces = "A B X Y"; }
             var (mx, my) = Stick(Role.Move);
             if (mx != 0f || my != 0f) { s.LeftX = Flying ? (short)0 : Axis(mx); s.LeftY = Axis(my); }   // SDL axes: +Y is down, as the screen
             int turn = !Flying ? 0 : mx < -StickKeyZone ? -1 : mx > StickKeyZone ? 1 : 0;

@@ -34,6 +34,15 @@ release, upstream and Google Fonts alike) has no Latin Extended-A letters the sh
 Philosopher's cap height, 0.662 / 0.660 em, chosen beside it from a dozen OFL faces), at the same height. Every other character
 stays Philosopher's. Coverage of every shipped HP3 localization: `tools/hp3/font_coverage.py`.
 
+## PadButtons (NOT ORIGINAL)
+
+`PadButtons.ttf` — pictures of gamepad buttons in the Private Use Area (U+E200 on), made by `padbuttons.py` in this folder:
+plain shapes drawn there (discs, rounded boxes, the D-pad, the PlayStation shapes), with the letters on them taken from Noto Sans
+Bold (https://github.com/notofonts/latin-greek-cyrillic). SHA-256
+`bc0b933364d7dd203dfd710501cc0132d4ade3ad8bdb8f5b0e3b8bfff30ee717`. License: SIL Open Font License 1.1 (`PadButtons-OFL.txt`).
+
+Use: the gamepad prompts (`UEPadPrompts.cs`); each picture is one or two glyphs, each in one colour.
+
 ## CJK: the computer's own font, none bundled (NOT ORIGINAL)
 
 Chinese (HP3 ZH-CN `Language=Sim`, ZH-TW `Tra`) asks for `simsun` / `PMingLiU` (System/SAPFont.sim / .tra). The port uses that

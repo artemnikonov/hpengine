@@ -259,6 +259,13 @@ the Latin Extended-A letters (Polish, Czech) that Philosopher lacks (not origina
 `HP1.Core/Fonts/` next to the font.
 https://github.com/etunni/belleza
 
+## Noto Sans Bold (letters of PadButtons) — SIL Open Font License 1.1
+
+`HP1.Core/Fonts/PadButtons.ttf`, embedded in HP1.Core: gamepad button pictures whose letters are outlines of Noto Sans Bold,
+scaled and placed by `HP1.Core/Fonts/padbuttons.py`. Copyright 2022 The Noto Project Authors. The full license text is in
+`HP1.Core/Fonts/` next to the font.
+https://github.com/notofonts/latin-greek-cyrillic
+
 ## Cormorant Garamond Bold (Cormorant v4.002) — SIL Open Font License 1.1
 
 `launcher/Desktop/Fonts/CormorantGaramond-Bold.otf`, unmodified, embedded in the Windows/Linux Launcher for the game titles.

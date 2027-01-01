@@ -126,6 +126,12 @@ not have.
   as in the original. The Launcher's Settings page has "Reset Gamepad Bindings…". In the menus of
   Philosopher's Stone and Chamber of Secrets the d-pad moves the cursor between controls, changes sliders with
   Left/Right and steps through open drop-down lists (A picks, B closes).
+- Gamepad prompts, all three games (not original, UI improvement): while a gamepad is in use, a tutorial or help line that names
+  a key or the mouse is drawn with the pad's control for that action, its name and a picture of it ("press Cross"), from the
+  current bindings and for the connected controller (Xbox, PlayStation, Switch, Steam Deck). With keyboard and mouse the text is
+  the shipped one, and so it is with the on-screen touch controls; the spoken lines are not changed. English text only.
+  `GamepadPrompts` in [settings](settings.md) turns it off.
+- Several gamepads (HPEngine's own behaviour): the one whose button was pressed last is used, not always the first connected.
 - HP2 shops (not original, UI improvement): on a vendor's Yes/No bar the cursor starts on Yes, and the d-pad or the
   left stick moves it between Yes (up) and No (down); A presses the button. The right stick still moves the cursor freely.
 - Phones: iOS and Android, a beta (not original). On-screen touch controls act as a gamepad (a movement stick, camera

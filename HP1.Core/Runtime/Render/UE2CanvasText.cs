@@ -43,10 +43,31 @@ namespace HP1.UEScript.Render
         static ushort Remap(UE2Font f, ushort c) => f.IsRemapped == 0 ? c
             : throw new NotSupportedException("UFont::RemapChar with IsRemapped: no shipped font has a remap, the TMap lookup is not ported");
 
+        // NOT ORIGINAL (UEPadPrompts): a gamepad button's picture in a bitmap font's text, as high as the font's "W".
+        static int IconHeight(UE2Font f) => Math.Max(8, f.Native is null && 'W' < f.Characters.Length ? f.Characters['W'].VSize : 0);
+        static string PadPrompt(string text, UE2Font font) => UEPadPrompts.Resolve(text, icons: font?.Native is null);
+        int DrawPadIcon(char icon, UE2Font font, float scaleX, float scaleY, int x, int y, (float r, float g, float b, float a) color)
+        {
+            static float R(float f) => UE2Math.AppRound(f);
+            UENativeFont icons = UEPadPrompts.Font(IconHeight(font));
+            float k = Math.Max(color.r, Math.Max(color.g, color.b));   // a line that fades takes its pictures along
+            int w = 0;
+            foreach (var (glyph, c) in UEPadPrompts.Layers(icon))
+            {
+                w = icons.Glyph(glyph).Advance;
+                int h = icons.LineHeight;
+                DrawTile(new UE2NativeTextChunk(icons, glyph.ToString(), 0, w, h, Util.Scale, true), R((float)(x + (double)OrgX)), R((float)(y + (double)OrgY)),
+                    R(w * scaleX), R(h * scaleY), 0f, 0f, w, h, 0f, (c.x / 255f * k, c.y / 255f * k, c.z / 255f * k, color.a),
+                    _ => UE2CanvasMaterialKind.Texture, o => o is UE2NativeTextChunk t ? (t.USize, t.VSize) : MaterialSize(o));
+            }
+            return w;
+        }
+
         // The character's USize / VSize after the remap; 0 for a character past the font's table.
         // Original: not exported: FUN_103f8c60 [HP3 0x103f8c60] (called by ClippedStrLen 0x103f9920 and WrappedPrint 0x103faffa)
         static (int w, int h) CharSize(UE2Font f, ushort c)
         {
+            if (UEPadPrompts.IsIcon((char)c)) return (UEPadPrompts.Font(IconHeight(f)).Glyph(UEPadPrompts.Layers((char)c)[0].Glyph).Advance, 0);   // NOT ORIGINAL
             int r = Remap(f, c);
             // a native font: Viewport->GetCharSize(Font, c) (vtable +0xcc) with the character before the remap
             // [WinDrv 0x111042d0: GetTextSize of the one-character string]
@@ -62,6 +83,7 @@ namespace HP1.UEScript.Render
             xl = 0; yl = 0;
             font ??= Font;
             if (font == null) return;
+            text = PadPrompt(text, font);
             for (int i = 0; At(text, i) != 0; i++)
             {
                 var (w, h) = CharSize(font, At(text, i));
@@ -84,12 +106,20 @@ namespace HP1.UEScript.Render
             bool clip, bool amp)
         {
             if (Util == null || At(text, 0) == 0) return 0;
+            text = PadPrompt(text, font);
             if (font.Native is { } nf) return DrawNativeString(Left(text, 0, int.MaxValue), nf, scaleX, scaleY, x, y, color);
             int drawn = 0, underW = 0;
             bool pending = false;
             for (int i = 0; ;)
             {
                 ushort c = At(text, i);
+                if (UEPadPrompts.IsIcon((char)c))   // NOT ORIGINAL
+                {
+                    drawn += UE2Math.Ftol((((double)font.Kerning + SpaceX) + DrawPadIcon((char)c, font, scaleX, scaleY, drawn + x, y, color)) * scaleX);
+                    i++;
+                    if (At(text, i) == 0) return drawn;
+                    continue;
+                }
                 bool hot = false;
                 int ch = Remap(font, c);
                 if (amp)
@@ -182,6 +212,7 @@ namespace HP1.UEScript.Render
         {
             if (ClipX < 0f || ClipY < 0f) return;
             if (font == null) throw new InvalidOperationException("UCanvas::WrappedPrint: appFailAssert(Font) [UnCanvas.cpp 0x2e8]");
+            text = PadPrompt(text, font);
             var color = PlaneFromFColor(DrawColor);
             yl = 0; xl = 0;
             int p = 0;
@@ -326,6 +357,7 @@ namespace HP1.UEScript.Render
         {
             if (At(text, 0) == 0) return;
             font ??= Font ?? throw new NullReferenceException("UCanvas::WrapStringToArray: no font (read unchecked)");
+            text = PadPrompt(text, font);
             float w = (float)WrapWidth(text, SpaceX, width, font, eol);
             var pre = new char[4];
             bool hasColor = false;

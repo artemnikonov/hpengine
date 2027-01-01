@@ -261,6 +261,31 @@ namespace HP1.UEScript
         // NEXT character without advancing and remembers its USize; on the next
         // step '_' is drawn instead of the character with width min(remembered, USize of '_'),
         // and the pen advances by the remembered width. "&" at the end of the string stops output.
+        // NOT ORIGINAL (UEPadPrompts): the pictures of the text just laid out, drawn after its command.
+        List<(char Icon, int X, int Y, int H)> _padIcons;
+        static int IconHeight(Hp1FontMetrics m) => Math.Max(8, MeasureGlyph(m, 'W').V);
+        void FlushPadIcons(UEObject canvas, int flags, int style, bool smooth)
+        {
+            if (_padIcons is null || _padIcons.Count == 0) return;
+            UEVector text = DrawColorOf(canvas);
+            float k = Math.Max(text.x, Math.Max(text.y, text.z)) / 255f;   // a line that fades takes its pictures along
+            foreach (var (icon, x, y, h) in _padIcons)
+            {
+                UENativeFont f = UEPadPrompts.Font(h);
+                foreach (var (glyph, color) in UEPadPrompts.Layers(icon))
+                {
+                    UENativeGlyph g = f.Glyph(glyph);
+                    var one = new List<HudGlyph>(1);
+                    GlyphToDevice(one, canvas, flags, 0, x + g.OffX, y + g.OffY, g.W, g.H, g.U, g.V, g.W, g.H);
+                    if (one.Count == 0) continue;
+                    NoteCanvasZ(canvas);
+                    _hud.Add(new HudCommand(HudKind.Text, x, y, g.W, g.H, 0f, 0f, 0f, 0f, null, "", f.Name,
+                        new UEVector(color.x * k, color.y * k, color.z * k), style, smooth, false, one.ToArray(), polyFlags: flags));
+                }
+            }
+            _padIcons.Clear();
+        }
+
         internal int DrawFontText(int flags, UEObject canvas, Hp1FontMetrics m, int x, int y,
                          string text, bool clip, bool hotkey, List<HudGlyph> glyphs)
         {
@@ -275,6 +300,14 @@ namespace HP1.UEScript
             int pos = 0;
             do
             {
+                // NOT ORIGINAL (UEPadPrompts): a button picture, as wide as MeasureGlyph says.
+                if (UEPadPrompts.IsIcon(Ch(pos)))
+                {
+                    (_padIcons ??= new()).Add((Ch(pos), UELevelRuntime.Ftol(acc + x + orgX), UELevelRuntime.Ftol(y + orgY), IconHeight(m)));
+                    acc += UELevelRuntime.Ftol(MeasureGlyph(m, Ch(pos)).U + spaceX);
+                    pos++;
+                    continue;
+                }
                 bool amp = false;                                           // [esp+0x34]
                 int c = m.Remap(Ch(pos));
                 if (hotkey)
@@ -382,6 +415,7 @@ namespace HP1.UEScript
             UEVector color = DrawColorOf(canvas);
             bool smooth = !canvas.GetZ(PK.bNoSmooth);
             string fontPath = FontPathOf(font);
+            text = UEPadPrompts.Resolve(text, icons: UENativeFonts.Of(font) is null);   // NOT ORIGINAL (gamepad prompts)
             // FUN_10388530 0x10388552-0x103885ac: a native font (+0x54 != 0) goes to Viewport->DrawString(flags, Font,
             // X, Y, Text, Color) — clip and hotkey are not passed; the pen is not touched.
             if (UENativeFonts.Of(font) is UENativeFont nf)
@@ -395,6 +429,7 @@ namespace HP1.UEScript
             _hud.Add(new HudCommand(HudKind.Text, x + orgX, y + orgY,
                 0f, 0f, 0f, 0f, 0f, 0f, null, text, fontPath, color, style, smooth, true,
                 glyphs.ToArray(), polyFlags: flags));
+            FlushPadIcons(canvas, flags, style, smooth);
         }
 
         // ── UCanvas::execDrawText (0x10389350; Engine.dll.c:43790) ──
@@ -520,6 +555,7 @@ namespace HP1.UEScript
         // If a glyph is found with USize == 0 and the character is not lowercase — W = 0, H = VSize.
         static (int U, int V) MeasureGlyph(Hp1FontMetrics m, char ch)
         {
+            if (UEPadPrompts.IsIcon(ch)) return (UEPadPrompts.Font(IconHeight(m)).Glyph(UEPadPrompts.Layers(ch)[0].Glyph).Advance, 0);   // NOT ORIGINAL (gamepad prompts)
             int w = 0, h = 0;                                                // [ebp-0x18], edi
             if (m.TryChar(m.Remap(ch), out _, out Hp1FontChar g))
             {
@@ -604,6 +640,7 @@ namespace HP1.UEScript
                           object font, bool center, string text, bool emit, int numChars = 0)
         {
             bool hp2 = UEGameProfile.Current.Game == UEEdition.Game.HP2;
+            text = UEPadPrompts.Resolve(text, icons: UENativeFonts.Of(font) is null);   // NOT ORIGINAL (gamepad prompts)
             // A shipped string is a TCHAR*, ending at the first NUL.
             char Ch(int k) => k < text.Length ? text[k] : '\0';
 
@@ -720,6 +757,7 @@ namespace HP1.UEScript
                         _hud.Add(new HudCommand(HudKind.Text, drawX + orgX, drawY + orgY,
                             cutX - x0, cutH, 0f, 0f, 0f, 0f, null, line, fontPath,
                             color, style, smooth, false, glyphs.ToArray(), polyFlags: flags));
+                        FlushPadIcons(canvas, flags, style, smooth);
                     }
                 }
                 // 0x10388291-0x103882ca: after EVERY line, including the last. HP2 [HP2 0x1039048e..0x10390497]: CurX =

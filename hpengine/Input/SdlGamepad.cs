@@ -39,10 +39,48 @@ namespace HPEngine.Input
             return true;
         }
 
+        // With several pads connected (a docked Deck and a DualSense), the one whose button is pressed becomes the
+        // one that is read, when nothing is held on the present one.
+        static readonly System.Collections.Generic.Dictionary<SDL_JoystickID, nint> _others = new();
+        static int _scan;
+        static bool AnyButton(SDL_Gamepad* p)
+        {
+            for (int b = 0; b <= UEInput.PadDPadRight; b++) if (SDL3.SDL_GetGamepadButton(p, (SDL_GamepadButton)b)) return true;
+            return SDL3.SDL_GetGamepadAxis(p, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000;
+        }
+        static void FollowUsedPad()
+        {
+            if (_scan++ % 30 == 0)   // about twice a second: which pads are there
+            {
+                using var ids = SDL3.SDL_GetGamepads();
+                SDL_JoystickID now = SDL3.SDL_GetGamepadID(_pad);
+                var here = new System.Collections.Generic.HashSet<SDL_JoystickID>();
+                for (int i = 0; ids is not null && i < ids.Count; i++)
+                {
+                    here.Add(ids[i]);
+                    if (ids[i] == now || _others.ContainsKey(ids[i])) continue;
+                    SDL_Gamepad* p = SDL3.SDL_OpenGamepad(ids[i]);
+                    if (p != null) _others[ids[i]] = (nint)p;
+                }
+                foreach (var gone in _others.Keys.Where(k => !here.Contains(k)).ToList()) { SDL3.SDL_CloseGamepad((SDL_Gamepad*)_others[gone]); _others.Remove(gone); }
+            }
+            if (_others.Count == 0 || AnyButton(_pad)) return;
+            foreach (var (id, p) in _others)
+            {
+                if (!AnyButton((SDL_Gamepad*)p)) continue;
+                _others.Remove(id);
+                _others[SDL3.SDL_GetGamepadID(_pad)] = (nint)_pad;
+                _pad = (SDL_Gamepad*)p;
+                Console.WriteLine($"[Input] gamepad in use: {SDL3.SDL_GetGamepadName(_pad)}");
+                return;
+            }
+        }
+
         public static bool Read(out UEInput.GamepadState s)
         {
             s = default;
             if (!IsConnected()) return false;
+            FollowUsedPad();
             s.LeftX = SDL3.SDL_GetGamepadAxis(_pad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFTX);
             s.LeftY = SDL3.SDL_GetGamepadAxis(_pad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFTY);
             s.RightX = SDL3.SDL_GetGamepadAxis(_pad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHTX);
@@ -50,6 +88,8 @@ namespace HPEngine.Input
             s.LeftTrigger = SDL3.SDL_GetGamepadAxis(_pad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
             s.RightTrigger = SDL3.SDL_GetGamepadAxis(_pad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
             s.Type = SDL3.SDL_GetGamepadType(_pad).ToString();
+            // The Steam Deck's own controls (Valve 28de:1205) print L1 / R1 / L2 / R2, which no SDL type says.
+            if (SDL3.SDL_GetGamepadVendor(_pad) == 0x28de && SDL3.SDL_GetGamepadProduct(_pad) == 0x1205) s.Type = UEInput.PadTypeSteamDeck;
             s.Faces = string.Join(" ", new[] { SDL_GamepadButton.SDL_GAMEPAD_BUTTON_SOUTH, SDL_GamepadButton.SDL_GAMEPAD_BUTTON_EAST,
                     SDL_GamepadButton.SDL_GAMEPAD_BUTTON_WEST, SDL_GamepadButton.SDL_GAMEPAD_BUTTON_NORTH }
                 .Select(b => SDL3.SDL_GetGamepadButtonLabel(_pad, b).ToString().Replace("SDL_GAMEPAD_BUTTON_LABEL_", "")));

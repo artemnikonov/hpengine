@@ -62,6 +62,8 @@ namespace HP1.UEScript
         public void InitGamepadHp3(Func<string, string> hpengineKey, GamepadRead read)
         {
             _gamepad = read;
+            UEPadPrompts.Follow(this);
+            UEPadPrompts.Configure(hpengineKey(UEPadPrompts.ConfigKey));
             _padDefaults = !string.Equals(hpengineKey(GamepadDefaultsKey), "False", StringComparison.OrdinalIgnoreCase);
             _padSaved = string.Equals(hpengineKey(GamepadBindingsSavedKey), "True", StringComparison.OrdinalIgnoreCase);
             string raw = hpengineKey(GamepadLookSpeedKey);
@@ -71,6 +73,7 @@ namespace HP1.UEScript
         // A travel's new UInput keeps the pad (UEHp3Map.PlayTravel).
         public void CarryGamepadHp3(UEInput from)
         {
+            UEPadPrompts.Follow(this);
             _gamepad = from._gamepad; _padDefaults = from._padDefaults; _padSaved = from._padSaved; _lookSpeed = from._lookSpeed;
             _padConnected = from._padConnected; Hp3Gui = from.Hp3Gui;
             _padLast = from._padLast; _padType = from._padType; _padFaces = from._padFaces;   // the device in use and its labels

@@ -1005,6 +1005,17 @@ namespace HP1.UEScript
             return new UEResourceRef("Font", name, "Transient." + name);
         }
 
+        // NOT ORIGINAL (UEPadPrompts): a bundled icon font with a glyph page, its characters placed at once.
+        internal static UENativeFont CreateIcons(string file, int height, string chars)
+        {
+            string name = "NativeFont" + height + "_" + Path.GetFileNameWithoutExtension(file);
+            bool page = UEGameProfile.Current.Game != UEEdition.Game.HP3;   // HP3 rasters from the outlines
+            var font = new UENativeFont(name, file, height, new[] { Embedded(file) }, file, page);
+            if (page) font.EnsureOnPage(chars);
+            lock (_byName) _byName[name] = font;
+            return font;
+        }
+
         // HP3's fonts (page: false) get their letters filled in the background from the first string drawn on, at its scale: the
         // first page of the menu or subtitle in a font otherwise fills them inside its tick (the in-game menu's first open on a
         // Steam Deck: ~30 ms of an 80-ms tick). A font made later follows. Port scheduling: the cells are the same.

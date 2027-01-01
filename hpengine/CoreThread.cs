@@ -335,8 +335,19 @@ namespace HPEngine
                     case "button": input.OnMouseButton(int.Parse(a[0], System.Globalization.CultureInfo.InvariantCulture), a[1] == "down"); break;   // SDL button (1 left, 3 right)
                     case "pad":
                         _padOk = a[0] != "none";
-                        if (_padOk) _pad = new UEInput.GamepadState { LeftX = S(a[0]), LeftY = S(a[1]), RightX = S(a[2]), RightY = S(a[3]),
-                            LeftTrigger = S(a[4]), RightTrigger = S(a[5]), Buttons = uint.Parse(a[6], System.Globalization.CultureInfo.InvariantCulture) };
+                        if (_padOk)
+                            _pad = new UEInput.GamepadState
+                            {
+                                LeftX = S(a[0]),
+                                LeftY = S(a[1]),
+                                RightX = S(a[2]),
+                                RightY = S(a[3]),
+                                LeftTrigger = S(a[4]),
+                                RightTrigger = S(a[5]),
+                                Buttons = uint.Parse(a[6], System.Globalization.CultureInfo.InvariantCulture),
+                                Type = a.Length > 7 ? a[7] : null,
+                                Faces = a.Length > 8 ? a[8].Replace(',', ' ') : null,   // optional: the SDL type name, the face labels
+                            };
                         break;
                     case "console": case "probe": case "kill": case "click": case "exec": case "shot": case "loadshot": case "report": break;
                     default: throw new InvalidDataException($"window script: unknown verb '{verb}' at tick {tick}");

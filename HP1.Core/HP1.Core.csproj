@@ -16,6 +16,7 @@
     <EmbeddedResource Include="Fonts/Philosopher-Regular.ttf" LogicalName="HP1.Core.Fonts.Philosopher-Regular.ttf" />
     <!-- NOT ORIGINAL (DECISIONS 2026-12-15 "HP3 fonts"): Belleza (SIL OFL 1.1, Fonts/Belleza-OFL.txt), unmodified, for the
          Latin Extended-A letters Philosopher lacks. -->
+    <EmbeddedResource Include="Fonts/PadButtons.ttf" LogicalName="HP1.Core.Fonts.PadButtons.ttf" />
     <EmbeddedResource Include="Fonts/Belleza-Regular.ttf" LogicalName="HP1.Core.Fonts.Belleza-Regular.ttf" />
     <!-- The SAME patched UELib build every consumer and the runtime bind
          (the HP1 fork carries GetRawPropertyValueBytes(+All) and the

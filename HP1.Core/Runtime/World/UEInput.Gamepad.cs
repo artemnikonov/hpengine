@@ -84,6 +84,7 @@ namespace HP1.UEScript
         //   Xbox (and Standard / Unknown / Steam / other):  A B X Y, View Menu, LS RS, LB RB, LT RT — face letters from Faces
         //       when SDL gives them (Steam Deck: A B X Y);
         //   PlayStation (PS3/PS4/PS5):  Cross Circle Square Triangle, Select / Share / Create, Start / Options, L3 R3, L1 R1, L2 R2;
+        //   Steam Deck:  the Xbox set with L3 R3, L1 R1, L2 R2;
         //   Nintendo Switch Pro / Joy-Con pair:  printed B (south), A (east), Y (west), X (north), - +, LS RS, L R, ZL ZR
         //       (SDL's buttons are positional: South is the bottom button whatever it is printed).
         // Index: the SDL_GamepadButton order (PadSouth..PadDPadRight), then 15 = left trigger, 16 = right trigger.
@@ -92,6 +93,10 @@ namespace HP1.UEScript
             "Pad A", "Pad B", "Pad X", "Pad Y", "Pad View", "Pad Guide", "Pad Menu", "Pad LS", "Pad RS", "Pad LB", "Pad RB",
             "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Pad LT", "Pad RT",
         };
+        // GamepadState.Type of a Steam Deck's own controls: SDL has no gamepad type for them (the frontend knows the device id).
+        public const string PadTypeSteamDeck = "STEAM_DECK";
+        // The on-screen touch controls: a standard pad to the game, but their buttons carry symbols, not these letters.
+        public const string PadTypeTouch = "TOUCH_CONTROLS";
         internal static string[] PadLabelsFor(string type, string faces)
         {
             var l = (string[])XboxLabels.Clone();
@@ -107,6 +112,9 @@ namespace HP1.UEScript
                 case "SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO": case "SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR":
                     Set((PadSouth, "B"), (PadEast, "A"), (PadWest, "Y"), (PadNorth, "X"), (PadBack, "-"), (PadStart, "+"),
                         (PadLeftShoulder, "L"), (PadRightShoulder, "R"), (15, "ZL"), (16, "ZR"));
+                    break;
+                case PadTypeSteamDeck:   // its View and Menu buttons and face letters are the Xbox set's
+                    Set((PadLeftStick, "L3"), (PadRightStick, "R3"), (PadLeftShoulder, "L1"), (PadRightShoulder, "R1"), (15, "L2"), (16, "R2"));
                     break;
                 default:
                     // SDL_GetGamepadButtonLabel for South/East/West/North, as SDL_GAMEPAD_BUTTON_LABEL_* names without the prefix.
@@ -272,6 +280,8 @@ namespace HP1.UEScript
             InitJoystick(config, commandLine, () => new JoyCaps { NumButtons = 16, Caps = 0x30 }, null);
             if (_joyCaps.NumButtons == 0) return;
             _gamepad = read;
+            UEPadPrompts.Follow(this);
+            UEPadPrompts.Configure(config.Get(UEConfig.ScopeSystem, UEConfig.HPEngineSection, UEPadPrompts.ConfigKey));
             _padDefaults = !string.Equals(config.Get(UEConfig.ScopeSystem, UEConfig.HPEngineSection, GamepadDefaultsKey), "False",
                 StringComparison.OrdinalIgnoreCase);
             _padSaved = string.Equals(config.Get(UEConfig.ScopeSystem, UEConfig.HPEngineSection, GamepadBindingsSavedKey), "True",
