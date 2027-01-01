@@ -37,9 +37,9 @@ stays Philosopher's. Coverage of every shipped HP3 localization: `tools/hp3/font
 ## PadButtons (NOT ORIGINAL)
 
 `PadButtons.ttf` — pictures of gamepad buttons in the Private Use Area (U+E200 on), made by `padbuttons.py` in this folder:
-plain shapes drawn there (discs, rounded boxes, the D-pad, the PlayStation shapes), with the letters on them taken from Noto Sans
+plain shapes drawn there (discs, rounded boxes, the D-pad, arrows, the PlayStation shapes), with the letters on them taken from Noto Sans
 Bold (https://github.com/notofonts/latin-greek-cyrillic). SHA-256
-`bc0b933364d7dd203dfd710501cc0132d4ade3ad8bdb8f5b0e3b8bfff30ee717`. License: SIL Open Font License 1.1 (`PadButtons-OFL.txt`).
+`4ffc9f0084e120c5e0464632ec1e68aff1220bf68ca4c925c13e9832bb31110e`. License: SIL Open Font License 1.1 (`PadButtons-OFL.txt`).
 
 Use: the gamepad prompts (`UEPadPrompts.cs`); each picture is one or two glyphs, each in one colour.
 

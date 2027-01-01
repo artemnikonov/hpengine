@@ -39,6 +39,18 @@ static class Program
         Eq("on-screen controls have no such buttons", Text(Game.HP2, cast, UEInput.PadTypeTouch, AbxyFaces), cast);
         Eq("HP3 casts with Fire", Text(Game.HP3, cast, Xbox, AbxyFaces), "Hold X now.");
 
+        // ── Valve's controllers, told apart by their product id ──
+        foreach (var (product, type) in new[] { (0x1205, UEInput.PadTypeSteamDeck), (0x1302, UEInput.PadTypeSteamDeck), (0x1304, UEInput.PadTypeSteamDeck),
+                     (0x1102, UEInput.PadTypeSteamController), (0x1142, UEInput.PadTypeSteamController), (0x11ff, Xbox) })
+            Eq($"Valve 0x{product:x}", UEInput.PadTypeOf(0x28de, product, Xbox), type);
+        Eq("another vendor with such an id", UEInput.PadTypeOf(0x54c, 0x1142, Ps5), Ps5);
+        const string sc = UEInput.PadTypeSteamController;
+        Eq("2015 triggers", Text(Game.HP2, cast, sc, AbxyFaces), "Hold X or RT now.");
+        Eq("2015 right trackpad", Text(Game.HP3, "Turn by moving the mouse.", sc, AbxyFaces), "Turn by moving the right trackpad.");
+        Eq("2015 left trackpad", Text(Game.HP2, "Hit the corresponding arrow key.", sc, AbxyFaces), "Hit the corresponding direction on the left trackpad.");
+        Eq("2015 Back", Text(Game.HP3, "Press the tab key for it.", sc, AbxyFaces), "Press Back for it.");
+        Eq("2015 Start", Text(Game.HP1, "Press ESC to stop", sc, AbxyFaces), "Press the Start button to stop");
+
         // ── each game's own phrases ──
         Eq("HP1 jump", Text(Game.HP1, "Press CONTROL key to hop", Ps5, PsFaces), "Press Cross to hop");
         Eq("HP2 broom", Text(Game.HP2, "Press Ctrl key or action key to grab it", Xbox, AbxyFaces), "Press A to grab it");

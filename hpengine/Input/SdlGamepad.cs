@@ -87,9 +87,7 @@ namespace HPEngine.Input
             s.RightY = SDL3.SDL_GetGamepadAxis(_pad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHTY);
             s.LeftTrigger = SDL3.SDL_GetGamepadAxis(_pad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
             s.RightTrigger = SDL3.SDL_GetGamepadAxis(_pad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
-            s.Type = SDL3.SDL_GetGamepadType(_pad).ToString();
-            // The Steam Deck's own controls (Valve 28de:1205) print L1 / R1 / L2 / R2, which no SDL type says.
-            if (SDL3.SDL_GetGamepadVendor(_pad) == 0x28de && SDL3.SDL_GetGamepadProduct(_pad) == 0x1205) s.Type = UEInput.PadTypeSteamDeck;
+            s.Type = UEInput.PadTypeOf(SDL3.SDL_GetGamepadVendor(_pad), SDL3.SDL_GetGamepadProduct(_pad), SDL3.SDL_GetGamepadType(_pad).ToString());
             s.Faces = string.Join(" ", new[] { SDL_GamepadButton.SDL_GAMEPAD_BUTTON_SOUTH, SDL_GamepadButton.SDL_GAMEPAD_BUTTON_EAST,
                     SDL_GamepadButton.SDL_GAMEPAD_BUTTON_WEST, SDL_GamepadButton.SDL_GAMEPAD_BUTTON_NORTH }
                 .Select(b => SDL3.SDL_GetGamepadButtonLabel(_pad, b).ToString().Replace("SDL_GAMEPAD_BUTTON_LABEL_", "")));

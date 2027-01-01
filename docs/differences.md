@@ -128,7 +128,7 @@ not have.
   Left/Right and steps through open drop-down lists (A picks, B closes).
 - Gamepad prompts, all three games (not original, UI improvement): while a gamepad is in use, a tutorial or help line that names
   a key or the mouse is drawn with the pad's control for that action, its name and a picture of it ("press Cross"), from the
-  current bindings and for the connected controller (Xbox, PlayStation, Switch, Steam Deck). With keyboard and mouse the text is
+  current bindings and for the connected controller (Xbox, PlayStation, Switch, Steam Deck, both Steam Controllers). With keyboard and mouse the text is
   the shipped one, and so it is with the on-screen touch controls; the spoken lines are not changed. English text only.
   `GamepadPrompts` in [settings](settings.md) turns it off.
 - Several gamepads (HPEngine's own behaviour): the one whose button was pressed last is used, not always the first connected.

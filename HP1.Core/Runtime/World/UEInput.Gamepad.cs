@@ -84,7 +84,7 @@ namespace HP1.UEScript
         //   Xbox (and Standard / Unknown / Steam / other):  A B X Y, View Menu, LS RS, LB RB, LT RT — face letters from Faces
         //       when SDL gives them (Steam Deck: A B X Y);
         //   PlayStation (PS3/PS4/PS5):  Cross Circle Square Triangle, Select / Share / Create, Start / Options, L3 R3, L1 R1, L2 R2;
-        //   Steam Deck:  the Xbox set with L3 R3, L1 R1, L2 R2;
+        //   Steam Deck:  the Xbox set with L3 R3, L1 R1, L2 R2 (the 2026 Steam Controller too); the 2015 Steam Controller: with Back, Start;
         //   Nintendo Switch Pro / Joy-Con pair:  printed B (south), A (east), Y (west), X (north), - +, LS RS, L R, ZL ZR
         //       (SDL's buttons are positional: South is the bottom button whatever it is printed).
         // Index: the SDL_GamepadButton order (PadSouth..PadDPadRight), then 15 = left trigger, 16 = right trigger.
@@ -93,8 +93,16 @@ namespace HP1.UEScript
             "Pad A", "Pad B", "Pad X", "Pad Y", "Pad View", "Pad Guide", "Pad Menu", "Pad LS", "Pad RS", "Pad LB", "Pad RB",
             "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Pad LT", "Pad RT",
         };
-        // GamepadState.Type of a Steam Deck's own controls: SDL has no gamepad type for them (the frontend knows the device id).
-        public const string PadTypeSteamDeck = "STEAM_DECK";
+        // GamepadState.Type of Valve's controls, which SDL has one type for (or none): the Steam Deck's own and the 2026 Steam
+        // Controller print L1 / R1 / L2 / R2; the 2015 Steam Controller prints LB / RB / LT / RT and has trackpads for the right
+        // stick and the D-pad. Product ids as in SDL's usb_ids.h and controller_list.h.
+        public const string PadTypeSteamDeck = "STEAM_DECK", PadTypeSteamController = "STEAM_CONTROLLER_2015";
+        public static string PadTypeOf(int vendor, int product, string sdlType) => vendor != 0x28de ? sdlType : product switch
+        {
+            0x1205 or 0x1302 or 0x1303 or 0x1304 or 0x1305 => PadTypeSteamDeck,
+            0x1101 or 0x1102 or 0x1105 or 0x1106 or 0x1142 => PadTypeSteamController,
+            _ => sdlType,
+        };
         // The on-screen touch controls: a standard pad to the game, but their buttons carry symbols, not these letters.
         public const string PadTypeTouch = "TOUCH_CONTROLS";
         internal static string[] PadLabelsFor(string type, string faces)
@@ -115,6 +123,9 @@ namespace HP1.UEScript
                     break;
                 case PadTypeSteamDeck:   // its View and Menu buttons and face letters are the Xbox set's
                     Set((PadLeftStick, "L3"), (PadRightStick, "R3"), (PadLeftShoulder, "L1"), (PadRightShoulder, "R1"), (15, "L2"), (16, "R2"));
+                    break;
+                case PadTypeSteamController:
+                    Set((PadBack, "Back"), (PadStart, "Start"));
                     break;
                 default:
                     // SDL_GetGamepadButtonLabel for South/East/West/North, as SDL_GAMEPAD_BUTTON_LABEL_* names without the prefix.

@@ -71,6 +71,9 @@ def dpad(p):
 G['dpad']=(D,dpad)
 for n,(x,y) in dict(up=(0,1),down=(0,-1),left=(-1,0),right=(1,0)).items():
     G['d_'+n]=(D,lambda p,x=x,y=y:poly(p,(lambda q:q)([(dc+x*390+0*y,CY+y*390),(dc+x*190-y*110,CY+y*190+x*110),(dc+x*190+y*110,CY+y*190-x*110)])))
+# the 2015 Steam Controller: the Back and Start arrows, a trackpad's rim
+for n,s in(('back',-1),('start',1)): G[n]=(D,lambda p,s=s:poly(p,[(dc+s*250,CY),(dc-s*170,CY-s*240),(dc-s*170,CY+s*240)]))
+G['padring']=(D,lambda p:(circ(p,dc,CY,D/2-50),circ(p,dc,CY,D/2-95,True)))
 names=list(G); order=['.notdef']+names
 fb=FontBuilder(1000,isTTF=True); fb.setupGlyphOrder(order); fb.setupCharacterMap({0xE200+i:n for i,n in enumerate(names)})
 gl={'.notdef':TTGlyphPen(None).glyph()}; m={'.notdef':(500,0)}

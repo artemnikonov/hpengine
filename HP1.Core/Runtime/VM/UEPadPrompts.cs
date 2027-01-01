@@ -177,8 +177,10 @@ namespace HP1.UEScript
         // The pad's family, for the pictures, and its labels without the Controls page's "Pad ".
         static (string Kind, string[] Labels) Pad(string type, string faces)
         {
-            string kind = type.Contains("_PS") ? "ps" : type.Contains("NINTENDO") ? "switch" : type == UEInput.PadTypeSteamDeck ? "deck" : "xbox";
-            return (kind, Array.ConvertAll(UEInput.PadLabelsFor(type, faces), l => l.StartsWith("Pad ", StringComparison.Ordinal) ? l.Substring(4) : l));
+            string kind = type.Contains("_PS") ? "ps" : type.Contains("NINTENDO") ? "switch" : type == UEInput.PadTypeSteamDeck ? "deck"
+                : type == UEInput.PadTypeSteamController ? "steam" : "xbox";
+            return (kind, Array.ConvertAll(UEInput.PadLabelsFor(type, faces), l => l.StartsWith("Pad ", StringComparison.Ordinal) ? l.Substring(4)
+                : kind == "steam" ? l.Replace("D-pad", "Left Trackpad") : l));   // its left trackpad is the D-pad
         }
 
         static string Name(string action, (string Kind, string[] Labels) f, UEEdition.Game game, Func<string, List<int>> controlsFor,
@@ -190,8 +192,8 @@ namespace HP1.UEScript
             switch (action)
             {
                 case "move": return One("the left stick", Icon("s_L", f));
-                case "look": return One("the right stick", Icon("s_R", f));
-                case "dpad": return One("the D-pad", Icon("dpad", f));
+                case "look": return One(f.Kind == "steam" ? "the right trackpad" : "the right stick", Icon(f.Kind == "steam" ? "p_R" : "s_R", f));
+                case "dpad": return One(f.Kind == "steam" ? "the left trackpad" : "the D-pad", Icon(f.Kind == "steam" ? "p_L" : "dpad", f));
                 // B and Start are virtual keys, not bindable (UEInput.VirtualOf)
                 case "skip": return One(f.Labels[UEInput.PadEast], Icon(UEInput.PadEast, f));
                 case "menu": return One(f.Labels[UEInput.PadStart].Length > 1 ? "the " + f.Labels[UEInput.PadStart] + " button" : f.Labels[UEInput.PadStart], Icon(UEInput.PadStart, f));
@@ -214,7 +216,7 @@ namespace HP1.UEScript
         // (made by Fonts/padbuttons.py; one-colour glyphs at U+E200 + the index in Names), drawn as text commands in the layer's own colour.
         const char First = '\uE100';
         static readonly string[] Names = ("disc ring l_A l_B l_X l_Y l_+ l_- cross circle square triangle bumper trigger w_LB w_RB w_LT w_RT w_L1 w_R1 "
-            + "w_L2 w_R2 w_L w_R w_ZL w_ZR s_L s_R stickring s_LS s_RS s_L3 s_R3 lines view dpad d_up d_down d_left d_right").Split(' ');
+            + "w_L2 w_R2 w_L w_R w_ZL w_ZR s_L s_R stickring s_LS s_RS s_L3 s_R3 lines view dpad d_up d_down d_left d_right back start padring").Split(' ');
         static readonly List<(char Glyph, UEVector Color)[]> _icons = new();
         static readonly Dictionary<string, string> _iconOf = new();
         static readonly UEVector Dark = new(38, 40, 46), Light = new(226, 228, 232), White = new(255, 255, 255), Grey = new(150, 154, 162);
@@ -235,8 +237,8 @@ namespace HP1.UEScript
             {
                 >= 0 and <= 3 when f.Kind == "ps" => Icon(new[] { "cross", "circle", "square", "triangle" }[control], f),
                 >= 0 and <= 3 => Icon("l_" + l, f),
-                4 => f.Kind == "switch" ? Icon("l_-", f) : Icon("view", f),
-                UEInput.PadStart => f.Kind == "switch" ? Icon("l_+", f) : Icon("lines", f),
+                4 => Icon(f.Kind == "switch" ? "l_-" : f.Kind == "steam" ? "back" : "view", f),
+                UEInput.PadStart => Icon(f.Kind == "switch" ? "l_+" : f.Kind == "steam" ? "start" : "lines", f),
                 UEInput.PadLeftStick or UEInput.PadRightStick => Icon("s_" + l, f),
                 UEInput.PadLeftShoulder or UEInput.PadRightShoulder or 15 or 16 => Icon("w_" + l, f, control >= 15 ? "trigger" : "bumper"),
                 UEInput.PadDPadUp => Icon("d_up", f),
@@ -249,22 +251,24 @@ namespace HP1.UEScript
 
         static string Icon(string name, (string Kind, string[] Labels) f, string back = null)
         {
-            if (Array.IndexOf(Names, name) < 0) return null;   // a printed label without a picture: the name alone
+            if (Array.IndexOf(Names, name.Replace("p_", "s_")) < 0) return null;   // a printed label without a picture: the name alone
             string id = f.Kind + "|" + name + "|" + back;
             if (_iconOf.TryGetValue(id, out string s)) return s;
             (char, UEVector) G(string n, UEVector c) => ((char)(0xE200 + Array.IndexOf(Names, n)), c);
             (char, UEVector)[] layers = name switch
             {
-                "l_A" when f.Kind == "xbox" => new[] { G("disc", new(60, 158, 62)), G(name, White) },
-                "l_B" when f.Kind == "xbox" => new[] { G("disc", new(205, 52, 46)), G(name, White) },
-                "l_X" when f.Kind == "xbox" => new[] { G("disc", new(36, 108, 205)), G(name, White) },
-                "l_Y" when f.Kind == "xbox" => new[] { G("disc", new(238, 178, 30)), G(name, Dark) },
+                "l_A" when f.Kind is "xbox" or "steam" => new[] { G("disc", new(60, 158, 62)), G(name, White) },
+                "l_B" when f.Kind is "xbox" or "steam" => new[] { G("disc", new(205, 52, 46)), G(name, White) },
+                "l_X" when f.Kind is "xbox" or "steam" => new[] { G("disc", new(36, 108, 205)), G(name, White) },
+                "l_Y" when f.Kind is "xbox" or "steam" => new[] { G("disc", new(238, 178, 30)), G(name, Dark) },
                 "cross" => new[] { G("disc", Dark), G("ring", Grey), G(name, new(136, 172, 240)) },
                 "circle" => new[] { G("disc", Dark), G("ring", Grey), G(name, new(246, 104, 108)) },
                 "square" => new[] { G("disc", Dark), G("ring", Grey), G(name, new(226, 146, 206)) },
                 "triangle" => new[] { G("disc", Dark), G("ring", Grey), G(name, new(84, 208, 168)) },
                 _ when back is not null => new[] { G(back, Light), G(name, Dark) },
                 _ when name.StartsWith("s_") => new[] { G("disc", Dark), G("ring", Light), G("stickring", Grey), G(name, White) },
+                // a trackpad: the stick's letter, dark on a light disc
+                "p_L" or "p_R" => new[] { G("disc", Light), G("padring", Dark), G(name == "p_L" ? "s_L" : "s_R", Dark) },
                 "dpad" => new[] { G(name, Light) },
                 _ when name.StartsWith("d_") => new[] { G("dpad", Light), G(name, new(205, 52, 46)) },
                 _ => new[] { G("disc", Dark), G("ring", Light), G(name, White) },
